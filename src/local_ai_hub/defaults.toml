@@ -95,6 +95,8 @@ fast_code = "qwen2.5-coder:3b"
 heavy_code = "qwen2.5-coder:7b"
 reasoning = "qwen3.5:9b"
 general = "qwen2.5-coder:7b"
+# Optional OpenCode-only model. Empty keeps the configured general/reasoning route.
+opencode = ""
 vision = "qwen3-vl:4b"
 context_relevance_model = "qwen2.5-coder:3b"
 embedding = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
@@ -206,6 +208,17 @@ max_prompt_tokens = 24000
 context_reserve_tokens = 2048
 thinking = false
 
+[model_execution.opencode]
+# Keep the dedicated route conservative until a live capacity test justifies more.
+context_tokens = 16384
+large_context_tokens = 32768
+max_context_tokens = 32768
+background_context_tokens = 16384
+parallel = 1
+max_prompt_tokens = 24000
+context_reserve_tokens = 3072
+thinking = false
+
 [model_execution.vision]
 # Screenshot review uses a separate conservative single-slot role.
 context_tokens = 8192
@@ -260,6 +273,9 @@ model_vram_estimates_bytes = {"qwen2.5-coder:1.5b" = 1266606406, "qwen2.5-coder:
 max_parallel = 2
 max_loaded_models = 1
 max_queue = 256
+# Optional path to the shared Hub-owned external GPU reservation fence. Use only
+# when an isolated Hub state directory must participate in the same GPU ledger.
+external_gpu_reservation_path = ""
 affinity_batch_jobs = 0 # 0 = drain current-model queue first
 affinity_batch_seconds = 0 # 0 = no time-based switch while current-model jobs remain
 max_other_model_wait_seconds = 120 # anti-starvation safety valve; 0 disables it
