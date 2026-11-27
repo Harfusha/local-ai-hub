@@ -197,6 +197,10 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         # Private accounting is consumed by telemetry, never part of the wire.
         if key == "_token_accounting":
             continue
+        if key == "response_budget" and isinstance(item, dict):
+            # Response budgets are protocol data, not optional diagnostics.
+            item = {name: item[name] for name in ("requested_tokens", "returned_tokens", "minimum_tokens",
+                                                   "required_tokens", "rejected", "truncated") if name in item}
         if not enabled and key == "routing":
             if "routing" not in requested_extra or not isinstance(item, dict):
                 continue
@@ -223,18 +227,14 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key != "routing")
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
-            if key == "request_id" and value.get("success") is False and isinstance(item, str):
-                # Correlation is needed to diagnose a failed request even in compact mode.
+            if key == "response_budget" and isinstance(item, dict):
+                pass
+            elif key == "request_id" and isinstance(item, str) and (
+                value.get("success") is False or value.get("outcome_unknown") is True
+            ):
+                # Preserve bounded correlation for failures and uncertain outcomes.
                 if not (0 < len(item) <= 160 and all(32 <= ord(char) < 127 for char in item)):
                     continue
-            elif key == "response_budget" and isinstance(item, dict) and (
-                item.get("rejected") is True or value.get("task_context_artifact_id")
-                or isinstance(value.get("task_context"), dict)
-            ):
-                # Budget rejection and context recovery are protocol contracts,
-                # not optional telemetry. Keep the bounded public fields only.
-                item = {name: item[name] for name in ("requested_tokens", "returned_tokens", "minimum_tokens",
-                                                       "required_tokens", "rejected", "truncated") if name in item}
             elif key == "selection_complete" and item is False:
                 pass
             elif key == "stop_reason" and bool(item):
@@ -429,14 +429,6 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
         pressure = value.get("vram_pressure")
         if isinstance(pressure, str) and pressure in {"nominal", "moderate", "high", "critical", "unknown"}:
             projected["vram_pressure"] = pressure
-        factor = value.get("context_budget_factor")
-        if isinstance(factor, (int, float)) and not isinstance(factor, bool):
-            projected["context_budget_factor"] = factor
-        telemetry = value.get("vram_telemetry")
-        if isinstance(telemetry, dict) and set(telemetry) <= {
-            "available", "error", "sampling", "stale", "wait_timed_out",
-        }:
-            projected["vram_telemetry"] = telemetry
     dependencies = projected.get("dependency_status")
     if isinstance(dependencies, dict):
         operational = {"degraded", "status", "error", "error_type", "stale", "retryable", "available"}
