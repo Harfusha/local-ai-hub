@@ -41,6 +41,11 @@ def _run_managed(args: argparse.Namespace, *, session_factory=None,
             or len(args.model) > 256 or any(ord(char) < 32 for char in args.model)):
         print("--model must name one installed Local AI Hub model.", file=sys.stderr)
         return 2
+    context_tokens = getattr(args, "context_tokens", 32768)
+    if (isinstance(context_tokens, bool) or not isinstance(context_tokens, int)
+            or not 4096 <= context_tokens <= 262144):
+        print("--context-tokens must be an integer from 4096 to 262144.", file=sys.stderr)
+        return 2
     try:
         hub_port = _resolve_hub_port(getattr(args, "config", None), args.hub_port)
         project = args.project.resolve(strict=True)
@@ -111,6 +116,11 @@ def _run_managed(args: argparse.Namespace, *, session_factory=None,
         bridge_source = Path(__file__).resolve().parents[1] / "tools" / "opencode_pipe_client.cjs"
         bridge_copy = stage / "opencode_pipe_client.cjs"
         shutil.copy2(bridge_source, bridge_copy)
+        plugin_source = Path(__file__).resolve().parents[1] / "plugins" / "opencode" / "local-ai-hub"
+        staged_plugin = stage / "plugins" / "local-ai-hub"
+        staged_plugin.mkdir(parents=True, exist_ok=False)
+        shutil.copy2(plugin_source / "index.js", staged_plugin / "index.js")
+        shutil.copy2(plugin_source / "package.json", staged_plugin / "package.json")
         staged_executable = stage / "opencode.exe"
         shutil.copy2(executable, staged_executable)
 
@@ -149,12 +159,22 @@ def _run_managed(args: argparse.Namespace, *, session_factory=None,
                             "name": f"Local AI Hub ({args.model})",
                             "modelID": args.model,
                             "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                            "limit": {"context": 32768, "output": 2048},
+                            "limit": {"context": context_tokens, "output": 2048},
                         }
                     },
                 }
             },
             "model": "local-ai-hub/managed",
+            "plugins": [{
+                "package": str(staged_plugin),
+                "options": {"server": {
+                    "transport": "managed_pipe",
+                    "environment": {
+                        "LOCAL_AI_PIPE_NAME": session.pipe_listener.pipe_name,
+                        "LOCAL_AI_PIPE_SECRET": session.secret.hex(),
+                    },
+                }},
+            }],
         }
         config_path.write_text(json.dumps(config), encoding="utf-8")
         for name in ("xdg-config", "xdg-data", "xdg-cache", "xdg-state", "tmpdir"):
@@ -208,6 +228,8 @@ def _run_managed(args: argparse.Namespace, *, session_factory=None,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Experimental Hub-backed OpenCode launcher")
     parser.add_argument("--model", help="Explicit installed Ollama model")
+    parser.add_argument("--context-tokens", type=int, default=32768,
+                        help="OpenCode model context limit (default: 32768)")
     parser.add_argument(
         "--diagnostics",
         action="store_true",

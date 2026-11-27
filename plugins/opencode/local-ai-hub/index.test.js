@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import test from "node:test"
-import { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, selectHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
+import { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
@@ -18,6 +18,13 @@ test("OpenCode extension leaves Hub tool transport to the native MCP client when
   assert.equal(usesNativeMcp({ nativeMcp: true }), true)
   assert.equal(usesNativeMcp({ nativeMcp: false }), false)
   assert.equal(usesNativeMcp({}), false)
+})
+
+test("managed MCP exposes only status and fixed-scope repository status", () => {
+  const managed = [tool("local_ai_status"), tool("local_ai_repo")]
+  assert.deepEqual(selectManagedHubTools(managed), managed)
+  assert.throws(() => selectManagedHubTools([...managed, tool("local_ai_task")]), /unexpected tool catalog/)
+  assert.throws(() => selectManagedHubTools([tool("local_ai_status")]), /unexpected tool catalog/)
 })
 
 test("managed MCP pipe retries pre-connect pipe races, then completes one authenticated request", async () => {
