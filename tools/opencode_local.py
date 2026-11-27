@@ -19,6 +19,8 @@ def _resolve_hub_port(config_path: str | None, fallback: int) -> int:
         import tomllib
         with Path(config_path).open("rb") as stream:
             config = tomllib.load(stream)
+        if not isinstance(config, dict) or not isinstance(config.get("server", {}), dict):
+            raise ValueError("Hub config must contain a server table")
         server = config.get("server", {})
         bind = server.get("bind", "127.0.0.1")
         port = server.get("port", fallback)
