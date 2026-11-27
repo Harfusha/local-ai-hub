@@ -8,6 +8,13 @@ import { completeTask, createTask, getBoundTask, getCompletedTask, runProjectCom
 const inFlight = new Map()
 const locks = new Map()
 
+function taskIdForSession(sessionId) {
+  if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) {
+    throw new Error("OpenCode session ID is required for task creation")
+  }
+  return `goal-${createHash("sha256").update(sessionId, "utf8").digest("hex")}`
+}
+
 // State belongs to an OpenCode session, not to the plugin's load location.
 export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskImpl = completeTask, createTaskImpl = createTask, getBoundTaskImpl = getBoundTask, getCompletedTaskImpl = getCompletedTask, runProjectCommandImpl = runProjectCommand, interruptSession = (id) => ctx.client.session.interrupt({ path: { sessionID: id } }), transport = {} } = {}) {
   const knownSessions = new Set()
@@ -88,7 +95,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       if (await read(id)) throw new Error("a goal already exists for this session")
       const root = await sessionRoot(id)
       const needsTask = spec?.taskId === undefined
-      state = { ...createGoal({ ...spec, taskId: needsTask ? `goal-${randomUUID()}` : spec.taskId, root }), epoch: randomUUID() }
+      state = { ...createGoal({ ...spec, taskId: needsTask ? taskIdForSession(id) : spec.taskId, root }), epoch: randomUUID() }
       if (flight.controller.signal.aborted) return await read(id)
       if (needsTask) {
         state = { ...state, status: "BLOCKED", outcomeUnknown: true, pendingOperation: "task_create", reason: "task creation pending; inspect Agent OS before retrying" }

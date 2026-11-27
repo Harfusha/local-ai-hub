@@ -28,6 +28,14 @@ from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 TaskStore = None
 
 
+def _same_task_create_request(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    volatile_fields = {"created_at", "updated_at"}
+    return (
+        {key: value for key, value in left.items() if key not in volatile_fields}
+        == {key: value for key, value in right.items() if key not in volatile_fields}
+    )
+
+
 class TaskPlanSyncMixin:
     def preview_missing_task_projection_recovery(
         self, repo_root: str, *, limit: int = 100, offset: int = 0,
@@ -541,7 +549,10 @@ class TaskPlanSyncMixin:
                 ).fetchone()
                 if existing:
                     existing_event = AgentEvent.from_row(existing)
-                    if existing_event.kind != event.kind or dict(existing_event.payload) != dict(event.payload):
+                    if (existing_event.kind != event.kind
+                            or not _same_task_create_request(
+                                dict(existing_event.payload), dict(event.payload)
+                            )):
                         raise TaskIdempotencyConflictError(
                             "task create idempotency key conflicts with a different event"
                         )
