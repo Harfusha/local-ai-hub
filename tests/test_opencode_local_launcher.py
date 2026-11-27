@@ -77,6 +77,7 @@ def test_managed_opencode_launcher_help_remains_available():
 
 def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeypatch):
     launcher = _load_launcher_module()
+    expected_pipe_name = r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
     stage = tmp_path / "session-stage"
     stage.mkdir()
     executable = tmp_path / "opencode.exe"
@@ -88,8 +89,10 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
         def __init__(self):
             self.stage = stage
             self.profile = SimpleNamespace(name="test-profile")
-            self.secret = b"session-secret"
-            self.pipe_listener = None
+            self.secret = bytes(range(32))
+            self.pipe_listener = SimpleNamespace(
+                pipe_name=r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
+            )
             self.pipe_thread = None
             self.processes = [object()]
             self.state = "running"
@@ -110,6 +113,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
         def launch(self, application, arguments, environment):
             self.child = (application, arguments, environment)
             self.config_at_launch = json.loads((stage / "opencode.json").read_text(encoding="utf-8"))
+            self.plugin_files = sorted(path.name for path in (stage / "plugins" / "local-ai-hub").iterdir())
             return 202
 
         def wait_child(self, pid, timeout_ms):
@@ -132,6 +136,7 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
     monkeypatch.setattr(launcher.shutil, "which", lambda _name: str(node))
     args = SimpleNamespace(
         model="gemma4:12b-128k",
+        context_tokens=131072,
         project=tmp_path,
         executable=executable,
         timeout_seconds=30,
@@ -162,3 +167,12 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
     config = session.config_at_launch
     provider = config["providers"]["local-ai-hub"]
     assert provider["models"]["managed"]["modelID"] == "gemma4:12b-128k"
+    assert provider["models"]["managed"]["limit"]["context"] == 131072
+    plugin = config["plugins"][0]
+    assert plugin["package"] == str(stage / "plugins" / "local-ai-hub")
+    assert plugin["options"]["server"]["transport"] == "managed_pipe"
+    assert plugin["options"]["server"]["environment"] == {
+        "LOCAL_AI_PIPE_NAME": expected_pipe_name,
+        "LOCAL_AI_PIPE_SECRET": bytes(range(32)).hex(),
+    }
+    assert session.plugin_files == ["index.js", "package.json"]

@@ -527,9 +527,15 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     if client_kind == "node-mcp":
         dispatch_original = broker.dispatch_managed_mcp_request
 
-        def record_mcp_request(payload, status_handler, *, session_state=None):
+        def record_mcp_request(
+            payload, status_handler, *, session_state=None,
+            repo_status_handler=None, repository_root=None,
+        ):
             mcp_requests.append(payload)
-            return dispatch_original(payload, status_handler, session_state=session_state)
+            return dispatch_original(
+                payload, status_handler, session_state=session_state,
+                repo_status_handler=repo_status_handler, repository_root=repository_root,
+            )
 
         monkeypatch.setattr(broker, "dispatch_managed_mcp_request", record_mcp_request)
     listener = broker.WindowsOpenCodePipeListener(

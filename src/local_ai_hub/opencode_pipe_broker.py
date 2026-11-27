@@ -21,6 +21,7 @@ MAX_MCP_REQUEST_BYTES = 65_536
 MAX_MCP_RESPONSE_BYTES = 65_536
 MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_STATUS_TOOL_NAME = "local_ai_status"
+MCP_REPO_TOOL_NAME = "local_ai_repo"
 MCP_STATUS_TOOL_SCHEMA = {
     "name": MCP_STATUS_TOOL_NAME,
     "description": "Read-only Hub and local-model readiness status.",
@@ -30,6 +31,17 @@ MCP_STATUS_TOOL_SCHEMA = {
             "detail": {"type": "string", "enum": ["brief"], "default": "brief"},
             "response_profile": {"type": "string", "enum": ["minimal", "compact"], "default": "minimal"},
         },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+}
+MCP_REPO_TOOL_SCHEMA = {
+    "name": MCP_REPO_TOOL_NAME,
+    "description": "Read-only status of the managed project repository.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"action": {"type": "string", "const": "git_status"}},
+        "required": ["action"],
         "additionalProperties": False,
     },
     "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
@@ -233,11 +245,14 @@ def parse_hub_mcp_request(raw: bytes) -> dict[str, Any]:
 def dispatch_managed_mcp_request(
     payload: dict[str, Any], status_handler: Callable[[dict[str, Any]], Any],
     *, session_state: dict[str, Any] | None = None,
+    repo_status_handler: Callable[[str], Any] | None = None,
+    repository_root: str | None = None,
 ) -> dict[str, Any] | None:
     """Implement a deliberately narrow MCP surface for one managed session.
 
-    Only initialize, initialized notification, tools/list and local_ai_status are
-    reachable. All other tools and protocol methods fail closed.
+    Only initialize, initialized notification, tools/list, local_ai_status, and
+    fixed-root read-only local_ai_repo git_status are reachable. All other tools
+    and protocol methods fail closed.
     """
     if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
@@ -295,37 +310,56 @@ def dispatch_managed_mcp_request(
         if params:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602, "message": "Pagination is not supported"}}
-        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": [MCP_STATUS_TOOL_SCHEMA]}}
+        tools = [MCP_STATUS_TOOL_SCHEMA]
+        if repo_status_handler is not None and repository_root is not None:
+            tools.append(MCP_REPO_TOOL_SCHEMA)
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}}
 
     if method == "tools/call":
         if state.get("initialized") is not True:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32002, "message": "Server not initialized"}}
-        if set(params) != {"name", "arguments"} or params.get("name") != MCP_STATUS_TOOL_NAME:
+        if set(params) != {"name", "arguments"}:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32601, "message": "Tool is unavailable"}}
         arguments = params.get("arguments")
-        if not isinstance(arguments, dict) or set(arguments) - {"detail", "response_profile"}:
+        tool_name = params.get("name")
+        if tool_name == MCP_STATUS_TOOL_NAME:
+            if not isinstance(arguments, dict) or set(arguments) - {"detail", "response_profile"}:
+                return {"jsonrpc": "2.0", "id": request_id,
+                        "error": {"code": -32602, "message": "Invalid status arguments"}}
+            if (arguments.get("detail", "brief") != "brief"
+                    or arguments.get("response_profile", "minimal") not in {"minimal", "compact"}):
+                return {"jsonrpc": "2.0", "id": request_id,
+                        "error": {"code": -32602, "message": "Invalid status arguments"}}
+            handler = status_handler
+            safe_arguments: Any = {
+                "detail": arguments.get("detail", "brief"),
+                "response_profile": arguments.get("response_profile", "minimal"),
+            }
+            error_label = "local_ai_status"
+        elif tool_name == MCP_REPO_TOOL_NAME:
+            if (not isinstance(arguments, dict) or arguments != {"action": "git_status"}
+                    or repo_status_handler is None or repository_root is None
+                    or not _is_local_absolute_windows_path(repository_root)):
+                return {"jsonrpc": "2.0", "id": request_id,
+                        "error": {"code": -32602, "message": "Invalid or unavailable repository status request"}}
+            handler = repo_status_handler
+            safe_arguments = repository_root
+            error_label = "local_ai_repo"
+        else:
             return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32602, "message": "Invalid status arguments"}}
-        if (arguments.get("detail", "brief") != "brief"
-                or arguments.get("response_profile", "minimal") not in {"minimal", "compact"}):
-            return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32602, "message": "Invalid status arguments"}}
-        safe_arguments = {
-            "detail": arguments.get("detail", "brief"),
-            "response_profile": arguments.get("response_profile", "minimal"),
-        }
+                    "error": {"code": -32601, "message": "Tool is unavailable"}}
         try:
-            result = status_handler(safe_arguments)
+            result = handler(safe_arguments)
             if not isinstance(result, dict):
-                raise TypeError("status handler returned a non-object")
+                raise TypeError("managed MCP handler returned a non-object")
             encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             if len(encoded.encode("utf-8")) > MAX_MCP_RESPONSE_BYTES - 512:
-                raise ValueError("status response exceeds limit")
+                raise ValueError("managed MCP response exceeds limit")
         except Exception:
             return {"jsonrpc": "2.0", "id": request_id, "result": {
-                "content": [{"type": "text", "text": "local_ai_status failed"}], "isError": True,
+                "content": [{"type": "text", "text": f"{error_label} failed"}], "isError": True,
             }}
         return {"jsonrpc": "2.0", "id": request_id, "result": {
             "content": [{"type": "text", "text": encoded}],
@@ -538,6 +572,13 @@ def _call_local_ai_status(arguments: dict[str, Any]) -> dict[str, Any]:
     return local_ai_status(**arguments)
 
 
+def _call_local_ai_repo_status(repository_root: str) -> dict[str, Any]:
+    """Read repository status for the fixed project root; expose no caller path."""
+    from .mcp_tools_repo import local_ai_repo
+
+    return local_ai_repo(action="git_status", root=repository_root)
+
+
 class WindowsOpenCodePipeListener:
     """One-request Windows listener bound to an AppContainer and logon session.
 
@@ -557,6 +598,7 @@ class WindowsOpenCodePipeListener:
         repository_root: str | None = None,
         io_timeout: float = 120.0,
         mcp_status_handler: Callable[[dict[str, Any]], Any] | None = None,
+        mcp_repo_status_handler: Callable[[str], Any] | None = None,
     ) -> None:
         self.session_id = session_id
         self.pipe_name = build_pipe_name(session_id)
@@ -592,6 +634,7 @@ class WindowsOpenCodePipeListener:
         self.repository_root = repository_root
         self.io_timeout = float(io_timeout)
         self.mcp_status_handler = mcp_status_handler or _call_local_ai_status
+        self.mcp_repo_status_handler = mcp_repo_status_handler or _call_local_ai_repo_status
         self.pipe_ready = threading.Event()
         self._stop_event = threading.Event()
         self._mcp_session_state: dict[str, Any] = {"initialized": False}
@@ -805,7 +848,9 @@ class WindowsOpenCodePipeListener:
             if request_line == b"POST /mcp HTTP/1.1":
                 payload = parse_hub_mcp_request(request)
                 rpc_response = dispatch_managed_mcp_request(
-                    payload, self.mcp_status_handler, session_state=self._mcp_session_state
+                    payload, self.mcp_status_handler, session_state=self._mcp_session_state,
+                    repo_status_handler=self.mcp_repo_status_handler,
+                    repository_root=self.repository_root,
                 )
                 if rpc_response is None:
                     status, content_type, response_body = 204, "application/json", b""

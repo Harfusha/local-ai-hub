@@ -15,6 +15,7 @@ const MAX_MCP_PIPE_RESPONSE = 65536
 const MAX_MCP_PIPE_WIRE = MAX_MCP_PIPE_RESPONSE + 16384
 const MAX_PIPE_CONNECT_ATTEMPTS = 40
 const MCP_STATUS_TOOL = "local_ai_status"
+const MCP_REPO_TOOL = "local_ai_repo"
 const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "edit_file", "write_file", "replace"])
 const CORE_HUB_TOOLS = new Set([
   "local_ai_status",
@@ -44,7 +45,8 @@ export function usesManagedMcpPipe(server) {
 }
 
 export function selectManagedHubTools(catalogTools) {
-  if (!Array.isArray(catalogTools) || catalogTools.length !== 1 || catalogTools[0]?.name !== MCP_STATUS_TOOL) {
+  if (!Array.isArray(catalogTools) || catalogTools.length !== 2 ||
+      catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL) {
     throw new Error("managed MCP pipe exposed an unexpected tool catalog")
   }
   return catalogTools
