@@ -203,6 +203,7 @@ class WorkExecutorMixin:
         mutation_generation = 0
         validated_generation = -1
         task_owner = ""
+        required_evidence_types: dict[str, str] = {}
         task_id = str(payload.get("task_id", "") or "").strip()
         task_store = getattr(self.verification_store, "task_store", None)
         if task_store is not None and task_id:
@@ -217,6 +218,9 @@ class WorkExecutorMixin:
                     and _task_scope_root(task_record) == expected_root
                 ):
                     task_owner = str(getattr(task_record, "owner", "") or "").strip()
+                    from .verified_execution import contract_evidence_types
+
+                    required_evidence_types = contract_evidence_types(getattr(task_record, "contract", None))
             except Exception:
                 task_owner = ""
         if mode == "bounded" and task_id and (task_store is None or not task_owner):
@@ -260,8 +264,8 @@ class WorkExecutorMixin:
         def run_validations(criterion: str) -> None:
             nonlocal attempt, validated_generation, handoff_revision, commands_run
             from .agent_verification import (
+                DEFAULT_EVIDENCE_TYPE,
                 classify_verification_command,
-                criterion_evidence_type,
             )
 
             perms = payload.get("permissions", {})
@@ -278,7 +282,7 @@ class WorkExecutorMixin:
                 evidence_type = classify_verification_command(command)
                 applicable = [
                     item for item in criteria
-                    if evidence_type != "source_review" and criterion_evidence_type(item) == evidence_type
+                    if evidence_type != "source_review" and required_evidence_types.get(item, DEFAULT_EVIDENCE_TYPE) == evidence_type
                 ]
                 run_criterion = applicable[0] if applicable else criterion
                 task_generation = None
@@ -684,9 +688,9 @@ class WorkExecutorMixin:
 
             # Whole-task final check uses the original request, not the planner summary.
             self._set_state(work_id,"verifying",{"summary":"whole-task verification","plan":plan,"steps":step_results,"changed_files":changed,"validation":validation},attempt=attempt)
-            from .agent_verification import criterion_evidence_type
+            from .agent_verification import DEFAULT_EVIDENCE_TYPE
             requires_execution_evidence = any(
-                criterion_evidence_type(criterion) in {"test", "benchmark"}
+                required_evidence_types.get(criterion, DEFAULT_EVIDENCE_TYPE) in {"test", "benchmark"}
                 for criterion in criteria
             )
             if (mode == "bounded" or changed or requires_execution_evidence) and validated_generation != mutation_generation:
@@ -739,10 +743,10 @@ class WorkExecutorMixin:
                             for reported, passed in got.items()
                         )
                     }
-                    from .agent_verification import criterion_evidence_type
+                    from .agent_verification import DEFAULT_EVIDENCE_TYPE
                     review_criteria = [
                         criterion for criterion in criteria
-                        if criterion_evidence_type(criterion) == "source_review"
+                        if required_evidence_types.get(criterion, DEFAULT_EVIDENCE_TYPE) == "source_review"
                         and criterion in passed_model_criteria
                     ]
                     if review_criteria and mode != "bounded":

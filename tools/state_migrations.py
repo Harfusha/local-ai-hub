@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import shutil
@@ -459,6 +460,158 @@ def _migrate_incident_placeholder_10_to_11(state: Path) -> None:
         raise RuntimeError("agent incident state failed verification after 10->11 migration")
 
 
+_WORK_ORDER_COLUMNS_V12 = {
+    "work_id", "root", "task", "state", "payload_json", "result_json",
+    "cancel_requested", "created_at", "updated_at",
+}
+_VERIFICATION_RECEIPT_FIELDS_V12 = {
+    "receipt_id", "task_id", "criterion", "owner", "change_intent_id", "evidence_id",
+    "command_id", "repository_revision", "mutation_generation", "evidence_type",
+    "observed_at", "expires_at", "passed", "details",
+}
+
+
+def _canonical_work_receipt_v12(receipt: object) -> bool:
+    if not isinstance(receipt, dict) or set(receipt) != _VERIFICATION_RECEIPT_FIELDS_V12:
+        return False
+    text_fields = (
+        "receipt_id", "task_id", "criterion", "owner", "change_intent_id",
+        "evidence_id", "command_id", "repository_revision", "evidence_type",
+    )
+    if any(
+        type(receipt.get(name)) is not str
+        or "\x00" in receipt[name]
+        or receipt[name].strip() != receipt[name]
+        for name in text_fields
+    ):
+        return False
+    if not all(receipt.get(name) for name in ("receipt_id", "task_id", "criterion")):
+        return False
+    if receipt.get("evidence_type") not in {"test", "benchmark", "source_review"}:
+        return False
+    if type(receipt.get("passed")) is not bool:
+        return False
+    generation = receipt.get("mutation_generation")
+    observed_at = receipt.get("observed_at")
+    expires_at = receipt.get("expires_at")
+    details = receipt.get("details")
+    if type(generation) is not int or generation < 0:
+        return False
+    if type(observed_at) not in (int, float) or not math.isfinite(observed_at) or observed_at < 0:
+        return False
+    if expires_at is not None and (
+        type(expires_at) not in (int, float) or not math.isfinite(expires_at) or expires_at < 0
+    ):
+        return False
+    if not isinstance(details, dict):
+        return False
+    if receipt["passed"] and not receipt["evidence_id"]:
+        return False
+    return not (
+        receipt["passed"]
+        and receipt["evidence_type"] in {"test", "benchmark"}
+        and not receipt["command_id"]
+    )
+
+
+def _work_order_receipts_v12(state: Path, *, migrate: bool) -> bool:
+    database = state / "work_orders.sqlite3"
+    if not database.exists():
+        return True
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError(f"work order state path is not a regular database file: {database}")
+    try:
+        with closing(sqlite3.connect(database, timeout=15.0)) as con:
+            con.execute("PRAGMA busy_timeout=15000")
+            con.execute("BEGIN IMMEDIATE" if migrate else "BEGIN")
+            tables = {
+                str(row[0]) for row in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if "work_orders" not in tables:
+                con.rollback()
+                return True
+            columns = {
+                str(row[1]) for row in con.execute("PRAGMA table_info(work_orders)").fetchall()
+            }
+            if columns != _WORK_ORDER_COLUMNS_V12:
+                raise RuntimeError("unsupported work_orders schema for state 11->12 migration")
+            rows = con.execute(
+                "SELECT work_id,state,result_json FROM work_orders ORDER BY work_id"
+            ).fetchall()
+            for work_id, work_state, raw_result in rows:
+                try:
+                    result = json.loads(str(raw_result or "{}"))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError("invalid work order result during state 11->12 migration") from exc
+                if not isinstance(result, dict):
+                    raise RuntimeError("work order result must be an object during state 11->12 migration")
+                receipts = result.get("verification_receipts")
+                if receipts is None:
+                    continue
+                if not isinstance(receipts, list):
+                    raise RuntimeError("work order verification_receipts must be a list during state 11->12 migration")
+                canonical = all(_canonical_work_receipt_v12(receipt) for receipt in receipts)
+                if canonical:
+                    continue
+                if not migrate:
+                    con.rollback()
+                    return False
+                invalid_criteria = sorted({
+                    str(receipt.get("criterion", "")).strip()
+                    for receipt in receipts
+                    if isinstance(receipt, dict) and str(receipt.get("criterion", "")).strip()
+                })
+                result["verification_receipts"] = []
+                verification = result.get("verification")
+                if isinstance(verification, dict):
+                    gate = verification.get("receipt_gate")
+                    if isinstance(gate, dict):
+                        gate["complete"] = False
+                        gate["unsatisfied_criteria"] = invalid_criteria or [
+                            "verification receipts need fresh evidence"
+                        ]
+                next_state = str(work_state)
+                if next_state == "complete":
+                    next_state = "needs_agent"
+                    result["status"] = "needs_agent"
+                    result["error"] = (
+                        "Update migration invalidated noncanonical verification receipts; "
+                        "run verification again."
+                    )
+                updated = con.execute(
+                    "UPDATE work_orders SET state=?,result_json=? WHERE work_id=? AND state=? AND result_json=?",
+                    (
+                        next_state,
+                        json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                        work_id,
+                        work_state,
+                        raw_result,
+                    ),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("work order changed during state 11->12 migration")
+            if migrate:
+                con.commit()
+            else:
+                con.rollback()
+            return True
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        if migrate:
+            raise
+        return False
+
+
+def _state_schema_v12(state: Path) -> bool:
+    return _state_schema_v11(state) and _work_order_receipts_v12(state, migrate=False)
+
+
+def _migrate_work_order_receipts_11_to_12(state: Path) -> None:
+    if not _work_order_receipts_v12(state, migrate=True):
+        raise RuntimeError("work order receipts failed verification after 11->12 migration")
+
+
 def _migrate_agent_schema_6_to_7(state: Path) -> None:
     database = state / "agent_state.sqlite"
     if database.exists():
@@ -621,6 +774,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(8, 9, _migrate_endpoint_stats_8_to_9, _state_schema_v9),
     StateMigration(9, 10, _migrate_laya_telemetry_9_to_10, _state_schema_v10),
     StateMigration(10, 11, _migrate_incident_placeholder_10_to_11, _state_schema_v11),
+    StateMigration(11, 12, _migrate_work_order_receipts_11_to_12, _state_schema_v12),
 )
 
 

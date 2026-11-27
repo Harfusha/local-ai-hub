@@ -6,7 +6,7 @@ from pathlib import Path
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_verification import (
     VerificationReceipt,
-    criterion_evidence_type,
+    DEFAULT_EVIDENCE_TYPE,
     evaluate_completion_receipts,
 )
 
@@ -22,7 +22,7 @@ def make_proof_receipt(
     mutation_generation: int = 1,
     command_id: str | None = None,
 ) -> VerificationReceipt:
-    kind = criterion_evidence_type(criterion)
+    kind = DEFAULT_EVIDENCE_TYPE
     cmd_key = command_id or ("cmd-1" if kind in {"test", "benchmark"} else "")
     proof = {
         "kind": "work_command_verification" if cmd_key else "work_source_review",

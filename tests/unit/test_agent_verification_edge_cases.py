@@ -11,7 +11,7 @@ from local_ai_hub.agent_verification import (
     OutcomeRecord,
     VerificationReceipt,
     classify_verification_command,
-    criterion_evidence_type,
+    DEFAULT_EVIDENCE_TYPE,
 )
 
 
@@ -256,11 +256,8 @@ def test_completion_result_accepts_structurally_backed_success() -> None:
     assert result.complete is True
 
 
-def test_criterion_evidence_type_defensive() -> None:
-    assert criterion_evidence_type(None) == "source_review"  # type: ignore
-    assert criterion_evidence_type("benchmark latency") == "benchmark"
-    assert criterion_evidence_type("run unit tests \x00") == "test"
-    assert criterion_evidence_type("") == "source_review"
+def test_default_evidence_type_is_canonical_and_independent_of_criterion_text() -> None:
+    assert DEFAULT_EVIDENCE_TYPE == "source_review"
 
 
 def test_classify_verification_command_defensive() -> None:

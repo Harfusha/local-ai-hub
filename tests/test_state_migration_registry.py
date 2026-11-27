@@ -149,7 +149,7 @@ def test_v10_to_v11_normalizes_incident_placeholder(tmp_path: Path):
         )
         con.commit()
 
-    result = run_state_migrations(state)
+    result = run_state_migrations(state, target_version=11)
 
     assert result["status"] == "migrated"
     assert read_state_version(state) == 11
@@ -175,6 +175,65 @@ def test_v10_to_v11_rejects_unknown_incident_schema_with_backup(tmp_path: Path):
     assert failure.value.backup_path.is_dir()
     assert read_state_version(state) == 10
     assert database.read_bytes() == before
+
+
+def test_v11_to_v12_invalidates_only_noncanonical_work_order_receipts(tmp_path: Path):
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=11)
+    database = state / "work_orders.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute(
+            """CREATE TABLE work_orders(
+                work_id TEXT PRIMARY KEY, root TEXT NOT NULL, task TEXT NOT NULL,
+                state TEXT NOT NULL, payload_json TEXT NOT NULL, result_json TEXT NOT NULL DEFAULT '{}',
+                cancel_requested INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL
+            )"""
+        )
+        legacy = {"receipt_id": "old", "task_id": "task-1", "criterion": "tests", "passed": True}
+        canonical = {
+            "receipt_id": "new", "task_id": "task-2", "criterion": "review", "owner": "agent",
+            "change_intent_id": "", "evidence_id": "ev-1", "command_id": "",
+            "repository_revision": "rev-1", "mutation_generation": 0,
+            "evidence_type": "source_review", "observed_at": 1.0, "expires_at": None,
+            "passed": True, "details": {},
+        }
+        con.executemany(
+            "INSERT INTO work_orders(work_id,root,task,state,payload_json,result_json,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            [
+                ("old-work", "C:/repo", "old", "complete", "{}", json.dumps({
+                    "summary": "preserve report", "verification_receipts": [legacy],
+                    "verification": {"receipt_gate": {"complete": True, "unsatisfied_criteria": []}},
+                }), 1.0, 2.0),
+                ("new-work", "C:/repo", "new", "complete", "{}", json.dumps({
+                    "summary": "current", "verification_receipts": [canonical],
+                }), 1.0, 2.0),
+            ],
+        )
+        con.commit()
+
+    result = run_state_migrations(state)
+
+    assert result["status"] == "migrated"
+    assert result["version"] == 12
+    assert read_state_version(state) == 12
+    assert result["backups"]
+    with closing(sqlite3.connect(database)) as con:
+        rows = {
+            work_id: (status, json.loads(raw))
+            for work_id, status, raw in con.execute(
+                "SELECT work_id,state,result_json FROM work_orders ORDER BY work_id"
+            )
+        }
+    status, old_result = rows["old-work"]
+    assert status == "needs_agent"
+    assert old_result["summary"] == "preserve report"
+    assert old_result["verification_receipts"] == []
+    assert old_result["verification"]["receipt_gate"]["complete"] is False
+    assert old_result["verification"]["receipt_gate"]["unsatisfied_criteria"] == ["tests"]
+    assert rows["new-work"][0] == "complete"
+    assert rows["new-work"][1]["verification_receipts"] == [canonical]
 
 
 def test_v8_to_v9_migration_archives_basename_stats_and_runtime_uses_exact_table_only(tmp_path: Path):
@@ -271,7 +330,7 @@ def test_v9_to_v10_migrates_exact_legacy_laya_snapshot_and_preserves_values(tmp_
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 11
+    assert read_state_version(state) == 12
     with closing(sqlite3.connect(database)) as con:
         stored = json.loads(con.execute("SELECT metrics_json FROM snapshots WHERE name='laya_decision'").fetchone()[0])
     assert stored == {
@@ -319,9 +378,9 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 11
+    assert CURRENT_STATE_VERSION == 12
     assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 11
+    assert read_state_version(tmp_path / "state") == 12
     with closing(sqlite3.connect(database)) as con:
         relation = con.execute(
             "SELECT relation_id,source_entity,relation,target_entity,weight,metadata,created_at,updated_at,repository_id "
@@ -361,7 +420,7 @@ def test_v6_to_v7_migration_is_idempotent_for_canonical_agent_schema(tmp_path: P
     result = run_state_migrations(tmp_path / "state")
 
     assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 11
+    assert read_state_version(tmp_path / "state") == 12
     with closing(sqlite3.connect(database)) as con:
         assert con.execute("SELECT repository_id FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == ("",)
 
@@ -391,9 +450,9 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     plan = inspect_state_migration_path(state)
     result = run_state_migrations(state)
 
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 5}
+    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 6}
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 11
+    assert read_state_version(state) == 12
     assert not (state / "agent_board.sqlite").exists()
     assert read_legacy_board_archive(state) == [{
         "item_id": "item-1", "title": "Ship cleanup", "status": "active", "priority": "medium",
@@ -516,7 +575,7 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 11
+    assert read_state_version(state) == 12
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute("PRAGMA table_info(source_index)")] == [
             "root", "path", "content_hash", "text", "updated_at", "text_origin",
@@ -649,7 +708,7 @@ def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Pa
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 11
+    assert read_state_version(state) == 12
     assert not database.exists()
     assert (state / ARCHIVE_NAME).is_file()
     assert read_legacy_board_archive(state) == [{

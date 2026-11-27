@@ -102,9 +102,9 @@ class CommandVerificationMixin:
             if not callable(getattr(self.artifacts, "put_json", None)):
                 raise RuntimeError("canonical JSON artifact persistence is unavailable")
             from .agent_verification import (
+                DEFAULT_EVIDENCE_TYPE,
                 VerificationReceipt,
                 classify_verification_command,
-                criterion_evidence_type,
             )
 
             evidence_type = classify_verification_command(command)
@@ -177,9 +177,11 @@ class CommandVerificationMixin:
             task = task_store.get(task_id) if task_store is not None else None
             from .verified_execution import contract_evidence_types
 
-            expected_kind = criterion_evidence_type(criterion)
+            expected_kind = DEFAULT_EVIDENCE_TYPE
             if not project_bound and task is not None:
-                expected_kind = contract_evidence_types(getattr(task, "contract", None)).get(criterion, expected_kind)
+                expected_kind = contract_evidence_types(getattr(task, "contract", None)).get(criterion, DEFAULT_EVIDENCE_TYPE)
+            elif project_bound:
+                expected_kind = evidence_type
             if expected_kind != evidence_type:
                 return
             verified_owner = str(getattr(task, "owner", "") or "").strip()

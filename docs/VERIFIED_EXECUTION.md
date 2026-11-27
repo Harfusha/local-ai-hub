@@ -148,8 +148,13 @@ An inventory check or explicit unit can declare `evidence_type` as
 and used by the canonical receipt gate, avoiding accidental classification
 from a resource path such as `tests/test_file.py`. Test and benchmark kinds
 still require command evidence. Project-mandated command rules retain their
-existing classification and proof requirements. Without an explicit kind,
-legacy criterion-name inference remains in effect.
+existing classification and proof requirements. An omitted kind uses the fixed
+`source_review` default; test and benchmark obligations must declare their kind
+in the structured contract. Criterion wording never changes evidence policy.
+Updater state migration 11→12 preserves canonical serialized receipts and
+invalidates noncanonical handoff receipts; a completed work order depending on
+one becomes `needs_agent` until it is verified again. Runtime startup never
+converts old receipt shapes.
 
 Reusable versioned examples are in `docs/examples/verified-execution-profiles.json`.
 

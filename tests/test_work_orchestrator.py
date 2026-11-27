@@ -186,12 +186,22 @@ def init_repo(tmp_path: Path) -> Path:
     return root
 
 
-def owned_verification_context(tmp_path: Path, root: Path, artifacts: FakeArtifacts, task_id: str):
+def owned_verification_context(
+    tmp_path: Path, root: Path, artifacts: FakeArtifacts, task_id: str,
+    *, acceptance_criteria=("work order verified",), evidence_types=None,
+):
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     coordination_id = resolve_project_context(str(root), tmp_path / "project-state").coordination_id
     tasks.create(
-        GoalContract(goal="verified work order", acceptance_criteria=["work order verified"]),
+        GoalContract(
+            goal="verified work order",
+            acceptance_criteria=list(acceptance_criteria),
+            slo_profile={"verified_execution": {"units": {
+                criterion: {"evidence_type": kind}
+                for criterion, kind in (evidence_types or {}).items()
+            }}},
+        ),
         ScopeContext(repository_id=coordination_id),
         task_id=task_id,
         actor="work-order-owner",
@@ -634,7 +644,10 @@ def test_execute_missing_receipt_preserves_patch_for_primary_review(tmp_path):
 
     artifacts = FakeArtifacts()
     task_id = "work-order-needs-broker-receipt"
-    store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=("pytest suite",), evidence_types={"pytest suite": "test"},
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", Services(), None,
                           FakeLeases(), artifacts, verification_store=store)
     try:
@@ -802,7 +815,10 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
     services = BlockingVerificationServices()
     artifacts = FakeArtifacts()
     task_id = "work-order-cancelled"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=("pytest suite",), evidence_types={"pytest suite": "test"},
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         submitted = wo.submit({
@@ -877,7 +893,10 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
     services = NoChangeTestServices()
     artifacts = FakeArtifacts()
     task_id = "work-order-final-validation"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=("pytest suite",), evidence_types={"pytest suite": "test"},
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         submitted = wo.submit({

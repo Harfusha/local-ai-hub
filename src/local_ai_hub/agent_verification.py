@@ -27,22 +27,12 @@ class VerificationStoreIntegrationError(RuntimeError):
 
 
 VERIFICATION_RECEIPT_METADATA_SCHEMA = "verification_receipt_metadata.v1"
-
-
-def criterion_evidence_type(criterion: str) -> str:
-    text = str(criterion or "").replace("\x00", "").lower()
-    if "benchmark" in text:
-        return "benchmark"
-    if any(
-        re.search(rf"(?<![a-z0-9]){re.escape(marker)}(?![a-z0-9])", text)
-        for marker in (
-            "test", "tests", "testy", "pytest", "suite", "unit", "unittest",
-            "integration", "regression", "regressions", "regresní", "regresni",
-            "fail-closed", "outcome_unknown",
-        )
-    ):
-        return "test"
-    return "source_review"
+DEFAULT_EVIDENCE_TYPE = "source_review"
+VERIFICATION_RECEIPT_FIELDS = frozenset({
+    "receipt_id", "task_id", "criterion", "owner", "change_intent_id", "evidence_id",
+    "command_id", "repository_revision", "mutation_generation", "evidence_type",
+    "observed_at", "expires_at", "passed", "details",
+})
 
 
 def classify_verification_command(command: str) -> str:
@@ -183,8 +173,7 @@ class VerificationReceipt:
         if type(passed) is not bool:
             raise ValueError("verification receipt passed must be a boolean")
         passed_value = passed
-        inferred_kind = criterion_evidence_type(criterion_text)
-        evidence_kind = inferred_kind if evidence_type is None else canonical_text(evidence_type, "evidence_type", required=True)
+        evidence_kind = DEFAULT_EVIDENCE_TYPE if evidence_type is None else canonical_text(evidence_type, "evidence_type", required=True)
         if evidence_kind not in {"test", "benchmark", "source_review"}:
             raise ValueError("verification receipt has unsupported evidence_type")
         if type(mutation_generation) is not int:
@@ -245,29 +234,58 @@ class VerificationReceipt:
     def from_dict(cls, data: Mapping[str, Any]) -> VerificationReceipt:
         if not isinstance(data, Mapping):
             raise TypeError("verification receipt data must be a mapping")
-        passed = data.get("passed")
+        if set(data) != VERIFICATION_RECEIPT_FIELDS:
+            missing = sorted(VERIFICATION_RECEIPT_FIELDS.difference(data))
+            extra = sorted(set(data).difference(VERIFICATION_RECEIPT_FIELDS))
+            raise ValueError(
+                f"verification receipt fields are non-canonical; missing={missing}, extra={extra}"
+            )
+        for name in (
+            "receipt_id", "task_id", "criterion", "owner", "change_intent_id",
+            "evidence_id", "command_id", "repository_revision", "evidence_type",
+        ):
+            value = data[name]
+            if type(value) is not str or "\x00" in value or value.strip() != value:
+                raise ValueError(f"verification receipt {name} must be a canonical string")
+        if not data["receipt_id"] or not data["task_id"] or not data["criterion"]:
+            raise ValueError("verification receipt requires receipt_id, task_id, and criterion")
+        if data["evidence_type"] not in {"test", "benchmark", "source_review"}:
+            raise ValueError("verification receipt has unsupported evidence_type")
+        passed = data["passed"]
         if type(passed) is not bool:
             raise ValueError("verification receipt passed must be a boolean")
-        mutation_generation = data.get("mutation_generation", 0)
+        mutation_generation = data["mutation_generation"]
         if type(mutation_generation) is not int or mutation_generation < 0:
             raise ValueError("verification receipt mutation_generation must be a non-negative integer")
-        details = data.get("details", {})
+        observed_at = data["observed_at"]
+        expires_at = data["expires_at"]
+        if type(observed_at) not in (int, float) or not math.isfinite(observed_at) or observed_at < 0:
+            raise ValueError("verification receipt observed_at must be a finite nonnegative number")
+        if expires_at is not None and (
+            type(expires_at) not in (int, float) or not math.isfinite(expires_at) or expires_at < 0
+        ):
+            raise ValueError("verification receipt expires_at must be null or a finite nonnegative number")
+        details = data["details"]
         if not isinstance(details, Mapping):
             raise ValueError("verification receipt details must be a mapping")
         details = dict(details)
+        if passed and not data["evidence_id"]:
+            raise ValueError("passed verification receipt requires evidence_id")
+        if passed and data["evidence_type"] in {"test", "benchmark"} and not data["command_id"]:
+            raise ValueError(f"passed {data['evidence_type']} verification receipt requires command_id")
         return cls(
             receipt_id=data["receipt_id"],
             task_id=data["task_id"],
             criterion=data["criterion"],
-            owner=data.get("owner", ""),
-            change_intent_id=data.get("change_intent_id", ""),
-            evidence_id=data.get("evidence_id", ""),
-            command_id=data.get("command_id", ""),
-            repository_revision=data.get("repository_revision", ""),
+            owner=data["owner"],
+            change_intent_id=data["change_intent_id"],
+            evidence_id=data["evidence_id"],
+            command_id=data["command_id"],
+            repository_revision=data["repository_revision"],
             mutation_generation=mutation_generation,
-            evidence_type=data.get("evidence_type", "source_review"),
-            observed_at=data.get("observed_at", 0.0),
-            expires_at=data.get("expires_at"),
+            evidence_type=data["evidence_type"],
+            observed_at=observed_at,
+            expires_at=expires_at,
             passed=passed,
             details=details,
         )
@@ -736,9 +754,10 @@ def evaluate_completion_receipts(
 
     for criterion in criteria:
         # Project-mandated commands retain their established evidence classification.
-        kind = (required_evidence_types or {}).get(criterion, criterion_evidence_type(criterion))
+        kind = (required_evidence_types or {}).get(criterion, DEFAULT_EVIDENCE_TYPE)
         if criterion in rule_criteria or criterion in (configured_commands or {}):
-            kind = criterion_evidence_type(criterion)
+            configured_command = (configured_commands or {}).get(criterion)
+            kind = classify_verification_command(configured_command) if configured_command else DEFAULT_EVIDENCE_TYPE
         if criterion in unavailable_rule_criteria:
             unsatisfied.append(criterion)
             continue

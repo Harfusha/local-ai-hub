@@ -1,0 +1,226 @@
+{
+  "default_target_ref": "refs/heads/master",
+  "description": "Complete user attachment acceptance for PR #12. No legacy behavior or backward compatibility except one-time update migration.",
+  "id": "plan_vee_completion",
+  "lifecycle": "active",
+  "schema_version": 1,
+  "spec_refs": [
+    {
+      "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+      "revision": {
+        "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+        "kind": "working"
+      }
+    }
+  ],
+  "tasks": {
+    "task_desktop_ci_legacy": {
+      "acceptance_criteria": [
+        "Native Work Center has feature parity",
+        "Only one-time updater migration supports old state",
+        "No persistent legacy behavior remains",
+        "Required CI is green on supported platforms",
+        "PR #12 merges when protections allow"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Complete native Work Center parity; remove persistent legacy paths; validate updater migration and supported-platform CI.",
+      "kind": "operation",
+      "next_action": "",
+      "order": 8,
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Finish desktop parity, migration, and release gates",
+      "work_status": "planned"
+    },
+    "task_graph_steering": {
+      "acceptance_criteria": [
+        "All graph metadata can be steered and replayed",
+        "Plan bindings reconcile",
+        "CAS and receipts remain valid"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Persist full graph metadata changes and replay through CAS while preserving repository plan bindings.",
+      "kind": "code",
+      "next_action": "",
+      "order": 4,
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Reconcile graph steering and replay",
+      "work_status": "planned"
+    },
+    "task_host_continuation": {
+      "acceptance_criteria": [
+        "Continuation hooks pass real-host acceptance",
+        "Stagnation and drift are detected beyond receipt age and repeated failure"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Run real-host acceptance and detect no progress, stagnation, and drift.",
+      "kind": "operation",
+      "next_action": "",
+      "order": 7,
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Verify host hooks and stagnation detection",
+      "work_status": "planned"
+    },
+    "task_invalidation_retrieval": {
+      "acceptance_criteria": [
+        "Affected receipts are identified selectively",
+        "Unknown impact fails conservatively",
+        "Every obligation kind has policy-checked retrieval"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Invalidate only mutation-affected receipts; retrieve bounded evidence for every obligation kind.",
+      "kind": "code",
+      "next_action": "",
+      "order": 5,
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Implement selective invalidation and retrieval",
+      "work_status": "planned"
+    },
+    "task_problem_workflow": {
+      "acceptance_criteria": [
+        "Reject/defer are authorized and auditable",
+        "Reviewer identity is independent",
+        "Knowledge sharing preserves privacy and provenance"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Add authorized reject/defer flows, independent reviewer authentication, and cross-task/Git sharing.",
+      "kind": "code",
+      "next_action": "",
+      "order": 3,
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Complete authenticated problem dispositions",
+      "work_status": "planned"
+    },
+    "task_semantic_evaluation": {
+      "acceptance_criteria": [
+        "Seeded defects have measured recall and precision",
+        "Net token savings and runtime are compared with baseline"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Evaluate guard and independent critic on seeded defects against a reproducible baseline.",
+      "kind": "code",
+      "next_action": "",
+      "order": 6,
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Add semantic critic and seeded-defect evaluation",
+      "work_status": "planned"
+    },
+    "task_semantic_graph": {
+      "acceptance_criteria": [
+        "Cross-language dependency expansion is tested",
+        "Exclusions require independent approval",
+        "Hierarchical plans aggregate without current bound"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Expand dependencies across supported languages and project rules, approved exclusions, and hierarchical plans.",
+      "kind": "code",
+      "next_action": "Trace semantic dependency sources, exclusion authorization, and current hierarchy limits; add one focused test for the first unsupported case.",
+      "order": 2,
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Complete semantic dependencies and hierarchy",
+      "work_status": "in_progress"
+    },
+    "task_typed_receipts": {
+      "acceptance_criteria": [
+        "No runtime caller infers evidence type from criterion text",
+        "Serialized receipts require explicit evidence_type",
+        "Focused verification tests pass"
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Use explicit contract evidence types; reject old receipt payloads outside updater migration.",
+      "kind": "code",
+      "next_action": "",
+      "order": 1,
+      "results": [
+        {
+          "evidence_id": "C:\\Users\\Adam\\AppData\\Local\\Temp\\vee-typed-receipts-acceptance.xml",
+          "kind": "evidence_reference",
+          "summary": "Focused receipt, migration, project verification, and work-order acceptance: 235 passed."
+        }
+      ],
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
+          "revision": {
+            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Remove criterion-name evidence inference",
+      "work_status": "completed"
+    }
+  },
+  "title": "Verified Execution Engine completion"
+}

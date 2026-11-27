@@ -22,7 +22,8 @@ from local_ai_hub.agent_verification import (
     VerificationReceipt,
     VerificationStore,
     classify_verification_command,
-    criterion_evidence_type,
+    DEFAULT_EVIDENCE_TYPE,
+    evaluate_completion_receipts,
 )
 from local_ai_hub.agent_consistency import AgentConsistencyGuard, ConsistencyRequest, GuardWarning
 from local_ai_hub.agent_memory import MemoryStore
@@ -73,7 +74,7 @@ def receipt_for(
     command_id: str | None = None,
     artifact_store: ArtifactStore | None = None,
 ) -> VerificationReceipt:
-    kind = evidence_type or criterion_evidence_type(criterion)
+    kind = evidence_type or DEFAULT_EVIDENCE_TYPE
     command_key = command_id or ("cmd-123" if kind in {"test", "benchmark"} else "")
     if passed is True and artifact_store is not None:
         proof = {
@@ -132,7 +133,9 @@ def test_receipt_identity_metadata_survives_restart(tmp_path: Path):
     state_store = AgentStateStore(db_path)
     task_store = TaskStore(state_store)
     task = task_store.create(
-        GoalContract(goal="receipt metadata", acceptance_criteria=("tests",)),
+        GoalContract(goal="receipt metadata", acceptance_criteria=("tests",), slo_profile={
+            "verified_execution": {"units": {"tests": {"evidence_type": "test"}}},
+        }),
         ScopeContext(task_id="receipt-metadata-task"),
         task_id="receipt-metadata-task",
     )
@@ -146,6 +149,7 @@ def test_receipt_identity_metadata_survives_restart(tmp_path: Path):
     receipt = receipt_for(
         task.task_id,
         "tests",
+        evidence_type="test",
         owner=task.owner,
         mutation_generation=3,
         repository_revision="rev-1",
@@ -206,7 +210,9 @@ def test_generic_benchmark_receipt_without_project_binding_satisfies_completion(
 ):
     task_store, verif_store = stores
     task = task_store.create(
-        GoalContract(goal="generic benchmark", acceptance_criteria=("benchmark tests",)),
+        GoalContract(goal="generic benchmark", acceptance_criteria=("benchmark tests",), slo_profile={
+            "verified_execution": {"units": {"benchmark tests": {"evidence_type": "benchmark"}}},
+        }),
         ScopeContext(task_id="generic-benchmark"),
         task_id="generic-benchmark",
     )
@@ -260,8 +266,25 @@ def test_passed_verification_receipt_requires_evidence_id():
 
 @pytest.mark.parametrize("passed_fields", [{}, {"passed": "false"}, {"passed": "true"}, {"passed": 1}, {"passed": None}])
 def test_verification_receipt_parser_requires_explicit_boolean_passed(passed_fields):
-    payload = {"receipt_id": "receipt-1", "task_id": "task-1", "criterion": "tests", **passed_fields}
+    payload = {
+        "receipt_id": "receipt-1", "task_id": "task-1", "criterion": "tests",
+        "owner": "agent", "change_intent_id": "", "evidence_id": "ev-1",
+        "command_id": "", "repository_revision": "rev-1", "mutation_generation": 0,
+        "evidence_type": "source_review", "observed_at": 1.0, "expires_at": None,
+        "details": {}, **passed_fields,
+    }
     with pytest.raises(ValueError, match="passed"):
+        VerificationReceipt.from_dict(payload)
+
+
+def test_verification_receipt_parser_requires_migrated_evidence_type():
+    payload = {
+        "receipt_id": "receipt-1", "task_id": "task-1", "criterion": "tests",
+        "owner": "agent", "change_intent_id": "", "evidence_id": "ev-1",
+        "command_id": "", "repository_revision": "rev-1", "mutation_generation": 0,
+        "observed_at": 1.0, "expires_at": None, "passed": True, "details": {},
+    }
+    with pytest.raises(ValueError, match="evidence_type"):
         VerificationReceipt.from_dict(payload)
 @pytest.mark.parametrize("mutation_generation", [True, 1.0, -1, "1"])
 def test_verification_receipt_parser_rejects_invalid_mutation_generation(mutation_generation):
@@ -269,7 +292,16 @@ def test_verification_receipt_parser_rejects_invalid_mutation_generation(mutatio
         "receipt_id": "receipt-1",
         "task_id": "task-1",
         "criterion": "tests",
+        "owner": "agent",
+        "change_intent_id": "",
+        "evidence_id": "ev-1",
+        "command_id": "",
+        "repository_revision": "rev-1",
+        "evidence_type": "source_review",
         "passed": True,
+        "observed_at": 1.0,
+        "expires_at": None,
+        "details": {},
         "mutation_generation": mutation_generation,
     }
 
@@ -283,7 +315,16 @@ def test_verification_receipt_parser_rejects_non_mapping_details(details):
         "receipt_id": "receipt-1",
         "task_id": "task-1",
         "criterion": "tests",
+        "owner": "agent",
+        "change_intent_id": "",
+        "evidence_id": "ev-1",
+        "command_id": "",
+        "repository_revision": "rev-1",
+        "evidence_type": "source_review",
         "passed": True,
+        "observed_at": 1.0,
+        "expires_at": None,
+        "mutation_generation": 0,
         "details": details,
     }
 
@@ -631,28 +672,27 @@ def test_completion_audit_reports_unresolved_contract_mismatch(stores: tuple[Tas
     assert audit["warnings"]
 
 
-def test_verification_evidence_classification_is_conservative():
-    assert criterion_evidence_type("benchmark tests") == "benchmark"
+def test_receipt_evidence_kind_does_not_infer_from_criterion_text():
     assert classify_verification_command("python -m pytest -q") == "test"
     assert classify_verification_command(
         "python -m pyflakes C:/tmp/pytest-of-user/pytest-0/lint_target.py"
     ) == "source_review"
     assert classify_verification_command("python -m ruff check src") == "source_review"
     assert classify_verification_command("python -m compileall -q src tests") == "source_review"
-    assert criterion_evidence_type("tests") == "test"
-    assert criterion_evidence_type("tests_pass") == "test"
-    assert criterion_evidence_type("unit_test") == "test"
-    assert criterion_evidence_type("integrated targeted regressions pass") == "test"
-    assert criterion_evidence_type("benchmark regressions") == "benchmark"
-    assert criterion_evidence_type("document regressionsummary") == "source_review"
-    assert criterion_evidence_type("document testing instructions") == "source_review"
     receipt = VerificationReceipt.create(
         "task-classifier",
         "benchmark tests",
+        owner="agent",
         evidence_id="ev-benchmark",
         command_id="cmd-benchmark",
     )
-    assert receipt.evidence_type == "benchmark"
+    assert receipt.evidence_type == "source_review"
+    result = evaluate_completion_receipts(
+        "task-classifier", ["benchmark tests"], [receipt], owner="agent",
+        required_evidence_types={"benchmark tests": "test"},
+    )
+    assert result.complete is False
+    assert result.unsatisfied_criteria == ("benchmark tests",)
 
 
 @pytest.mark.parametrize("record_kind", ["change", "outcome"])
@@ -1215,7 +1255,7 @@ def test_completion_rereads_and_rejects_deleted_proof_artifact(
         ScopeContext(task_id="proof-retention"),
         task_id="proof-retention",
     )
-    receipt = receipt_for(task.task_id, "tests", artifact_store=verifier.artifact_store)
+    receipt = receipt_for(task.task_id, "tests", evidence_type="test", artifact_store=verifier.artifact_store)
     verifier.record(receipt)
     with closing(verifier.artifact_store._connect()) as con:
         with con:
@@ -1235,11 +1275,13 @@ def test_completion_rejects_proof_artifact_content_that_no_longer_matches_its_id
 ):
     task_store, verifier = stores
     task = task_store.create(
-        GoalContract(goal="proof integrity", acceptance_criteria=("tests",)),
+        GoalContract(goal="proof integrity", acceptance_criteria=("tests",), slo_profile={
+            "verified_execution": {"units": {"tests": {"evidence_type": "test"}}},
+        }),
         ScopeContext(task_id="proof-integrity"),
         task_id="proof-integrity",
     )
-    receipt = receipt_for(task.task_id, "tests", artifact_store=verifier.artifact_store)
+    receipt = receipt_for(task.task_id, "tests", evidence_type="test", artifact_store=verifier.artifact_store)
     verifier.record(receipt)
     proof_artifact = verifier.artifact_store.get(receipt.evidence_id)
     tampered_text = proof_artifact["text"].replace('"exit_code":0', '"exit_code":9')
