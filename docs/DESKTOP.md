@@ -11,7 +11,7 @@ cargo build --manifest-path desktop/Cargo.toml --release
 python tools/hubctl.py desktop
 ```
 
-The previous `dashboard` CLI alias opens the same application. No web dashboard is served. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
+No web dashboard is served. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
 
 ## Portable build
 
