@@ -170,7 +170,7 @@
         "Focused tests cover changed config, routing, lifecycle/recovery, receipts, GPU fencing and sandbox behavior; final acceptance separately records a real local-model and GPU run, live client handshake, installation state, and sandbox evidence."
       ],
       "accountable_role": "primary_agent",
-      "blocker": "Windows copyback is integrated and focused validation passed (285 passed, 4 skipped); real OpenCode 2.2.5 AppContainer startup and token/pipe cleanup succeeded. Live MCP remains blocked: installed OpenCode cannot spawn its internal server under AppContainer (Access is denied); a staged copy starts the server, but its Python MCP child also exits Access is denied. No Hub tool call succeeded. No Hub listener is active on 127.0.0.1:11435 or OpenCode listener 28894; current model is qwen2.5-coder:7b-instruct-q4_K_M, not the requested Gemma 4 12B Q4_K_M, and VRAM pressure is unknown. Keep launcher fail-closed.",
+      "blocker": "OpenCode live acceptance remains unverified: listener 127.0.0.1:28894 absent; tools/opencode_local.py --diagnostics reports launcher disabled because production filesystem/network sandbox, GPU admission and owned cleanup are unverified; generated manifest absent and configured/trusted/connected/user-visible tools are NOT_VERIFIED. Hub is online on 11435; active model qwen2.5-coder:3b; VRAM pressure unknown. No real OpenCode MCP call, Gemma 4 12B Q4_K_M 128k/Q4 KV, GPU admission, or task-bound live receipt. Cross-process lifecycle fencing remains open; commit 41e5e4e5 covers stable task IDs and idempotent task creation only.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -191,7 +191,7 @@
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
-      "next_action": "Find a supported, least-privilege way to launch the MCP runtime and route the named-pipe bridge to the live Hub. Prove OpenCode initialize/tools/list and one safe Hub status call; then capture GPU admission, Agent OS task and Gemma 4 12B Q4_K_M 128k/Q4 KV receipts. Recheck Laya routing and cleanup before considering the launcher gate.",
+      "next_action": "Review task-scoped cross-process lifecycle fencing against the existing Agent OS lease API. Then find a least-privilege way to run OpenCode and its MCP child without broad loopback or weakening the fail-closed launcher. Capture live initialize/tools/list, safe Hub status, model/GPU, lifecycle and receipt evidence before closing.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
