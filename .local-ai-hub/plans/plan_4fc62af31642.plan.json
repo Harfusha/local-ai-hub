@@ -170,7 +170,7 @@
         "Focused tests cover changed config, routing, lifecycle/recovery, receipts, GPU fencing and sandbox behavior; final acceptance separately records a real local-model and GPU run, live client handshake, installation state, and sandbox evidence."
       ],
       "accountable_role": "primary_agent",
-      "blocker": "OpenCode live acceptance remains unverified: listener 127.0.0.1:28894 absent; tools/opencode_local.py --diagnostics reports launcher disabled because production filesystem/network sandbox, GPU admission and owned cleanup are unverified; generated manifest absent and configured/trusted/connected/user-visible tools are NOT_VERIFIED. Hub is online on 11435; active model qwen2.5-coder:3b; VRAM pressure unknown. No real OpenCode MCP call, Gemma 4 12B Q4_K_M 128k/Q4 KV, GPU admission, or task-bound live receipt. Cross-process lifecycle fencing remains open; commit 41e5e4e5 covers stable task IDs and idempotent task creation only.",
+      "blocker": "Existing Agent OS interfaces cannot safely fence cross-process task lifecycle writes: task_claim accepts root/task_id/owner only; semaphore leases use a separate agent_semaphores.sqlite with TTL/random lease IDs; lifecycle writes do not validate a lease/fence token in the same AgentStateStore transaction. New task-scoped API/storage contract is required. Live acceptance remains open: no OpenCode listener on 28894; launcher diagnostics disabled; generated manifest absent and configured/trusted/connected/visible NOT_VERIFIED. Hub is online on 11435 with qwen2.5-coder:3b; VRAM unknown. Current OpenCode config routes through local-ai-hub/gemma4:12b-128k and disables the direct Ollama provider, but no live MCP/model/GPU/receipt run is verified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -191,7 +191,7 @@
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
-      "next_action": "Review task-scoped cross-process lifecycle fencing against the existing Agent OS lease API. Then find a least-privilege way to run OpenCode and its MCP child without broad loopback or weakening the fail-closed launcher. Capture live initialize/tools/list, safe Hub status, model/GPU, lifecycle and receipt evidence before closing.",
+      "next_action": "Review the pending operator choice on an atomic task-scoped lease and monotonic fence token. If approved, document the contract and test same-transaction generation checks before implementation. Then continue least-privilege OpenCode/MCP-child startup and capture live initialize/tools/list, safe Hub status, model/GPU, lifecycle and receipt evidence.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
