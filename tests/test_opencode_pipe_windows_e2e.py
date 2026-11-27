@@ -253,16 +253,21 @@ socket.on('error', error => {{ if (ackSent) return; clearTimeout(timer); process
 """
 
 
-def _managed_mcp_client_js(pipe_basename: str, secret: bytes, status: dict[str, object]) -> str:
-    """Exercise the full bounded MCP handshake and status call over one secured pipe session."""
+def _managed_mcp_client_js(
+    pipe_basename: str, secret: bytes, status: dict[str, object],
+    repo_status: dict[str, object], repository_root: str,
+) -> str:
+    """Exercise status and fixed-root repo status over one secured MCP pipe session."""
     pipe_path = json.dumps(r"\\.\pipe" + "\\" + pipe_basename)
     encoded_secret = json.dumps(secret.hex())
     expected_status = json.dumps(json.dumps(status, separators=(",", ":")))
+    expected_repo_status = json.dumps(json.dumps(repo_status, separators=(",", ":")))
     return f"""
 const net = require('node:net');
 const pipe = {pipe_path};
 const secret = {encoded_secret};
 const expectedStatus = {expected_status};
+const expectedRepoStatus = {expected_repo_status};
 const timer = setTimeout(() => process.exit(250), 15000);
 function transact(message) {{
   return new Promise((resolve, reject) => {{
@@ -322,9 +327,11 @@ function transact(message) {{
   const ready = await transact({{jsonrpc:'2.0',method:'notifications/initialized',params:{{}}}}).catch(() => process.exit(241));
   if (ready !== undefined) process.exit(232);
   const catalog = await transact({{jsonrpc:'2.0',id:2,method:'tools/list',params:{{}}}}).catch(() => process.exit(242));
-  if (catalog.id !== 2 || catalog.result.tools.length !== 1 || catalog.result.tools[0].name !== 'local_ai_status') process.exit(233);
+  if (catalog.id !== 2 || catalog.result.tools.length !== 2 || catalog.result.tools[0].name !== 'local_ai_status' || catalog.result.tools[1].name !== 'local_ai_repo') process.exit(233);
   const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}}}}}}).catch(() => process.exit(243));
   if (called.id !== 3 || called.result.isError !== false || called.result.content[0].text !== expectedStatus) process.exit(234);
+  const calledRepo = await transact({{jsonrpc:'2.0',id:4,method:'tools/call',params:{{name:'local_ai_repo',arguments:{{action:'git_status'}}}}}}).catch(() => process.exit(244));
+  if (calledRepo.id !== 4 || calledRepo.result.isError !== false || calledRepo.result.content[0].text !== expectedRepoStatus) process.exit(245);
   process.exit(0);
 }})().catch(() => process.exit(235));
 """
@@ -524,6 +531,9 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     mcp_calls: list[dict[str, object]] = []
     mcp_requests: list[dict[str, object]] = []
     mcp_status = {"success": True, "hub_online": True, "active_model": "test-safe-status"}
+    mcp_repo_status = {"success": True, "branch": "master", "modified_count": 0}
+    repository_root = r"C:\\opencode-test"
+    mcp_repo_calls: list[str] = []
     if client_kind == "node-mcp":
         dispatch_original = broker.dispatch_managed_mcp_request
 
@@ -546,6 +556,9 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         hub_port=hub.server_port,
         io_timeout=15,
         mcp_status_handler=(lambda args: mcp_calls.append(args) or mcp_status) if client_kind == "node-mcp" else None,
+        repository_root=repository_root if client_kind == "node-mcp" else None,
+        mcp_repo_status_handler=(lambda root: mcp_repo_calls.append(root) or mcp_repo_status)
+        if client_kind == "node-mcp" else None,
     )
     if client_kind == "powershell-createfile":
         listener.pipe_name = rf"\\.\pipe\LOCAL\lah-opencode-{session_id}"
@@ -579,7 +592,9 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         request_target="/api/chat/completions", ack=6, host_port=hub.server_port,
     )
     if client_kind == "node-mcp":
-        client_script = _managed_mcp_client_js(f"lah-opencode-{session_id}", secret, mcp_status)
+        client_script = _managed_mcp_client_js(
+            f"lah-opencode-{session_id}", secret, mcp_status, mcp_repo_status, repository_root
+        )
     try:
         if client_kind in dotnet_cases:
             assert dotnet_server is not None and dotnet_server.stdout is not None
@@ -680,9 +695,10 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         if client_kind == "node-mcp":
             assert observed == {}
             assert [request["method"] for request in mcp_requests] == [
-                "initialize", "notifications/initialized", "tools/list", "tools/call",
+                "initialize", "notifications/initialized", "tools/list", "tools/call", "tools/call",
             ]
             assert mcp_calls == [{"detail": "brief", "response_profile": "minimal"}]
+            assert mcp_repo_calls == [repository_root]
         else:
             assert observed == {"path": "/api/chat/completions", "body": b"{}"}
     finally:
