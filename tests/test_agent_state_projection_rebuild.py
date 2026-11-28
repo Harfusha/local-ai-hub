@@ -3,11 +3,17 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import shutil
 import subprocess
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from dataclasses import replace
 from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_tasks import build_project_task_record
@@ -15,7 +21,10 @@ from local_ai_hub.repo_project_memory import build_project_memory_record
 from local_ai_hub.repo_project_incidents import build_project_incident_record
 from local_ai_hub.repo_agent_state import rebuild_agent_state_projection, ensure_agent_os_layout
 from local_ai_hub.agent_incidents import _incident_scope_key
-from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.agent_events import AgentEvent, AgentStateStore
+from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint
+from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
 def test_rebuild_projection_from_canonical_git(tmp_path: Path):
@@ -32,7 +41,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path):
     # 1. Create canonical task
     t_rec = build_project_task_record(store, {
         "task_id": "task-rebuild-1",
-        "status": "in_progress",
+        "status": "active",
         "contract": {"goal": "Test rebuild", "description": "", "acceptance_criteria": ["rebuild ok"], "non_goals": [], "constraints": [], "risk_profile": "normal"},
         "checkpoint": {"phase": "testing", "next_action": "verify", "blockers": [], "affected_paths": []},
     })
@@ -89,7 +98,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path):
         assert i_row[1] == "Applied input sanitization before processing"
         assert con.execute(
             "SELECT repository_key FROM agent_incidents WHERE incident_id='inc-rebuild-1'"
-        ).fetchone()[0] == _incident_scope_key("repository", str(root))
+        ).fetchone()[0] == _incident_scope_key("repository", project)
 
     with closing(sqlite3.connect(state_dir / "agent_project_projection.sqlite")) as con:
         assert con.execute("SELECT COUNT(*) FROM records").fetchone()[0] == 3
@@ -348,3 +357,343 @@ def test_projection_rebuild_cli_works_for_a_clean_project(tmp_path: Path):
     payload = json.loads(result.stdout)
     assert payload["success"] is True
     assert payload["rebuilt"] == {"tasks": 0, "memory": 0, "incidents": 0}
+
+
+def test_same_project_projection_survives_checkout_relocation(tmp_path: Path):
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    original = tmp_path / "old-checkout"
+    local = original / ".local-ai-hub"
+    local.mkdir(parents=True)
+    (local / "project.json").write_text(
+        json.dumps({"schema_version": 1, "project_id": project_id, "mode": "shared"}),
+        encoding="utf-8",
+    )
+    ensure_agent_os_layout(original)
+    store = RepoKnowledgeStore(original)
+    task = build_project_task_record(store, {
+        "task_id": "task-relocated-project",
+        "status": "planned",
+        "contract": {
+            "goal": "Survive checkout relocation",
+            "description": "",
+            "acceptance_criteria": ["same project loads at a new path"],
+            "non_goals": [],
+            "constraints": [],
+            "risk_profile": "normal",
+        },
+        "checkpoint": {"phase": "planned", "next_action": "run", "blockers": [], "affected_paths": []},
+    })
+    (local / "agent-os/tasks/task-relocated-project.json").write_text(
+        json.dumps(task), encoding="utf-8"
+    )
+    memory = build_project_memory_record(store, {
+        "record_id": "memory-relocated-project",
+        "kind": "fact",
+        "scope": "project",
+        "key": "checkout_rule",
+        "value": "Canonical project records follow project_id across checkout paths",
+    })
+    (local / "agent-os/memory/memory-relocated-project.json").write_text(
+        json.dumps(memory), encoding="utf-8"
+    )
+    incident = build_project_incident_record(store, {
+        "incident_id": "incident-relocated-project",
+        "operation_class": "agent",
+        "error_class": "TimeoutError",
+        "signature_hash": "0123456789abcdef",
+        "resolved": False,
+    })
+    (local / "agent-os/incidents/incident-relocated-project.json").write_text(
+        json.dumps(incident), encoding="utf-8"
+    )
+    relocated = tmp_path / "new-checkout"
+    shutil.copytree(original, relocated)
+    state_dir = tmp_path / "shared-hub-state"
+
+    first = rebuild_agent_state_projection(original, state_dir)
+    second = rebuild_agent_state_projection(relocated, state_dir)
+
+    assert first["success"] is True
+    assert second["success"] is True, second
+    divergent = tmp_path / "divergent-checkout"
+    shutil.copytree(original, divergent)
+    divergent_task_path = divergent / ".local-ai-hub/agent-os/tasks/task-relocated-project.json"
+    divergent_task = json.loads(divergent_task_path.read_text(encoding="utf-8"))
+    divergent_task["payload"]["contract"]["goal"] = "Conflicting branch edit"
+    divergent_task_path.write_text(json.dumps(divergent_task), encoding="utf-8")
+    conflict = rebuild_agent_state_projection(divergent, state_dir)
+    assert conflict["success"] is False
+    assert "Conflicting task revision across checkouts" in conflict["error"]
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        row = con.execute(
+            "SELECT checkpoint FROM agent_tasks_projection WHERE task_id=?",
+            ("task-relocated-project",),
+        ).fetchone()
+    assert row is not None
+    scope = json.loads(row[0])["state_data"]["_agent_task_scope"]
+    assert scope["project_id"] == project_id
+    assert scope["repo_root"] == str(relocated.resolve())
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        assert con.execute(
+            "SELECT COUNT(*) FROM agent_memory_records WHERE record_id=?",
+            ("memory-relocated-project",),
+        ).fetchone()[0] == 1
+        assert con.execute(
+            "SELECT repository_key FROM agent_incidents WHERE incident_id=?",
+            ("incident-relocated-project",),
+        ).fetchone()[0] == _incident_scope_key("repository", project_id)
+
+    # A stale checkout cannot delete a record still owned by the relocated root.
+    (local / "agent-os/tasks/task-relocated-project.json").unlink()
+    (local / "agent-os/memory/memory-relocated-project.json").unlink()
+    (local / "agent-os/incidents/incident-relocated-project.json").unlink()
+    assert rebuild_agent_state_projection(original, state_dir)["success"] is True
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        assert con.execute(
+            "SELECT COUNT(*) FROM agent_tasks_projection WHERE task_id=?",
+            ("task-relocated-project",),
+        ).fetchone()[0] == 1
+        assert con.execute(
+            "SELECT COUNT(*) FROM agent_memory_records WHERE record_id=?",
+            ("memory-relocated-project",),
+        ).fetchone()[0] == 1
+        assert con.execute(
+            "SELECT COUNT(*) FROM agent_incidents WHERE incident_id=?",
+            ("incident-relocated-project",),
+        ).fetchone()[0] == 1
+
+
+def test_linked_worktree_reads_same_canonical_project_task(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    local = repo / ".local-ai-hub"
+    local.mkdir()
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (local / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(repo)
+    task = build_project_task_record(RepoKnowledgeStore(repo), {
+        "task_id": "task-linked-worktree",
+        "status": "planned",
+        "contract": {
+            "goal": "Use canonical project task from linked worktree",
+            "description": "",
+            "acceptance_criteria": ["both roots can read the project task"],
+            "non_goals": [],
+            "constraints": [],
+            "risk_profile": "normal",
+        },
+        "checkpoint": {"phase": "planned", "next_action": "run", "blockers": [], "affected_paths": []},
+    })
+    (local / "agent-os/tasks/task-linked-worktree.json").write_text(json.dumps(task), encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", ".local-ai-hub"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "add canonical task"], check=True, capture_output=True)
+    linked = tmp_path / "linked-worktree"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-b", "agent-two", str(linked), "main"],
+        check=True,
+        capture_output=True,
+    )
+    state_dir = tmp_path / "hub-state"
+
+    assert rebuild_agent_state_projection(repo, state_dir)["success"] is True
+    assert rebuild_agent_state_projection(linked, state_dir)["success"] is True
+    store = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
+    assert [item.task_id for item in store.list_tasks(repo_root=str(repo)).tasks] == ["task-linked-worktree"]
+    assert [item.task_id for item in store.list_tasks(repo_root=str(linked)).tasks] == ["task-linked-worktree"]
+
+
+def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    hub = repo / ".local-ai-hub"
+    hub.mkdir()
+    (hub / ".gitignore").write_text("local/\n", encoding="utf-8")
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (hub / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(repo)
+    subprocess.run(["git", "add", ".local-ai-hub"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "project identity"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "branch", "without-task"], cwd=repo, check=True, capture_output=True)
+
+    task = build_project_task_record(RepoKnowledgeStore(repo), {
+        "task_id": "task-branch-snapshot",
+        "status": "planned",
+        "contract": {
+            "goal": "Stay scoped to the selected branch",
+            "description": "",
+            "acceptance_criteria": ["stale branch tasks disappear after checkout"],
+            "non_goals": [], "constraints": [], "risk_profile": "normal",
+        },
+        "checkpoint": {"phase": "planned", "next_action": "run", "blockers": [], "affected_paths": []},
+    })
+    task_path = hub / "agent-os/tasks/task-branch-snapshot.json"
+    task_path.write_text(json.dumps(task) + "\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".local-ai-hub/agent-os/tasks"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "publish project task"], cwd=repo, check=True, capture_output=True)
+
+    store = TaskStore(AgentStateStore(tmp_path / "state" / "agent_state.sqlite"))
+    runtime_task = store.create(
+        GoalContract(goal="Branch-bound runtime work", acceptance_criteria=["Work remains scoped to the selected branch"]),
+        ScopeContext(task_id="task-runtime-branch-snapshot"),
+        task_id="task-runtime-branch-snapshot",
+        repo_root=str(repo),
+    )
+    assert {item.task_id for item in store.list_tasks(repo_root=str(repo)).tasks} == {
+        "task-branch-snapshot", runtime_task.task_id,
+    }
+
+    subprocess.run(["git", "switch", "without-task"], cwd=repo, check=True, capture_output=True)
+    assert store.get("task-branch-snapshot", repo_root=str(repo)) is None
+    assert store.get(runtime_task.task_id, repo_root=str(repo)) is not None
+    subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+    assert store.get(runtime_task.task_id, repo_root=str(repo)) is not None
+
+    # Reuse one live TaskStore across rapid checkout churn. Branch-owned records
+    # must follow the selected snapshot; the uncommitted local task stays visible.
+    for _ in range(12):
+        subprocess.run(["git", "switch", "without-task"], cwd=repo, check=True, capture_output=True)
+        assert store.get("task-branch-snapshot", repo_root=str(repo)) is None
+        assert store.get(runtime_task.task_id, repo_root=str(repo)) is not None
+        subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+        assert store.get("task-branch-snapshot", repo_root=str(repo)) is not None
+        assert store.get(runtime_task.task_id, repo_root=str(repo)) is not None
+
+
+def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_change(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    control = repo / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    project_id = "f008c4d5-3391-4dcf-9630-20ed06f86c04"
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(repo)
+    subprocess.run(["git", "-C", str(repo), "add", ".local-ai-hub"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "project identity"], check=True)
+    initial_head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    agent_a = TaskStore(AgentStateStore(tmp_path / "agent-a" / "agent_state.sqlite"))
+    agent_b = TaskStore(AgentStateStore(tmp_path / "agent-b" / "agent_state.sqlite"))
+    task_id = "task-shared-checkpoint"
+    contract = GoalContract(
+        goal="Reconcile billing retries",
+        acceptance_criteria=["One charge per request key"],
+    )
+    created = agent_a.create(
+        contract, ScopeContext(task_id=task_id), task_id=task_id, repo_root=str(repo),
+    )
+    assert created.task_id == task_id
+    stale_agent_b = agent_b.get(task_id, repo_root=str(repo))
+    assert stale_agent_b.checkpoint.next_action == ""
+
+    updated_checkpoint = TaskCheckpoint(
+        phase="verification", next_action="run duplicate-charge scenario",
+        affected_paths=("src/billing.py",),
+    )
+    agent_a.checkpoint(task_id, updated_checkpoint)
+
+    stale_updated = replace(
+        stale_agent_b,
+        checkpoint=replace(
+            stale_agent_b.checkpoint, phase="planning", next_action="overwrite stale progress",
+        ),
+    )
+    with pytest.raises(ConcurrentTaskUpdateError):
+        agent_b._commit_update(
+            stale_agent_b, stale_updated,
+            AgentEvent.create(
+                f"task:{task_id}", "task.checkpoint",
+                {"phase": "planning", "next_action": "overwrite stale progress"},
+                actor="agent-b",
+            ),
+        )
+
+    canonical = RepoKnowledgeStore(repo).get("task", task_id, verify_sources=False)["record"]
+    assert canonical["payload"]["checkpoint"]["phase"] == "verification"
+    assert canonical["payload"]["checkpoint"]["next_action"] == "run duplicate-charge scenario"
+    assert "repo_root" not in json.dumps(canonical)
+    assert agent_b.get(task_id, repo_root=str(repo)).checkpoint.next_action == "run duplicate-charge scenario"
+    assert subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+        text=True,
+    ).stdout.strip() == initial_head
+    assert subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--quiet"]).returncode == 0
+
+
+def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    control = repo / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "9caf2080-c985-4a4b-9acd-b1ce9e18bc4c",
+        "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(repo)
+    subprocess.run(["git", "-C", str(repo), "add", ".local-ai-hub"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "project identity"], check=True)
+
+    task_id = "task-concurrent-checkpoint"
+    agent_a = TaskStore(AgentStateStore(tmp_path / "agent-a" / "agent_state.sqlite"))
+    agent_b = TaskStore(AgentStateStore(tmp_path / "agent-b" / "agent_state.sqlite"))
+    agent_a.create(
+        GoalContract(goal="Coordinate offline work", acceptance_criteria=["Conflicts remain visible"]),
+        ScopeContext(task_id=task_id), task_id=task_id, repo_root=str(repo),
+    )
+    current_a = agent_a.get(task_id, repo_root=str(repo))
+    current_b = agent_b.get(task_id, repo_root=str(repo))
+    assert current_a is not None and current_b is not None
+    start = Barrier(2)
+
+    def update(store: TaskStore, current, phase: str, actor: str) -> str:
+        updated = replace(
+            current,
+            checkpoint=replace(current.checkpoint, phase=phase, next_action=f"{actor} progress"),
+        )
+        event = AgentEvent.create(
+            f"task:{task_id}", "task.checkpoint",
+            {"phase": phase, "next_action": f"{actor} progress"}, actor=actor,
+        )
+        start.wait(timeout=5)
+        try:
+            store._commit_update(current, updated, event)
+            return "committed"
+        except ConcurrentTaskUpdateError:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [
+            pool.submit(update, agent_a, current_a, "agent_a", "agent-a"),
+            pool.submit(update, agent_b, current_b, "agent_b", "agent-b"),
+        ]
+        outcomes = [future.result(timeout=10) for future in results]
+
+    assert sorted(outcomes) == ["committed", "conflict"]
+    canonical = RepoKnowledgeStore(repo).get("task", task_id, verify_sources=False)["record"]
+    checkpoint = canonical["payload"]["checkpoint"]
+    assert checkpoint["phase"] in {"agent_a", "agent_b"}
+    assert checkpoint["next_action"] in {"agent-a progress", "agent-b progress"}
+    assert (checkpoint["phase"] == "agent_a") == (checkpoint["next_action"] == "agent-a progress")
