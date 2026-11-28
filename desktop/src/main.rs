@@ -119,13 +119,24 @@ fn flatten(value: &Value, path: &str, depth: usize, rows: &mut Vec<Row>) {
     }
 }
 fn request(op: &str, args: Value) -> Value { json!({"op": op, "args": args}) }
-fn view_request(view: &str, root: &str, id: &str) -> Value {
+fn view_location(target: &str) -> Option<(usize, usize)> {
+    PAGES.iter().enumerate().find_map(|(page, (_, views))| {
+        views.iter().position(|view| *view == target).map(|view| (page, view))
+    })
+}
+fn task_event_stream(task_id: &str) -> String { format!("task:{}", task_id.trim()) }
+fn view_request(view: &str, root: &str, id: &str, task_offset: i64) -> Value {
     let op = match view {
         "Plans" => "plans", "Plan board" => "plan_board", "Semaphores" => "semaphores",
         "Work Center" => "execution_status", "Plan execution" => "execution_plan",
         "Worktrees" => "worktrees", "Project config" => "project_config", _ => "read",
     };
-    request(op, json!({"view": view, "root": root, "id": id}))
+    let mut args = json!({"view": view, "root": root, "id": id});
+    if view == "Plan execution" {
+        args["task_offset"] = json!(task_offset);
+        args["task_limit"] = json!(64);
+    }
+    request(op, args)
 }
 struct Pending { label: String, payload: Value }
 struct Completed { label: String, result: Result<Value, String>, probe: bool, live: bool }
@@ -159,6 +170,7 @@ struct Desktop {
     capacity: i64,
     trace_cursor: i64,
     task_offset: i64,
+    plan_task_offset: i64,
     task_query: String,
     stream_id: String,
     event_cursor: i64,
@@ -199,7 +211,7 @@ impl Desktop {
             python_input: install.python.to_string_lossy().into_owned(),
             config_input: install.config.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             install, page: 0, view: 0, repo: String::new(), entity: String::new(),
-            reason: String::new(), prompt: String::new(), mode: "active".into(), feature: "status".into(), goal: String::new(), criteria: String::new(), memory_key: String::new(), memory_value: String::new(), memory_scope: "repository".into(), memory_kind: "fact".into(), memory_scope_id: String::new(), task_scope: "task".into(), task_risk: "normal".into(), incident_kind: String::new(), incident_message: String::new(), plan_title: String::new(), revision: String::new(), plan_task: String::new(), description: String::new(), archive_path: String::new(), semaphore: String::new(), capacity: 1, trace_cursor: 0, task_offset: 0, task_query: String::new(), stream_id: String::new(), event_cursor: 0, live_events: Vec::new(), auto_live: false, last_live: Instant::now(), update_version: String::new(), update_revision: String::new(), hardware_profile: "auto".into(), plan_status: "planned".into(), vision_path: String::new(), filter: String::new(),
+            reason: String::new(), prompt: String::new(), mode: "active".into(), feature: "status".into(), goal: String::new(), criteria: String::new(), memory_key: String::new(), memory_value: String::new(), memory_scope: "repository".into(), memory_kind: "fact".into(), memory_scope_id: String::new(), task_scope: "task".into(), task_risk: "normal".into(), incident_kind: String::new(), incident_message: String::new(), plan_title: String::new(), revision: String::new(), plan_task: String::new(), description: String::new(), archive_path: String::new(), semaphore: String::new(), capacity: 1, trace_cursor: 0, task_offset: 0, plan_task_offset: 0, task_query: String::new(), stream_id: String::new(), event_cursor: 0, live_events: Vec::new(), auto_live: false, last_live: Instant::now(), update_version: String::new(), update_revision: String::new(), hardware_profile: "auto".into(), plan_status: "planned".into(), vision_path: String::new(), filter: String::new(),
             rows: Vec::new(), snapshot: None, snapshot_view: String::new(), raw_view: false, reveal_trace: false, record_detail: None, visible: Vec::new(), detail: None, pending: None, busy: None,
             receiver: None, status: "Desktop ready. Check the Hub installation and service.".into(),
             service: None, last_probe: Instant::now() - Duration::from_secs(30),
@@ -304,6 +316,7 @@ impl Desktop {
         self.rows.clear(); self.visible.clear(); self.detail = None; self.record_detail = None;
         self.snapshot = None; self.snapshot_view.clear(); self.reveal_trace = false;
         self.live_events.clear(); self.auto_live = false;
+        self.plan_task_offset = 0;
     }
     fn refresh(&mut self, ctx: &egui::Context) {
         let view = self.current();
@@ -312,7 +325,7 @@ impl Desktop {
             "Tasks" => request("task_page", json!({"root": self.repo, "offset": self.task_offset, "query": self.task_query})),
             "Agent event stream" => request("event_page", json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})),
             "Vision review" => { self.status = "Choose an image and enter a prompt first.".into(); return; }
-            _ => view_request(view, &self.repo, &self.entity),
+            _ => view_request(view, &self.repo, &self.entity, self.plan_task_offset),
         };
         self.submit(ctx, view.into(), data);
     }
@@ -357,6 +370,39 @@ impl Desktop {
                     ui.label(if self.current() == "Work Center" { "Agent OS task ID" } else { "Repository plan ID" });
                     if ui.text_edit_singleline(&mut self.entity).changed() { self.clear_response(); }
                     ui.small("Read-only verification preview. Load / refresh rechecks current evidence and scope.");
+                    if self.current() == "Work Center"
+                        && ui.add_enabled(!self.entity.trim().is_empty() && self.busy.is_none(),
+                            egui::Button::new("View task history")).clicked()
+                    {
+                        if let Some((page, view)) = view_location("Agent event stream") {
+                            self.stream_id = task_event_stream(&self.entity);
+                            self.event_cursor = 0;
+                            self.auto_live = false;
+                            self.live_events.clear();
+                            self.page = page;
+                            self.view = view;
+                            self.refresh(ctx);
+                        }
+                    }
+                    if self.current() == "Plan execution" {
+                        let page = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Plan execution")
+                            .map(|value| &value["execution"]["task_page"]);
+                        let has_more = page.and_then(|value| value["has_more"].as_bool()).unwrap_or(false);
+                        let total = page.and_then(|value| value["total"].as_i64()).unwrap_or(0);
+                        let first = if total == 0 { 0 } else { self.plan_task_offset + 1 };
+                        let last = (self.plan_task_offset + 64).min(total);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(self.plan_task_offset >= 64, egui::Button::new("Previous 64 tasks")).clicked() {
+                                self.plan_task_offset = self.plan_task_offset.saturating_sub(64);
+                                self.refresh(ctx);
+                            }
+                            if ui.add_enabled(has_more, egui::Button::new("Next 64 tasks")).clicked() {
+                                self.plan_task_offset = self.plan_task_offset.saturating_add(64).min(i32::MAX as i64);
+                                self.refresh(ctx);
+                            }
+                            ui.label(format!("Tasks {first}–{last} of {total}"));
+                        });
+                    }
                     return;
                 }
                 if self.current() == "Vision review" {
@@ -977,10 +1023,18 @@ mod tests {
     use super::*;
     #[test]
     fn scoped_views_are_named_operations() {
-        assert_eq!(view_request("Work Center", "/repo", "task_1")["op"], "execution_status");
-        assert_eq!(view_request("Plan execution", "/repo", "plan_1")["op"], "execution_plan");
-        assert_eq!(view_request("Plan board", "/repo", "plan_1"),
+        assert_eq!(view_request("Work Center", "/repo", "task_1", 64),
+            json!({"op":"execution_status","args":{"view":"Work Center","root":"/repo","id":"task_1"}}));
+        assert_eq!(view_request("Plan execution", "/repo", "plan_1", 64),
+            json!({"op":"execution_plan","args":{"view":"Plan execution","root":"/repo","id":"plan_1","task_offset":64,"task_limit":64}}));
+        assert_eq!(view_request("Plan board", "/repo", "plan_1", 64),
             json!({"op":"plan_board","args":{"view":"Plan board","root":"/repo","id":"plan_1"}}));
+    }
+    #[test]
+    fn work_center_history_opens_the_task_event_stream() {
+        assert_eq!(task_event_stream(" task_1 "), "task:task_1");
+        let (page, view) = view_location("Agent event stream").expect("event stream view exists");
+        assert_eq!(PAGES[page].1[view], "Agent event stream");
     }
     #[test]
     fn rows_are_bounded() {

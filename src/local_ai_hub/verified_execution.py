@@ -4,9 +4,11 @@ from __future__ import annotations
 from collections import Counter, defaultdict, deque
 import math
 from collections.abc import Mapping, Sequence
+import time
 from typing import Any
 
 EXECUTION_KEY = "verified_execution"
+MUTATION_FRESHNESS_KEY = "_vee_criterion_mutation_freshness"
 MAX_OBLIGATIONS = 512
 MAX_REPOSITORY_RESOURCES = 8000
 MAX_PREVIEW = 12
@@ -54,7 +56,7 @@ def expand_declared_inventory(
         return tuple(criteria), raw
     inventory = raw["inventory"]
     if (type(inventory) is not dict or not {"resources", "checks"}.issubset(inventory)
-            or set(inventory) - {"resources", "checks", "scope", "partition", "base_revision", "include_mapped_tests", "policy_sha256", "exclusions", "include_python_imports"}):
+            or set(inventory) - {"resources", "checks", "scope", "partition", "base_revision", "include_mapped_tests", "policy_sha256", "exclusions", "exclusion_policy_sha256", "include_python_imports", "python_import_impact", "include_language_imports", "language_import_impact", "include_semantic_impact", "semantic_impact"}):
         raise ValueError("inventory must contain resources and checks")
     scope = inventory.get("scope", "declared")
     if scope not in ("declared", "repository", "changes"):
@@ -64,8 +66,40 @@ def expand_declared_inventory(
             or len(base_revision) not in (40, 64) or any(c not in "0123456789abcdef" for c in base_revision)):
         raise ValueError("base_revision requires a full Git commit ID in changes scope")
     python_imports = inventory.get("include_python_imports", False)
-    if type(python_imports) is not bool or ("include_python_imports" in inventory and scope != "changes"):
+    if type(python_imports) is not bool or ("include_python_imports" in inventory and scope not in {"changes", "repository"}):
         raise ValueError("invalid Python import impact scope")
+    python_impact = inventory.get("python_import_impact")
+    if python_impact is not None and (
+        scope not in {"changes", "repository"} or not python_imports or type(python_impact) is not dict
+        or set(python_impact) != {"status"}
+        or python_impact.get("status") != "conservative_full_repository"
+    ):
+        raise ValueError("invalid server-compiled Python impact fallback")
+    language_imports = inventory.get("include_language_imports", False)
+    if type(language_imports) is not bool or ("include_language_imports" in inventory and scope not in {"changes", "repository"}):
+        raise ValueError("invalid language import impact scope")
+    language_impact = inventory.get("language_import_impact")
+    if language_impact is not None and (
+        scope not in {"changes", "repository"} or not language_imports or type(language_impact) is not dict
+        or set(language_impact) != {"status"}
+        or language_impact.get("status") != "conservative_full_repository"
+    ):
+        raise ValueError("invalid server-compiled language impact fallback")
+    semantic_impact = inventory.get("include_semantic_impact", False)
+    if (type(semantic_impact) is not bool
+            or ("include_semantic_impact" in inventory and scope != "changes")
+            or ("semantic_impact" in inventory and (scope != "changes" or not semantic_impact))):
+        raise ValueError("invalid semantic impact scope")
+    semantic_manifest = inventory.get("semantic_impact")
+    if semantic_manifest is not None and (
+        type(semantic_manifest) is not dict
+        or set(semantic_manifest) != {"status", "candidate_paths"}
+        or semantic_manifest.get("status") != "conservative_full_repository"
+        or type(semantic_manifest.get("candidate_paths")) is not list
+        or any(type(path) is not str for path in semantic_manifest.get("candidate_paths", []))
+        or len(set(semantic_manifest.get("candidate_paths", [])) or []) != len(semantic_manifest.get("candidate_paths", []))
+    ):
+        raise ValueError("invalid server-compiled semantic impact manifest")
     mapped = inventory.get("include_mapped_tests", False)
     policy_digest = inventory.get("policy_sha256", "")
     if type(mapped) is not bool or ("include_mapped_tests" in inventory and scope != "changes"):
@@ -78,6 +112,13 @@ def expand_declared_inventory(
     exclusions = normalize_exclusions(inventory.get("exclusions", []))
     if "exclusions" in inventory and scope == "declared":
         raise ValueError("exclusions require server-checked inventory scope")
+    exclusion_policy_digest = inventory.get("exclusion_policy_sha256", "")
+    if exclusions:
+        if (type(exclusion_policy_digest) is not str or len(exclusion_policy_digest) != 64
+                or any(c not in "0123456789abcdef" for c in exclusion_policy_digest)):
+            raise ValueError("inventory exclusions require a server-compiled project policy digest")
+    elif "exclusion_policy_sha256" in inventory:
+        raise ValueError("unexpected inventory exclusion policy digest")
     resources = inventory["resources"]
     checks = inventory["checks"]
     if type(resources) is not list or not 1 <= len(resources) <= MAX_OBLIGATIONS:
@@ -178,8 +219,13 @@ def expand_declared_inventory(
             **({"base_revision": base_revision} if base_revision else {}),
             **({"include_mapped_tests": True, "policy_sha256": policy_digest} if mapped else {}),
             **({"include_python_imports": True} if python_imports else {}),
+            **({"python_import_impact": python_impact} if python_impact is not None else {}),
+            **({"include_language_imports": True} if language_imports else {}),
+            **({"language_import_impact": language_impact} if language_impact is not None else {}),
+            **({"include_semantic_impact": True, "semantic_impact": semantic_manifest} if semantic_impact and semantic_manifest is not None else {}),
             **({"partition": dict(partition)} if partition is not None else {}),
             **({"exclusions": exclusions} if exclusions else {}),
+            **({"exclusion_policy_sha256": exclusion_policy_digest} if exclusions else {}),
         },
     }
 
@@ -209,7 +255,7 @@ def normalize_execution(criteria: Sequence[str], raw: Any) -> dict[str, Any]:
         raise ValueError("execution units must refer to exact acceptance criteria")
     units: dict[str, dict[str, Any]] = {}
     for criterion, metadata in supplied.items():
-        if type(metadata) is not dict or set(metadata) - {"dimension", "depends_on", "priority", "evidence_type"}:
+        if type(metadata) is not dict or set(metadata) - {"dimension", "depends_on", "priority", "evidence_type", "parent"}:
             raise ValueError("invalid execution unit metadata")
         dimension = _canonical(metadata.get("dimension", "general"), "dimension", 64)
         dependencies = metadata.get("depends_on", [])
@@ -226,8 +272,25 @@ def normalize_execution(criteria: Sequence[str], raw: Any) -> dict[str, Any]:
         evidence = metadata.get("evidence_type")
         if "evidence_type" in metadata and (type(evidence) is not str or evidence not in EVIDENCE_TYPES):
             raise ValueError("unsupported execution unit evidence_type")
+        parent = metadata.get("parent")
+        if parent is not None:
+            _canonical(parent, "parent obligation")
+            if parent not in criteria or parent == criterion:
+                raise ValueError("invalid execution parent obligation")
         units[criterion] = {"dimension": dimension, "depends_on": list(dependencies), "priority": priority,
-                            **({"evidence_type": evidence} if evidence is not None else {})}
+                            **({"evidence_type": evidence} if evidence is not None else {}),
+                            **({"parent": parent} if parent is not None else {})}
+    # Parent obligations aggregate direct child obligations in the same
+    # completion graph, so a parent receipt cannot hide unfinished children.
+    for criterion, metadata in tuple(units.items()):
+        parent = metadata.get("parent")
+        if parent is None:
+            continue
+        parent_metadata = units.setdefault(
+            parent, {"dimension": "general", "depends_on": [], "priority": 0},
+        )
+        parent_metadata["depends_on"] = list(dict.fromkeys((*parent_metadata["depends_on"], criterion)))
+    _order(criteria, units)
     dimensions = raw.get("required_dimensions", [])
     if type(dimensions) is not list or len(dimensions) > 64:
         raise ValueError("required_dimensions must be a bounded array")
@@ -308,6 +371,8 @@ def execution_projection(
     states: Counter[str] = Counter()
     dimensions: dict[str, Counter[str]] = defaultdict(Counter)
     rows: list[dict[str, Any]] = []
+    verified_receipts_preview: list[dict[str, Any]] = []
+    verified_receipt_count = 0
     dependency_stale: list[str] = []
     ready: list[dict[str, Any]] = []
     fanout: Counter[str] = Counter(dep for metadata in units.values() for dep in metadata["depends_on"])
@@ -343,6 +408,7 @@ def execution_projection(
             "criterion": criterion, "dimension": dimension, "status": status,
             "priority": metadata.get("priority", 0), "dependent_count": fanout[criterion],
             **({"evidence_type": metadata["evidence_type"]} if "evidence_type" in metadata else {}),
+            **({"parent": metadata["parent"]} if "parent" in metadata else {}),
         }
         if criterion in resource_checks:
             row["resource"], row["check"] = resource_checks[criterion]
@@ -354,6 +420,14 @@ def execution_projection(
             row["superseded_by_count"] = len(superseded)
         if status == "verified" and criterion in receipt_ids:
             row["verified_receipt_id"] = receipt_ids[criterion]
+            verified_receipt_count += 1
+            if len(verified_receipts_preview) < MAX_PREVIEW:
+                verified_receipts_preview.append({
+                    "criterion": criterion, "receipt_id": receipt_ids[criterion],
+                    "dimension": dimension,
+                    **({"evidence_type": metadata["evidence_type"]} if "evidence_type" in metadata else {}),
+                    **({"parent": metadata["parent"]} if "parent" in metadata else {}),
+                })
         if status != "verified":
             rows.append(row)
         if status in {"unverified", "stale"}:
@@ -391,6 +465,9 @@ def execution_projection(
         "remaining_preview": rows[:MAX_PREVIEW],
         "remaining_count": len(rows),
         "preview_truncated": len(rows) > MAX_PREVIEW,
+        "verified_receipts_preview": verified_receipts_preview,
+        "verified_receipt_count": verified_receipt_count,
+        "verified_receipts_truncated": verified_receipt_count > len(verified_receipts_preview),
     }
 
 
@@ -405,6 +482,120 @@ def contract_evidence_types(contract: Any) -> dict[str, str]:
         for criterion, metadata in config.get("units", {}).items()
         if isinstance(metadata, Mapping) and metadata.get("evidence_type") in EVIDENCE_TYPES
     }
+
+
+def mutation_affected_criteria(
+    criteria: Sequence[str], config: Mapping[str, Any],
+    affected_paths: Sequence[str], affected_symbols: Sequence[str] = (),
+    *, repository_root: str | None = None,
+) -> set[str] | None:
+    """Map exact file changes to graph obligations; return None on uncertainty."""
+    if (not affected_paths or affected_symbols
+            or any(type(path) is not str or not path or "\\" in path or path.startswith("/")
+                   or any(part in {"", ".", ".."} for part in path.split("/"))
+                   for path in affected_paths)):
+        return None
+    try:
+        normalized = normalize_execution(criteria, dict(config))
+    except (TypeError, ValueError):
+        return None
+    inventory = normalized.get("inventory")
+    if (not isinstance(inventory, Mapping)
+            or inventory.get("scope") not in {"repository", "changes"}
+            or inventory.get("exclusions")
+            or inventory.get("include_mapped_tests")
+            or inventory.get("include_semantic_impact")
+            or inventory.get("partition")):
+        return None
+    paths = set(affected_paths)
+    resources = set(inventory.get("resources", ()))
+    if not paths.issubset(resources):
+        return None
+    global_impact_files = {
+        ".local-ai.toml", ".local-ai.worktree.toml", "pyproject.toml", "setup.cfg",
+        "setup.py", "requirements.txt", "requirements-dev.txt", "uv.lock", "poetry.lock",
+        "Pipfile", "Pipfile.lock", "package.json", "package-lock.json", "pnpm-lock.yaml",
+        "yarn.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "Makefile",
+        "CMakeLists.txt", "Dockerfile", "go.work", "tsconfig.json", "jsconfig.json",
+        "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
+        "settings.gradle.kts", "global.json", "Package.swift", "composer.json", "composer.lock",
+    }
+    if any(
+        path.rsplit("/", 1)[-1] in global_impact_files
+        or path.rsplit("/", 1)[-1].endswith((".csproj", ".sln", ".props", ".targets"))
+        for path in paths
+    ):
+        return None
+
+    python_suffix = ".py"
+    language_suffixes = {
+        ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs",
+        ".java", ".kt", ".kts", ".php", ".cs", ".c", ".h", ".cc", ".hh",
+        ".cpp", ".hpp", ".hxx", ".cxx",
+    }
+    suffix_by_path = {path: "." + path.rsplit(".", 1)[-1].lower() if "." in path else "" for path in paths}
+    python_paths = {path for path, suffix in suffix_by_path.items() if suffix == python_suffix}
+    language_paths = {path for path, suffix in suffix_by_path.items() if suffix in language_suffixes}
+    noncode_paths = paths - python_paths - language_paths
+    if noncode_paths - {path for path in noncode_paths if path.lower().endswith((".md", ".txt"))}:
+        return None
+    impacted_paths = set(paths)
+    if python_paths or language_paths:
+        if not repository_root:
+            return None
+        if (python_paths and not inventory.get("include_python_imports")
+                or language_paths and not inventory.get("include_language_imports")):
+            return None
+        try:
+            from .execution_imports import (
+                expand_import_dependents, language_import_dependents, python_import_dependents,
+            )
+            from .execution_inventory import repository_resources
+
+            all_resources = repository_resources(repository_root)
+            if inventory.get("scope") == "repository" and set(all_resources) != resources:
+                return None
+            deadline = time.monotonic() + 5.0
+            if python_paths:
+                reverse_python = python_import_dependents(
+                    repository_root, all_resources, python_paths, deadline=deadline,
+                )
+                impacted_paths.update(expand_import_dependents(python_paths, reverse_python))
+            if language_paths:
+                reverse_language = language_import_dependents(
+                    repository_root, all_resources, language_paths, deadline=deadline,
+                )
+                impacted_paths.update(expand_import_dependents(language_paths, reverse_language))
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        if not impacted_paths.issubset(resources):
+            return None
+
+    checks = inventory.get("checks", ())
+    matrix = {f"{check['name']}: {resource}"
+              for resource in resources for check in checks
+              if isinstance(check, Mapping) and isinstance(check.get("name"), str)}
+    if matrix != set(criteria):
+        return None
+
+    units = normalized["units"]
+    impacted = {
+        f"{check['name']}: {path}"
+        for path in impacted_paths for check in checks
+        if isinstance(check, Mapping) and isinstance(check.get("name"), str)
+    }
+    children: dict[str, set[str]] = defaultdict(set)
+    for criterion, metadata in units.items():
+        for dependency in metadata.get("depends_on", ()):
+            children[dependency].add(criterion)
+    queue = deque(impacted)
+    while queue:
+        dependency = queue.popleft()
+        for child in children.get(dependency, ()):
+            if child not in impacted:
+                impacted.add(child)
+                queue.append(child)
+    return impacted
 
 
 def consecutive_failed_verifications(

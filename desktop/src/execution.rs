@@ -17,6 +17,34 @@ fn label(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or("unknown").to_owned()
 }
 
+fn verified_receipt_label(receipt: &Value) -> String {
+    let mut line = format!(
+        "{} — receipt {}",
+        label(receipt, "criterion"),
+        label(receipt, "receipt_id")
+    );
+    if let Some(kind) = receipt["evidence_type"].as_str() {
+        line.push_str(&format!(" · {kind}"));
+    }
+    if let Some(parent) = receipt["parent"].as_str() {
+        line.push_str(&format!(" · parent {parent}"));
+    }
+    line
+}
+
+fn dependency_edges(tasks: &Value) -> Vec<String> {
+    let mut edges = Vec::new();
+    for task in tasks.as_array().into_iter().flatten() {
+        let from = format!("{}/{}", label(task, "plan_id"), label(task, "plan_task_id"));
+        for dependency in task["depends_on"].as_array().into_iter().flatten() {
+            if edges.len() == 256 { return edges; }
+            edges.push(format!("{from} depends on {}/{}",
+                label(dependency, "plan_id"), label(dependency, "task_id")));
+        }
+    }
+    edges
+}
+
 pub fn render(ui: &mut egui::Ui, snapshot: &Value) {
     let completion = &snapshot["completion"];
     let execution = &completion["execution"];
@@ -76,6 +104,9 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) {
         ui.heading("Next obligation");
         let next = &execution["next_obligation"];
         ui.label(label(next, "criterion"));
+        if let Some(parent) = next["parent"].as_str() {
+            ui.small(format!("Parent obligation: {parent}"));
+        }
         if let Some(kind) = next["evidence_type"].as_str() { ui.small(format!("Required evidence: {kind}")); }
         if let Some(superseded) = next["superseded_by"].as_array() {
             for prerequisite in superseded.iter().filter_map(Value::as_str).take(12) {
@@ -87,6 +118,9 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) {
         ui.heading("Remaining obligations (bounded preview)");
         for row in remaining.iter().take(12) {
             ui.label(format!("{} — {}", label(row, "status"), label(row, "criterion")));
+            if let Some(parent) = row["parent"].as_str() {
+                ui.small(format!("Parent obligation: {parent}"));
+            }
             if let Some(superseded) = row["superseded_by"].as_array() {
                 for prerequisite in superseded.iter().filter_map(Value::as_str).take(12) {
                     ui.small(format!("Superseded by: {prerequisite}"));
@@ -100,6 +134,20 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) {
         }
         if execution["preview_truncated"].as_bool() == Some(true) {
             ui.label("Additional obligations exist. Inspect the full task contract.");
+        }
+    }
+    if let Some(receipts) = execution["verified_receipts_preview"].as_array() {
+        ui.heading("Verified receipt IDs (preview)");
+        if let Some(count) = count(execution, "verified_receipt_count") {
+            ui.small(format!("{count} verified receipts"));
+        } else {
+            ui.small("Verified receipt count unavailable.");
+        }
+        for receipt in receipts.iter().take(12) {
+            ui.label(verified_receipt_label(receipt));
+        }
+        if execution["verified_receipts_truncated"].as_bool() == Some(true) {
+            ui.small("Additional verified receipts are omitted from this bounded preview.");
         }
     }
     let knowledge = &execution["knowledge_check"];
@@ -154,6 +202,9 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         "All scanned plan tasks and partitions verified (snapshot)."
     } else { "Plan incomplete or verification unavailable." });
     ui.label(format!("Status: {}", label(plan, "status")));
+    ui.small(format!("Repository revision: {} · plan revision: {}",
+        label(plan, "repository_revision"), label(plan, "plan_revision")));
+    ui.small(format!("Execution snapshot: {}", label(plan, "execution_snapshot_id")));
     if let (Some(scanned), Some(total)) = (count(plan, "scanned_tasks"), count(plan, "total_tasks")) {
         ui.label(format!("Scanned {scanned}/{total} tasks"));
     }
@@ -201,14 +252,27 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         }
     }
     if let Some(tasks) = plan["tasks"].as_array() {
+        ui.heading("Plan task graph");
         for task in tasks.iter().take(64) {
             ui.separator();
-            ui.label(format!("{} — {}", label(task, "plan_task_id"), label(task, "status")));
+            ui.label(format!("{} — {} · {}", label(task, "title"), label(task, "plan_task_id"), label(task, "status")));
+            ui.small(format!("Plan: {} · work status: {}", label(task, "plan_id"), label(task, "work_status")));
+            if let Some(description) = task["description"].as_str().filter(|value| !value.is_empty()) {
+                ui.small(description);
+            }
             if let Some((verified, total)) = progress(&task["coverage"]) {
                 ui.label(format!("{verified}/{total} obligations verified"));
             }
             if task["next_obligation"].is_object() {
                 ui.small(format!("Next: {}", label(&task["next_obligation"], "criterion")));
+            }
+        }
+        let edges = dependency_edges(&plan["tasks"]);
+        if !edges.is_empty() {
+            ui.heading("Dependency graph");
+            for edge in &edges { ui.small(edge); }
+            if tasks.iter().flat_map(|task| task["depends_on"].as_array().into_iter().flatten()).count() > edges.len() {
+                ui.small("Dependency edge display capped at 256; use task pages for remaining edges.");
             }
         }
     }
@@ -238,5 +302,21 @@ mod tests {
         for value in [json!({}), json!({"total": 0, "verified": 0}), json!({"total": 2, "verified": 3})] {
             assert_eq!(progress(&value), None);
         }
+    }
+    #[test]
+    fn plan_dependency_edges_keep_both_plan_and_task_identity() {
+        let tasks = json!([{"plan_id":"plan_main","plan_task_id":"build",
+            "depends_on":[{"plan_id":"plan_shared","task_id":"api"}]}]);
+        assert_eq!(dependency_edges(&tasks), ["plan_main/build depends on plan_shared/api"]);
+    }
+
+    #[test]
+    fn verified_receipt_label_keeps_obligation_evidence_and_hierarchy() {
+        let row = json!({"criterion":"review source", "receipt_id":"receipt-1",
+            "evidence_type":"source_review", "parent":"audit"});
+        assert_eq!(
+            verified_receipt_label(&row),
+            "review source — receipt receipt-1 · source_review · parent audit"
+        );
     }
 }

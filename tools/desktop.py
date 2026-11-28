@@ -280,9 +280,14 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             raise RuntimeError("Task has no available verified execution status.")
         return result
     if op == "execution_plan":
+        task_offset = args.get("task_offset", 0)
+        task_limit = args.get("task_limit", 64)
+        if (type(task_offset) is not int or not 0 <= task_offset <= (1 << 31) - 1
+                or type(task_limit) is not int or not 1 <= task_limit <= 128):
+            raise ValueError("Invalid plan task page bounds")
         return checked_post(control, "/api/coord/plan_validate", {
             "root": explicit_root(args.get("root")), "plan_id": text_field(args, "id", 200),
-            "include": ["execution"],
+            "include": ["execution"], "task_offset": task_offset, "task_limit": task_limit,
         }, timeout=30.0)
     if op == "task_page":
         root = explicit_root(args.get("root"))
@@ -376,9 +381,9 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             if not client._online(timeout=2.0):
                 raise RuntimeError("Hub is not reachable.")
             connection = http.client.HTTPConnection("127.0.0.1", client._http_port, timeout=30)
-            headers = {"X-LocalAI-Client": "desktop", "Content-Type": "application/json",
+            headers = {"Content-Type": "application/json",
                        "X-LocalAI-Agent": client.agent, "X-LocalAI-Request-ID": "req_" + uuid.uuid4().hex[:12]}
-            connection.request("GET" if body is None else "POST", "/api/updates",
+            connection.request("GET" if body is None else "POST", "/api/managed-updates",
                                None if body is None else json.dumps(body).encode(), headers)
             response = connection.getresponse()
             raw = response.read(1_000_001)
@@ -425,10 +430,8 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             raise ValueError("Explicit confirmation required")
         key = text_field(args, "key", 100)
         value = args.get("value")
-        from local_ai_hub.dashboard_contracts import dashboard_settings_patch
-        if key in {"monitoring.dashboard_enabled", "features.dashboard"}:
-            raise ValueError("Web UI has been retired")
-        dashboard_settings_patch({key: value})
+        from local_ai_hub.settings_contracts import settings_patch
+        settings_patch({key: value})
         return checked_post(control, "/api/config/update", {"action": "update", "settings": {key: value}})
     if op == "trace_detail":
         trace_id = text_field(args, "id", 200)

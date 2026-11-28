@@ -3,7 +3,9 @@ from __future__ import annotations
 import pytest
 
 from local_ai_hub.agent_task_models import GoalContract
-from local_ai_hub.verified_execution import execution_projection, normalize_execution
+from local_ai_hub.verified_execution import (
+    execution_projection, mutation_affected_criteria, normalize_execution,
+)
 
 
 def _project(*, satisfied=(), unsatisfied=(), stale=(), blockers=(), complete=False):
@@ -29,11 +31,40 @@ def test_contract_round_trip_and_no_aliasing():
     assert restored.slo_profile["verified_execution"]["units"]["b"]["depends_on"] == ["a"]
 
 
+def test_mutation_impact_is_transitive_and_fail_closed_for_unknown_inputs():
+    criteria = ("review: a.md", "review: b.md", "review: c.md", "review: d.md")
+    config = {
+        "units": {
+            "review: b.md": {"depends_on": ["review: a.md"]},
+            "review: c.md": {"depends_on": ["review: b.md"]},
+        },
+        "inventory": {
+            "scope": "repository",
+            "resources": ["a.md", "b.md", "c.md", "d.md"],
+            "checks": [{"name": "review"}],
+        },
+    }
+    assert mutation_affected_criteria(criteria, config, ["a.md"]) == {
+        "review: a.md", "review: b.md", "review: c.md",
+    }
+    assert mutation_affected_criteria(criteria, config, ["outside.md"]) is None
+    assert mutation_affected_criteria(criteria, config, ["a.md"], ["module.symbol"]) is None
+    assert mutation_affected_criteria(criteria, config, ["pyproject.toml"]) is None
+    assert mutation_affected_criteria(criteria, {
+        **config,
+        "units": {key.replace(".md", ".py"): value for key, value in config["units"].items()},
+        "inventory": {**config["inventory"], "resources": [path.replace(".md", ".py")
+                                                             for path in config["inventory"]["resources"]]},
+    }, ["a.py"]) is None
+
+
 @pytest.mark.parametrize("config", [
     {"units": {"a": {"depends_on": ["b"]}, "b": {"depends_on": ["a"]}}},
     {"units": {"a": {"depends_on": ["missing"]}}},
     {"units": {"a": {"priority": True}}},
     {"units": {"a": {"depends_on": ["a"]}}},
+    {"units": {"a": {"parent": "missing"}}},
+    {"units": {"a": {"parent": "b"}, "b": {"parent": "a"}}},
     {"units": {"missing": {}}},
     {"required_dimensions": ["security"]},
     {"version": True},
@@ -81,6 +112,30 @@ def test_all_obligations_verified():
     assert result["coverage"]["verified"] == 3
     assert result["ready_for_completion_attempt"] is True
     assert result["next_obligation"] is None
+
+
+def test_parent_obligation_aggregates_child_completion():
+    criteria = ("project review", "api review", "desktop review")
+    config = normalize_execution(criteria, {"units": {
+        "api review": {"parent": "project review"},
+        "desktop review": {"parent": "project review"},
+    }})
+    partial = execution_projection(
+        criteria, config, satisfied=("project review",),
+        unsatisfied=("api review", "desktop review"), stale=(),
+        receipt_ids={"project review": "r-parent"}, receipt_gate_complete=False,
+    )
+    assert partial["coverage"]["verified"] == 0
+    parent = next(row for row in partial["remaining_preview"] if row["criterion"] == "project review")
+    assert parent["status"] == "dependency_blocked"
+    assert parent["waiting_on"] == ["api review", "desktop review"]
+    complete = execution_projection(
+        criteria, config, satisfied=criteria, unsatisfied=(), stale=(),
+        receipt_ids={criterion: f"r-{criterion}" for criterion in criteria},
+        receipt_gate_complete=True,
+    )
+    assert complete["coverage"] == {"total": 3, "verified": 3, "unverified": 0,
+                                    "stale": 0, "dependency_blocked": 0}
 
 
 def test_preview_is_bounded_and_counts_are_not_truncated():
@@ -227,6 +282,32 @@ def test_inventory_projection_preserves_exact_resource_and_check_identity():
     assert "Required evidence: source_review" in execution_resume_summary(result)
 
 
+def test_execution_projection_exposes_bounded_verified_receipt_rows():
+    criteria = tuple(f"criterion-{index:02}" for index in range(14))
+    result = execution_projection(
+        criteria,
+        {"units": {"criterion-01": {"parent": "criterion-00", "evidence_type": "test"}}},
+        satisfied=criteria, unsatisfied=(), stale=(),
+        receipt_ids={criterion: f"receipt-{index:02}" for index, criterion in enumerate(criteria)},
+        receipt_gate_complete=True,
+    )
+
+    assert result["verified_receipt_count"] == 14
+    assert result["verified_receipts_truncated"] is True
+    assert len(result["verified_receipts_preview"]) == 12
+    assert next(row for row in result["verified_receipts_preview"] if row["criterion"] == "criterion-01") == {
+        "criterion": "criterion-01", "receipt_id": "receipt-01",
+        "dimension": "general", "evidence_type": "test", "parent": "criterion-00",
+    }
+    invalidated = execution_projection(
+        ("current", "stale"), {}, satisfied=("current", "stale"), unsatisfied=(),
+        stale=("stale",), receipt_ids={"current": "receipt-current", "stale": "receipt-stale"},
+        receipt_gate_complete=False,
+    )
+    assert invalidated["verified_receipt_count"] == 1
+    assert [row["receipt_id"] for row in invalidated["verified_receipts_preview"]] == ["receipt-current"]
+
+
 def test_seeded_missing_receipt_in_maximum_inventory_prevents_completion():
     resources = [f"resource-{i:03d}" for i in range(256)]
     contract = GoalContract("review collection", slo_profile={"verified_execution": {
@@ -363,7 +444,6 @@ def test_verified_execution_graph_steering_rejects_weakening_and_confirmation_cy
     for patch in (
         {"units": {"a": {"depends_on": ["c"]}}},
         {"units": {"c": {"depends_on": []}}},
-        {"units": {"c": {"evidence_type": "test"}}},
         {"add_criteria": ["a"]},
         {"units": {"missing": {"priority": 1}}},
     ):
@@ -381,6 +461,53 @@ def test_verified_execution_graph_steering_rejects_weakening_and_confirmation_cy
         {"recorded_at": 20, "retired_criteria": ["a", "c"]},
         {"recorded_at": 30},
     ]) == {"a": 20.0, "b": 10.0, "c": 20.0}
+
+
+@pytest.mark.parametrize(("field", "value"), [("dimension", "security"), ("evidence_type", "test")])
+def test_graph_metadata_change_retires_only_changed_obligation_and_dependents(field: str, value: str):
+    from local_ai_hub.execution_steering import revise_graph
+
+    contract = GoalContract("review", acceptance_criteria=("a", "b", "c"),
+                            slo_profile={"verified_execution": {"units": {
+                                "b": {"dimension": "general", "evidence_type": "source_review"},
+                                "c": {"depends_on": ["b"]},
+                            }}})
+
+    revised, retired = revise_graph(
+        contract, {"units": {"b": {field: value}}}, problems={},
+    )
+
+    assert revised.slo_profile["verified_execution"]["units"]["b"][field] == value
+    assert retired == {"b", "c"}
+
+
+def test_inventory_check_metadata_amendment_preserves_scope_and_retires_generated_obligations():
+    from local_ai_hub.execution_steering import revise_graph
+
+    criteria = ("inspect: a.py", "inspect: b.py")
+    contract = GoalContract("review inventory", acceptance_criteria=criteria,
+                            slo_profile={"verified_execution": {"inventory": {
+                                "resources": ["a.py", "b.py"],
+                                "checks": [{"name": "inspect", "evidence_type": "source_review"}],
+                            }}})
+
+    revised, retired = revise_graph(
+        contract,
+        {"checks": {"inspect": {"dimension": "security", "evidence_type": "test"}}},
+        problems={},
+    )
+
+    config = revised.slo_profile["verified_execution"]
+    assert config["inventory"]["resources"] == ["a.py", "b.py"]
+    assert config["inventory"]["checks"][0]["evidence_type"] == "test"
+    assert config["units"]["inspect: a.py"]["dimension"] == "security"
+    assert config["units"]["inspect: b.py"]["dimension"] == "security"
+    assert retired == set(criteria)
+
+    with pytest.raises(ValueError, match="exact inventory checks"):
+        revise_graph(contract, {"checks": {"missing": {"dimension": "security"}}}, problems={})
+    with pytest.raises(ValueError, match="invalid execution graph amendment"):
+        revise_graph(contract, {"inventory": {"resources": ["changed.py"]}}, problems={})
 
 
 def test_ci_provider_assets_cleanup_rejects_changed_or_added_assets(tmp_path):
@@ -427,6 +554,10 @@ def test_verified_execution_knowledge_guard_detects_contradiction_and_partial_in
     source.write_bytes(b"paid = True\n")
     (tmp_path / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
     subprocess.check_call(["git", "-C", str(tmp_path), "init"])
+    subprocess.check_call(["git", "-C", str(tmp_path), "config", "user.name", "VEE Test"])
+    subprocess.check_call(["git", "-C", str(tmp_path), "config", "user.email", "vee-test@example.invalid"])
+    subprocess.check_call(["git", "-C", str(tmp_path), "add", ".gitignore", "order.py"])
+    subprocess.check_call(["git", "-C", str(tmp_path), "commit", "-m", "seed knowledge guard inputs"])
     store = RepoKnowledgeStore(tmp_path)
     evidence = [{"schema_version": 1, "path": "order.py",
                  "content_digest": hashlib.sha256(source.read_bytes()).hexdigest(),

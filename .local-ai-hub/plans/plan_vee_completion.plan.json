@@ -27,7 +27,7 @@
       "depends_on": [],
       "description": "Complete native Work Center parity; remove persistent legacy paths; validate updater migration and supported-platform CI.",
       "kind": "operation",
-      "next_action": "",
+      "next_action": "Work Center exposes bounded verified receipt IDs with evidence type and parent; next/remaining obligations show parent links and missing counts remain unavailable rather than zero. Current validation: Python VEE unit 46 passed; desktop Rust 21 passed; CI bridge suite 231 passed; cutover guard passed; critical 2,012 passed, 13 skipped, 16,946 deselected; selftest OK; compileall, release_check --allow-installed, git diff --check, Windows release build and portable ZIP passed. cargo fmt --check flags broad existing formatting across 2,559 Rust lines. Latest fetch: origin/master 8fa0db is ancestor of local HEAD 74c15; PR remote 653454 is 23 behind master, local is 26 commits beyond PR tip with 194 modified/17 untracked paths. gh auth absent blocks push, PR update and merge. Remaining: desktop parity and full receipt-detail/history/approval/invalidation/critic views; real-session Stop; Linux/macOS and final-candidate CI; production semantic metrics/critic route; standalone converter cleanup rejected by automatic policy review; classify worktree changes before commit.",
       "order": 8,
       "spec_refs": [
         {
@@ -39,7 +39,7 @@
         }
       ],
       "title": "Finish desktop parity, migration, and release gates",
-      "work_status": "planned"
+      "work_status": "in_progress"
     },
     "task_graph_steering": {
       "acceptance_criteria": [
@@ -52,7 +52,7 @@
       "depends_on": [],
       "description": "Persist full graph metadata changes and replay through CAS while preserving repository plan bindings.",
       "kind": "code",
-      "next_action": "",
+      "next_action": "Current focused revision: 3 passed; git diff --check passed. Coverage now includes all accepted patch fields, canonical task reload, selective receipt retirement/retention, stale contract CAS, plan/task synchronization, idempotent replay, stale plan CAS rejection without mutation, and rejection of plan-bound raw checkpoint amendment. Plan validates. Task remains open until authentic command receipts and remaining VEE acceptance are satisfied.",
       "order": 4,
       "spec_refs": [
         {
@@ -64,7 +64,8 @@
         }
       ],
       "title": "Reconcile graph steering and replay",
-      "work_status": "planned"
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_host_continuation": {
       "acceptance_criteria": [
@@ -76,7 +77,7 @@
       "depends_on": [],
       "description": "Run real-host acceptance and detect no progress, stagnation, and drift.",
       "kind": "operation",
-      "next_action": "",
+      "next_action": "User confirmed project hooks trusted in Codex. Registration/handler tests: 66 passed, 1 Windows symlink skip. Need a fresh Codex session to verify real Stop delivery and continuation; mocked acceptance is not real-host evidence.",
       "order": 7,
       "spec_refs": [
         {
@@ -88,7 +89,7 @@
         }
       ],
       "title": "Verify host hooks and stagnation detection",
-      "work_status": "planned"
+      "work_status": "in_progress"
     },
     "task_invalidation_retrieval": {
       "acceptance_criteria": [
@@ -101,7 +102,7 @@
       "depends_on": [],
       "description": "Invalidate only mutation-affected receipts; retrieve bounded evidence for every obligation kind.",
       "kind": "code",
-      "next_action": "",
+      "next_action": "Full critical verification rerun after earlier three failures were fixed: 2,012 passed, 13 platform/host skips, 16,941 deselected, 1 warning. Retain separate Linux/macOS CI and real-host evidence gates.",
       "order": 5,
       "spec_refs": [
         {
@@ -113,7 +114,8 @@
         }
       ],
       "title": "Implement selective invalidation and retrieval",
-      "work_status": "planned"
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_problem_workflow": {
       "acceptance_criteria": [
@@ -126,7 +128,7 @@
       "depends_on": [],
       "description": "Add authorized reject/defer flows, independent reviewer authentication, and cross-task/Git sharing.",
       "kind": "code",
-      "next_action": "",
+      "next_action": "Implemented independent Ed25519 reject/defer/resume and signed publish approvals; persisted decisions reverify signature/scope; publication is opt-in, separately approved, privacy-redacted, versioned/CAS-applied and carries only a hash review reference. Cross-task and clone tests confirm checkout scoping and historical_unverified retrieval. One-time v12→v13 updater migration archives unauthenticated legacy decisions without activating them. Validation: 122 passed, 1 Windows symlink privilege skip; compileall, git diff --check, release_check --allow-installed passed. Independent semantic second-opinion output was unusable/unrelated and did not count as evidence.",
       "order": 3,
       "spec_refs": [
         {
@@ -138,7 +140,7 @@
         }
       ],
       "title": "Complete authenticated problem dispositions",
-      "work_status": "planned"
+      "work_status": "completed"
     },
     "task_semantic_evaluation": {
       "acceptance_criteria": [
@@ -150,7 +152,7 @@
       "depends_on": [],
       "description": "Evaluate guard and independent critic on seeded defects against a reproducible baseline.",
       "kind": "code",
-      "next_action": "",
+      "next_action": "Synthetic seeded benchmark remains valid but is not production/system semantic quality. Fresh Hub status: online, Ollama online, hardware profile high, active_model null. Installed local models were enumerated; route(action=route, complexity=high) returned routed=false, so no model inference was attempted. Current runtime has no independent critic route; production precision/recall, ordinary-agent baseline, token/resource/latency overhead, and mutation-retention acceptance remain unmeasured. Continue only through a supported, configured critic/evaluation route.",
       "order": 6,
       "spec_refs": [
         {
@@ -162,7 +164,8 @@
         }
       ],
       "title": "Add semantic critic and seeded-defect evaluation",
-      "work_status": "planned"
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_semantic_graph": {
       "acceptance_criteria": [
@@ -175,7 +178,7 @@
       "depends_on": [],
       "description": "Expand dependencies across supported languages and project rules, approved exclusions, and hierarchical plans.",
       "kind": "code",
-      "next_action": "Trace semantic dependency sources, exclusion authorization, and current hierarchy limits; add one focused test for the first unsupported case.",
+      "next_action": "Verification after partition policy fix: focused VEE+plan suite 212 passed, 1 Windows symlink skip; compileall, release-check --allow-installed, and git diff --check passed. Partition grouping now keys all inventory policy metadata except partition-local resource/index, with a regression matrix for language, semantic, exclusion digest and manifests; 150-task aggregation exceeds 128 page cap. Exclusion tests verify committed independent policy and agent self-approval rejection. Remaining: seeded semantic critic/evaluation and current-revision receipts. Ruff unavailable in active environment.",
       "order": 2,
       "spec_refs": [
         {
@@ -193,6 +196,8 @@
       "acceptance_criteria": [
         "No runtime caller infers evidence type from criterion text",
         "Serialized receipts require explicit evidence_type",
+        "Factory and direct construction require explicit evidence_type",
+        "HTTP receipt input requires explicit evidence_type, with or without receipt_id",
         "Focused verification tests pass"
       ],
       "blocker": null,
@@ -200,7 +205,7 @@
       "depends_on": [],
       "description": "Use explicit contract evidence types; reject old receipt payloads outside updater migration.",
       "kind": "code",
-      "next_action": "",
+      "next_action": "Receipt, completion, consistency, async-job, and swarm regressions: 384 passed, 4 subtests passed. HTTP transport/T08 coverage: 22 passed; strict missing-wire-type regression passes. T09 completion path declares evidence_type=test in the task contract and passes. compileall, release_check --allow-installed, git diff --check, and plan validation pass.",
       "order": 1,
       "results": [
         {

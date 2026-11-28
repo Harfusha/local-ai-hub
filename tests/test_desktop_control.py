@@ -162,18 +162,6 @@ def test_bridge_never_imports_tkinter():
                    for node in ast.walk(tree))
 
 
-@pytest.mark.parametrize("path", ["/", "/dashboard", "/dashboard/", "/favicon.ico"])
-def test_http_web_ui_route_is_retired(path):
-    from local_ai_hub.http_api_get import HttpGetMixin
-    handler = MagicMock()
-    handler.path = path
-    handler._reject_identity_fields.return_value = True
-    HttpGetMixin.do_GET(handler)
-    handler._send.assert_called_once_with(
-        404, {"success": False, "error": "Web UI removed; use Local AI Hub Desktop."}
-    )
-
-
 def test_trace_identifier_cannot_select_another_route():
     control = MagicMock()
     with pytest.raises(ValueError, match="Invalid trace identifier"):
@@ -197,9 +185,9 @@ def test_binary_transfer_requires_confirmation(operation):
     control._client.assert_not_called()
 
 
-def test_native_setting_rejects_retired_web_flags():
+def test_native_setting_rejects_removed_web_feature_flag():
     control = MagicMock()
-    with pytest.raises(ValueError, match="retired"):
+    with pytest.raises(ValueError, match="unsupported"):
         desktop.dispatch(control, {"op": "setting", "args": {
             "key": "features.dashboard", "value": True, "confirmed": True}})
     control._client.assert_not_called()
@@ -259,11 +247,25 @@ def test_work_center_plan_uses_read_only_plan_validation(tmp_path):
     client._online.return_value = True
     client.post.return_value = {"success": True, "execution": {"complete": False}}
     desktop.dispatch(control, {"op": "execution_plan", "args": {
-        "root": str(tmp_path), "id": "plan-1",
+        "root": str(tmp_path), "id": "plan-1", "task_offset": 128, "task_limit": 64,
     }})
     client.post.assert_called_once_with("/api/coord/plan_validate", {
         "root": str(tmp_path.resolve()), "plan_id": "plan-1", "include": ["execution"],
+        "task_offset": 128, "task_limit": 64,
     }, timeout=30.0)
+
+
+@pytest.mark.parametrize(("task_offset", "task_limit"), [
+    (True, 64), (-1, 64), (0, 0), (0, 129),
+])
+def test_work_center_plan_rejects_invalid_page_bounds(tmp_path, task_offset, task_limit):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="plan task page"):
+        desktop.dispatch(control, {"op": "execution_plan", "args": {
+            "root": str(tmp_path), "id": "plan-1", "task_offset": task_offset,
+            "task_limit": task_limit,
+        }})
+    control._client.assert_not_called()
 
 
 def test_work_center_rejects_missing_root_or_task_id(tmp_path):

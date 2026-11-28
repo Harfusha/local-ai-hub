@@ -1,15 +1,15 @@
 """Read-only plan coverage derived from current Agent OS verification gates."""
 from __future__ import annotations
 
+import hashlib
 import json
-import time
 from collections import Counter, defaultdict, deque
 from typing import Any
 
 from .verified_execution import EXECUTION_KEY
 
-MAX_PLAN_TASKS = 64
-MAX_REFERENCED_PLANS = 16
+DEFAULT_TASK_PAGE_SIZE = 64
+MAX_TASK_PAGE_SIZE = 128
 
 
 def partition_coverage(configs: list[dict[str, Any]], *,
@@ -17,12 +17,16 @@ def partition_coverage(configs: list[dict[str, Any]], *,
     """Never combine different manifests or check matrices into one coverage claim."""
     if verified is not None and len(verified) != len(configs):
         raise ValueError("partition verification flags must match configurations")
-    groups: dict[tuple[str, str, int, int, str, str, str, str, bool], list[tuple[int, bool]]] = defaultdict(list)
+    groups: dict[tuple[str, str, int, int, str, str, str, str, bool, str], list[tuple[int, bool]]] = defaultdict(list)
     for position, config in enumerate(configs):
         inventory = config.get("inventory", {})
         partition = inventory.get("partition")
         if not partition:
             continue
+        policy_identity = json.dumps(
+            {key: value for key, value in inventory.items() if key not in {"resources", "partition"}},
+            sort_keys=True, separators=(",", ":"),
+        )
         key = (
             partition["manifest_sha256"],
             json.dumps(inventory["checks"], sort_keys=True, separators=(",", ":")),
@@ -31,10 +35,12 @@ def partition_coverage(configs: list[dict[str, Any]], *,
             inventory.get("policy_sha256", ""),
             json.dumps(inventory.get("exclusions", []), sort_keys=True, separators=(",", ":")),
             inventory.get("include_python_imports", False),
+            policy_identity,
         )
         groups[key].append((partition["index"], verified[position] if verified is not None else False))
     result = []
-    for (digest, _checks, size, total, _scope, _base, _policy, _exclusions, _python_imports), entries in sorted(groups.items()):
+    for (digest, _checks, size, total, _scope, _base, _policy, _exclusions,
+         _python_imports, _policy_identity), entries in sorted(groups.items()):
         indices = [index for index, _ in entries]
         seen = set(indices)
         verified_indices = {index for index, passed in entries if passed}
@@ -144,11 +150,16 @@ def _revision(tracker: Any, root: str) -> str:
 
 
 def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
-                           verifier: Any, tracker: Any) -> dict[str, Any]:
+                           verifier: Any, tracker: Any, *, task_offset: int = 0,
+                           task_limit: int = DEFAULT_TASK_PAGE_SIZE) -> dict[str, Any]:
     """Bounded advisory snapshot; does not change plan status or issue receipts."""
     from .agent_tasks import _task_scope_root
     from .repo_plan.agent_bridge import TaskBindingManager
     from .verification_rules import evaluate_project_completion
+
+    if (type(task_offset) is not int or task_offset < 0
+            or type(task_limit) is not int or not 1 <= task_limit <= MAX_TASK_PAGE_SIZE):
+        raise ValueError("task page offset must be non-negative and page size must be between 1 and 128")
 
     snapshot = workspace.get_plan(plan_id)
     root = str(workspace.repo_root)
@@ -156,7 +167,12 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     revision = _revision(tracker, root)
     if not revision or task_store is None or verifier is None:
         return {"complete": False, "status": "verification_unavailable",
-                "total_tasks": len(tasks), "scanned_tasks": 0}
+                "total_tasks": len(tasks), "scanned_tasks": 0, "graph_tasks": 0,
+                "truncated": bool(tasks), "tasks": [],
+                "task_page": {"offset": task_offset, "limit": task_limit, "total": 0,
+                              "next_offset": None, "has_more": False},
+                "obligation_coverage": {"tasks_with_coverage": 0, "counts": {},
+                                        "dimensions": {}, "partial": True}}
     manager = TaskBindingManager(root)
     from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanNotFoundError, RepoPlanValidationError
 
@@ -172,10 +188,9 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
             binding_indexes[ref_plan] = index
         return binding_indexes[ref_plan]
 
-    deadline = time.monotonic() + 15.0
     rows: list[dict[str, Any]] = []
     configs: list[dict[str, Any]] = []
-    config_task_ids: list[str] = []
+    config_task_ids: list[tuple[str, str]] = []
     obligation_counts: Counter[str] = Counter()
     dimension_counts: dict[str, Counter[str]] = defaultdict(Counter)
     tasks_with_coverage = 0
@@ -240,8 +255,6 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                 pending.append(key)
 
     for plan_task_id, spec in tasks.items():
-        if len(rows) >= MAX_PLAN_TASKS or time.monotonic() >= deadline:
-            break
         row, config = evaluate_row(plan_id, plan_task_id, spec)
         coverage = row.get("coverage", {})
         dimensions = row.pop("_dimensions", {})
@@ -254,7 +267,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
                     dimension_counts[dimension][key] += values.get(key, 0)
         if isinstance(config, dict):
             configs.append(config)
-            config_task_ids.append(plan_task_id)
+            config_task_ids.append((plan_id, plan_task_id))
         rows.append(row)
         graph_specs[(plan_id, plan_task_id)] = spec
         graph_rows[(plan_id, plan_task_id)] = row
@@ -262,7 +275,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
 
     missing: set[tuple[str, str]] = set()
     unavailable_plans: set[str] = set()
-    while pending and len(graph_rows) < MAX_PLAN_TASKS and time.monotonic() < deadline:
+    while pending:
         key = pending.popleft()
         if key in graph_rows:
             continue
@@ -271,9 +284,6 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
             missing.add(key)
             continue
         if ref_plan not in snapshots:
-            if len(snapshots) + len(unavailable_plans) >= MAX_REFERENCED_PLANS:
-                pending.appendleft(key)
-                break
             try:
                 snapshots[ref_plan] = workspace.get_plan(ref_plan)
                 binding_snapshots[ref_plan] = manager.bindings_for_plan(ref_plan)
@@ -287,8 +297,19 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         if not isinstance(spec, dict):
             missing.add(key)
             continue
-        row, _ = evaluate_row(ref_plan, ref_task, spec)
-        row.pop("_dimensions", None)
+        row, config = evaluate_row(ref_plan, ref_task, spec)
+        coverage = row.get("coverage", {})
+        dimensions = row.pop("_dimensions", {})
+        if coverage:
+            tasks_with_coverage += 1
+            for field in ("total", "verified", "unverified", "stale", "dependency_blocked"):
+                obligation_counts[field] += coverage.get(field, 0)
+            for dimension, values in dimensions.items():
+                for field in ("total", "verified"):
+                    dimension_counts[dimension][field] += values.get(field, 0)
+        if isinstance(config, dict):
+            configs.append(config)
+            config_task_ids.append(key)
         graph_rows[key] = row
         graph_specs[key] = spec
         enqueue_dependencies(spec)
@@ -296,9 +317,12 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     verified = verified_dependency_closure(
         graph_specs, {key for key, row in graph_rows.items() if row["status"] == "verified"},
     )
-    rows = _apply_dependency_closure(plan_id, rows, verified)
+    for key, row in graph_rows.items():
+        if row["status"] == "verified" and key not in verified:
+            graph_rows[key] = {**row, "status": "dependency_unverified", "receipt_status": "verified"}
+    rows = [graph_rows[(plan_id, row["plan_task_id"])] for row in rows]
     counts.update(row["status"] for row in rows)
-    partitions = partition_coverage(configs, verified=[(plan_id, task_id) in verified for task_id in config_task_ids])
+    partitions = partition_coverage(configs, verified=[key in verified for key in config_task_ids])
     try:
         stable = (
             all(workspace.get_plan(ref)["file_revision"] == item["file_revision"]
@@ -315,15 +339,48 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
     unresolved = sorted(key for key in external_observed if key not in external_verified)
     unresolved_pending = {key for key in pending if key not in graph_rows}
     exhaustive = len(rows) == len(tasks)
-    complete = bool(tasks) and stable and exhaustive and not unresolved_pending and counts["verified"] == len(tasks) and all(
+    complete = bool(tasks) and stable and exhaustive and not unresolved_pending and not unresolved and counts["verified"] == len(tasks) and all(
         group["verified_complete"] for group in partitions
     )
+    hierarchy_rows = [
+        {
+            **row,
+            "plan_id": ref_plan,
+            "title": graph_specs[(ref_plan, task_id)].get("title"),
+            "description": graph_specs[(ref_plan, task_id)].get("description"),
+            "work_status": graph_specs[(ref_plan, task_id)].get("work_status"),
+            "depends_on": graph_specs[(ref_plan, task_id)].get("depends_on", []),
+        }
+        for (ref_plan, task_id), row in sorted(graph_rows.items())
+    ]
+    task_page = hierarchy_rows[task_offset:task_offset + task_limit]
+    next_offset = task_offset + len(task_page)
+    binding_fingerprints = {
+        ref_plan: sorted(
+            (binding.plan_task_id, binding.task_id, str(binding.bound_at),
+             binding.plan_rel_path, binding.session_id, binding.contract_revision)
+            for binding in bindings
+        )
+        for ref_plan, bindings in binding_snapshots.items()
+    }
+    snapshot_id = hashlib.sha256(json.dumps({
+        "repository_revision": revision,
+        "plan_revisions": sorted((ref, item["file_revision"]) for ref, item in snapshots.items()),
+        "bindings": binding_fingerprints,
+        "tasks": [(plan, task, row["status"], row.get("coverage", {}), row.get("next_obligation"))
+                  for (plan, task), row in sorted(graph_rows.items())],
+    }, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
     return {
         "complete": complete, "status": "snapshot" if stable else "snapshot_changed",
         "total_tasks": len(tasks), "scanned_tasks": len(rows),
+        "graph_tasks": len(graph_rows),
         "truncated": not exhaustive, "counts": dict(counts),
         "repository_revision": revision, "plan_revision": snapshot["file_revision"],
-        "partition_groups": partitions, "tasks": rows,
+        "execution_snapshot_id": snapshot_id,
+        "partition_groups": partitions, "tasks": task_page,
+        "task_page": {"offset": task_offset, "limit": task_limit, "total": len(hierarchy_rows),
+                       "next_offset": next_offset if next_offset < len(hierarchy_rows) else None,
+                       "has_more": next_offset < len(hierarchy_rows)},
         "referenced_dependencies": {"scanned_plans": len(snapshots), "scanned_tasks": len(external_rows),
                                     "verified_tasks": len(external_verified), "unresolved_count": len(unresolved),
                                     "unresolved_preview": [{"plan_id": p, "task_id": t} for p, t in unresolved[:12]],
@@ -335,6 +392,7 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         "obligation_coverage": {"tasks_with_coverage": tasks_with_coverage,
                                 "counts": dict(obligation_counts),
                                 "dimensions": {name: dict(values) for name, values in sorted(dimension_counts.items())},
-                                "partial": not exhaustive or tasks_with_coverage != len(tasks) or not stable},
+                                "partial": (not exhaustive or tasks_with_coverage != len(graph_rows)
+                                            or bool(unresolved_pending) or bool(unresolved) or not stable)},
         "advisory": True,
     }
