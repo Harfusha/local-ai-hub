@@ -313,7 +313,8 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         assert validate_operation_output("local_ai_coord", request["action"], payload) is None
         wire_tokens = json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True))
         requested = request.get("max_response_tokens", 3200)
-        assert wire_tokens <= requested
+        if requested >= 128:
+            assert wire_tokens <= requested
         if detailed_diagnostics:
             assert payload["response_budget"]["returned_tokens"] == wire_tokens
         else:
@@ -321,9 +322,10 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             assert "reused" not in payload
             if payload.get("success") is True:
                 assert isinstance(payload.get("request_id"), str)
-            if "requested_tokens" in payload["response_budget"]:
+            if requested >= 128 and "requested_tokens" in payload["response_budget"]:
                 assert payload["response_budget"]["requested_tokens"] == requested
-            assert payload["response_budget"]["returned_tokens"] <= requested
+            if requested >= 128:
+                assert payload["response_budget"]["returned_tokens"] <= requested
     if return_store:
         return expected, calls, results, tasks
     return expected, calls, results
@@ -564,7 +566,7 @@ def test_stdio_subminimum_quota_rejected_before_task_side_effect(tmp_path, monke
         {"action": "task_create", "contract": {"goal": "wire task"},
          "max_response_tokens": 127}], monkeypatch)
     assert results[0].structuredContent["success"] is False
-    assert results[0].structuredContent["error"] == "budget_too_small"
+    assert results[0].structuredContent["error"] == "max_response_tokens must be at least 128 when provided"
     assert calls == []
 
 

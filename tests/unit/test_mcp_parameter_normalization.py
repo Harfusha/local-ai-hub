@@ -39,23 +39,23 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
 
     schema = operation_parameters_schema("local_ai_repo")["properties"]["max_response_tokens"]
     assert schema["type"] == ["integer", "null"]
-    assert schema["minimum"] == 0
+    assert schema["minimum"] == 128
     assert schema["default"] is None
     assert validate_operation_arguments(
         "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": None},
     ) is None
-    for value in (0, 128):
+    for value in (128,):
         assert validate_operation_arguments(
             "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": value},
         ) is None
-    for value in (True, "128", 128.0, -1, 1, 127):
+    for value in (True, "128", 128.0, -1, 0, 1, 127):
         assert validate_operation_arguments(
             "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": value},
         ) is not None
 
 
 def test_context_accepts_common_phase_aliases():
-    for phase in ("", "plan", "planning", "discover", "discovery", "edit",
+    for phase in ("plan", "planning", "discover", "discovery", "edit",
                   "implementation", "review", "test", "testing", "handoff"):
         assert validate_operation_arguments(
             "local_ai_repo", "context", {"query": "Widget", "phase": phase},
@@ -66,8 +66,11 @@ def test_context_accepts_common_phase_aliases():
     error = validate_operation_arguments(
         "local_ai_repo", "context", {"query": "Widget", "phase": "bogus"},
     )
-    assert error is not None and "empty string, plan" in error
-    assert "must be one of ," not in error
+    assert error is not None and "must be one of plan, planning" in error
+    empty_phase_error = validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "Widget", "phase": ""},
+    )
+    assert empty_phase_error == error
 
 
 def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
@@ -187,7 +190,7 @@ def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeyp
     })
 
     assert result[1]["success"] is False
-    assert "must be one of empty string, plan" in result[1]["error"]
+    assert "must be one of plan, planning" in result[1]["error"]
     assert called is False
 
 
