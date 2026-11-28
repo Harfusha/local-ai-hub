@@ -714,10 +714,11 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
     )
     (root / "billing.py").write_text(source, encoding="utf-8")
     (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    (root / ".gitattributes").write_text("*.py text eol=crlf\n", encoding="utf-8")
     git_args = ["git", "-C", str(root)]
     subprocess.run(git_args + ["init", "--quiet"], check=True, capture_output=True)
     subprocess.run(git_args + ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                              "add", "billing.py", ".gitignore"], check=True, capture_output=True)
+                              "add", "billing.py", ".gitignore", ".gitattributes"], check=True, capture_output=True)
     subprocess.run(git_args + ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                               "commit", "--quiet", "-m", "billing source"], check=True, capture_output=True)
     control = root / ".local-ai-hub"
@@ -792,6 +793,22 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
             task_id="payment-retry-stale", root=str(root), changed_paths=("billing.py",),
         ))
         assert not stale_context.get_elements_by_kind("business_observation")
+        (root / "billing.py").write_text(source, encoding="utf-8")
+        publish_files = subprocess.run(git_args + ["add", "-f", ".local-ai-hub/project.json",
+                                                   ".local-ai-hub/knowledge"], capture_output=True)
+        assert publish_files.returncode == 0, publish_files.stderr.decode(errors="replace")
+        subprocess.run(git_args + ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                  "commit", "--quiet", "-m", "publish business observation"],
+                       check=True, capture_output=True)
+        clone = tmp_path / "clone"
+        subprocess.run(["git", "clone", "--quiet", str(root), str(clone)], check=True, capture_output=True)
+        clone_context = ContextCompiler(AgentStateStore(tmp_path / "context-clone.sqlite")).compile(ContextRequest(
+            task_id="payment-retry-clone", root=str(clone), changed_paths=("billing.py",),
+        ))
+        clone_observations = clone_context.get_elements_by_kind("business_observation")
+        assert len(clone_observations) == 1, (clone_context.warnings, RepoKnowledgeStore(clone).catalog(),
+                                              hashlib.sha256((clone / "billing.py").read_bytes()).hexdigest(), digest)
+        assert clone_observations[0].element_id == business_context[0].element_id
     finally:
         prep.close()
 
