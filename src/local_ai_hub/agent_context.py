@@ -27,6 +27,7 @@ from .json_utils import backend_name as json_backend_name
 from .json_utils import dumps as json_dumps
 from .json_utils import dumps_bytes as json_dumps_bytes
 from .process_utils import is_rooted_path
+from .repo_plan.schema_validation import RepoPlanValidationError
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 
 
@@ -1334,7 +1335,7 @@ class ContextCompiler:
                 manifest, _ = project_store.manifest()
                 incidents = [item for item in list_project_incidents(request.root)
                              if item.get("project_id") == manifest.get("project_id")][:10]
-            except (OSError, ValueError):
+            except (OSError, ValueError, RepoPlanValidationError):
                 incidents = []
             for inc in incidents:
                 payload = inc.get("payload", {})

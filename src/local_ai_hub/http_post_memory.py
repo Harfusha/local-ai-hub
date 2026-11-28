@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .repo_plan.schema_validation import RepoPlanValidationError
+
 
 def _canonical_project_memory(root: str, *, record_id: str = "", key: str = "", query: str = "", limit: int = 100) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
@@ -244,7 +246,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
             try:
                 records = _canonical_project_memory(str(root_val), record_id=str(payload.get("record_id", "")))
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RepoPlanValidationError) as exc:
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
             if not records:
                 self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
@@ -388,7 +390,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                 records = _canonical_project_memory(
                     str(root_val), key=key_val or "", query=query_val or "", limit=limit_val,
                 )
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RepoPlanValidationError) as exc:
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
             self._send(200, {"success": True, "records": records}); return
         if scope_val is services_module.AgentScope.TASK:
