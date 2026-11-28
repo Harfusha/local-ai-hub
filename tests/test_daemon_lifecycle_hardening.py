@@ -297,26 +297,35 @@ def test_windows_recovery_admission_failure_closes_job_without_opening_log(
         broker._daemon_slots.release()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="legacy Windows rows lack stable tree ownership")
-def test_recovery_accepts_live_version_two_registry_row(
+def test_recovery_rejects_retired_version_two_registry_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     broker = _broker(tmp_path)
     _write_registry_row(broker, _registry_row(broker), version=2)
     patch_split_command_module(monkeypatch, "process_identity", lambda _pid: {"pid": 4321, "start_time": "leader-start"})
+    real_os = command_daemon_registry.os
+
+    class PosixOS:
+        name = "posix"
+
+        def __getattr__(self, name: str):
+            return getattr(real_os, name)
+
+    monkeypatch.setattr(command_daemon_registry, "os", PosixOS())
 
     broker._load_daemon_registry()
 
-    recovered = broker._daemons["dmn_" + "a" * 32]
+    daemon_id = "dmn_" + "a" * 32
+    recovered = broker._daemons.pop(daemon_id, None)
     try:
-        assert recovered["process_group_id"] == 4321
-        assert recovered["process"].poll() is None
+        assert recovered is None
     finally:
-        timer = recovered.get("ttl_timer")
-        if timer is not None:
-            timer.cancel()
-        recovered["log_fh"].close()
-        broker._daemon_slots.release()
+        if recovered is not None:
+            timer = recovered.get("ttl_timer")
+            if timer is not None:
+                timer.cancel()
+            recovered["log_fh"].close()
+            broker._daemon_slots.release()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows rejects legacy daemon registry rows")
