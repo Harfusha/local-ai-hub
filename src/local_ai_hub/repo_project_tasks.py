@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,12 @@ _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
 }
 _CHECKPOINT_FIELDS = {"phase", "next_action", "blockers", "affected_paths"}
+<<<<<<< HEAD
 _ALLOWED_STATUSES = set(status.value for status in TaskStatus) | {"in_progress"}
+=======
+_ALLOWED_STATUSES = {status.value for status in TaskStatus}
+_MAX_PROJECT_TASKS = 10000
+>>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
 
 
 def _reject(message: str = "Invalid canonical project task") -> RepoPlanValidationError:
@@ -174,18 +180,23 @@ def load_project_task(repo_root: Path | str, task_id: str) -> dict[str, Any]:
 
 
 def list_project_tasks(repo_root: Path | str) -> list[dict[str, Any]]:
-    """Enumerate all valid canonical project tasks under repository root."""
+    """Enumerate canonical tasks; reject an incomplete or unsafe inventory."""
     tasks_dir = Path(repo_root) / ".local-ai-hub" / "agent-os" / "tasks"
+    if tasks_dir.is_symlink() or getattr(tasks_dir, "is_junction", lambda: False)():
+        raise _reject("Canonical task directory cannot be a link")
     if not tasks_dir.is_dir():
+        if tasks_dir.exists():
+            raise _reject("Canonical task directory is unavailable")
         return []
+    entries = list(islice(tasks_dir.iterdir(), _MAX_PROJECT_TASKS + 1))
+    if len(entries) > _MAX_PROJECT_TASKS:
+        raise _reject("Canonical task inventory exceeds the record limit")
     tasks = []
-    for file in sorted(tasks_dir.glob("*.json")):
-        if file.name.endswith(".tmp"):
-            continue
+    for file in sorted(entry for entry in entries if entry.suffix == ".json"):
+        if file.is_symlink() or getattr(file, "is_junction", lambda: False)() or not file.is_file():
+            raise _reject("Canonical task record is unavailable")
         task_id = file.stem
-        if _identifier(task_id):
-            try:
-                tasks.append(load_project_task(repo_root, task_id))
-            except Exception:
-                continue
+        if not _identifier(task_id):
+            raise _reject("Canonical task filename has an invalid identifier")
+        tasks.append(load_project_task(repo_root, task_id))
     return tasks

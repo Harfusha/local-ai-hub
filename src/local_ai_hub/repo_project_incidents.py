@@ -10,6 +10,7 @@ import hashlib
 import math
 import re
 from collections.abc import Mapping
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from .repo_knowledge_privacy import contains_private_project_data
 from .repo_plan.schema_validation import RepoPlanValidationError
 
 _ALLOWED_OPERATION_CLASSES = {"agent", "command", "tool", "mcp", "verification"}
+_MAX_PROJECT_INCIDENT_RECORDS = 10000
 
 
 def _reject(message: str = "Invalid canonical project incident") -> RepoPlanValidationError:
@@ -149,20 +151,25 @@ def load_project_incident(repo_root: Path | str, incident_id: str) -> dict[str, 
 
 
 def list_project_incidents(repo_root: Path | str, *, resolved_only: bool = False) -> list[dict[str, Any]]:
-    """Enumerate canonical incidents under repository root."""
+    """Enumerate canonical incidents; reject an incomplete or unsafe inventory."""
     inc_dir = Path(repo_root) / ".local-ai-hub" / "agent-os" / "incidents"
+    if inc_dir.is_symlink() or getattr(inc_dir, "is_junction", lambda: False)():
+        raise _reject("Canonical incident directory cannot be a link")
     if not inc_dir.is_dir():
+        if inc_dir.exists():
+            raise _reject("Canonical incident directory is unavailable")
         return []
+    entries = list(islice(inc_dir.iterdir(), _MAX_PROJECT_INCIDENT_RECORDS + 1))
+    if len(entries) > _MAX_PROJECT_INCIDENT_RECORDS:
+        raise _reject("Canonical incident inventory exceeds the record limit")
     records = []
-    for file in sorted(inc_dir.glob("*.json")):
-        if file.name.endswith(".tmp"):
-            continue
+    for file in sorted(entry for entry in entries if entry.suffix == ".json"):
+        if file.is_symlink() or getattr(file, "is_junction", lambda: False)() or not file.is_file():
+            raise _reject("Canonical incident record is unavailable")
         inc_id = file.stem
-        if _identifier(inc_id):
-            try:
-                rec = load_project_incident(repo_root, inc_id)
-                if not resolved_only or rec.get("payload", {}).get("resolved") is True:
-                    records.append(rec)
-            except Exception:
-                continue
+        if not _identifier(inc_id):
+            raise _reject("Canonical incident filename has an invalid identifier")
+        rec = load_project_incident(repo_root, inc_id)
+        if not resolved_only or rec.get("payload", {}).get("resolved") is True:
+            records.append(rec)
     return records
