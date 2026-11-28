@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from .evidence import EvidenceStore, _evidence_path_under_root
 from .repo_knowledge import RepoKnowledgeStore, _digest_value, _encode, _path_for, validate_knowledge_file
+from .repo_knowledge_privacy import contains_private_project_data
 from .repo_plan.schema_validation import RepoPlanError
 from .repository_scope import RepositoryScopeError, authorized_repository_root, canonical_repository_root
 from .source_slice import read_source_slice
@@ -114,6 +115,8 @@ def candidate_from_file_card(
                        "generator": _GENERATOR},
         "evidence": locators, "relations": [],
     }
+    if contains_private_project_data(record):
+        return None
     record["provenance"]["generated_digest"] = _generation_digest(record)
     validate_knowledge_file(_path_for(record["kind"], record["id"]), _encode(record))
     return record

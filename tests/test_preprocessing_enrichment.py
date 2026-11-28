@@ -772,6 +772,26 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert observation["payload"]["layer"] == "interpretation"
         assert observation["evidence"][0]["content_digest"] == digest
         assert observation["provenance"]["origin_kind"] == "model"
+        from local_ai_hub.agent_context import ContextCompiler, ContextRequest
+        from local_ai_hub.agent_events import AgentStateStore
+
+        context = ContextCompiler(AgentStateStore(tmp_path / "context.sqlite")).compile(ContextRequest(
+            task_id="payment-retry", root=str(root), changed_paths=("billing.py",),
+        ))
+        business_context = context.get_elements_by_kind("business_observation")
+        assert len(business_context) == 1
+        assert "unreviewed" in business_context[0].content.casefold()
+        assert "idempotency key" in business_context[0].content.casefold()
+        unrelated_context = ContextCompiler(AgentStateStore(tmp_path / "context-unrelated.sqlite")).compile(
+            ContextRequest(task_id="css-only", root=str(root), changed_paths=("styles.css",)),
+        )
+        assert not unrelated_context.get_elements_by_kind("business_observation")
+        (root / "billing.py").write_text(source.replace("idempotency_key=idempotency_key", "idempotency_key=other_key"),
+                                          encoding="utf-8")
+        stale_context = ContextCompiler(AgentStateStore(tmp_path / "context-stale.sqlite")).compile(ContextRequest(
+            task_id="payment-retry-stale", root=str(root), changed_paths=("billing.py",),
+        ))
+        assert not stale_context.get_elements_by_kind("business_observation")
     finally:
         prep.close()
 

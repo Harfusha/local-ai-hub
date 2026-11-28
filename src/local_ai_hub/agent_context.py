@@ -425,6 +425,69 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
     return records
 
 
+def _canonical_project_business_observations(
+    request: ContextRequest, limit: int = 10,
+) -> list[ContextElement]:
+    if not request.root:
+        return []
+    from .repo_knowledge import RepoKnowledgeStore
+    from .repo_knowledge_privacy import contains_private_project_data
+
+    store = RepoKnowledgeStore(request.root)
+    manifest, _ = store.manifest()
+    catalog = store.catalog(verify_sources=True, max_records=128)
+    if catalog.get("complete") is not True:
+        raise ValueError("canonical business observation inventory is incomplete")
+    changed_paths = {str(path).replace("\\", "/").strip("/") for path in request.changed_paths if str(path).strip()}
+    observations: list[ContextElement] = []
+    for item in catalog["records"]:
+        record = item["record"]
+        payload = record.get("payload", {})
+        provenance = record.get("provenance", {})
+        if (
+            record.get("kind") != "observation"
+            or record.get("project_id") != manifest.get("project_id")
+            or payload.get("layer") != "interpretation"
+            or item.get("freshness") != "matching_sources"
+            or contains_private_project_data(record)
+        ):
+            continue
+        evidence_paths = tuple(
+            str(ref.get("path", "")) for ref in record.get("evidence", ())
+            if isinstance(ref, Mapping) and isinstance(ref.get("path"), str)
+        )
+        normalized_paths = tuple(path.replace("\\", "/").strip("/") for path in evidence_paths)
+        if changed_paths and not any(
+            source == changed or source.startswith(changed + "/")
+            for source in normalized_paths for changed in changed_paths
+        ):
+            continue
+        review_status = "review link present but unverified" if provenance.get("review_ref") else "unreviewed"
+        content = (
+            f"[PROJECT BUSINESS OBSERVATION; {review_status}; source-current] "
+            f"{payload.get('title', 'Business interpretation')}: {payload.get('statement', '')}"
+        )[:3000]
+        observations.append(ContextElement(
+            element_id=f"business_observation_{record.get('id', '')}",
+            source_kind="business_observation",
+            content=content,
+            estimated_tokens=_estimate_tokens(content),
+            reason="source-current project business interpretation; verify before treating as policy",
+            confidence=0.5,
+            freshness=time.time(),
+            provenance={
+                "project_id": manifest.get("project_id"),
+                "origin_kind": provenance.get("origin_kind", "unknown"),
+                "review_status": review_status,
+                "source_freshness": "matching_sources",
+                "evidence_paths": normalized_paths,
+            },
+        ))
+        if len(observations) >= max(1, min(10, limit)):
+            break
+    return observations
+
+
 def _rollback_after_failure(connection: Any, *, operation: str) -> None:
     try:
         connection.execute("ROLLBACK")
@@ -1007,6 +1070,15 @@ class ContextCompiler:
                 error=type(exc).__name__,
             ))
         candidates.extend(self._load_preloads(request, warnings, canonical_project_memory))
+        try:
+            business_observations = _canonical_project_business_observations(request, 10)
+        except Exception as exc:
+            business_observations = []
+            warnings.append(self._warning(
+                "business_observation_unavailable", "canonical business observations unavailable",
+                error=type(exc).__name__,
+            ))
+        candidates.extend((40, item) for item in business_observations)
         if changed_paths_truncated and request.include_diagnostics:
             diagnostic_content = (
                 "[CONTEXT DIAGNOSTICS] changed_paths_truncated=true "
