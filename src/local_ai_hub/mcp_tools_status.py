@@ -6,7 +6,7 @@ from typing import Any, Literal
 def local_ai_status(
     detail: Literal["brief"] = "brief",
     extra_fields: list[str] | None = None,
-    max_response_tokens: int = 0,
+    max_response_tokens: int | None = None,
     response_profile: str = "",
     reuse_key: str = "",
 ) -> dict[str, Any]:

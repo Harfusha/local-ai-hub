@@ -51,7 +51,7 @@ def local_ai_coord(
     tool_outcome: dict[str, Any] | None = None,
     state_revision: str = "",
     extra_fields: list[str] | None = None,
-    max_response_tokens: int = 0,
+    max_response_tokens: int | None = None,
     response_profile: str = "",
     reuse_key: str = "",
     include_diagnostics: bool = False,
@@ -854,19 +854,6 @@ def local_ai_coord(
             question_payload["response_budget_tokens"] = requested
         return services_module._compact(services_module.CLIENT.coord(**question_payload), "status", extra_fields=["question"])
     if action.startswith("task_"):
-        if action == "task_create":
-            if goal.strip() and objective.strip() and goal.strip() != objective.strip():
-                return services_module.contract_error("goal and objective must match when both are provided")
-            goal = goal.strip() or objective.strip() or task.strip()
-            if goal and (contract is None or isinstance(contract, dict) and not contract.get("goal")):
-                contract = {**(contract or {}), "goal": goal}
-                criteria_value = acceptance_criteria if acceptance_criteria is not None else criteria
-                if criteria_value is not None and "acceptance_criteria" not in contract:
-                    contract["acceptance_criteria"] = criteria_value
-                if scope and "scope" not in contract:
-                    contract["scope"] = scope
-                if description and "description" not in contract:
-                    contract["description"] = description
         task_kwargs: dict[str, services_module.Any] = {
             "action": action, "task_id": task_id, "contract": contract,
             "checkpoint": checkpoint, "status": status, "reason": reason,

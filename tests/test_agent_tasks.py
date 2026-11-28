@@ -1450,6 +1450,7 @@ def test_completed_uses_task_context_repo_root_without_worktree_checkpoint(
 ):
     repo_root = tmp_path / "repository"
     repo_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     context = ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-context-root")
     task = store.create(
         contract_with_criteria("tests"), context, repo_root=str(repo_root)
@@ -1513,6 +1514,7 @@ def test_checkpoint_rejects_client_change_to_nested_worktree_repo_root(
     foreign_root = tmp_path / "foreign"
     repo_root.mkdir()
     foreign_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     task = store.create(
         contract_with_criteria("tests"),
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-root-guard"),

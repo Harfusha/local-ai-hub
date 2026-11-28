@@ -94,6 +94,24 @@ class ReviewDiffChunkingTests(unittest.TestCase):
         self.assertFalse(result["review_consistency"]["semantic_truth_verified"])
         self.assertTrue(result["advisory_only"])
 
+    def test_review_prompt_receives_project_knowledge_context(self):
+        diff_text = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+        services = self._services(diff_text, estimate_tokens(diff_text), changed_files=["a.py"])
+        services._hybrid_context.return_value = {
+            "success": True,
+            "context": "BUSINESS RULE: paid orders cannot be rescheduled.",
+            "evidence": [{"evidence_id": "ev-business-rule"}],
+        }
+        calls = []
+        services.delegate = lambda payload: calls.append(payload) or {
+            "success": True, "text": "SUMMARY: No findings.", "model": "3b"
+        }
+
+        LocalAIServices.review_diff(services, {"root": "."})
+
+        assert calls
+        assert "BUSINESS RULE: paid orders cannot be rescheduled." in calls[0]["static_facts"]
+
     def test_structured_single_diff_review_grounds_exact_citation(self):
         diff_text = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
         services = self._services(diff_text, estimate_tokens(diff_text), changed_files=['a.py'])

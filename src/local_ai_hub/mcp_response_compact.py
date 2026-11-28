@@ -359,8 +359,11 @@ def _compact(
                              truncated=True, complete=False, has_more=True, budget_limited=True)
         else:
             compacted["text"] = returned_text
-            compacted["next_offset"] = raw_value["offset"] + len(returned_text)
-            if compacted["next_offset"] < raw_value["next_offset"]:
+            if raw_value.get("next_offset") is None:
+                compacted["next_offset"] = None
+            else:
+                compacted["next_offset"] = raw_value["offset"] + len(returned_text)
+            if type(raw_value.get("next_offset")) is int and compacted["next_offset"] < raw_value["next_offset"]:
                 compacted.update(partial=True, truncated=True, complete=False, has_more=True)
     if source_slice and raw_value.get("success") is True and isinstance(compacted, dict) and compacted.get("success") is True:
         identity_fields = tuple(key for key in SOURCE_SLICE_FIELDS if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
