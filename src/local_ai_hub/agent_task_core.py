@@ -30,7 +30,93 @@ from .sqlite_support import connect_sqlite, retry_busy
 TaskStore = None
 
 
+def _shared_project_task_store(repo_root: str) -> Any:
+    from .repo_knowledge import RepoKnowledgeStore
+
+    project_dir = Path(repo_root) / ".local-ai-hub"
+    if not (project_dir / "project.json").is_file():
+        raise ValueError("A stable project identity must be bootstrapped before project task operations")
+    store = RepoKnowledgeStore(repo_root)
+    manifest, _ = store.manifest()
+    if manifest["mode"] != "shared":
+        raise ValueError("Project tasks require shared Git-backed Agent OS storage")
+    return store
+
+
 class TaskCoreMixin:
+<<<<<<< HEAD
+=======
+    def _publish_project_task_contract(
+        self,
+        state: TaskState,
+        *,
+        repo_root: str,
+        actor: str,
+        idempotency_key: str,
+    ) -> bool | None:
+        """Publish the portable task contract before creating its local projection."""
+        if not repo_root:
+            return True
+        from .repo_plan.schema_validation import RepoPlanConflictError
+        from .repo_project_tasks import build_project_task_record
+        store = _shared_project_task_store(repo_root)
+        manifest, _ = store.manifest()
+        task_payload: dict[str, Any] = {
+            "task_id": state.task_id,
+            "status": state.status.value,
+            "contract": state.contract.to_dict(),
+            "checkpoint": state.checkpoint.to_dict(),
+        }
+        lineage = state.checkpoint.state_data.get("_portable_attempt")
+        if lineage is not None:
+            if not isinstance(lineage, Mapping):
+                raise ValueError("Portable task ancestry must be an object")
+            task_payload["previous_attempt"] = {
+                "attempt_id": lineage.get("origin_task_id"),
+                "parent_revision": lineage.get("handoff_revision"),
+            }
+        record = build_project_task_record(store, task_payload, provenance={
+            "origin_kind": "model" if actor.casefold() not in {"human", "user", "local-operator"} else "manual",
+        })
+        try:
+            existing = store.get("task", state.task_id, verify_sources=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            existing_payload = existing["record"].get("payload", {})
+            if (
+                existing["record"].get("project_id") == record["project_id"]
+                and existing_payload.get("task_id") == state.task_id
+                and existing_payload.get("contract") == record["payload"]["contract"]
+            ):
+                return False
+            raise RepoPlanConflictError("Canonical project task already exists with different contents")
+        result = store.save(
+            record, expected_revision="", owner="agent-task-create",
+            idempotency_key=idempotency_key,
+            authorize_write=lambda: True,
+        )
+        if result.get("success") is not True:
+            # Another agent may have won the create race after our read. Accept
+            # only the identical project contract; every divergent write stays
+            # an explicit conflict.
+            try:
+                concurrent = store.get("task", state.task_id, verify_sources=False)
+            except FileNotFoundError:
+                concurrent = None
+            if concurrent is not None:
+                concurrent_record = concurrent["record"]
+                concurrent_payload = concurrent_record.get("payload", {})
+                if (
+                    concurrent_record.get("project_id") == record["project_id"]
+                    and concurrent_payload.get("task_id") == state.task_id
+                    and concurrent_payload.get("contract") == record["payload"]["contract"]
+                ):
+                    return False
+            raise RepoPlanConflictError("Canonical project task publication was not confirmed")
+        return True
+
+>>>>>>> beaa1cfc (fix(agent-os): require canonical Git task owner)
     def create(
         self,
         contract: GoalContract,
@@ -73,6 +159,8 @@ class TaskCoreMixin:
                     outcome_unknown=False,
                 ) from exc
             raise
+        if canonical_root:
+            _shared_project_task_store(canonical_root)
         if _handoff_resume is not None:
             from .repo_task_handoff import validate_resume_creation
 
