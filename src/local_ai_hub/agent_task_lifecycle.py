@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 import sqlite3
 import tempfile
 import time
 from typing import Any
+from uuid import uuid4
 
 from .agent_events import AgentEvent
 from .agent_task_models import (
@@ -26,6 +28,7 @@ from .agent_task_models import (
 from .json_utils import dumps as json_dumps
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 from .task_memory_wire import task_memory_wire_tokens
+from .work_fencing import FencingLeaseStore
 
 
 TaskStore = None
@@ -326,6 +329,9 @@ class TaskLifecycleMixin:
         reason: str,
         actor: str,
         idempotency_key: str,
+        expected_binding: Mapping[str, Any] | None = None,
+        expected_root: str | None = None,
+        expected_criteria: Sequence[str] | None = None,
         checkpoint: TaskCheckpoint | None = None,
         response_budget_tokens: int | None = None,
         _allow_server_memory_refresh: bool = False,
@@ -334,6 +340,31 @@ class TaskLifecycleMixin:
         _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
         _operator_waiver: Mapping[str, Any] | None = None,
     ) -> TaskState:
+        if expected_binding is not None:
+            if (
+                target not in {TaskStatus.CANCELLED, TaskStatus.ACTIVE}
+                or not isinstance(expected_binding, Mapping)
+                or set(expected_binding) != {"goal", "session_id"}
+                or any(
+                    not isinstance(expected_binding.get(key), str)
+                    or not expected_binding[key]
+                    or expected_binding[key] != expected_binding[key].strip()
+                    or "\x00" in expected_binding[key]
+                    for key in ("goal", "session_id")
+                )
+                or not isinstance(expected_root, str)
+                or not expected_root
+                or expected_root != expected_root.strip()
+                or "\x00" in expected_root
+                or not isinstance(expected_criteria, Sequence)
+                or isinstance(expected_criteria, (str, bytes))
+                or not expected_criteria
+                or any(not isinstance(item, str) or not item or item != item.strip() for item in expected_criteria)
+                or len(set(expected_criteria)) != len(expected_criteria)
+            ):
+                raise ValueError("session-bound transition requires an exact goal, session, root, and criteria binding")
+        elif expected_root is not None or expected_criteria is not None:
+            raise ValueError("expected_root and expected_criteria require expected_binding")
         if _operator_waiver is not None and (
             target is not TaskStatus.COMPLETED
             or not isinstance(_operator_waiver, Mapping)
@@ -352,6 +383,14 @@ class TaskLifecycleMixin:
         current = self.get(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        if expected_binding is not None and (
+            not _task_matches_scope(current, expected_root, task_id)
+            or current.owner != actor
+            or current.contract.goal != expected_binding["goal"]
+            or current.context.session_id != expected_binding["session_id"]
+            or current.contract.acceptance_criteria != tuple(expected_criteria)
+        ):
+            raise ConcurrentTaskUpdateError("task session binding does not match")
         if _expected_completion_content is not None and (
             current.contract != _expected_completion_content[0]
             or current.context != _expected_completion_content[1]
@@ -600,7 +639,7 @@ class TaskLifecycleMixin:
 
         return retry_busy(_read_retry, retries=5, base_delay_seconds=0.02)
 
-    def complete(
+    def _complete_unfenced(
         self,
         task_id: str,
         *,
@@ -746,6 +785,61 @@ class TaskLifecycleMixin:
             _operator_waiver=operator_waiver,
         )
         return completed
+
+    def complete(
+        self,
+        task_id: str,
+        *,
+        reason: str = "completed by agent",
+        actor: str = "agent",
+        idempotency_key: str = "",
+        response_budget_tokens: int | None = None,
+        checkpoint: TaskCheckpoint | None = None,
+        _prepared_completion_updated_at: float | None = None,
+        _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
+        operator_waiver: Mapping[str, Any] | None = None,
+    ) -> TaskState:
+        """Complete a task under a shared, task-scoped cross-process fence."""
+        state_dir = self.state_store.db_path.parent
+        fencing_store = FencingLeaseStore(state_dir / "work_fencing.sqlite3")
+        resource = state_dir.resolve()
+        scope_path = f"agent-task-completion/{sha256(task_id.encode('utf-8')).hexdigest()}"
+        owner_id = f"task-completion-{uuid4().hex}"
+        attempt = None
+        lease = None
+        try:
+            attempt = fencing_store.claim_attempt(
+                resource,
+                task_id,
+                owner_id,
+                ttl_seconds=120.0,
+            )
+            lease = fencing_store.acquire(
+                resource,
+                owner_id,
+                [scope_path],
+                ttl_seconds=120.0,
+                attempt=attempt,
+            )
+            with fencing_store.commit_guard(lease, [scope_path]):
+                return self._complete_unfenced(
+                    task_id,
+                    reason=reason,
+                    actor=actor,
+                    idempotency_key=idempotency_key,
+                    response_budget_tokens=response_budget_tokens,
+                    checkpoint=checkpoint,
+                    _prepared_completion_updated_at=_prepared_completion_updated_at,
+                    _expected_completion_content=_expected_completion_content,
+                    operator_waiver=operator_waiver,
+                )
+        finally:
+            try:
+                if lease is not None:
+                    fencing_store.release(lease)
+            finally:
+                if attempt is not None:
+                    fencing_store.release_attempt(attempt)
 
     def claim(self, task_id: str, new_owner: str, *, actor: str) -> TaskState:
         """Adopt or claim task ownership by an authorized agent on this single-owner installation."""

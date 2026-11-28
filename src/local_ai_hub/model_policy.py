@@ -213,6 +213,10 @@ class ModelExecutionPolicy:
             large_ctx = min(large_ctx, model_ctx_limit)
             max_ctx = min(max_ctx, model_ctx_limit)
             background_ctx = min(background_ctx, model_ctx_limit)
+        if max_ctx > 65536:
+            # Model/context config cannot prove KV-cache memory capacity above 64K.
+            max_ctx = 65536
+            large_ctx = min(large_ctx, max_ctx)
         parallel = _safe_int(cfg.get("parallel", 1), 1, minimum=1)
 
         safe_in = _safe_int(input_tokens, 0, minimum=0)

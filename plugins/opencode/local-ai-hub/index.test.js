@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import test from "node:test"
-import { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
+import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
@@ -20,11 +20,79 @@ test("OpenCode extension leaves Hub tool transport to the native MCP client when
   assert.equal(usesNativeMcp({}), false)
 })
 
-test("managed MCP exposes only status and fixed-scope repository status", () => {
-  const managed = [tool("local_ai_status"), tool("local_ai_repo")]
+test("OpenCode adds the canonical root only to the Hub auto-model request", async () => {
+  const request = new Request("http://127.0.0.1:11435/api/chat/completions", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "auto", messages: [] }),
+  })
+  const event = { model: { id: "auto", providerID: "local-ai-hub" }, request }
+  assert.equal(await routeHubAutoModelRequest(event, "C:\\repo", "http://127.0.0.1:11435"), true)
+  assert.deepEqual(await event.request.json(), { model: "auto", messages: [], root: "C:\\repo" })
+  assert.equal(await routeHubAutoModelRequest({ model: { id: "gemma4:12b", providerID: "local-ai-hub" }, request }, "C:\\repo", "http://127.0.0.1:11435"), false)
+})
+
+test("OpenCode rejects conflicting roots and non-JSON Hub auto requests", async () => {
+  const request = (body, contentType = "application/json") => new Request("http://127.0.0.1:11435/api/chat/completions", {
+    method: "POST", headers: { "content-type": contentType }, body,
+  })
+  const event = body => ({ model: { id: "auto", providerID: "local-ai-hub" }, request: body })
+  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto", root: "C:\\other" }))), "C:\\repo", "http://127.0.0.1:11435"), /different repository root/)
+  await assert.rejects(routeHubAutoModelRequest(event(request("{}", "application/jsonp")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
+  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto" }))), "C:\\repo", "http://localhost:11435"), /IPv4 loopback origin/)
+})
+
+test("OpenCode scopes the routing hook to its Hub provider and disposes it", async () => {
+  const registrations = []
+  const disposed = []
+  const cleanup = await plugin.setup({
+    options: { server: { nativeMcp: true }, hubURL: "http://127.0.0.1:11435" },
+    storage: { get: async () => undefined },
+    location: { project: { canonical: "C:\\repo" } },
+    session: { hook: async (...args) => {
+      registrations.push(args)
+      return { dispose: async () => disposed.push(args[0]) }
+    } },
+  })
+  const route = registrations.find(([name]) => name === "http.request")
+  assert.ok(route)
+  assert.deepEqual(route[2], { providerID: "local-ai-hub" })
+  const event = {
+    model: { id: "auto", providerID: "local-ai-hub" },
+    request: new Request("http://127.0.0.1:11435/api/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "auto", messages: [] }),
+    }),
+  }
+  await route[1](event)
+  assert.equal((await event.request.json()).root, "C:\\repo")
+  await cleanup()
+  assert.ok(disposed.includes("http.request"))
+})
+
+test("managed MCP exposes only status, fixed-scope repository status, and task lifecycle", () => {
+  const managed = [tool("local_ai_status"), tool("local_ai_repo"), tool("local_ai_goal_task")]
   assert.deepEqual(selectManagedHubTools(managed), managed)
   assert.throws(() => selectManagedHubTools([...managed, tool("local_ai_task")]), /unexpected tool catalog/)
-  assert.throws(() => selectManagedHubTools([tool("local_ai_status")]), /unexpected tool catalog/)
+  assert.throws(() => selectManagedHubTools(managed.slice(0, 2)), /unexpected tool catalog/)
+})
+
+test("managed MCP tool calls carry only validated host OpenCode session metadata", () => {
+  assert.deepEqual(openCodeSessionMeta({ sessionID: "ses_opencode_123" }), {
+    _meta: { "ai.opencode/sessionID": "ses_opencode_123" },
+  })
+  assert.deepEqual(openCodeSessionMeta({}), {})
+  assert.throws(() => openCodeSessionMeta({ sessionID: "  " }), /invalid OpenCode session ID/)
+})
+
+test("managed OpenCode context hook gives accurate static guidance without project or network access", async () => {
+  const ctx = Object.defineProperty({}, "location", { get() { throw new Error("managed context must not inspect project") } })
+  const event = { system: [], tools: { local_ai_status: {}, local_ai_repo: {}, local_ai_goal_task: {} } }
+  await makeOpenCodeContextHook(ctx, { transport: "managed_pipe" })(event)
+  assert.match(event.system.at(-1).text, /local_ai_status/)
+  assert.match(event.system.at(-1).text, /local_ai_repo.*git_status/)
+  assert.match(event.system.at(-1).text, /local_ai_goal_task.*tasks bound to this OpenCode session/)
+  assert.match(event.system.at(-1).text, /verify.*Hub-configured command alias.*authentic receipts/)
+  assert.match(event.system.at(-1).text, /Completion remains receipt-gated/)
+  assert.equal(event.system.some(part => part.text.includes("Laya")), false)
 })
 
 test("managed MCP pipe retries pre-connect pipe races, then completes one authenticated request", async () => {

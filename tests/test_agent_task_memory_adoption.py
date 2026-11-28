@@ -688,10 +688,11 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
     finally:
         trace_context.reset_context(token)
 
-    with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
-        tasks.checkpoint(task.task_id, TaskCheckpoint(phase="work", state_data={"progress": 1}), actor="test")
-    stored = tasks.get(task.task_id)
+    stored = tasks.checkpoint(
+        task.task_id, TaskCheckpoint(phase="work", state_data={"progress": 1}), actor="test",
+    )
     assert stored is not None
+    assert stored.checkpoint.state_data["memory_audit_pending"] is True
     with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
         tasks._validate_memory_audit(stored)
     tasks._validate_memory_audit(replace(

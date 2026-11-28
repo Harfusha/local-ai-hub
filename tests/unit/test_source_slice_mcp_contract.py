@@ -52,6 +52,24 @@ def test_registered_source_reads_five_exact_lines_with_provenance(tmp_path, monk
     assert json_tokens(wire) <= 1800
 
 
+def test_registered_source_returns_useful_partial_page_with_cursor(tmp_path, monkeypatch):
+    from local_ai_hub.token_accounting import json_tokens
+
+    source = tmp_path / "large.py"
+    text = "x" * 12_000 + "\nend\n"
+    source.write_text(text, encoding="utf-8")
+    payload, wire = _wire(monkeypatch, tmp_path, "local_ai_artifact", {
+        "action": "source", "root": str(tmp_path), "path": "large.py",
+        "line_start": 1, "line_end": 2, "max_response_tokens": 512,
+    })
+    assert payload["success"] is True, payload
+    assert payload["partial"] is True
+    assert payload["truncated"] is True
+    assert payload["text"] and text.startswith(payload["text"])
+    assert payload["next_offset"] == len(payload["text"])
+    assert json_tokens(wire) <= 2048
+
+
 def test_registered_source_rejects_outside_workspace(tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.mkdir()
@@ -85,7 +103,7 @@ def test_empty_source_accepts_first_line_and_rejects_later_lines(tmp_path):
     assert later_line["error"] == "line_start exceeds the source line count"
 
 
-def test_source_never_claims_trimmed_transport_text_is_exact(tmp_path, monkeypatch):
+def test_source_budget_trimming_returns_partial_page_with_cursor(tmp_path, monkeypatch):
     source = tmp_path / "wide.py"
     source.write_text("x" * 10000 + "\n", encoding="utf-8")
     payload, wire = _wire(monkeypatch, tmp_path, "local_ai_artifact", {
@@ -93,8 +111,11 @@ def test_source_never_claims_trimmed_transport_text_is_exact(tmp_path, monkeypat
         "max_chars": 12000, "max_response_tokens": 512,
     })
     from local_ai_hub.token_accounting import json_tokens
-    assert json_tokens(wire) <= 512
-    assert payload["success"] is False or payload["text"] == "x" * 10000 + "\n"
+    assert json_tokens(wire) <= 2048
+    assert payload["success"] is True
+    assert payload["partial"] is True and payload["truncated"] is True
+    assert ("x" * 10000 + "\n").startswith(payload["text"])
+    assert payload["next_offset"] == len(payload["text"])
 
 
 def test_source_paginates_long_unicode_line_and_fences_revisions(tmp_path, monkeypatch):
@@ -234,4 +255,5 @@ def test_code_index_null_boolean_returns_typed_field_diagnostic(tmp_path, monkey
     assert payload["success"] is False
     assert payload["terminal"] is True and payload["retryable"] is False
     assert "result.stale" in payload["error"]
+    assert payload["status_code"] == 502
     assert payload["request_id"] == "req_fixture"

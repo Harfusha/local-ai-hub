@@ -5,6 +5,7 @@ import importlib.util
 import shutil
 import subprocess
 import sys
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,13 +36,21 @@ def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(
     report = json.loads(result.stdout)
     assert report["generated_manifest"] == {
         "path": "generated/opencode-mcp.json",
-        "status": "not_present",
+        "status": "not_required",
+        "reason": "OpenCode setup writes mcp.servers directly to its profile; the managed launcher uses a named-pipe bridge",
     }
     for key in ("configured", "installed", "trusted", "connected", "user_visible_tools"):
         assert report[key] == "NOT_VERIFIED"
     assert report["launcher"] == {
-        "status": "available",
+        "status": "blocked_pending_runtime_acceptance",
         "mode": "Windows AppContainer + named-pipe bridge",
+        "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
+        "blockers": [
+            "AppContainer named-pipe tool round-trip was tested with fake model and repo callbacks; live Hub backend is unverified",
+            "User-visible live Hub MCP invocation is not verified",
+            "128K context and Q4 KV capacity are not verified",
+            "Real-model GPU and task-receipt end-to-end acceptance is not verified",
+        ],
     }
     assert list(tmp_path.iterdir()) == []
 
@@ -75,7 +84,68 @@ def test_managed_opencode_launcher_help_remains_available():
     assert "--model" in result.stdout
 
 
-def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeypatch):
+def test_managed_launcher_fails_closed_before_creating_appcontainer_session(tmp_path, monkeypatch):
+    launcher = _load_launcher_module()
+    executable = tmp_path / "opencode.exe"
+    executable.write_bytes(b"placeholder")
+    node = tmp_path / "node.exe"
+    node.write_bytes(b"placeholder")
+    monkeypatch.setattr(launcher.shutil, "which", lambda _name: str(node))
+    called = False
+
+    def session_factory(_project):
+        nonlocal called
+        called = True
+        raise AssertionError("launcher must stay disabled until runtime acceptance")
+
+    result = launcher._run_managed(SimpleNamespace(
+        model="gemma4:12b-128k",
+        context_tokens=131072,
+        project=tmp_path,
+        executable=executable,
+        timeout_seconds=30,
+        hub_port=11435,
+        config=None,
+    ), session_factory=session_factory)
+
+    assert result == 2
+    assert called is False
+
+
+def test_managed_launcher_rejects_context_above_managed_launcher_ceiling(tmp_path, monkeypatch, capsys):
+    launcher = _load_launcher_module()
+    executable = tmp_path / "opencode.exe"
+    executable.write_bytes(b"placeholder")
+    node = tmp_path / "node.exe"
+    node.write_bytes(b"placeholder")
+    monkeypatch.setattr(launcher.shutil, "which", lambda _name: str(node))
+    called = False
+
+    def session_factory(_project):
+        nonlocal called
+        called = True
+        raise AssertionError("invalid context must be rejected before session creation")
+
+    result = launcher._run_managed_after_acceptance(SimpleNamespace(
+        model="gemma4:12b-128k",
+        context_tokens=131073,
+        project=tmp_path,
+        executable=executable,
+        timeout_seconds=30,
+        hub_port=11435,
+        config=None,
+    ), session_factory=session_factory)
+
+    assert result == 2
+    assert called is False
+    assert "4096 to 131072 for the managed launcher" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("opencode_args", "expected_command"), [
+    (["run", "say managed ok"], ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"]),
+    ([], ["--standalone"]),
+])
+def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeypatch, opencode_args, expected_command):
     launcher = _load_launcher_module()
     expected_pipe_name = r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
     stage = tmp_path / "session-stage"
@@ -144,8 +214,8 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
         config=None,
     )
 
-    result = launcher._run_managed(args, session_factory=lambda _project: session,
-                                   opencode_args=["run", "--standalone", "say managed ok"])
+    result = launcher._run_managed_after_acceptance(args, session_factory=lambda _project: session,
+                                                    opencode_args=opencode_args)
 
     assert result == 0
     assert session.closed is True
@@ -161,10 +231,11 @@ def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeyp
     assert bridge_arguments[-1] == str(stage / "opencode_pipe_client.cjs")
     application, command, environment = session.child
     assert application == str(stage / "opencode.exe")
-    assert command == ["run", "--standalone", "--model", "local-ai-hub/managed", "say managed ok"]
+    assert command == expected_command
     assert environment["OPENCODE_CONFIG"] == str(stage / "opencode.json")
     assert "LOCAL_AI_PIPE_SECRET" not in environment
     config = session.config_at_launch
+    assert config["model"] == "local-ai-hub/managed"
     provider = config["providers"]["local-ai-hub"]
     assert provider["models"]["managed"]["modelID"] == "gemma4:12b-128k"
     assert provider["models"]["managed"]["limit"]["context"] == 131072

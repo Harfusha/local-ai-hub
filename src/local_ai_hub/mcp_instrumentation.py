@@ -355,6 +355,14 @@ def _agent_output(
                  else services_module.project_agent_response)
     extra = arguments.get("extra_fields") or ()
     result = projector(value, enabled=detail_enabled, extra_fields=extra)
+    if isinstance(value, dict) and isinstance(result, dict):
+        for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
+            if isinstance(value.get(field), str):
+                result[field] = value[field]
+        for field in ("evidence_ids", "artifact_ids"):
+            items = value.get(field)
+            if isinstance(items, list) and all(isinstance(item, str) for item in items):
+                result[field] = items
     operation = arguments.get("laya_operation")
     if (tool == "local_ai_coord" and arguments.get("action") == "curate_dataset"
             and isinstance(operation, dict) and operation.get("action") == "runtime_status"
@@ -395,15 +403,6 @@ def _instrumented_tool(services_module: Any = None):
             budget_rejection = services_module._explicit_budget_rejection(arguments)
             if budget_rejection is not None:
                 return services_module._agent_output(budget_rejection, fn.__name__, arguments)
-            if (fn.__name__ == "local_ai_coord" and arguments.get("action") in {"claim", "release", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release"}
-                    and type(arguments.get("max_response_tokens")) is int
-                    and 0 < arguments["max_response_tokens"] < 512):
-                return services_module._agent_output(
-                    {"success": False, "error": "lease mutation requires max_response_tokens >= 512",
-                     "operation_not_started": True},
-                    fn.__name__, arguments,
-                )
-
             # Universal MCP-level Token Economy hard guard for all connected agents
             if fn.__name__ == "local_ai_repo":
                 act = arguments.get("action")
@@ -556,9 +555,15 @@ def _instrumented_tool(services_module: Any = None):
                     if routing_added and (requested_tokens <= 0 or services_module.json_tokens(candidate) <= requested_tokens):
                         clean = candidate
                         handoff_added = True
+            identity_source = clean
             clean = services_module._agent_output(
                 clean, fn.__name__, arguments,
             )
+            if isinstance(identity_source, dict) and isinstance(clean, dict):
+                services_module._restore_checkpoint_projection_fields(identity_source, clean)
+                for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
+                    if isinstance(identity_source.get(field), str):
+                        clean.setdefault(field, identity_source[field])
             if (
                 isinstance(clean, dict)
                 and clean.get("unsupported") is True
@@ -573,11 +578,22 @@ def _instrumented_tool(services_module: Any = None):
             contract_action = arguments.get(selector, parameter.default if parameter is not None else "")
             output_error = services_module.validate_operation_output(fn.__name__, str(contract_action), clean)
             if output_error is not None:
+                compacted_result = clean
                 clean = {
-                    "success": False, "status_code": 500, "terminal": True, "retryable": False,
+                    "success": False, "status_code": 502, "terminal": True, "retryable": False,
                     "error": f"MCP output contract failed: {output_error}",
                     "failure_kind": "output_contract_violation",
                 }
+                for source in (identity_source, compacted_result):
+                    if not isinstance(source, dict):
+                        continue
+                    for field in ("request_id", "context_id", "evidence_id", "artifact_id", "root", "task_id"):
+                        if field not in clean and isinstance(source.get(field), str):
+                            clean[field] = source[field]
+                    for field in ("evidence_ids", "artifact_ids"):
+                        value = source.get(field)
+                        if field not in clean and isinstance(value, list) and all(isinstance(item, str) for item in value):
+                            clean[field] = value
             duration_ms = (services_module.time.monotonic() - started) * 1000
             call_success = isinstance(clean, dict) and clean.get("success") is True
             services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id)

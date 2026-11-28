@@ -621,6 +621,7 @@ class TaskPlanSyncMixin:
         *,
         allow_server_memory_refresh: bool = False,
         allow_server_work_update: bool = False,
+        expected_revision: float | None = None,
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
         checkpoint = _preserve_checkpoint_memory_state(
@@ -707,6 +708,11 @@ class TaskPlanSyncMixin:
                             raise RuntimeError("task event exists without its durable projection")
                         replayed = self._row_to_state(current_row)
                         return replayed, []
+
+                if expected_revision is not None and current.updated_at != expected_revision:
+                    raise ConcurrentTaskUpdateError(
+                        f"Task {current.task_id} checkpoint revision changed; reload and retry"
+                    )
 
                 con.execute(
                     """

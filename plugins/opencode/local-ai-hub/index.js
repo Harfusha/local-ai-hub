@@ -10,12 +10,14 @@ const REQUEST_TIMEOUT_MS = 60000
 const HOOK_TIMEOUT_MS = 4000
 const MAX_HOOK_OUTPUT = 65536
 const MAX_STATIC_HOOKS = 4
+const MAX_HUB_ROUTE_BODY = 8 * 1024 * 1024
 const MAX_PIPE_FRAME = 65536
 const MAX_MCP_PIPE_RESPONSE = 65536
 const MAX_MCP_PIPE_WIRE = MAX_MCP_PIPE_RESPONSE + 16384
 const MAX_PIPE_CONNECT_ATTEMPTS = 40
 const MCP_STATUS_TOOL = "local_ai_status"
 const MCP_REPO_TOOL = "local_ai_repo"
+const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
 const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "edit_file", "write_file", "replace"])
 const CORE_HUB_TOOLS = new Set([
   "local_ai_status",
@@ -44,9 +46,76 @@ export function usesManagedMcpPipe(server) {
   return server?.transport === "managed_pipe"
 }
 
+export function openCodeSessionMeta(context) {
+  const sessionID = context?.sessionID
+  if (sessionID === undefined) return {}
+  if (typeof sessionID !== "string" || !sessionID || sessionID !== sessionID.trim() || sessionID.includes("\0") || sessionID.length > 128) {
+    throw new Error("invalid OpenCode session ID")
+  }
+  return { _meta: { "ai.opencode/sessionID": sessionID } }
+}
+
+export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
+  if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
+  let hub
+  try { hub = new URL(configuredHubURL) } catch { throw new Error("invalid Local AI Hub route URL") }
+  if (hub.protocol !== "http:" || hub.hostname !== "127.0.0.1" || !hub.port ||
+      hub.username || hub.password || hub.pathname !== "/" || hub.search || hub.hash) {
+    throw new Error("Local AI Hub route URL must be an IPv4 loopback origin with an explicit port")
+  }
+  if (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096) {
+    throw new Error("OpenCode project root is unavailable for Hub auto routing")
+  }
+  const request = event.request
+  const url = new URL(request?.url ?? "")
+  const expectedURL = new URL("/api/chat/completions", hub.origin)
+  if (request?.method !== "POST" || url.href !== expectedURL.href) {
+    throw new Error("Local AI Hub auto route endpoint did not match the configured provider")
+  }
+  const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
+  if (contentType !== "application/json") throw new Error("Local AI Hub auto route requires a JSON request")
+  const reader = request.clone().body?.getReader()
+  if (!reader) throw new Error("Local AI Hub auto route request body is unavailable")
+  const chunks = []
+  let size = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MAX_HUB_ROUTE_BODY) {
+        await reader.cancel()
+        throw new Error("Local AI Hub auto route request exceeds the size limit")
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  let payload
+  try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) }
+  catch { throw new Error("Local AI Hub auto route request is not valid JSON") }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== "auto") {
+    throw new Error("Local AI Hub auto route model did not match the selected OpenCode model")
+  }
+  if (payload.root !== undefined && payload.root !== root) {
+    throw new Error("Local AI Hub auto route request contains a different repository root")
+  }
+  if (payload.root === root) return false
+  payload.root = root
+  const headers = new Headers(request.headers)
+  headers.delete("content-length")
+  event.request = new Request(request, { headers, body: JSON.stringify(payload) })
+  return true
+}
+
 export function selectManagedHubTools(catalogTools) {
-  if (!Array.isArray(catalogTools) || catalogTools.length !== 2 ||
-      catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL) {
+  if (!Array.isArray(catalogTools) || catalogTools.length !== 3 ||
+      catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL ||
+      catalogTools[2]?.name !== MCP_GOAL_TASK_TOOL) {
     throw new Error("managed MCP pipe exposed an unexpected tool catalog")
   }
   return catalogTools
@@ -524,6 +593,36 @@ export function appendHubContextGuidance(event) {
   return true
 }
 
+function appendManagedHubContextGuidance(event) {
+  if (!Array.isArray(event?.system) || !event.tools || typeof event.tools !== "object" ||
+      !Object.hasOwn(event.tools, MCP_STATUS_TOOL) || !Object.hasOwn(event.tools, MCP_REPO_TOOL) ||
+      event.system.some(part => typeof part?.text === "string" && part.text.includes("Managed Local AI Hub guidance:"))) return false
+  const lifecycleAvailable = Object.hasOwn(event.tools, MCP_GOAL_TASK_TOOL)
+  event.system.push({
+    type: "text",
+    text: lifecycleAvailable
+      ? "Managed Local AI Hub guidance: `local_ai_status` reads brief readiness; `local_ai_repo` supports only read-only `git_status`; `local_ai_goal_task` manages tasks bound to this OpenCode session and fixed project. Its `verify` action runs only a Hub-configured command alias and records authentic receipts. Completion remains receipt-gated by Hub; do not claim success until Hub confirms it."
+      : "Managed Local AI Hub guidance: available tools are `local_ai_status` for brief readiness and `local_ai_repo` with only read-only `git_status`. Task lifecycle and receipts are unavailable in this managed MCP transport; do not claim those actions.",
+  })
+  return true
+}
+
+export function makeOpenCodeContextHook(ctx, serverConfig) {
+  const managedMcpPipe = usesManagedMcpPipe(serverConfig)
+  const activeContextHooks = { count: 0 }
+  return async event => {
+    if (managedMcpPipe) {
+      appendManagedHubContextGuidance(event)
+      return
+    }
+    appendHubContextGuidance(event)
+    const root = ctx.location?.project?.canonical
+    if (typeof root !== "string") return
+    const proactive = await runOpenCodeProactiveContext(serverConfig, root, event?.sessionID, activeContextHooks)
+    if (proactive) appendProactivePlanContext(event, proactive)
+  }
+}
+
 export function openMcp(server) {
   if (!server || !Array.isArray(server.command) || server.command.length !== 3 ||
       typeof server.command[0] !== "string" || !path.isAbsolute(server.command[0]) ||
@@ -657,22 +756,19 @@ export default {
       let preToolRegistration = null
       let permissionRegistration = null
       let contextRegistration = null
-      if (!usesManagedMcpPipe(serverConfig) && typeof ctx.session?.hook === "function") {
-        const activeContextHooks = { count: 0 }
+      let routeRegistration = null
+      if (typeof ctx.session?.hook === "function") {
         try {
-          contextRegistration = await ctx.session.hook("context", async event => {
-            appendHubContextGuidance(event)
-            const root = ctx.location?.project?.canonical
-            if (typeof root === "string") {
-              const proactive = await runOpenCodeProactiveContext(serverConfig, root, event?.sessionID, activeContextHooks)
-              if (proactive) {
-                appendProactivePlanContext(event, proactive)
-              }
-            }
-          })
+          contextRegistration = await ctx.session.hook("context", makeOpenCodeContextHook(ctx, serverConfig))
         } catch (error) {
           console.error("Local AI Hub OpenCode context hook registration failed", error)
         }
+      }
+      if (ctx.options?.hubURL !== undefined) {
+        if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
+        routeRegistration = await ctx.session.hook("http.request", async event => {
+          await routeHubAutoModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
+        }, { providerID: "local-ai-hub" })
       }
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.tool?.hook === "function") {
         const activeStaticHooks = { count: 0 }
@@ -727,7 +823,9 @@ export default {
               input: tool.inputSchema,
               options: { codemode: false },
               execute: async (args, context) => ({
-                content: JSON.stringify(await mcp.request("tools/call", { name: tool.name, arguments: args }, context?.signal))
+                content: JSON.stringify(await mcp.request("tools/call", {
+                  name: tool.name, arguments: args, ...openCodeSessionMeta(context),
+                }, context?.signal))
               }),
             })
           }
@@ -739,7 +837,9 @@ export default {
             description: tool.description,
             parameters: tool.inputSchema,
             execute: async (args, context) => ({
-              content: JSON.stringify(await mcp.request("tools/call", { name: tool.name, arguments: args }, context?.signal))
+              content: JSON.stringify(await mcp.request("tools/call", {
+                name: tool.name, arguments: args, ...openCodeSessionMeta(context),
+              }, context?.signal))
             }),
           })
         }
@@ -749,6 +849,7 @@ export default {
         try { await preToolRegistration?.dispose?.() } catch {}
         try { await permissionRegistration?.dispose?.() } catch {}
         try { await contextRegistration?.dispose?.() } catch {}
+        try { await routeRegistration?.dispose?.() } catch {}
         mcp?.stop()
       }
     } catch (error) {

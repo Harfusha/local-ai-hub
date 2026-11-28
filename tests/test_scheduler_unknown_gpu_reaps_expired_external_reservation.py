@@ -59,8 +59,9 @@ def test_scheduler_reaps_external_reservation_when_opencode_owner_pid_is_dead(tm
     scheduler._external_gpu_path = reservation_path
     scheduler._external_gpu_generation = None
     scheduler._internal_gpu_uncertain = False
+    scheduler._idle_maintenance_callbacks = []
 
-    assert scheduler._external_gpu_reserved() is False
+    scheduler._run_idle_maintenance_callbacks()
     assert probed == [99999999]
     assert store.read() is None
     assert not reservation_path.exists()

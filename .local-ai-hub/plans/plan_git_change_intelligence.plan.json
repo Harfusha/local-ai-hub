@@ -1,0 +1,45 @@
+{
+  "default_target_ref": "refs/heads/master",
+  "description": "Complete all 28 requirements in the attached goal. No backward compatibility or persistent legacy behavior; one-time migration during update only.",
+  "id": "plan_git_change_intelligence",
+  "lifecycle": "active",
+  "schema_version": 1,
+  "spec_refs": [
+    {
+      "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",
+      "revision": {
+        "content_sha256": "e6d8af9b47dce94814e8cd04054ecf130e975542d2c8a10a1da5b9e2430ebfa4",
+        "kind": "working"
+      }
+    }
+  ],
+  "tasks": {
+    "task_gci_audit_and_architecture": {
+      "acceptance_criteria": [
+        "All 28 specification requirements are implemented and traceably verified.",
+        "No backward compatibility or legacy runtime behavior remains except the one-time update migration.",
+        "Current source, tests, docs, packaging and standard update migration agree with the new design.",
+        "All required local verification and current-head CI checks pass.",
+        "PR #11 description and status reflect current evidence; standard merge completes only after all acceptance gates pass."
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Implement, audit, validate and document all requirements in the user specification. No backward compatibility or persistent legacy behavior; only a one-time update migration is allowed. Update PR #11 and merge through the standard workflow when all gates pass.",
+      "kind": "code",
+      "next_action": "Commit and push the measured critical-coverage correction; inspect current-head CI, then continue the remaining open requirement areas.",
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",
+          "revision": {
+            "content_sha256": "e6d8af9b47dce94814e8cd04054ecf130e975542d2c8a10a1da5b9e2430ebfa4",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Complete GCI requirements and PR #11 acceptance",
+      "work_status": "in_progress"
+    }
+  },
+  "title": "Git Change Intelligence & Commit Orchestration"
+}

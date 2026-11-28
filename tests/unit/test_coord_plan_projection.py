@@ -85,6 +85,124 @@ def test_plan_get_projection_preserves_empty_plan_sections() -> None:
     assert compacted["plan"] == plan
 
 
+def test_large_plan_get_returns_partial_plan_with_revision(monkeypatch, tmp_path) -> None:
+    class DummyClient:
+        def coord(self, **_kwargs):
+            return {
+                "success": True,
+                "plan_id": "plan_large",
+                "file_revision": "revision-after-read",
+                "rel_path": ".local-ai-hub/plans/plan_large.plan.json",
+                "plan": {
+                    "id": "plan_large",
+                    "title": "Large plan",
+                    "description": "history " * 4000,
+                    "results": [{"evidence_id": f"evidence-{index}"} for index in range(100)],
+                    "tasks": {"task_exact": {
+                        "title": "Bounded task",
+                        "acceptance_criteria": ["Keep partial output useful"],
+                        "description": "detail " * 4000,
+                    }},
+                },
+            }
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    tmp_path.mkdir(exist_ok=True)
+
+    result = mcp_server.local_ai_coord(
+        action="plan_get",
+        root=str(tmp_path),
+        plan_id="plan_large",
+        max_response_tokens=2048,
+        response_profile="compact",
+    )
+
+    assert result["success"] is True, result
+    assert result["partial"] is True
+    assert result["truncated"] is True
+    assert result["complete"] is False
+    assert result["file_revision"] == "revision-after-read"
+    assert result["plan"]["tasks"]["task_exact"]["acceptance_criteria"] == ["Keep partial output useful"]
+    assert "plan.results" in result["omitted_fields"]
+
+
+def test_plan_get_accounts_for_final_mcp_envelope_before_returning_full_plan(monkeypatch, tmp_path) -> None:
+    class DummyClient:
+        def coord(self, **_kwargs):
+            return {
+                "success": True,
+                "plan_id": "plan_wire_large",
+                "file_revision": "revision-wire-large",
+                "rel_path": ".local-ai-hub/plans/plan_wire_large.plan.json",
+                "plan": {
+                    "id": "plan_wire_large",
+                    "title": "Wire-sized plan",
+                    "description": "d" * 6000,
+                    "tasks": {"task_exact": {"title": "Exact task", "work_status": "planned"}},
+                },
+            }
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    tmp_path.mkdir(exist_ok=True)
+
+    result = mcp_server.local_ai_coord(
+        action="plan_get",
+        root=str(tmp_path),
+        plan_id="plan_wire_large",
+        max_response_tokens=2048,
+        response_profile="compact",
+    )
+
+    assert result["success"] is True, result
+    assert result["partial"] is True
+    assert result["truncated"] is True
+    assert result["file_revision"] == "revision-wire-large"
+    assert len(result["plan"]["description"]) <= 1200
+
+
+def test_plan_get_returns_task_identity_when_acceptance_criteria_exceed_budget(monkeypatch, tmp_path) -> None:
+    class DummyClient:
+        def coord(self, **_kwargs):
+            return {
+                "success": True,
+                "plan_id": "plan_dense",
+                "file_revision": "revision-dense-plan",
+                "rel_path": ".local-ai-hub/plans/plan_dense.plan.json",
+                "plan": {
+                    "id": "plan_dense",
+                    "title": "Dense plan",
+                    "lifecycle": "active",
+                    "spec_refs": [{"path": f"docs/spec-{index}.md", "revision": {"hash": "x" * 64}}
+                                  for index in range(12)],
+                    "tasks": {"task_exact": {
+                        "title": "Exact task",
+                        "work_status": "blocked",
+                        "blocker": "Waiting on runtime handshake",
+                        "next_action": "Verify after restart",
+                        "acceptance_criteria": [f"criterion {index}: " + "x" * 300 for index in range(60)],
+                    }},
+                },
+            }
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    tmp_path.mkdir(exist_ok=True)
+
+    result = mcp_server.local_ai_coord(
+        action="plan_get",
+        root=str(tmp_path),
+        plan_id="plan_dense",
+        max_response_tokens=2048,
+        response_profile="compact",
+    )
+
+    assert result["success"] is True, result
+    assert result["partial"] is True
+    assert result["file_revision"] == "revision-dense-plan"
+    assert result["plan"]["tasks"]["task_exact"]["work_status"] == "blocked"
+    assert result["plan"]["tasks"]["task_exact"]["blocker"] == "Waiting on runtime handshake"
+    assert "task.acceptance_criteria" in result["omitted_fields"]
+
+
 def test_plan_task_edit_budget_rejection_keeps_mutation_ack_and_revision() -> None:
     raw = {
         "success": True,
@@ -161,4 +279,115 @@ def test_plan_get_wire_budget_error_preserves_identity() -> None:
     assert structured.get("plan_id") == "plan_audit"
     assert structured.get("file_revision") == "rev1234567890abcdef"
     assert structured.get("rel_path") == ".local-ai-hub/plans/audit.plan.json"
+
+
+def test_large_plan_get_default_budget_returns_usable_partial_on_mcp_wire(monkeypatch, tmp_path) -> None:
+    class DummyClient:
+        def coord(self, **_kwargs):
+            return {
+                "success": True,
+                "plan_id": "plan_default_wire",
+                "file_revision": "revision-default-wire",
+                "rel_path": ".local-ai-hub/plans/plan_default_wire.plan.json",
+                "plan": {
+                    "id": "plan_default_wire",
+                    "title": "Large default-budget plan",
+                    "description": "history " * 2200,
+                    "results": [{"evidence_id": f"evidence-{index}"} for index in range(100)],
+                    "tasks": {
+                        "task_exact": {
+                            "title": "Exact task",
+                            "kind": "code",
+                            "work_status": "blocked",
+                            "next_action": "Verify the live response",
+                            "blocker": "Waiting on runtime handshake",
+                            "description": "detail " * 400,
+                            "acceptance_criteria": [f"criterion {index} " * 24 for index in range(12)],
+                        }
+                    },
+                },
+            }
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    options_token = mcp_server._CURRENT_RESPONSE_OPTIONS.set({
+        "action": "plan_get",
+        "tool": "local_ai_coord",
+        "response_profile": "compact",
+    })
+    try:
+        result = mcp_server.local_ai_coord(
+            action="plan_get",
+            root=str(tmp_path),
+            plan_id="plan_default_wire",
+            response_profile="compact",
+        )
+        _content, structured = mcp_server._build_mcp_budget_payload(
+            "local_ai_coord",
+            {"action": "plan_get", "root": str(tmp_path), "plan_id": "plan_default_wire", "response_profile": "compact"},
+            result,
+        )
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(options_token)
+
+    assert structured.get("success") is True, structured
+    assert structured.get("partial") is True
+    assert structured.get("truncated") is True
+    assert structured.get("complete") is False
+    assert structured.get("plan_id") == "plan_default_wire"
+    assert structured.get("file_revision") == "revision-default-wire"
+    assert structured.get("plan", {}).get("tasks", {}).get("task_exact", {}).get("work_status") == "blocked"
+
+
+def test_plan_get_uses_identity_only_partial_when_plan_body_cannot_fit(monkeypatch, tmp_path) -> None:
+    class DummyClient:
+        def coord(self, **_kwargs):
+            return {
+                "success": True,
+                "plan_id": "plan_tight_budget",
+                "file_revision": "revision-tight-budget",
+                "rel_path": ".local-ai-hub/plans/plan_tight_budget.plan.json",
+                "plan": {
+                    "id": "plan_tight_budget",
+                    "title": "Tight budget plan",
+                    "description": "history " * 2200,
+                    "results": [{"evidence_id": f"evidence-{index}"} for index in range(100)],
+                    "tasks": {
+                        "task_exact": {
+                            "title": "Exact task",
+                            "work_status": "blocked",
+                            "description": "detail " * 400,
+                            "acceptance_criteria": [f"criterion {index} " * 24 for index in range(12)],
+                        }
+                    },
+                },
+            }
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    args = {
+        "action": "plan_get",
+        "root": str(tmp_path),
+        "plan_id": "plan_tight_budget",
+        "max_response_tokens": 128,
+        "response_profile": "compact",
+    }
+    options_token = mcp_server._CURRENT_RESPONSE_OPTIONS.set({
+        "action": "plan_get",
+        "tool": "local_ai_coord",
+        "arguments": args,
+        "max_response_tokens": 128,
+        "response_profile": "compact",
+    })
+    try:
+        result = mcp_server.local_ai_coord(**args)
+        assert result.get("success") is True, result
+        _content, structured = mcp_server._build_mcp_budget_payload("local_ai_coord", args, result)
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(options_token)
+
+    assert structured.get("success") is True, structured
+    assert structured.get("partial") is True
+    assert structured.get("plan_id") == "plan_tight_budget"
+    assert structured.get("file_revision") == "revision-tight-budget"
+    assert structured.get("rel_path") == ".local-ai-hub/plans/plan_tight_budget.plan.json"
+    assert structured.get("next_action")
 

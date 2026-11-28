@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import hashlib
 import http.client
 import json
 import ntpath
@@ -22,6 +23,7 @@ MAX_MCP_RESPONSE_BYTES = 65_536
 MCP_PROTOCOL_VERSION = "2025-03-26"
 MCP_STATUS_TOOL_NAME = "local_ai_status"
 MCP_REPO_TOOL_NAME = "local_ai_repo"
+MCP_GOAL_TASK_TOOL_NAME = "local_ai_goal_task"
 MCP_STATUS_TOOL_SCHEMA = {
     "name": MCP_STATUS_TOOL_NAME,
     "description": "Read-only Hub and local-model readiness status.",
@@ -46,6 +48,201 @@ MCP_REPO_TOOL_SCHEMA = {
     },
     "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
 }
+MCP_GOAL_TASK_TOOL_SCHEMA = {
+    "name": MCP_GOAL_TASK_TOOL_NAME,
+    "description": "Create, inspect, checkpoint, resume, cancel, or receipt-gated complete a task bound to this OpenCode session and managed project.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["create", "get", "checkpoint", "resume", "cancel", "complete", "verify"]},
+            "task_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "goal": {"type": "string", "minLength": 1, "maxLength": 2048},
+            "acceptance_criteria": {
+                "type": "array", "minItems": 1, "maxItems": 32,
+                "items": {"type": "string", "minLength": 1, "maxLength": 512},
+            },
+            "checkpoint": {"type": "object"},
+            "alias": {"type": "string", "minLength": 1, "maxLength": 128},
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+}
+
+
+def _valid_goal_task_arguments(arguments: Any) -> bool:
+    if not isinstance(arguments, dict):
+        return False
+    action = arguments.get("action")
+    task_id = arguments.get("task_id")
+    if (not isinstance(task_id, str) or not task_id or task_id != task_id.strip()
+            or "\x00" in task_id or len(task_id) > 128):
+        return False
+    if action == "create":
+        criteria = arguments.get("acceptance_criteria")
+        return (
+            set(arguments) == {"action", "task_id", "goal", "acceptance_criteria"}
+            and isinstance(arguments.get("goal"), str)
+            and bool(arguments["goal"].strip())
+            and len(arguments["goal"]) <= 2048
+            and isinstance(criteria, list)
+            and 1 <= len(criteria) <= 32
+            and all(isinstance(item, str) and item.strip() and len(item) <= 512 for item in criteria)
+        )
+    if action == "checkpoint":
+        checkpoint = arguments.get("checkpoint")
+        required = {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}
+        if (set(arguments) != {"action", "task_id", "checkpoint"}
+                or not isinstance(checkpoint, dict) or set(checkpoint) != required
+                or not isinstance(checkpoint.get("phase"), str) or not checkpoint["phase"].strip()
+                or not isinstance(checkpoint.get("next_action"), str) or not checkpoint["next_action"].strip()
+                or not isinstance(checkpoint.get("state_data"), dict)):
+            return False
+        if any(not isinstance(checkpoint.get(field), list) or
+               any(not isinstance(item, str) or len(item) > 1024 for item in checkpoint[field])
+               for field in ("affected_paths", "evidence_ids", "blockers")):
+            return False
+        try:
+            return len(json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")) <= 16_384
+        except (TypeError, ValueError):
+            return False
+    if action == "verify":
+        alias = arguments.get("alias")
+        return (
+            set(arguments) == {"action", "task_id", "alias"}
+            and isinstance(alias, str)
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", alias) is not None
+        )
+    return action in {"get", "resume", "cancel", "complete"} and set(arguments) == {"action", "task_id"}
+
+
+def _task_is_bound_to_opencode_session(
+    task: Any, *, task_id: str, session_id: str, repository_root: str,
+) -> bool:
+    if not isinstance(task, dict) or task.get("task_id") != task_id or task.get("owner") != "opencode-local":
+        return False
+    context = task.get("context")
+    contract = task.get("contract")
+    checkpoint = task.get("checkpoint")
+    scope = checkpoint.get("state_data", {}).get("_agent_task_scope") if isinstance(checkpoint, dict) else None
+    criteria = contract.get("acceptance_criteria") if isinstance(contract, dict) else None
+    return (
+        task.get("repo_root") == repository_root
+        and isinstance(context, dict) and context.get("session_id") == session_id
+        and isinstance(contract, dict) and isinstance(contract.get("goal"), str) and bool(contract["goal"])
+        and isinstance(criteria, list) and all(isinstance(item, str) for item in criteria)
+        and isinstance(scope, dict) and scope.get("version") == 2 and scope.get("repo_root") == repository_root
+    )
+
+
+def _task_operation_key(action: str, task_id: str, session_id: str, root: str, payload: dict[str, Any], task: dict[str, Any] | None = None) -> str:
+    canonical = json.dumps(
+        {"action": action, "task_id": task_id, "session_id": session_id, "root": root,
+         "payload": payload, "task": task},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    )
+    return "opencode-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _call_local_ai_goal_task(arguments: dict[str, Any], session_id: str, repository_root: str) -> dict[str, Any]:
+    """Run a typed task API operation without starting the Hub service."""
+    action = arguments.get("action") if isinstance(arguments, dict) else ""
+    if (not _valid_goal_task_arguments(arguments) or not isinstance(session_id, str)
+            or not session_id or session_id != session_id.strip() or "\x00" in session_id
+            or len(session_id) > 128 or not _is_local_absolute_windows_path(repository_root)):
+        return {"success": False, "error": "invalid managed task request", "terminal": True, "retryable": False}
+    task_id = arguments["task_id"]
+    mutating = action != "get"
+    client = None
+    try:
+        from .client import HubClient
+
+        client = HubClient(auto_start=False)
+        client.agent = "opencode-local"
+        client.max_request_timeout = min(client.max_request_timeout, 30.0)
+        if action == "create":
+            contract = {"goal": arguments["goal"], "acceptance_criteria": arguments["acceptance_criteria"]}
+            result = client.coord(
+                action="task_create", root=repository_root, repo_root=repository_root,
+                task_id=task_id, contract=contract,
+                context={"session_id": session_id},
+                idempotency_key=_task_operation_key(action, task_id, session_id, repository_root, contract),
+                response_budget_tokens=3072,
+            )
+            expected_status = "planned"
+        else:
+            current_result = client.coord(
+                action="task_get", root=repository_root, task_id=task_id, response_budget_tokens=3072,
+            )
+            current = current_result.get("task") if isinstance(current_result, dict) else None
+            if not isinstance(current_result, dict) or current_result.get("success") is not True:
+                return current_result if isinstance(current_result, dict) else {"success": False, "error": "Hub task lookup failed"}
+            if not _task_is_bound_to_opencode_session(
+                current, task_id=task_id, session_id=session_id, repository_root=repository_root,
+            ):
+                return {"success": False, "error": "task/session binding did not match", "terminal": True, "retryable": False}
+            if action == "get":
+                return current_result
+            key = _task_operation_key(action, task_id, session_id, repository_root, arguments, current)
+            if action == "verify":
+                # shortcut: attempts deduplicate per checkpoint; record a new checkpoint before rerunning an alias.
+                request_id = hashlib.sha256(key.encode("ascii")).hexdigest()[:32]
+                return client.post(
+                    "/api/agent-state/verification",
+                    {"action": "project_command", "root": repository_root, "task_id": task_id,
+                     "session_id": session_id, "alias": arguments["alias"]},
+                    timeout=30.0, request_id=request_id,
+                )
+            elif action == "checkpoint":
+                result = client.coord(
+                    action="task_checkpoint", root=repository_root, task_id=task_id,
+                    checkpoint=arguments["checkpoint"], idempotency_key=key, response_budget_tokens=3072,
+                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
+                    expected_root=repository_root,
+                    expected_criteria=current["contract"]["acceptance_criteria"],
+                )
+                expected_status = None
+            elif action == "resume":
+                result = client.coord(
+                    action="task_resume", root=repository_root, task_id=task_id,
+                    idempotency_key=key, response_budget_tokens=3072,
+                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
+                    expected_root=repository_root,
+                    expected_criteria=current["contract"]["acceptance_criteria"],
+                )
+                expected_status = None
+            elif action == "cancel":
+                result = client.coord(
+                    action="task_transition", root=repository_root, task_id=task_id, status="cancelled",
+                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
+                    expected_root=repository_root,
+                    expected_criteria=current["contract"]["acceptance_criteria"],
+                    idempotency_key=key, response_budget_tokens=3072,
+                )
+                expected_status = "cancelled"
+            else:
+                result = client.coord(
+                    action="task_complete", root=repository_root, task_id=task_id,
+                    expected_binding={"goal": current["contract"]["goal"], "session_id": session_id},
+                    expected_root=repository_root,
+                    expected_criteria=current["contract"]["acceptance_criteria"],
+                    idempotency_key=key, response_budget_tokens=3072,
+                )
+                expected_status = "completed"
+        task = result.get("task") if isinstance(result, dict) else None
+        if (not isinstance(result, dict) or result.get("success") is not True
+                or not _task_is_bound_to_opencode_session(
+                    task, task_id=task_id, session_id=session_id, repository_root=repository_root,
+                ) or (expected_status is not None and task.get("status") != expected_status)):
+            return {"success": False, "outcome_unknown": mutating,
+                    "error": "Hub task operation was not confirmed against the bound session"}
+        return result
+    except Exception:
+        return {"success": False, "outcome_unknown": mutating, "error": "Hub task operation was not confirmed"}
+    finally:
+        if client is not None:
+            client.close()
 
 
 def _is_local_absolute_windows_path(value: str) -> bool:
@@ -246,13 +443,14 @@ def dispatch_managed_mcp_request(
     payload: dict[str, Any], status_handler: Callable[[dict[str, Any]], Any],
     *, session_state: dict[str, Any] | None = None,
     repo_status_handler: Callable[[str], Any] | None = None,
+    goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
     repository_root: str | None = None,
 ) -> dict[str, Any] | None:
     """Implement a deliberately narrow MCP surface for one managed session.
 
-    Only initialize, initialized notification, tools/list, local_ai_status, and
-    fixed-root read-only local_ai_repo git_status are reachable. All other tools
-    and protocol methods fail closed.
+    Only initialize, initialized notification, tools/list, local_ai_status,
+    fixed-root read-only local_ai_repo git_status, and the typed session-bound
+    local_ai_goal_task capability are reachable. All else fails closed.
     """
     if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
@@ -313,15 +511,27 @@ def dispatch_managed_mcp_request(
         tools = [MCP_STATUS_TOOL_SCHEMA]
         if repo_status_handler is not None and repository_root is not None:
             tools.append(MCP_REPO_TOOL_SCHEMA)
+        if goal_task_handler is not None and repository_root is not None:
+            tools.append(MCP_GOAL_TASK_TOOL_SCHEMA)
         return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}}
 
     if method == "tools/call":
         if state.get("initialized") is not True:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32002, "message": "Server not initialized"}}
-        if set(params) != {"name", "arguments"}:
+        if set(params) - {"name", "arguments", "_meta"} or not {"name", "arguments"}.issubset(params):
             return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32601, "message": "Tool is unavailable"}}
+                    "error": {"code": -32602, "message": "Invalid tool parameters"}}
+        opencode_session_id = None
+        if "_meta" in params:
+            metadata = params["_meta"]
+            session_id = metadata.get("ai.opencode/sessionID") if isinstance(metadata, dict) else None
+            if (not isinstance(metadata, dict) or set(metadata) != {"ai.opencode/sessionID"}
+                    or not isinstance(session_id, str) or not session_id
+                    or session_id != session_id.strip() or "\x00" in session_id or len(session_id) > 128):
+                return {"jsonrpc": "2.0", "id": request_id,
+                        "error": {"code": -32602, "message": "Invalid OpenCode session metadata"}}
+            opencode_session_id = session_id
         arguments = params.get("arguments")
         tool_name = params.get("name")
         if tool_name == MCP_STATUS_TOOL_NAME:
@@ -347,6 +557,16 @@ def dispatch_managed_mcp_request(
             handler = repo_status_handler
             safe_arguments = repository_root
             error_label = "local_ai_repo"
+        elif tool_name == MCP_GOAL_TASK_TOOL_NAME:
+            if (goal_task_handler is None or not isinstance(repository_root, str)
+                    or not _is_local_absolute_windows_path(repository_root)
+                    or not isinstance(opencode_session_id, str)
+                    or not _valid_goal_task_arguments(arguments)):
+                return {"jsonrpc": "2.0", "id": request_id,
+                        "error": {"code": -32602, "message": "Invalid or unavailable session-bound task request"}}
+            handler = lambda safe: goal_task_handler(safe, opencode_session_id, repository_root)
+            safe_arguments = dict(arguments)
+            error_label = MCP_GOAL_TASK_TOOL_NAME
         else:
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32601, "message": "Tool is unavailable"}}
@@ -599,6 +819,7 @@ class WindowsOpenCodePipeListener:
         io_timeout: float = 120.0,
         mcp_status_handler: Callable[[dict[str, Any]], Any] | None = None,
         mcp_repo_status_handler: Callable[[str], Any] | None = None,
+        mcp_goal_task_handler: Callable[[dict[str, Any], str, str], Any] | None = None,
     ) -> None:
         self.session_id = session_id
         self.pipe_name = build_pipe_name(session_id)
@@ -635,6 +856,7 @@ class WindowsOpenCodePipeListener:
         self.io_timeout = float(io_timeout)
         self.mcp_status_handler = mcp_status_handler or _call_local_ai_status
         self.mcp_repo_status_handler = mcp_repo_status_handler or _call_local_ai_repo_status
+        self.mcp_goal_task_handler = mcp_goal_task_handler or _call_local_ai_goal_task
         self.pipe_ready = threading.Event()
         self._stop_event = threading.Event()
         self._mcp_session_state: dict[str, Any] = {"initialized": False}
@@ -662,6 +884,10 @@ class WindowsOpenCodePipeListener:
         while not self._stop_event.is_set():
             try:
                 self.serve_once()
+            except BrokenPipeError:
+                # A disconnected client invalidates this pipe instance, not the listener.
+                if self._stop_event.is_set():
+                    return
             except Exception as exc:
                 if self._stop_event.is_set():
                     return
@@ -850,6 +1076,7 @@ class WindowsOpenCodePipeListener:
                 rpc_response = dispatch_managed_mcp_request(
                     payload, self.mcp_status_handler, session_state=self._mcp_session_state,
                     repo_status_handler=self.mcp_repo_status_handler,
+                    goal_task_handler=self.mcp_goal_task_handler,
                     repository_root=self.repository_root,
                 )
                 if rpc_response is None:

@@ -16,7 +16,7 @@ def handle_post_plan(handler: Any, payload: dict[str, Any], path: str, app: Any)
     if not path.startswith("/api/coord/plan_"):
         return False
     from .operation_contracts import operation_contract, validate_operation_arguments
-    from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanNotFoundError, RepoPlanValidationError
+    from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanError, RepoPlanNotFoundError, RepoPlanValidationError
 
     action = path.removeprefix("/api/coord/")
     actions = operation_contract("local_ai_coord")["actions"]
@@ -51,6 +51,22 @@ def handle_post_plan(handler: Any, payload: dict[str, Any], path: str, app: Any)
         handler._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
     except RepoPlanNotFoundError as exc:
         handler._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
+    except RepoPlanError as exc:
+        message = str(exc)
+        if "capacity reached; explicit archival required" in message:
+            handler._send(507, {
+                "success": False,
+                "status_code": 507,
+                "error": message,
+                "terminal": True,
+                "retryable": False,
+                "operation_not_started": True,
+                "mutation_applied": False,
+            })
+        elif isinstance(exc, RepoPlanValidationError):
+            handler._send(400, {"success": False, "error": message, "terminal": True, "retryable": False})
+        else:
+            raise
     except (ValueError, RepoPlanValidationError) as exc:
         handler._send(getattr(exc, "status_code", 400), {
             "success": False, "error": str(exc), "terminal": True, "retryable": False})
