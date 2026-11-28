@@ -32,6 +32,68 @@ fn verified_receipt_label(receipt: &Value) -> String {
     line
 }
 
+fn receipt_detail_lines(receipt: &Value, completion: &Value) -> Vec<String> {
+    let criterion = label(receipt, "criterion");
+    let contains_criterion = |key: &str| {
+        completion
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|value| value.as_str() == Some(criterion.as_str()))
+    };
+    let current_state = if contains_criterion("stale_criteria") {
+        "stale"
+    } else if contains_criterion("satisfied_criteria") {
+        "verified"
+    } else {
+        "not verified"
+    };
+    let mut lines = vec![
+        format!("Criterion: {criterion}"),
+        format!("Current state: {current_state}"),
+    ];
+    if let Some(passed) = receipt.get("passed").and_then(Value::as_bool) {
+        lines.push(format!(
+            "Receipt result: {}",
+            if passed { "passed" } else { "failed" }
+        ));
+    }
+    for (key, title) in [
+        ("receipt_id", "Receipt ID"),
+        ("evidence_type", "Evidence type"),
+        ("evidence_id", "Evidence ID"),
+        ("command_id", "Command ID"),
+        ("repository_revision", "Repository revision"),
+        ("mutation_generation", "Mutation generation"),
+        ("owner", "Owner"),
+        ("observed_at", "Observed at"),
+        ("expires_at", "Expires at"),
+    ] {
+        if let Some(value) = receipt.get(key).filter(|value| !value.is_null()) {
+            let text = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
+            lines.push(format!("{title}: {text}"));
+        }
+    }
+    if let Some(details) = receipt
+        .get("details")
+        .filter(|value| value.as_object().is_some_and(|v| !v.is_empty()))
+    {
+        let text = details.to_string();
+        let mut chars = text.chars();
+        let bounded: String = chars.by_ref().take(2048).collect();
+        lines.push(format!(
+            "Details: {}{}",
+            bounded,
+            if chars.next().is_some() { "…" } else { "" }
+        ));
+    }
+    lines
+}
+
 fn dependency_edges(tasks: &Value) -> Vec<String> {
     let mut edges = Vec::new();
     for task in tasks.as_array().into_iter().flatten() {
@@ -149,6 +211,20 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) {
         if execution["verified_receipts_truncated"].as_bool() == Some(true) {
             ui.small("Additional verified receipts are omitted from this bounded preview.");
         }
+    }
+    if let Some(receipts) = completion["receipts"].as_array().filter(|rows| !rows.is_empty()) {
+        ui.collapsing(format!("Current receipt details ({})", receipts.len()), |ui| {
+            for receipt in receipts.iter().take(12) {
+                ui.group(|ui| {
+                    for line in receipt_detail_lines(receipt, completion) {
+                        ui.small(line);
+                    }
+                });
+            }
+            if receipts.len() > 12 {
+                ui.small(format!("{} additional receipt records omitted from this view.", receipts.len() - 12));
+            }
+        });
     }
     let knowledge = &execution["knowledge_check"];
     if knowledge.is_object() {
@@ -317,6 +393,33 @@ mod tests {
         assert_eq!(
             verified_receipt_label(&row),
             "review source — receipt receipt-1 · source_review · parent audit"
+        );
+    }
+
+    #[test]
+    fn receipt_detail_exposes_current_validity_and_provenance() {
+        let receipt = json!({"criterion":"critical tests", "receipt_id":"r1", "passed":true,
+            "evidence_type":"test", "evidence_id":"e1", "command_id":"c1",
+            "repository_revision":"abc123", "mutation_generation":4, "owner":"reviewer",
+            "observed_at":10, "expires_at":20, "details":{"suite":"critical"}});
+        let completion = json!({"satisfied_criteria":["critical tests"], "stale_criteria":[]});
+        assert_eq!(
+            receipt_detail_lines(&receipt, &completion),
+            [
+                "Criterion: critical tests",
+                "Current state: verified",
+                "Receipt result: passed",
+                "Receipt ID: r1",
+                "Evidence type: test",
+                "Evidence ID: e1",
+                "Command ID: c1",
+                "Repository revision: abc123",
+                "Mutation generation: 4",
+                "Owner: reviewer",
+                "Observed at: 10",
+                "Expires at: 20",
+                "Details: {\"suite\":\"critical\"}",
+            ]
         );
     }
 }
