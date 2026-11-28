@@ -27,6 +27,7 @@ from .json_utils import backend_name as json_backend_name
 from .json_utils import dumps as json_dumps
 from .json_utils import dumps_bytes as json_dumps_bytes
 from .process_utils import is_rooted_path
+from .repo_plan.schema_validation import RepoPlanValidationError
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 
 
@@ -1297,7 +1298,19 @@ class ContextCompiler:
         if (self.incident_store is not None and isinstance(request.root, str)
                 and request.root == request.root.strip() and "\x00" not in request.root
                 and is_rooted_path(request.root)):
+<<<<<<< HEAD
             incidents = self.incident_store.list_incidents(limit=10, root=request.root)
+=======
+            try:
+                from .repo_knowledge import RepoKnowledgeStore
+                from .repo_project_incidents import list_project_incidents
+                project_store = RepoKnowledgeStore(request.root)
+                manifest, _ = project_store.manifest()
+                incidents = [item for item in list_project_incidents(request.root)
+                             if item.get("project_id") == manifest.get("project_id")][:10]
+            except (OSError, ValueError, RepoPlanValidationError):
+                incidents = []
+>>>>>>> 5ed9ec93 (fix(agent-os): handle incomplete project inventories)
             for inc in incidents:
                 if inc.ignored:
                     continue
