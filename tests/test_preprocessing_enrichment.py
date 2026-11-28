@@ -2,6 +2,7 @@ from contextlib import closing
 import hashlib
 import json
 import sqlite3
+import subprocess
 import tomllib
 import time
 from pathlib import Path
@@ -17,6 +18,7 @@ from local_ai_hub.preprocess import CARD_SCHEMA, PREPROCESS_ANALYZER_VERSION, Pr
 from local_ai_hub.config import load_config
 from local_ai_hub.hardware import PROFILE_OVERRIDES
 from local_ai_hub.repo_tools import RepositoryTools
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.scheduler import QueueFullError
 
 
@@ -700,6 +702,78 @@ def _enriched_card():
         "tests": [],
         "keywords": ["thing"],
     }
+
+
+def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
+    root = tmp_path / "billing"
+    root.mkdir()
+    source = (
+        "def retry_payment(order_id, idempotency_key):\n"
+        "    # payment retries preserve request identity\n"
+        "    return gateway.charge(order_id, idempotency_key=idempotency_key)\n"
+    )
+    (root / "billing.py").write_text(source, encoding="utf-8")
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    git_args = ["git", "-C", str(root)]
+    subprocess.run(git_args + ["init", "--quiet"], check=True, capture_output=True)
+    subprocess.run(git_args + ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                              "add", "billing.py", ".gitignore"], check=True, capture_output=True)
+    subprocess.run(git_args + ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                              "commit", "--quiet", "-m", "billing source"], check=True, capture_output=True)
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    card = {
+        **_enriched_card(),
+        "purpose": "Payment retry identity",
+        "side_effects": ["Payment retries reuse the same idempotency key."],
+        "evidence": [{
+            "field": "side_effects",
+            "value": "Payment retries reuse the same idempotency key.",
+            "quote": "idempotency_key=idempotency_key",
+        }],
+    }
+    config = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"model": "configured-model", "disable_llm_card_synthesis": False},
+        "security": {"knowledge_auto_publish_roots": [str(root)]},
+    }
+    gpu_calls = []
+    gpu = SimpleNamespace(
+        ready=lambda: True,
+        generate_many=lambda tasks, **_kwargs: gpu_calls.extend(tasks) or [
+            {"success": True, "model": "configured-model", "data": card} for _ in tasks
+        ],
+    )
+    prep = ProjectPreprocessor(config, _Noop(), SimpleNamespace(index_reset=False, workspace_id=lambda _path: "workspace"), _Noop(), _Noop(),
+                               RepositoryTools(config), background_gpu=gpu)
+    prep._gpu_yield = lambda: False
+    prep._scheduler_background_allowed = lambda: True
+    try:
+        prep.enabled = True
+        assert prep.register(str(root))["success"] is True
+        digest = _card_ref(prep, root, "billing.py", (root / "billing.py").read_bytes())
+        assert prep._file_card_enrichment_enabled()
+        with closing(prep._connect()) as con:
+            item = con.execute("SELECT * FROM file_refs WHERE root=? AND path='billing.py'", (str(root),)).fetchone()
+        prep._find_next_files = lambda _root, _limit: [item]
+        progressed = prep._step_file_card({"root": str(root), "phase": "files"})
+        with closing(prep._connect()) as con:
+            enrichment = con.execute(
+                "SELECT status,attempts,last_error FROM file_card_enrichment WHERE content_hash=?", (digest,),
+            ).fetchone()
+        assert progressed is True, (prep._stats, len(gpu_calls), tuple(enrichment) if enrichment else None)
+        records = RepoKnowledgeStore(root).catalog()["records"]
+        observations = [row for row in records if row["record"]["kind"] == "observation"]
+        assert len(observations) == 1
+        observation = observations[0]["record"]
+        assert observation["payload"]["layer"] == "interpretation"
+        assert observation["evidence"][0]["content_digest"] == digest
+        assert observation["provenance"]["origin_kind"] == "model"
+    finally:
+        prep.close()
 
 
 @pytest.mark.parametrize("phase", ["inventory", "hash"])

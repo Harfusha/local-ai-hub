@@ -703,6 +703,10 @@ class PreprocessCardsMixin:
                 self._finish_file_card_enrichment(claim, success=False,
                                                   error="source hash changed before card commit")
                 continue
+            from .repo_knowledge_discovery import publish_file_card_candidate
+            publish_file_card_candidate(
+                self.config, root, str(item["path"]), source_hash, grounded_data, generated_model,
+            )
             progressed = True
             with self._stats_lock:
                 self._stats["file_card_generations"] = self._stats.get("file_card_generations", 0) + 1
