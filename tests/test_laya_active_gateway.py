@@ -47,7 +47,7 @@ def test_laya_model_routing_and_pruning():
 
     smart_rec = gateway.route_model("refactor the module and review the related tests")
     assert smart_rec.tier == ModelTier.SMART
-    assert smart_rec.model_name == "qwen2.5-coder:3b"
+    assert smart_rec.model_name == "qwen2.5-coder:7b"
 
     # Context pruning
     files = ["src/core/engine.py", "tests/test_unrelated.py", "src/auth/tokens.py"]
