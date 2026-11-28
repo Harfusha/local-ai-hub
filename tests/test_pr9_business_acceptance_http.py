@@ -216,7 +216,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             },
         })
         assert status == 400 and uninitialized_task["success"] is False
-        assert "stable project_id" in uninitialized_task["error"]
+        assert "stable project identity" in uninitialized_task["error"]
         assert not app.agent_tasks.has_task("task-uninitialized-project")
 
         readonly_root = tmp_path / "readonly-project"
@@ -241,8 +241,9 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
                 "non_goals": [], "constraints": [], "risk_profile": "normal",
             },
         })
-        assert status == 200 and readonly_task["success"] is True, readonly_task
-        assert app.agent_tasks.has_task("task-readonly-project")
+        assert status == 400 and readonly_task["success"] is False, readonly_task
+        assert "shared Git-backed Agent OS storage" in readonly_task["error"]
+        assert not app.agent_tasks.has_task("task-readonly-project")
         assert not (readonly_control / "agent-os/tasks/task-readonly-project.json").exists()
 
         status, preview = _post(base_url, "/api/repo/knowledge/manage", batch)
