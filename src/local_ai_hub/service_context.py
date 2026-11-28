@@ -351,7 +351,28 @@ class ServiceContextMixin:
 
     def _hybrid_context(self, *args: Any, **kwargs: Any) -> Any:
         from .service_hybrid_context import _hybrid_context as _impl_hybrid_context
-        return _impl_hybrid_context(self, *args, **kwargs)
+        from .repo_knowledge import attach_knowledge_context, reserve_knowledge_context
+
+        packed_args = args
+        knowledge: dict[str, Any] = {"status": "skipped", "text": ""}
+        token_budget = kwargs.get("max_tokens")
+        root = args[0] if args else kwargs.get("root")
+        query = args[1] if len(args) > 1 else kwargs.get("query")
+        if isinstance(root, str) and isinstance(query, str) and type(token_budget) is int and token_budget >= 512:
+            try:
+                knowledge, technical_budget = reserve_knowledge_context(
+                    self.config, root, query, token_budget=token_budget,
+                    changed_paths=tuple(kwargs.get("changed_paths") or ()),
+                )
+                if technical_budget < token_budget:
+                    kwargs = {**kwargs, "max_tokens": technical_budget}
+            except Exception:
+                knowledge = {"status": "unavailable", "text": "", "needs_revalidation": True}
+        packed = _impl_hybrid_context(self, *packed_args, **kwargs)
+        return (
+            attach_knowledge_context(packed, knowledge, token_budget=token_budget)
+            if isinstance(packed, dict) and type(token_budget) is int else packed
+        )
 
     def recommend_direct_rag_strategy(self, root: str, query: str, *, workspace: str) -> str | None:
         from .service_hybrid_context import recommend_direct_rag_strategy as _impl_recommend_rag

@@ -96,15 +96,22 @@ def test_coord_task_create_accepts_only_one_contract_object():
     assert set(action["allowed"]) == {"root", "task_id", "contract"}
     assert set(action["required"]) == {"root", "contract"}
     assert validate_operation_arguments(
-        "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g"}},
+        "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g", "acceptance_criteria": ["criterion"]}},
     ) is None
+    for criteria in (None, [], ["  "], [1]):
+        contract = {"goal": "g"}
+        if criteria is not None:
+            contract["acceptance_criteria"] = criteria
+        assert validate_operation_arguments("local_ai_coord", "task_create", {
+            "root": "C:/fixture", "contract": contract,
+        }) is not None
     for field, value in {
         "goal": "g", "task": "g", "title": "g", "description": "g",
         "acceptance_criteria": ["a"], "criteria": ["a"], "scope": "task",
         "paths": ["src/a.py"], "path": "src/a.py", "file": "src/a.py",
     }.items():
         assert validate_operation_arguments(
-            "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g"}, field: value},
+            "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g", "acceptance_criteria": ["criterion"]}, field: value},
         ) is not None
 
 
@@ -112,9 +119,12 @@ def test_coord_task_create_non_empty_contract_uses_object_constraint():
     schema = operation_parameters_schema("local_ai_coord")
     task_create = next(
         rule["then"] for rule in schema["allOf"]
-        if rule.get("if", {}).get("properties", {}).get("action", {}).get("enum") == ["task_create"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "task_create"
+        and "required" in rule.get("then", {}).get("properties", {}).get("contract", {})
     )
-    assert task_create["properties"]["contract"] == {"minProperties": 1}
+    contract = task_create["properties"]["contract"]
+    assert contract["required"] == ["goal", "acceptance_criteria"]
+    assert contract["properties"]["acceptance_criteria"]["minItems"] == 1
 
 
 def test_coord_laya_decision_is_base_action_and_requires_only_repository_root():

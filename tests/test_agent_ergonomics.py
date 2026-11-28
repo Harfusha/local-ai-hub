@@ -481,20 +481,35 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
         assert chk["next_action"] == "pytest passed"
         assert chk["affected_paths"] == ["src/a.py"]
 
+<<<<<<< HEAD
         local_ai_coord(action="negative_knowledge_record", record={
             "message": "bug in regex", "operation_class": "ValueError", "affected_paths": ["src/re.py"],
+=======
+        project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+        project_dir = tmp_path / ".local-ai-hub"
+        project_dir.mkdir()
+        (project_dir / "project.json").write_text(json.dumps({
+            "schema_version": 1, "project_id": project_id, "mode": "shared",
+        }), encoding="utf-8")
+        local_ai_coord(action="negative_knowledge_preview", record={
+            "operation_class": "agent", "error_class": "ValueError",
+            "signature_hash": "0123456789abcdef", "resolved": False,
+            "redacted_message": "bug in regex", "affected_paths": ["src/re.py"],
+>>>>>>> 4ff358ec (feat(agent-os): enforce git-first business contracts)
         }, root=str(tmp_path))
         assert mock_client.post.called
         incident_calls = [
             call for call in mock_client.post.call_args_list
-            if call.args[0] == "/api/agent-state/incidents"
+            if call.args[0] == "/api/repo/knowledge/manage"
         ]
         assert incident_calls
         payload = incident_calls[-1].args[1]
+        assert payload["action"] == "preview_batch"
         assert payload.get("root") == str(tmp_path), payload
-        assert payload["message"] == "bug in regex"
-        assert payload["operation_class"] == "ValueError"
-        assert payload["affected_paths"] == ["src/re.py"]
+        record = payload["records"][0]["record"]
+        assert record["payload"]["redacted_message"] == "bug in regex"
+        assert record["payload"]["operation_class"] == "agent"
+        assert record["payload"]["affected_paths"] == ["src/re.py"]
 
 
 def test_task_compress_and_review_use_canonical_inputs():
@@ -1183,7 +1198,9 @@ def test_coord_claim_uses_paths_list():
 def test_coord_task_create_rejects_flat_contract_aliases():
     with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.coord.return_value = {"success": True, "task_id": "T1"}
-        res = local_ai_coord(action="task_create", root="/repo", contract={"goal": "Fix memory leak"})
+        res = local_ai_coord(action="task_create", root="/repo", contract={
+            "goal": "Fix memory leak", "acceptance_criteria": ["Leak no longer reproduces"],
+        })
         assert res.get("success") is True, f"task_create with contract failed: {res}"
         assert mc.coord.call_count >= 1
         contract = mc.coord.call_args[1].get("contract", {})

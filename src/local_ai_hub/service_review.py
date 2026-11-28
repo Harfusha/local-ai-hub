@@ -198,6 +198,7 @@ class ServiceReviewMixin:
             ))[:64]
         else:
             laya_evidence_ids = []
+        project_context = ""
         review_root = args.get("root")
         if not laya_evidence_ids and isinstance(review_root, str) and review_root.strip():
             pack_context = getattr(self, "_hybrid_context", None)
@@ -213,6 +214,10 @@ class ServiceReviewMixin:
                             if isinstance(path, str)
                         )[:64],
                     )
+                    if isinstance(packed_context, dict) and packed_context.get("success") is True:
+                        context_text = packed_context.get("context")
+                        if isinstance(context_text, str) and context_text.strip():
+                            project_context = fit_text(context_text, 400).text
                     evidence = packed_context.get("evidence", []) if isinstance(packed_context, dict) else []
                     laya_evidence_ids = list(dict.fromkeys(
                         row.get("evidence_id") for row in evidence
@@ -222,6 +227,12 @@ class ServiceReviewMixin:
                     ))[:64] if isinstance(evidence, list) else []
                 except Exception:
                     laya_evidence_ids = []
+        if project_context:
+            det_hint = fit_text(
+                det_hint + "\nPROJECT CONTEXT (advisory; verify against changed code and current sources):\n"
+                + project_context,
+                1100,
+            ).text
         complexity_hint = review_diff_complexity(args, det_diff, diff)
         full_route = self.router.classify(
             instructions + det_hint, diff_text, "review", complexity_hint
