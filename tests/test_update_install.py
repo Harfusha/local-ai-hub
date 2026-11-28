@@ -161,6 +161,11 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         "git", "-C", str(install), "-c", "user.name=Fixture", "-c",
         "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout",
     ], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(install), "remote", "add", "origin",
+         "https://example.invalid/org/update-install.git"],
+        check=True,
+    )
     (install / "config.toml").write_text("# preserve\n", encoding="utf-8")
     venv = install / ".venv"
     venv.mkdir()
