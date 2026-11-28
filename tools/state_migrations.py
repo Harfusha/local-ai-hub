@@ -158,6 +158,39 @@ def _is_supported_unversioned_v5_state(root: Path) -> bool:
     return True
 
 
+def _reject_retired_memory_tenant_state(root: Path) -> None:
+    database = root / "agent_state.sqlite"
+    if not database.exists():
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("agent state path is not a regular database file; state is unchanged")
+    uri = database.resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError("agent state failed integrity check; state is unchanged")
+            if con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_memory_records'"
+            ).fetchone() is None:
+                return
+            columns = {str(row[1]) for row in con.execute("PRAGMA table_info(agent_memory_records)")}
+            if "provenance" not in columns:
+                return
+            retired = con.execute(
+                "SELECT 1 FROM agent_memory_records WHERE "
+                "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant') IS NOT NULL "
+                "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_key') IS NOT NULL "
+                "LIMIT 1"
+            ).fetchone()
+            if retired:
+                raise RuntimeError(
+                    "state contains retired tenant identity in agent_memory_records.provenance; "
+                    "state is unchanged. Offline conversion and data revalidation are required before update."
+                )
+    except sqlite3.Error as exc:
+        raise RuntimeError(f"agent state preflight failed; state is unchanged: {exc}") from exc
+
+
 def _create_file_card_enrichment_v7(con: sqlite3.Connection, *, appended_claim_id: bool) -> None:
     con.execute("ALTER TABLE file_card_enrichment RENAME TO file_card_enrichment_migration_v6")
     con.execute("""CREATE TABLE file_card_enrichment (
@@ -612,6 +645,137 @@ def _migrate_work_order_receipts_11_to_12(state: Path) -> None:
         raise RuntimeError("work order receipts failed verification after 11->12 migration")
 
 
+def _archive_unsigned_problem_dispositions(value: Any) -> tuple[Any, bool]:
+    changed = False
+    if isinstance(value, list):
+        result = []
+        for item in value:
+            converted, item_changed = _archive_unsigned_problem_dispositions(item)
+            result.append(converted)
+            changed |= item_changed
+        return result, changed
+    if not isinstance(value, dict):
+        return value, False
+    result = {}
+    for key, item in value.items():
+        converted, item_changed = _archive_unsigned_problem_dispositions(item)
+        result[key] = converted
+        changed |= item_changed
+    registry = result.get("_verified_execution_problems")
+    if isinstance(registry, dict):
+        for record in registry.values():
+            if not isinstance(record, dict):
+                continue
+            active = record.get("dispositions", [])
+            if not isinstance(active, list):
+                raise ValueError("invalid execution problem history during 12->13 migration")
+            unsigned = [entry for entry in active if not (
+                isinstance(entry, dict) and isinstance(entry.get("authentication"), dict)
+                and entry["authentication"].get("scheme") == "ed25519"
+                and set(entry["authentication"]) >= {
+                    "reviewer_id", "task_id", "repository_id", "public_key",
+                    "public_key_sha256", "payload_sha256", "signature_sha256", "signature",
+                }
+            )]
+            if unsigned:
+                if len(unsigned) + len(record.get("historical_dispositions", [])) > 16:
+                    raise ValueError("execution problem history exceeds migration bound")
+                archived = list(record.get("historical_dispositions", []))
+                archived.extend({"status": "unverified", "entry": entry} for entry in unsigned)
+                record["historical_dispositions"] = archived
+                record["dispositions"] = [entry for entry in active if entry not in unsigned]
+                changed = True
+    return result, changed
+
+
+def _migrate_problem_dispositions_12_to_13(state: Path) -> None:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("agent state path is not a regular database file")
+    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("agent state database failed integrity check")
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        targets = {
+            "agent_tasks_projection": ("checkpoint",),
+            "agent_events": ("payload",),
+            "agent_snapshots": ("state",),
+        }
+        updates: list[tuple[str, str, str, Any, Any]] = []
+        for table, columns in targets.items():
+            if table not in tables:
+                continue
+            available = {str(row[1]) for row in con.execute(f'PRAGMA table_info("{table}")')}
+            for column in columns:
+                if column not in available:
+                    raise RuntimeError(f"unsupported {table} layout for 12->13 migration")
+                key = "task_id" if table == "agent_tasks_projection" else (
+                    "event_id" if table == "agent_events" else "snapshot_id"
+                )
+                if key not in available:
+                    raise RuntimeError(f"unsupported {table} identity for 12->13 migration")
+                for row_id, raw in con.execute(f'SELECT "{key}", "{column}" FROM "{table}"'):
+                    try:
+                        parsed = json.loads(raw or "{}")
+                    except (TypeError, json.JSONDecodeError) as exc:
+                        raise RuntimeError(f"invalid JSON in {table}.{column}") from exc
+                    converted, changed = _archive_unsigned_problem_dispositions(parsed)
+                    if changed:
+                        updates.append((table, column, key, row_id, json.dumps(
+                            converted, ensure_ascii=False, separators=(",", ":"),
+                        )))
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            for table, column, key, row_id, value in updates:
+                result = con.execute(
+                    f'UPDATE "{table}" SET "{column}"=? WHERE "{key}"=?', (value, row_id),
+                )
+                if result.rowcount != 1:
+                    raise RuntimeError(f"{table} row changed during 12->13 migration")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("agent state database failed integrity check after 12->13 migration")
+
+
+def _state_schema_v13(state: Path) -> bool:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return _state_schema_v12(state)
+    try:
+        with closing(sqlite3.connect(database, timeout=5.0)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                return False
+            tables = {str(row[0]) for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            for table, column in (("agent_tasks_projection", "checkpoint"),
+                                  ("agent_events", "payload"), ("agent_snapshots", "state")):
+                if table not in tables:
+                    continue
+                for (raw,) in con.execute(f'SELECT "{column}" FROM "{table}"'):
+                    value = json.loads(raw or "{}")
+                    converted, changed = _archive_unsigned_problem_dispositions(value)
+                    if changed or converted != value:
+                        return False
+            return _state_schema_v12(state)
+    except (OSError, sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _migrate_problem_dispositions_12_to_13_checked(state: Path) -> None:
+    _migrate_problem_dispositions_12_to_13(state)
+    if not _state_schema_v13(state):
+        raise RuntimeError("execution problem disposition migration failed verification")
+
+
 def _migrate_agent_schema_6_to_7(state: Path) -> None:
     database = state / "agent_state.sqlite"
     if database.exists():
@@ -775,6 +939,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(9, 10, _migrate_laya_telemetry_9_to_10, _state_schema_v10),
     StateMigration(10, 11, _migrate_incident_placeholder_10_to_11, _state_schema_v11),
     StateMigration(11, 12, _migrate_work_order_receipts_11_to_12, _state_schema_v12),
+    StateMigration(12, 13, _migrate_problem_dispositions_12_to_13_checked, _state_schema_v13),
 )
 
 
@@ -1169,6 +1334,7 @@ def inspect_state_migration_path(
             current = 6
         else:
             return {"status": "initialize", "version": target_version, "backups": []}
+    _reject_retired_memory_tenant_state(root)
     if current > target_version:
         raise RuntimeError(f"state version {current} is newer than supported version {target_version}; state unchanged")
     if current == target_version:

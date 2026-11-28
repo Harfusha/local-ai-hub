@@ -216,8 +216,8 @@ def test_v11_to_v12_invalidates_only_noncanonical_work_order_receipts(tmp_path: 
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert result["version"] == 12
-    assert read_state_version(state) == 12
+    assert result["version"] == 13
+    assert read_state_version(state) == 13
     assert result["backups"]
     with closing(sqlite3.connect(database)) as con:
         rows = {
@@ -330,7 +330,7 @@ def test_v9_to_v10_migrates_exact_legacy_laya_snapshot_and_preserves_values(tmp_
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 12
+    assert read_state_version(state) == 13
     with closing(sqlite3.connect(database)) as con:
         stored = json.loads(con.execute("SELECT metrics_json FROM snapshots WHERE name='laya_decision'").fetchone()[0])
     assert stored == {
@@ -378,9 +378,9 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 12
+    assert CURRENT_STATE_VERSION == 13
     assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 12
+    assert read_state_version(tmp_path / "state") == 13
     with closing(sqlite3.connect(database)) as con:
         relation = con.execute(
             "SELECT relation_id,source_entity,relation,target_entity,weight,metadata,created_at,updated_at,repository_id "
@@ -397,6 +397,47 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
         assert [row[1] for row in con.execute("PRAGMA table_info(agent_memory_embeddings)")] == [
             "record_id", "embedding", "created_at", "embedding_space_id", "model_name", "dimension",
         ]
+
+
+def test_v12_to_v13_archives_unsigned_problem_decisions_in_projection_and_event_log(tmp_path: Path):
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=12)
+    database = state / "agent_state.sqlite"
+    report = {"id": "issue-1", "title": "finding", "criterion": "verify"}
+    legacy = {"decision_id": "decision-1", "action": "defer", "reason": "needs review",
+              "actor": "owner", "observed_at": 4.0}
+    registry = {"_verified_execution_problems": {"issue-1": {
+        "report": report, "reported_at": 1.0, "reporter": "owner", "baseline_receipt_id": "",
+        "dispositions": [legacy],
+    }}}
+    checkpoint = json.dumps({"state_data": registry})
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("CREATE TABLE agent_tasks_projection(task_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL)")
+        con.execute("INSERT INTO agent_tasks_projection VALUES('task-1',?)", (checkpoint,))
+        con.execute("CREATE TABLE agent_events(event_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        con.execute("INSERT INTO agent_events VALUES('event-1',?)", (json.dumps(registry),))
+        con.execute("CREATE TABLE agent_snapshots(snapshot_id INTEGER PRIMARY KEY, state TEXT NOT NULL)")
+        con.execute("INSERT INTO agent_snapshots VALUES(1,?)", (json.dumps(registry),))
+        con.commit()
+
+    result = run_state_migrations(state)
+
+    assert result["version"] == 13
+    with closing(sqlite3.connect(database)) as con:
+        migrated_checkpoint = json.loads(con.execute(
+            "SELECT checkpoint FROM agent_tasks_projection WHERE task_id='task-1'"
+        ).fetchone()[0])
+        migrated_event = json.loads(con.execute(
+            "SELECT payload FROM agent_events WHERE event_id='event-1'"
+        ).fetchone()[0])
+        migrated_snapshot = json.loads(con.execute(
+            "SELECT state FROM agent_snapshots WHERE snapshot_id=1"
+        ).fetchone()[0])
+    for payload in (migrated_checkpoint["state_data"], migrated_event, migrated_snapshot):
+        record = payload["_verified_execution_problems"]["issue-1"]
+        assert record["dispositions"] == []
+        assert record["historical_dispositions"] == [{"status": "unverified", "entry": legacy}]
 
 
 def test_v6_to_v7_migration_upgrades_exact_older_embedding_table(tmp_path: Path):
@@ -420,7 +461,7 @@ def test_v6_to_v7_migration_is_idempotent_for_canonical_agent_schema(tmp_path: P
     result = run_state_migrations(tmp_path / "state")
 
     assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 12
+    assert read_state_version(tmp_path / "state") == 13
     with closing(sqlite3.connect(database)) as con:
         assert con.execute("SELECT repository_id FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == ("",)
 
@@ -450,9 +491,9 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     plan = inspect_state_migration_path(state)
     result = run_state_migrations(state)
 
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 6}
+    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 7}
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 12
+    assert read_state_version(state) == 13
     assert not (state / "agent_board.sqlite").exists()
     assert read_legacy_board_archive(state) == [{
         "item_id": "item-1", "title": "Ship cleanup", "status": "active", "priority": "medium",
@@ -481,6 +522,27 @@ def test_unversioned_state_with_retired_memory_tenant_fails_before_migration(tmp
 
     assert database.read_bytes() == original
     assert not (state / "state_version.json").exists()
+    assert not list(tmp_path.glob("state.backup-v*"))
+
+
+def test_versioned_state_with_retired_memory_tenant_fails_update_preflight(tmp_path: Path):
+    from local_ai_hub.state_lifecycle import write_state_version
+    from tools.state_migrations import inspect_state_migration_path
+
+    state = tmp_path / "state"
+    database = _state_with_v6_agent_schema(state)
+    write_state_version(state, version=13)
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("CREATE TABLE agent_memory_records (record_id TEXT, provenance TEXT)")
+        con.execute("INSERT INTO agent_memory_records VALUES ('memory-1', '{\"tenant_key\":\"old\"}')")
+        con.commit()
+    original = database.read_bytes()
+
+    with pytest.raises(RuntimeError, match="retired tenant identity"):
+        inspect_state_migration_path(state)
+
+    assert database.read_bytes() == original
+    assert read_state_version(state) == 13
     assert not list(tmp_path.glob("state.backup-v*"))
 
 
@@ -575,7 +637,7 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 12
+    assert read_state_version(state) == 13
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute("PRAGMA table_info(source_index)")] == [
             "root", "path", "content_hash", "text", "updated_at", "text_origin",
@@ -708,7 +770,7 @@ def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Pa
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 12
+    assert read_state_version(state) == 13
     assert not database.exists()
     assert (state / ARCHIVE_NAME).is_file()
     assert read_legacy_board_archive(state) == [{
