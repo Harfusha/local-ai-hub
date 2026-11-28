@@ -281,7 +281,7 @@ _ADOPTION_TOOL_NAMES = (
 )
 
 _RESPONSE_BUDGET_PROPERTIES = {
-    "max_response_tokens": {"type": ["integer", "null"], "minimum": 0, "default": None},
+    "max_response_tokens": {"type": ["integer", "null"], "minimum": 128, "default": None},
     "response_profile": {
         "type": "string",
         "enum": ["minimal", "compact", "standard", "debug", "delta", "dense"],
@@ -2102,7 +2102,7 @@ def _cached_operation_parameters_schema(
             properties.update(deepcopy(conditional_properties))
 
     if tool == "local_ai_repo":
-        properties["phase"] = {"type": "string", "enum": list(REPO_PHASES), "default": ""}
+        properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
         for field in ("max_tokens", "token_budget"):
             properties[field].update(minimum=0, maximum=100000)
         properties["steps"] = {
@@ -2452,8 +2452,8 @@ def validate_operation_arguments(
         supported = ", ".join(available_actions)
         return f"invalid action for {tool}: expected one of {supported}"
     response_limit = arguments.get("max_response_tokens")
-    if type(response_limit) is int and 0 < response_limit < 128:
-        return "max_response_tokens must be 0 (default) or at least 128"
+    if type(response_limit) is int and response_limit < 128:
+        return "max_response_tokens must be at least 128 when provided"
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
 

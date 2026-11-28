@@ -357,6 +357,8 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
 
 def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any:
     services_module = _get_services_module()
+    if services_module._explicit_budget_rejection(arguments) is not None:
+        arguments = {**arguments, "max_response_tokens": None}
     original_value = value
     if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
         value = services_module._task_private_state_projection(value)

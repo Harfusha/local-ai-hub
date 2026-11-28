@@ -648,6 +648,8 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "action" not in status
     assert "graph" not in repo["action"]["enum"]
     assert "dry_run" not in repo and "edits" not in repo
+    assert "" not in repo["phase"]["enum"]
+    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]
@@ -993,7 +995,10 @@ def test_coord_verify_receipt_validates_nested_schema_types():
 def test_runtime_validation_enforces_registered_schema_constraints():
     assert validate_operation_arguments(
         "local_ai_artifact", "list", {"max_response_tokens": -1}
-    ) == "max_response_tokens must be >= 128 for action='list'"
+    ) == "max_response_tokens must be at least 128 when provided"
+    assert validate_operation_arguments(
+        "local_ai_artifact", "list", {"max_response_tokens": 0}
+    ) == "max_response_tokens must be at least 128 when provided"
     assert validate_operation_arguments(
         "local_ai_artifact", "list", {"response_profile": "unregistered"}
     ) == "response_profile must be one of minimal, compact, standard, debug, delta, dense for action='list'"
