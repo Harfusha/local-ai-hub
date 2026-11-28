@@ -167,6 +167,7 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
                                         "mutation_applied", "operation_not_started", "outcome_unknown",
                                         "request_not_sent", "in_progress", "output_artifact_id",
                                         "review_scope_complete", "untracked_inventory_complete",
+                                        "untracked_files_excluded",
                                         "total_matches", "has_more", "offset", "limit",
                                         "task_context_artifact_id", "next_action",
                                         "plan_id", "file_revision", "rel_path", "task_id", "plan_task_id")
@@ -379,6 +380,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         bounded_error = services_module._mcp_bounded_error(
             value, requested, include_budget=include_budget,
         )
+        print("WIRE_DEBUG", sorted(value), sorted(bounded_error) if isinstance(bounded_error, dict) else type(bounded_error).__name__)
         if bounded_error is not None:
             return bounded_error
 
