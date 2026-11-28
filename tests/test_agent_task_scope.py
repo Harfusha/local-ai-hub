@@ -11,6 +11,7 @@ import pytest
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_tasks import (
+    ConcurrentTaskUpdateError,
     GoalContract,
     TaskCheckpoint,
     TaskState,
@@ -116,6 +117,31 @@ def test_project_task_update_rejects_missing_git_owner(store: TaskStore, tmp_pat
     assert current is not None
     assert current.checkpoint.phase == task.checkpoint.phase
     assert record_path.read_bytes() == canonical_before
+
+
+def test_two_agent_checkouts_reject_stale_project_task_checkpoint(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "shared-project"
+    root.mkdir()
+    task = _create_task(store, root, "shared-task")
+    peer = TaskStore(AgentStateStore(tmp_path / "peer-state" / "agent_state.sqlite"))
+    peer_task = peer.get(task.task_id, repo_root=str(root))
+    assert peer_task is not None
+
+    first = store.checkpoint(
+        task.task_id, TaskCheckpoint(phase="implementation", next_action="run focused tests"),
+        idempotency_key="agent-a-checkpoint",
+    )
+    with pytest.raises(ConcurrentTaskUpdateError, match="changed in Git"):
+        peer.checkpoint(
+            task.task_id, TaskCheckpoint(phase="planning", next_action="refresh before editing"),
+            idempotency_key="agent-b-stale-checkpoint",
+        )
+
+    latest = peer.get(task.task_id, repo_root=str(root))
+    assert latest is not None
+    assert (latest.checkpoint.phase, latest.checkpoint.next_action) == (
+        first.checkpoint.phase, first.checkpoint.next_action,
+    )
 
 
 def test_reaper_filters_root_and_recovers_same_repository_agents(store: TaskStore, tmp_path: Path):
