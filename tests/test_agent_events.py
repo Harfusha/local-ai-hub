@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore, SwarmPubSub
+from local_ai_hub.token_accounting import json_tokens
 
 
 def test_agent_event_schema_initialization_uses_bounded_transaction(tmp_path, monkeypatch):
@@ -152,7 +153,58 @@ def test_registered_mcp_pubsub_rejects_incomplete_payload_at_small_budget(tmp_pa
     contents = result[0] if isinstance(result, tuple) else result
     response = json.loads(next(item.text for item in contents if item.type == "text"))
     assert response["success"] is False
-    assert response.get("error")
+    assert response["error"] == "The first complete pubsub message exceeds response budget; increase max_response_tokens"
+
+
+def test_registered_mcp_pubsub_returns_bounded_complete_message_pages(tmp_path, monkeypatch):
+    from local_ai_hub import mcp_server
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
+    bus = SwarmPubSub(state_store=AgentStateStore(tmp_path / "pubsub-pages.sqlite3"))
+    messages = [{"index": index, "text": f"{index}:" + "x" * 200} for index in range(12)]
+    for message in messages:
+        assert bus.publish("paged-mcp", message)["success"] is True
+
+    class StoreTransport:
+        def coord(self, **kwargs):
+            return bus.poll(kwargs["topic"], after_seq=kwargs["after_seq"], limit=kwargs["limit"])
+
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "agent_os", True)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _state_dir: OperationalModeSnapshot("active", 1, None))
+    monkeypatch.setattr(mcp_server, "CLIENT", StoreTransport())
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_: None)
+    monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", True)
+
+    received = []
+    after_seq = 0
+    for _ in messages:
+        result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "pubsub_poll", "root": str(tmp_path), "topic": "paged-mcp",
+            "after_seq": after_seq, "limit": len(messages), "max_response_tokens": 512,
+        }))
+        content = result[0] if isinstance(result, tuple) else result
+        response = result[1] if isinstance(result, tuple) else json.loads(content[0].text)
+        visible = json.loads(next(item.text for item in content if item.type == "text"))
+        assert response["success"] is True, response
+        assert visible["messages"] == response["messages"]
+        assert response["messages"]
+        wire_tokens = json_tokens({
+            "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+            "structuredContent": response, "isError": False,
+        })
+        assert wire_tokens <= 512
+        assert response["response_budget"]["returned_tokens"] == wire_tokens
+        received.extend(item["payload"] for item in response["messages"])
+        cursor = response["cursor"]
+        assert isinstance(cursor, int) and cursor > after_seq
+        if not response["has_more"]:
+            break
+        after_seq = cursor
+    else:
+        pytest.fail("pubsub pagination did not finish within the number of published messages")
+
+    assert received == messages
 
 
 @pytest.mark.parametrize("budget", [512, 1024, 2048, 4096])
