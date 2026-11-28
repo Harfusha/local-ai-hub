@@ -44,6 +44,8 @@ fn receipt_detail_lines(receipt: &Value, completion: &Value) -> Vec<String> {
     };
     let current_state = if contains_criterion("stale_criteria") {
         "stale"
+    } else if receipt.get("passed").and_then(Value::as_bool) == Some(false) {
+        "not verified"
     } else if contains_criterion("satisfied_criteria") {
         "verified"
     } else {
@@ -421,5 +423,13 @@ mod tests {
                 "Details: {\"suite\":\"critical\"}",
             ]
         );
+    }
+
+    #[test]
+    fn failed_receipt_is_never_labeled_verified() {
+        let receipt = json!({"criterion":"critical tests", "passed":false});
+        let completion = json!({"satisfied_criteria":["critical tests"], "stale_criteria":[]});
+        assert!(receipt_detail_lines(&receipt, &completion)
+            .contains(&"Current state: not verified".to_owned()));
     }
 }
