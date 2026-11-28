@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from .repo_plan.schema_validation import RepoPlanValidationError
 _ALLOWED_KINDS = {"concept", "fact", "pattern", "rule", "decision", "negative_knowledge"}
 _ALLOWED_SCOPES = {"project", "workspace", "global"}
 _ALLOWED_SENSITIVITIES = {"low", "internal"}
+_MAX_PROJECT_MEMORY_RECORDS = 10000
 
 
 def _reject(message: str = "Invalid canonical project memory") -> RepoPlanValidationError:
@@ -129,20 +131,25 @@ def load_project_memory(repo_root: Path | str, record_id: str) -> dict[str, Any]
 
 
 def list_project_memory(repo_root: Path | str, *, kind: str = "") -> list[dict[str, Any]]:
-    """Enumerate canonical memory records under repository root."""
+    """Enumerate canonical memory; reject an incomplete or unsafe inventory."""
     mem_dir = Path(repo_root) / ".local-ai-hub" / "agent-os" / "memory"
+    if mem_dir.is_symlink() or getattr(mem_dir, "is_junction", lambda: False)():
+        raise _reject("Canonical memory directory cannot be a link")
     if not mem_dir.is_dir():
+        if mem_dir.exists():
+            raise _reject("Canonical memory directory is unavailable")
         return []
+    entries = list(islice(mem_dir.iterdir(), _MAX_PROJECT_MEMORY_RECORDS + 1))
+    if len(entries) > _MAX_PROJECT_MEMORY_RECORDS:
+        raise _reject("Canonical memory inventory exceeds the record limit")
     records = []
-    for file in sorted(mem_dir.glob("*.json")):
-        if file.name.endswith(".tmp"):
-            continue
+    for file in sorted(entry for entry in entries if entry.suffix == ".json"):
+        if file.is_symlink() or getattr(file, "is_junction", lambda: False)() or not file.is_file():
+            raise _reject("Canonical memory record is unavailable")
         record_id = file.stem
-        if _identifier(record_id):
-            try:
-                rec = load_project_memory(repo_root, record_id)
-                if not kind or rec.get("payload", {}).get("kind") == kind:
-                    records.append(rec)
-            except Exception:
-                continue
+        if not _identifier(record_id):
+            raise _reject("Canonical memory filename has an invalid identifier")
+        rec = load_project_memory(repo_root, record_id)
+        if not kind or rec.get("payload", {}).get("kind") == kind:
+            records.append(rec)
     return records

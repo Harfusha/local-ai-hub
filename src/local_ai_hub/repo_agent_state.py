@@ -20,6 +20,7 @@ from .repo_project_tasks import list_project_tasks
 from .repo_project_memory import list_project_memory
 from .repo_project_incidents import list_project_incidents
 from .repo_knowledge import _git_checkout_generation
+from .repo_plan.schema_validation import RepoPlanValidationError
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from .json_utils import dumps as json_dumps
 
@@ -98,6 +99,12 @@ def rebuild_agent_state_projection(
     repository_key = _incident_scope_key("repository", project_id)
     if not repository_key:
         return {"success": False, "error": "Repository incident scope could not be derived"}
+    try:
+        tasks = list_project_tasks(root)
+        memory_records = list_project_memory(root)
+        incidents = list_project_incidents(root)
+    except (OSError, ValueError, RepoPlanValidationError) as exc:
+        return {"success": False, "error": f"Canonical Agent OS inventory is incomplete: {exc}"}
     db_path = Path(state_dir).resolve() / "agent_state.sqlite"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     ownership_db_path = db_path.parent / "agent_project_projection.sqlite"
@@ -127,7 +134,6 @@ def rebuild_agent_state_projection(
         con.execute("BEGIN IMMEDIATE")
 
         # 1. Rebuild tasks projection
-        tasks = list_project_tasks(root)
         for task_rec in tasks:
             payload = task_rec.get("payload", {})
             task_id = payload.get("task_id")
@@ -234,7 +240,6 @@ def rebuild_agent_state_projection(
             counts["tasks"] += 1
 
         # 2. Rebuild memory records
-        memory_records = list_project_memory(root)
         for mem_rec in memory_records:
             payload = mem_rec.get("payload", {})
             record_id = payload.get("record_id")
@@ -344,7 +349,6 @@ def rebuild_agent_state_projection(
             counts["memory"] += 1
 
         # 3. Rebuild incidents
-        incidents = list_project_incidents(root)
         for inc_rec in incidents:
             payload = inc_rec.get("payload", {})
             incident_id = payload.get("incident_id")
