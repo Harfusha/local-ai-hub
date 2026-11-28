@@ -116,6 +116,124 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
+<<<<<<< HEAD
+=======
+        ordinary_contract = {
+            "goal": "Keep billing retries idempotent", "description": "",
+            "acceptance_criteria": ["Only one charge is created per request key"],
+            "non_goals": [], "constraints": [], "risk_profile": "normal",
+        }
+        status, ordinary_task = _post(base_url, "/api/agent-state/tasks", {
+            "action": "create", "root": str(root), "repo_root": str(root),
+            "task_id": "task-ordinary-billing",
+            "context": {"session_id": "private-session-should-stay-local"},
+            "contract": ordinary_contract,
+        })
+        assert status == 200 and ordinary_task["success"] is True, ordinary_task
+        canonical_task = control / "agent-os/tasks/task-ordinary-billing.json"
+        assert canonical_task.is_file(), "ordinary task creation must publish its durable contract to Git"
+        canonical_text = canonical_task.read_text(encoding="utf-8")
+        assert "Keep billing retries idempotent" in canonical_text
+        assert '"lease_id"' not in canonical_text and '"verification_receipts"' not in canonical_text
+        assert "private-session-should-stay-local" not in canonical_text and str(root) not in canonical_text
+        status, replayed_task = _post(base_url, "/api/agent-state/tasks", {
+            "action": "create", "root": str(root), "repo_root": str(root),
+            "task_id": "task-ordinary-billing", "contract": ordinary_contract,
+        })
+        assert status == 200 and replayed_task["success"] is True, replayed_task
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        concurrent_create = {
+            "action": "create", "root": str(root), "repo_root": str(root),
+            "task_id": "task-concurrent-billing", "contract": ordinary_contract,
+        }
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            concurrent_results = list(executor.map(
+                lambda _: _post(base_url, "/api/agent-state/tasks", concurrent_create),
+                range(2),
+            ))
+        assert all(status == 200 and result["success"] is True for status, result in concurrent_results), concurrent_results
+        assert (control / "agent-os/tasks/task-concurrent-billing.json").is_file()
+        assert subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True,
+            text=True, timeout=15,
+        ).stdout.strip() == initial_head
+        assert subprocess.run(["git", "-C", str(root), "diff", "--cached", "--quiet"], timeout=15).returncode == 0
+
+        old_root = tmp_path / "pre-v4-checkout"
+        old_control = old_root / ".local-ai-hub"
+        old_control.mkdir(parents=True)
+        (old_control / ".gitignore").write_text("local/\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(old_root), "init", "--quiet"], check=True, timeout=15)
+        subprocess.run(["git", "-C", str(old_root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
+        subprocess.run(["git", "-C", str(old_root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
+                       check=True, timeout=15)
+        bootstrap = {
+            "action": "bootstrap", "root": str(old_root),
+            "project_id": "53e9f982-49f9-4a49-98fb-59491a38f140", "mode": "shared",
+            "operation_id": "bootstrap-http-old-checkout", "apply": True,
+        }
+        status, denied_bootstrap = _post(base_url, "/api/repo/knowledge/manage", bootstrap)
+        assert status == 403 and denied_bootstrap["success"] is False
+        assert not (old_control / "project.json").exists()
+        status, bootstrapped = _post(base_url, "/api/repo/knowledge/manage", bootstrap, dashboard=True)
+        assert status == 200 and bootstrapped["success"] is True
+        status, retried_bootstrap = _post(base_url, "/api/repo/knowledge/manage", bootstrap, dashboard=True)
+        assert status == 200 and retried_bootstrap["success"] is True
+
+        uninitialized_root = tmp_path / "uninitialized-project"
+        uninitialized_control = uninitialized_root / ".local-ai-hub"
+        uninitialized_control.mkdir(parents=True)
+        (uninitialized_control / ".gitignore").write_text("local/\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(uninitialized_root), "init", "--quiet"], check=True, timeout=15)
+        subprocess.run(["git", "-C", str(uninitialized_root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
+        subprocess.run(["git", "-C", str(uninitialized_root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "uninitialized"],
+                       check=True, timeout=15)
+        status, uninitialized_task = _post(base_url, "/api/agent-state/tasks", {
+            "action": "create", "root": str(uninitialized_root), "repo_root": str(uninitialized_root),
+            "task_id": "task-uninitialized-project", "contract": {
+                "goal": "No project task before stable identity", "description": "",
+                "acceptance_criteria": ["No SQLite-only project task"],
+                "non_goals": [], "constraints": [], "risk_profile": "normal",
+            },
+        })
+        assert status == 400 and uninitialized_task["success"] is False
+        assert "stable project identity" in uninitialized_task["error"]
+        assert not app.agent_tasks.has_task("task-uninitialized-project")
+
+        readonly_root = tmp_path / "readonly-project"
+        readonly_control = readonly_root / ".local-ai-hub"
+        readonly_control.mkdir(parents=True)
+        (readonly_control / ".gitignore").write_text("local/\n", encoding="utf-8")
+        (readonly_control / "project.json").write_text(json.dumps({
+            "schema_version": 1, "project_id": "86d64932-5af8-4541-9fa6-62a38bc8c55f",
+            "mode": "read_only",
+        }), encoding="utf-8")
+        subprocess.run(["git", "-C", str(readonly_root), "init", "--quiet"], check=True, timeout=15)
+        subprocess.run(["git", "-C", str(readonly_root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
+        subprocess.run(["git", "-C", str(readonly_root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "read-only"],
+                       check=True, timeout=15)
+        status, readonly_task = _post(base_url, "/api/agent-state/tasks", {
+            "action": "create", "root": str(readonly_root), "repo_root": str(readonly_root),
+            "task_id": "task-readonly-project", "contract": {
+                "goal": "Do not publish into read-only project", "description": "",
+                "acceptance_criteria": ["Write is denied"],
+                "non_goals": [], "constraints": [], "risk_profile": "normal",
+            },
+        })
+        assert status == 400 and readonly_task["success"] is False, readonly_task
+        assert "shared Git-backed Agent OS storage" in readonly_task["error"]
+        assert not app.agent_tasks.has_task("task-readonly-project")
+        assert not (readonly_control / "agent-os/tasks/task-readonly-project.json").exists()
+
+>>>>>>> d44d9c42 (test(agent-os): align business acceptance with Git ownership)
         status, preview = _post(base_url, "/api/repo/knowledge/manage", batch)
         assert status == 200 and preview["success"] is True
 
