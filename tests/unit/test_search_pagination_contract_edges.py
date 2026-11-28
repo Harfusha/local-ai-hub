@@ -328,6 +328,7 @@ def test_registered_code_index_wire_keeps_prefix_and_final_wire_accounting(
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
         "action": "code_index", "root": str(tmp_path), "query": "symbol",
         "limit": 40, "offset": 40, "max_response_tokens": requested,
+        "extra_fields": ["response_budget"],
     }))
     contents, structured = result if isinstance(result, tuple) else (result, None)
     payload = json.loads(contents[0].text)
@@ -442,7 +443,7 @@ def test_http_code_index_route_returns_bounded_400_for_upper_bound(
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_repo_code_index_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
+    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_repository_analysis")
 
     handler = object.__new__(http_server.Handler)
     handler.path = "/api/repo/code-index"
@@ -641,6 +642,7 @@ def test_registered_search_wire_keeps_prefix_and_final_wire_accounting(
     result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
         "action": "search", "root": str(tmp_path), "query": "match",
         "limit": 40, "offset": 40, "max_response_tokens": requested,
+        "extra_fields": ["response_budget"],
     }))
     contents, structured = result if isinstance(result, tuple) else (result, None)
     payload = json.loads(contents[0].text)

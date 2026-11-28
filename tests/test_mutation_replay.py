@@ -1371,12 +1371,19 @@ def test_http_partial_publish_failure_replays_without_dispatching_twice(
     state_dir = tmp_path / "state"
     state_dir.mkdir(exist_ok=True)
     from local_ai_hub.project_config import resolve_project_context
+    from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 
     coordination_id = resolve_project_context(task_root, state_dir).coordination_id
     task = SimpleNamespace(
         context=SimpleNamespace(repository_id=coordination_id, session_id=session_id),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": task_root},
+            "_agent_task_scope": {
+                "version": 4,
+                "repo_root": task_root,
+                "project_id": project_scope_id(task_root),
+                "worktree_id": worktree_scope_id(task_root),
+                "snapshot_id": repository_snapshot_id(task_root),
+            },
         }),
     )
     calls: list[str] = []
@@ -1409,7 +1416,7 @@ def test_http_partial_publish_failure_replays_without_dispatching_twice(
         ),
         agent_tasks=SimpleNamespace(
             state_store=SimpleNamespace(enabled=True),
-            get=lambda task_id: task if task_id == "task-1" else None,
+            get=lambda task_id, **_kwargs: task if task_id == "task-1" else None,
             checkpoint=failed_checkpoint,
         ),
         services=SimpleNamespace(),
@@ -1617,11 +1624,18 @@ def test_http_request_journal_replays_action_mutations_once(
     if path == "/api/agent-state/tasks":
         payload["root"] = task_root
         from local_ai_hub.project_config import resolve_project_context
+        from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 
         task.context.repository_id = resolve_project_context(task_root, state_dir).coordination_id
         task.owner = "agent-a"
         task.checkpoint = SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": task_root},
+            "_agent_task_scope": {
+                "version": 4,
+                "repo_root": task_root,
+                "project_id": project_scope_id(task_root),
+                "worktree_id": worktree_scope_id(task_root),
+                "snapshot_id": repository_snapshot_id(task_root),
+            },
         })
     calls: list[str] = []
     responses: list[tuple[int, dict[str, Any]]] = []
@@ -1648,7 +1662,7 @@ def test_http_request_journal_replays_action_mutations_once(
         agent_tasks=SimpleNamespace(
             enabled=True,
             state_store=SimpleNamespace(enabled=True),
-            get=lambda task_id: task if task_id == "task-1" else None,
+            get=lambda task_id, **_kwargs: task if task_id == "task-1" else None,
             cleanup_worktree=lambda *_args, **_kwargs: effect("worktree-cleanup"),
         ),
         agent_learning=SimpleNamespace(

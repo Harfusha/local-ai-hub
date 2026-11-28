@@ -19,9 +19,6 @@ def _compact(
             *(extra_fields or ()), "cache_hit", "coalesced", "output_recovery",
             *(("classification",) if options.get("action") == "classify" else ()),
         ]))
-    rejection = services_module._subminimum_budget_rejection(options)
-    if rejection is not None:
-        return rejection
     memory_projection = (
         services_module._task_memory_projection(value) if task_kind == "task_memory" else None
     )
@@ -52,11 +49,25 @@ def _compact(
                 memory_projection["reused"] = True
                 if profile == "delta":
                     memory_projection["unchanged"] = True
-        return services_module._normalize_task_memory_response(services_module.account_projection(value, memory_projection))
+        projected_memory = services_module.account_projection(value, memory_projection)
+        services_module._restore_checkpoint_projection_fields(value, projected_memory)
+        return services_module._normalize_task_memory_response(projected_memory)
     raw_value = value
     exact_artifact_text = None
     exact_artifact_slices = None
-    oversized_artifact_page = False
+    if (
+        task_kind == "artifact" and isinstance(raw_value, dict)
+        and raw_value.get("action") == "source" and isinstance(raw_value.get("text"), str)
+    ):
+        requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
+        page_limit = min(services_module.MAX_TEXT, max(1, requested // 4))
+        if len(raw_value["text"]) > page_limit:
+            raw_value = dict(raw_value)
+            raw_value["text"] = raw_value["text"][:page_limit]
+            raw_value["next_offset"] = raw_value["offset"] + page_limit
+            raw_value["partial"] = True
+            raw_value["truncated"] = True
+            raw_value["complete"] = False
     artifact_page = (
         task_kind == "artifact"
         and isinstance(raw_value, dict)
@@ -65,23 +76,34 @@ def _compact(
         and isinstance(raw_value.get("offset"), int)
         and isinstance(raw_value.get("text"), str)
     )
+    if task_kind == "artifact" and isinstance(raw_value, dict) and isinstance(raw_value.get("slices"), list):
+        requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
+        if len(raw_value["slices"]) > 1 and requested < 1024:
+            char_limit = max(1, requested // (8 * len(raw_value["slices"])))
+            raw_value = dict(raw_value)
+            raw_value["slices"] = [
+                {**{key: part for key, part in item.items() if key != "text"},
+                 "text": item["text"][:char_limit]}
+                for item in raw_value["slices"]
+                if isinstance(item, dict) and isinstance(item.get("text"), str)
+            ]
+            raw_value.update(partial=True, truncated=True, budget_limited=True)
     if artifact_page:
-        if len(raw_value["text"]) <= services_module.MAX_TEXT:
-            exact_artifact_text = raw_value["text"]
-        else:
-            oversized_artifact_page = True
+        requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
+        page_limit = min(services_module.MAX_TEXT, max(1, requested // 4))
+        if len(raw_value["text"]) > page_limit:
+            raw_value = dict(raw_value)
+            raw_value["text"] = raw_value["text"][:page_limit]
+            raw_value["next_offset"] = raw_value["offset"] + page_limit
+            if "has_more" in raw_value:
+                raw_value["has_more"] = True
+            raw_value["partial"] = True
+            raw_value["truncated"] = True
+            raw_value["complete"] = False
+        exact_artifact_text = raw_value["text"]
     if task_kind == "artifact" and isinstance(raw_value, dict) and isinstance(raw_value.get("slices"), list):
         exact_artifact_slices = raw_value["slices"]
-    projected_value = value
-    if oversized_artifact_page:
-        projected_value = dict(value)
-        projected_value["success"] = False
-        projected_value["error"] = (
-            "Artifact page exceeds configured MCP text limit; "
-            "increase compact_max_text_chars and retry."
-        )
-        projected_value.pop("text", None)
-        projected_value.pop("next_offset", None)
+    projected_value = raw_value if raw_value is not value else value
     value = services_module.attach_accounting(projected_value)
     projected = services_module.PROJECTOR.project(value, services_module.AGENT_NAME, task_kind, extra_fields=extra_fields)
     if (
@@ -268,56 +290,105 @@ def _compact(
             and isinstance(raw_value.get("plans"), list)
         ):
             expected_plans = services_module.json.dumps(raw_value["plans"], sort_keys=True, separators=(",", ":"))
-            if (
-                not isinstance(compacted, dict)
-                or compacted.get("success") is not True
-                or services_module.json.dumps(compacted.get("plans"), sort_keys=True, separators=(",", ":")) != expected_plans
-                or services_module.json_tokens(compacted) > requested
-            ):
-                diag_checker = getattr(services_module, "detailed_diagnostics_enabled", None)
-                diag_enabled = diag_checker(services_module.CFG) if diag_checker else False
-                orig_tokens = services_module.json_tokens(services_module._mcp_wire_view(raw_value, structured=True))
-                rejection_budget = {
-                    "requested_tokens": requested,
-                    "returned_tokens": 0,
-                    "rejected": True,
-                    "truncated": True,
-                    "unit": "estimated_tokens",
+            if isinstance(compacted, dict) and compacted.get("success") is True and services_module.json_tokens(compacted) <= requested:
+                if services_module.json.dumps(compacted.get("plans"), sort_keys=True, separators=(",", ":")) != expected_plans:
+                    compacted["partial"] = True
+                    compacted["truncated"] = True
+                    compacted["returned_count"] = len(compacted.get("plans", [])) if isinstance(compacted.get("plans"), list) else 0
+                    if compacted["returned_count"] < len(raw_value["plans"]):
+                        compacted["has_more"] = True
+                        if type(raw_value.get("offset")) is int:
+                            compacted["next_offset"] = raw_value["offset"] + compacted["returned_count"]
+            else:
+                summaries = []
+                for plan in raw_value["plans"]:
+                    if isinstance(plan, dict):
+                        summary = {
+                            key: plan[key] for key in ("id", "plan_id", "title", "lifecycle", "rel_path", "task_count", "updated_at")
+                            if key in plan
+                        }
+                        if isinstance(summary.get("title"), str):
+                            summary["title"] = summary["title"][:160]
+                        summaries.append(summary)
+                compacted = {
+                    key: raw_value[key] for key in (
+                        "root", "query", "lifecycle", "offset", "limit", "total_count", "total_matches", "request_id",
+                    ) if key in raw_value
                 }
-                if diag_enabled:
-                    rejection_budget["original_tokens"] = orig_tokens
-                rejection = {
-                    "success": False,
-                    "status_code": 413,
-                    "terminal": True,
-                    "retryable": False,
-                    "error": "Plan list exceeds response budget; Reduce limit or narrow query, or increase max_response_tokens.",
-                    "response_budget": rejection_budget,
-                }
-                if "root" in raw_value:
-                    rejection["root"] = raw_value["root"]
-                return rejection
+                compacted.update(success=True, plans=summaries, partial=True, truncated=True)
+                start = raw_value.get("offset", 0)
+                compacted["returned_count"] = len(summaries)
+                compacted["count"] = len(summaries)
+                compacted["has_more"] = bool(raw_value.get("has_more")) or len(summaries) < len(raw_value["plans"])
+                if type(start) is int and compacted["has_more"]:
+                    compacted["next_offset"] = start + len(summaries)
+                while summaries and services_module.json_tokens(
+                    services_module._mcp_wire_view(compacted, structured=True)
+                ) > requested:
+                    summaries.pop()
+                    compacted["plans"] = summaries
+                    compacted["count"] = compacted["returned_count"] = len(summaries)
+                    if type(start) is int:
+                        compacted["next_offset"] = start + len(summaries)
+                if raw_value["plans"] and not summaries:
+                    return {
+                        "success": False, "status_code": 413, "terminal": True, "retryable": False,
+                        "error": "Plan summaries cannot fit the safe response envelope.",
+                        "root": raw_value.get("root"), "offset": start, "limit": raw_value.get("limit"),
+                    }
         if expected_context_delta is not None and (
             not isinstance(compacted, dict) or compacted.get("delta") != expected_context_delta
         ):
             return services_module._context_delta_budget_error(raw_value, requested, reuse_key)
-    if artifact_page and exact_artifact_text is not None and (
-        not isinstance(compacted, dict)
-        or compacted.get("text") != exact_artifact_text
-        or compacted.get("offset") != raw_value.get("offset")
-        or compacted.get("next_offset") != raw_value.get("next_offset")
-    ):
-        compacted = {
-            "success": False, "status_code": 413, "terminal": True, "retryable": False,
-            "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
-            "artifact_id": raw_value["artifact_id"],
-        }
+    if artifact_page and exact_artifact_text is not None:
+        returned_text = compacted.get("text") if isinstance(compacted, dict) else None
+        marker = " […truncated…]"
+        if isinstance(returned_text, str) and returned_text.endswith(marker):
+            returned_text = returned_text[:-len(marker)]
+        if (
+            not isinstance(compacted, dict)
+            or compacted.get("offset") != raw_value.get("offset")
+            or not isinstance(returned_text, str)
+            or not exact_artifact_text.startswith(returned_text)
+        ):
+            compacted = {key: raw_value[key] for key in (
+                "success", "artifact_id", "offset", "kind", "total_chars", "sections",
+                "sections_truncated", "response_budget",
+            ) if key in raw_value}
+            compacted.update(text="", next_offset=raw_value["offset"], partial=True,
+                             truncated=True, complete=False, has_more=True, budget_limited=True)
+        else:
+            compacted["text"] = returned_text
+            compacted["next_offset"] = raw_value["offset"] + len(returned_text)
+            if compacted["next_offset"] < raw_value["next_offset"]:
+                compacted.update(partial=True, truncated=True, complete=False, has_more=True)
     if source_slice and raw_value.get("success") is True and isinstance(compacted, dict) and compacted.get("success") is True:
-        if any(compacted.get(key) != raw_value.get(key) for key in SOURCE_SLICE_FIELDS):
+        identity_fields = tuple(key for key in SOURCE_SLICE_FIELDS if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
+        returned_text = compacted.get("text")
+        truncation_marker = " […truncated…]"
+        if isinstance(returned_text, str) and returned_text.endswith(truncation_marker):
+            returned_text = returned_text[:-len(truncation_marker)]
+        if (
+            any(compacted.get(key) != raw_value.get(key) for key in identity_fields)
+            or not isinstance(returned_text, str)
+            or not raw_value["text"].startswith(returned_text)
+        ):
             compacted = {
                 "success": False, "status_code": 413, "terminal": True, "retryable": False,
                 "error": "Exact source slice exceeds response budget; increase max_response_tokens or reduce the range/max_chars",
             }
+        else:
+            compacted["text"] = returned_text
+            compacted["line_end"] = raw_value["line_start"] + max(0, len(returned_text.splitlines()) - 1)
+            compacted["next_offset"] = (
+                raw_value["offset"] + len(returned_text)
+                if len(returned_text) < len(raw_value["text"])
+                else raw_value.get("next_offset")
+            )
+            compacted["truncated"] = bool(raw_value.get("truncated") or len(returned_text) < len(raw_value["text"]))
+            compacted["complete"] = not compacted["truncated"]
+            if len(returned_text) < len(raw_value["text"]):
+                compacted["partial"] = True
     if (
         task_kind == "code_index"
         and isinstance(raw_value, dict)

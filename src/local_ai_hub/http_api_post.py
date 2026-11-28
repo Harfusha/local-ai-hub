@@ -518,6 +518,8 @@ class HttpPostHelpersMixin:
                 wire_data = services_module.project_wait_event_response(wire_data, enabled=detail_enabled)
             else:
                 wire_data = services_module.project_agent_response(wire_data, enabled=detail_enabled)
+        if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
+            wire_data = {**wire_data, "request_id": data["request_id"]}
         # Request identity remains protocol metadata; phase timings stay toggle-gated.
         body = raw_body if isinstance(raw_body, bytes) else services_module._json_bytes(wire_data)
         if (

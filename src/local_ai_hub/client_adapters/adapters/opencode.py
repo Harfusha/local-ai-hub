@@ -1,7 +1,7 @@
 """OpenCode adapter — JS plugin configuration, tool filtering, and Goal state machine integration."""
 from __future__ import annotations
 
-import os
+from pathlib import Path
 from typing import Any
 from ..base import BaseClientAdapter, ClientCapabilities, HookSupport, InstructionTarget
 from ..registry import register_adapter
@@ -47,8 +47,17 @@ class OpenCodeAdapter(BaseClientAdapter):
         }
         if hub_port:
             env["LOCAL_AI_HUB_PORT"] = str(hub_port)
-        if py_path := os.environ.get("PYTHONPATH"):
-            env["PYTHONPATH"] = py_path
+        hub_root = Path(hub_install_dir).resolve()
+        source_root = hub_root / "src"
+        try:
+            resolved_source_root = source_root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            resolved_source_root = None
+        if (resolved_source_root is not None and resolved_source_root.is_dir()
+                and resolved_source_root.is_relative_to(hub_root)):
+            env["PYTHONPATH"] = str(resolved_source_root)
+        else:
+            env["PYTHONPATH"] = ""
         return {
             "command": [str(python_exe), "-m", "local_ai_hub.mcp_server"],
             "cwd": str(hub_install_dir),

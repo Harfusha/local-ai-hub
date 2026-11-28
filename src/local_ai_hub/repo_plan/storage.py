@@ -36,7 +36,7 @@ from .schema_validation import (
 )
 
 logger = logging.getLogger(__name__)
-MAX_JOURNAL_RECORDS = 4096
+MAX_JOURNAL_RECORDS = 65536
 
 
 @contextmanager

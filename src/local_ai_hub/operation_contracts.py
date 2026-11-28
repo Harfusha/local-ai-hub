@@ -12,27 +12,24 @@ from typing import Any
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
-REPO_PHASES = ("", "plan", "edit", "review", "test", "handoff")
+REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
     "type": "object",
     "properties": {
-        "root_cause": {"type": "string", "maxLength": 4096},
-        "verified_fix": {"type": "string", "maxLength": 4096},
-        "message": {"type": "string", "maxLength": 4096},
-        "operation_class": {"type": "string", "maxLength": 160},
-        "exit_code": {"type": "integer", "minimum": -(1 << 31), "maximum": (1 << 32) - 1},
-        "state_revision": {"type": "string", "maxLength": 256},
-        "evidence_ids": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 256}},
-        "affected_paths": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
-        "description": {"type": "string", "maxLength": 4096},
-        "error_class": {"type": "string", "maxLength": 160},
-        "category": {"type": "string", "maxLength": 160},
-        "paths": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
-        "reason": {"type": "string", "maxLength": 4096},
-        "fix": {"type": "string", "maxLength": 4096},
+        "incident_id": {"type": "string", "maxLength": 128},
+        "operation_class": {"type": "string", "enum": ["agent", "command", "tool", "mcp", "verification"]},
+        "error_class": {"type": "string", "minLength": 1, "maxLength": 128},
+        "signature_hash": {"type": "string", "pattern": "^[0-9a-f]{16,64}$"},
+        "resolved": {"type": "boolean"},
+        "redacted_message": {"type": "string", "maxLength": 1500},
+        "root_cause": {"type": "string", "maxLength": 1500},
+        "verified_fix": {"type": "string", "maxLength": 1500},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "affected_paths": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 512}},
     },
+    "required": ["operation_class", "error_class", "signature_hash", "resolved"],
     "additionalProperties": False,
 }
 REPO_PIPELINE_MUTATING_ACTIONS = frozenset({
@@ -264,7 +261,7 @@ _COORD_ACTIONS = (
     "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_repair_session",
     "task_complete", "task_fail", "task_heartbeat", "ask", "answer", "memory_record", "memory_get", "memory_find",
     "memory_promote", "memory_delete", "context_compile",
-    "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_record", "negative_knowledge_find", "incident_decision",
+    "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision",
     "blackboard_update", "blackboard_get", "blackboard_list", "blackboard_merge", "blackboard_delete",
     "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease",
     "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "curate_dataset", "task_sync",
@@ -274,7 +271,7 @@ _COORD_ACTIONS = (
     "task_claim", "record_native_receipt",
     "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
     "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
-    "plan_board_view", "plan_adopt_legacy_board", "plan_bind_task", "plan_reconcile_steering",
+    "plan_board_view", "plan_bind_task", "plan_reconcile_steering",
 )
 _WORK_ACTIONS = ("submit", "status", "wait", "get", "cancel", "continue")
 _ARTIFACT_ACTIONS = ("get", "slice", "list", "source")
@@ -284,7 +281,7 @@ _ADOPTION_TOOL_NAMES = (
 )
 
 _RESPONSE_BUDGET_PROPERTIES = {
-    "max_response_tokens": {"type": ["integer", "null"], "minimum": 128, "default": None},
+    "max_response_tokens": {"type": ["integer", "null"], "minimum": 0, "default": None},
     "response_profile": {
         "type": "string",
         "enum": ["minimal", "compact", "standard", "debug", "delta", "dense"],
@@ -456,9 +453,10 @@ _ACTION_SCOPED_FIELDS = {
         "publisher": frozenset({"pubsub_publish"}),
         "topic": frozenset({"pubsub_publish", "pubsub_poll", "wait_for_event"}),
         "after_ts": frozenset({"pubsub_poll"}),
-        "goal": frozenset({"swarm_dispatch", "task_update"}),
-        "acceptance_criteria": frozenset({"task_update", "plan_reconcile_steering"}),
-        "criteria": frozenset({"task_update"}),
+        "goal": frozenset({"swarm_dispatch", "task_create", "task_update"}),
+        "objective": frozenset({"task_create"}),
+        "acceptance_criteria": frozenset({"task_create", "task_update", "plan_reconcile_steering"}),
+        "criteria": frozenset({"task_create", "task_update"}),
         "kind": frozenset({"memory_record", "memory_find", "memory_get", "memory_list"}),
         "target_paths": frozenset({"swarm_dispatch"}),
         "test_command": frozenset({"swarm_dispatch"}),
@@ -483,7 +481,7 @@ _ACTION_SCOPED_FIELDS = {
         "approver": frozenset(),
         "target_scope": frozenset({"memory_promote"}),
         "record_id": frozenset({"memory_get", "memory_delete", "memory_promote"}),
-        "record": frozenset({"negative_knowledge_record"}),
+        "record": frozenset({"negative_knowledge_preview"}),
     },
 }
 OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
@@ -923,7 +921,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "simulate_merge": ("root", "source_branch", "target_branch"),
             "curate_dataset": ("root", "output_path", "min_receipts", "format", "laya_operation"),
             "laya_decision": ("root", "laya_operation"),
-            "negative_knowledge_record": ("root", "record"),
+            "negative_knowledge_preview": ("root", "record"),
             "negative_knowledge_find": ("root", "query", "limit"),
             "incident_decision": ("root", "fingerprint", "state_revision"),
             "task_sync": ("root", "sync_action", "stream_id", "after_seq", "limit", "events"),
@@ -946,7 +944,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_reservation_release_authorized": ("consent", "audit_reason"),
             "gpu_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
-            "task_create": ("root", "task_id", "contract"),
+            "task_create": ("root", "task_id", "contract", "goal", "objective", "task", "paths", "scope", "acceptance_criteria", "criteria", "description"),
             "task_checkpoint": ("root", "task_id", "checkpoint"),
             "task_update": ("root", "task_id", "checkpoint", "contract", "goal", "acceptance_criteria", "criteria"),
             "memory_list": ("root", "scope", "query", "limit", "kind"),
@@ -967,12 +965,11 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_validate": ("root", "plan_id"),
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
             "plan_board_view": ("root", "plan_id", "query", "worktree_id"),
-            "plan_adopt_legacy_board": ("root", "plan_id", "title", "owner", "idempotency_key"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary"),
         },
         required={
-            "task_create": ("root", "contract"),
+            "task_create": ("root",),
             "task_checkpoint": ("root", "task_id", "checkpoint"),
             "plan_init": ("root",),
             "plan_list": ("root",),
@@ -1008,7 +1005,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "swarm_status": ("swarm_id",),
             "swarm_cancel": ("swarm_id",),
             "simulate_merge": ("source_branch",),
-            "negative_knowledge_record": ("root", "record"),
+            "negative_knowledge_preview": ("root", "record"),
             "negative_knowledge_find": ("root", "query"),
             "incident_decision": ("root", "fingerprint"),
             "wait_for_event": ("topic",),
@@ -1022,7 +1019,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
         },
         non_empty={
-            "task_create": ("contract",),
             "task_checkpoint": ("root", "task_id"),
             "ask": ("root", "session_id"),
             "curate_dataset": ("root",),
@@ -1043,7 +1039,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "swarm_status": ("swarm_id",),
             "swarm_cancel": ("swarm_id",),
             "simulate_merge": ("source_branch",),
-            "negative_knowledge_record": ("root",),
+            "negative_knowledge_preview": ("root",),
             "negative_knowledge_find": ("root", "query"),
             "incident_decision": ("root", "fingerprint"),
             "wait_for_event": ("topic",),
@@ -1065,7 +1061,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_validate": ("root", "plan_id"),
             "plan_archive": ("root", "plan_id", "expected_revision"),
             "plan_board_view": ("root",),
-            "plan_adopt_legacy_board": ("root", "plan_id"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id"),
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision"),
         },
@@ -1118,6 +1113,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                                       "max_compute_seconds": {"type": "number", "minimum": 0},
                                       "max_external_calls": {"type": "integer", "minimum": 0}}},
             "goal": {"type": "string", "default": ""},
+            "objective": {"type": "string", "default": ""},
             "target_paths": {"type": ["array", "null"], "items": {"type": "string"}},
             "test_command": {"type": "string", "default": ""},
             "author": {"type": "string", "default": "agent"},
@@ -1175,7 +1171,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "contract": {"type": "object"},
             "checkpoint": {
                 "type": "object",
-                "description": "TaskCheckpoint. When server memory items or warnings exist, every checkpoint must include state_data.memory_audit; completion checks the same audit.",
+                "description": "TaskCheckpoint. Intermediate checkpoints may omit memory_audit; task completion requires an audit when server memory items or warnings exist.",
                 "properties": {"state_data": {
                     "type": "object",
                     "properties": {"memory_audit": {
@@ -2215,7 +2211,7 @@ def _cached_operation_parameters_schema(
                 "required": [selector_field],
             },
             "then": {
-                "properties": {"max_chars": {"minimum": 512, "maximum": 12000}},
+                "properties": {"max_chars": {"minimum": 0}},
             },
         })
     if tool == "local_ai_coord" and "task_sync" in available_actions:
@@ -2279,10 +2275,10 @@ def _cached_operation_parameters_schema(
                 },
             },
         })
-    if tool == "local_ai_coord" and "negative_knowledge_record" in available_actions:
+    if tool == "local_ai_coord" and "negative_knowledge_preview" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {
-                "properties": {selector_field: {"const": "negative_knowledge_record"}},
+                "properties": {selector_field: {"const": "negative_knowledge_preview"}},
                 "required": [selector_field],
             },
             "then": {"properties": {"record": deepcopy(_INCIDENT_RECORD_SCHEMA)}},
@@ -2432,6 +2428,9 @@ def validate_operation_arguments(
     if not isinstance(action, str) or action not in available_actions:
         supported = ", ".join(available_actions)
         return f"invalid action for {tool}: expected one of {supported}"
+    response_limit = arguments.get("max_response_tokens")
+    if type(response_limit) is int and 0 < response_limit < 128:
+        return "max_response_tokens must be 0 (default) or at least 128"
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
 
@@ -2594,17 +2593,23 @@ def validate_operation_arguments(
         limit = arguments.get("limit", 100)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             return "limit must be an integer from 1 to 100 for action='negative_knowledge_find'"
-    if tool == "local_ai_coord" and action in {"negative_knowledge_record", "incident_decision"}:
-        field = "record" if action == "negative_knowledge_record" else "fingerprint"
+    if tool == "local_ai_coord" and action in {"negative_knowledge_preview", "incident_decision"}:
+        field = "record" if action == "negative_knowledge_preview" else "fingerprint"
         if field in arguments:
-            nested_schema = _INCIDENT_RECORD_SCHEMA if action == "negative_knowledge_record" else properties[field]
+            nested_schema = _INCIDENT_RECORD_SCHEMA if action == "negative_knowledge_preview" else properties[field]
             nested_error = _validate_nested_schema(arguments[field], nested_schema, field, action)
             if nested_error:
                 return nested_error
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
-            return "max_chars must be between 512 and 12000 for action='source'"
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
+            return "max_chars must be a non-negative integer for action='source'"
+    if tool == "local_ai_coord" and action == "task_create":
+        task_contract = arguments.get("contract")
+        has_goal = any(isinstance(arguments.get(field), str) and arguments[field].strip() for field in ("goal", "objective"))
+        has_contract_goal = isinstance(task_contract, dict) and isinstance(task_contract.get("goal"), str) and task_contract["goal"].strip()
+        if not has_goal and not has_contract_goal:
+            return "task_create requires goal, objective, or contract.goal"
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]

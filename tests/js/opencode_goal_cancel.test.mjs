@@ -27,18 +27,34 @@ function fixture(interruptSession, controllerOptions = {}) {
   return { state, values, controller: makeGoalController(ctx, { resolveRoot: async (root) => root, interruptSession, ...controllerOptions }) }
 }
 
-test("goal cancel interrupts the OpenCode session before pausing", async () => {
+test("goal cancel interrupts OpenCode, then records exact Agent OS task cancellation", async () => {
   const calls = []
   const { controller } = fixture(async (sessionID) => {
-    calls.push(sessionID)
+    calls.push(`interrupt:${sessionID}`)
     return { data: { interrupted: true } }
+  }, {
+    cancelTaskImpl: async (state, sessionID) => {
+      calls.push(`cancel:${sessionID}`)
+      return {
+        success: true,
+        task: {
+          task_id: state.taskId,
+          status: "cancelled",
+          owner: "opencode-local",
+          repo_root: state.root,
+          context: { session_id: sessionID },
+          contract: { goal: state.goal, acceptance_criteria: state.criteria },
+          checkpoint: { state_data: { _agent_task_scope: { version: 2, repo_root: state.root } } },
+        },
+      }
+    },
   })
 
   const result = await controller.cancel("session-1")
 
-  assert.deepEqual(calls, ["session-1"])
-  assert.equal(result.status, "PAUSED")
-  assert.match(result.reason, /interrupted|paused/i)
+  assert.deepEqual(calls, ["interrupt:session-1", "cancel:session-1"])
+  assert.equal(result.status, "CANCELLED")
+  assert.match(result.reason, /Agent OS task cancelled/i)
 })
 
 test("goal cancel blocks when OpenCode cannot confirm interruption", async () => {
@@ -106,7 +122,7 @@ test("goal verification retries an unknown request with the same idempotency key
   assert.equal(calls.length, 2)
   assert.equal(calls[0].requestId, calls[1].requestId)
   assert.deepEqual(calls[1], { ...calls[0], alias: "pytest" })
-  assert.equal(values.get("goal-verify:session-1").status, "settled")
+  assert.equal(values.get("goal:session-1").verification.status, "settled")
 })
 
 test("goal resume reconciles a pending verification without repeating its command", async () => {
@@ -122,10 +138,10 @@ test("goal resume reconciles a pending verification without repeating its comman
   state.outcomeUnknown = true
   state.reason = "verification outcome is unknown"
   state.epoch = "epoch-after-interruption"
-  values.set("goal-verify:session-1", {
+  state.verification = {
     status: "pending", requestId: "a".repeat(32), alias: "pytest", root: state.root,
     taskId: state.taskId, sessionId: "session-1", epoch: "epoch-before-interruption",
-  })
+  }
 
   const result = await controller.resume("session-1")
 
@@ -133,7 +149,7 @@ test("goal resume reconciles a pending verification without repeating its comman
   assert.equal(calls[0].requestId, "a".repeat(32))
   assert.equal(result.status, "PAUSED")
   assert.equal(result.outcomeUnknown, undefined)
-  assert.equal(values.get("goal-verify:session-1").status, "settled")
+  assert.equal(values.get("goal:session-1").verification.status, "settled")
 })
 
 test("goal completion calls Agent OS completion and reaches DONE only with its confirmation", async () => {

@@ -5,35 +5,27 @@ from typing import Any
 from .mcp_context_guard import get_mcp_server_module
 
 
-def _subminimum_budget_rejection(options: dict[str, Any]) -> dict[str, Any] | None:
-    try:
-        requested = int(options.get("max_response_tokens") or 0)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if requested <= 0 or requested >= 128:
-        return None
-    return {
-        "success": False,
-        "status_code": 400,
-        "terminal": True,
-        "retryable": False,
-        "error": "max_response_tokens must be at least 128",
-        "response_budget": {"requested_tokens": requested, "minimum_tokens": 128, "rejected": True},
-    }
-
 def _explicit_budget_rejection(arguments: dict[str, Any]) -> dict[str, Any] | None:
     if "max_response_tokens" not in arguments:
         return None
     requested = arguments["max_response_tokens"]
     if requested is None or requested == 0:
         return None
-    if type(requested) is not int or requested < 128:
+    if type(requested) is not int or requested < 0:
         return {
             "success": False,
             "status_code": 400,
             "terminal": True,
             "retryable": False,
-            "error": "max_response_tokens must be an integer of at least 128",
+            "error": "max_response_tokens must be a non-negative integer",
+        }
+    if 0 < requested < 128:
+        return {
+            "success": False,
+            "status_code": 400,
+            "terminal": True,
+            "retryable": False,
+            "error": "max_response_tokens must be 0 (default) or at least 128",
         }
     return None
 
@@ -45,7 +37,7 @@ def _response_budget(task_kind: str, options: dict[str, Any]) -> tuple[int, str,
         profile = "compact"
     if not requested_profile:
         profile = services_module.CONTEXT_LEDGER.adaptive_profile(profile)
-    explicit_budget = type(options.get("max_response_tokens")) is int and options["max_response_tokens"] >= 128
+    explicit_budget = type(options.get("max_response_tokens")) is int and options["max_response_tokens"] > 0
     try:
         requested = int(options.get("max_response_tokens") or 0)
     except (TypeError, ValueError, OverflowError):
@@ -120,6 +112,9 @@ def _code_index_page_with_prefix(
     """Build an honest code-index page containing a whole-symbol prefix."""
     services_module = get_mcp_server_module()
     candidate = services_module.copy.deepcopy(raw if raw.get("success") is True and base.get("success") is False else base)
+    for field in ("request_id", "context_id", "evidence_id", "evidence_ids"):
+        if field in raw:
+            candidate[field] = services_module.copy.deepcopy(raw[field])
     for key in ("root", "query"):
         candidate.pop(key, None)
         value = identity.get(key) if isinstance(identity, dict) else None
@@ -253,20 +248,22 @@ def _code_index_prefix_fitting(
                         *omitted,
                     ]))
             if compact_metadata:
-                omitted = [
-                    key for key in (
-                        "parse_outcomes", "confidence_basis", "confidence",
-                        "freshness", "coverage", "truncation",
-                    )
-                    if key in candidate
-                ]
-                for key in omitted:
-                    candidate.pop(key, None)
+                retained = {
+                    "success", "root", "query", "request_id", "context_id",
+                    "evidence_id", "evidence_ids", "offset", "limit",
+                    "returned_count", "total_matches", "has_more", "next_offset",
+                    "symbols", "response_budget", "omitted_fields", "truncated",
+                    "partial", "stale", "budget_limited", "status_code",
+                }
+                omitted = [key for key in candidate if key not in retained]
+                candidate = {key: value for key, value in candidate.items() if key in retained}
                 if omitted:
                     candidate["omitted_fields"] = list(dict.fromkeys([
                         *(candidate.get("omitted_fields") if isinstance(candidate.get("omitted_fields"), list) else []),
                         *omitted,
                     ]))
+            if reduced or compact_metadata or count < len(symbols):
+                candidate["partial"] = True
             candidate = services_module._normalize_deterministic(services_module.account_projection(raw, candidate))
             if services_module.json_tokens(candidate) > requested:
                 continue
@@ -556,12 +553,8 @@ def _validate_context_pack_inputs(
             return services_module._context_input_error(f"{name} must be integer")
         if value < 0:
             return services_module._context_input_error(f"{name} must be non-negative")
-        if value and not 128 <= value <= 20_000:
-            return services_module._context_input_error(f"{name} must be 0 or between 128 and 20000")
     if not isinstance(include_diagnostics, bool):
         return services_module._context_input_error("include_diagnostics must be boolean")
-    if token_budget and max_tokens and token_budget != max_tokens:
-        return services_module._context_input_error("token_budget and max_tokens must match when both are provided")
     guarded_requested = (
         guarded or bool(task_id.strip()) or bool(phase.strip()) or bool(session_id.strip())
         or bool(str(clone_id).strip()) or bool(str(worktree_id).strip()) or bool(str(branch).strip())
@@ -576,7 +569,7 @@ def _validate_context_pack_inputs(
     )
     if guarded_only_values and not guarded_requested:
         return services_module._context_input_error("guarded context fields require guarded=true, task_id, or phase")
-    if (guarded or phase.strip() or focus is not None or changed_paths is not None) and not task_id.strip():
+    if guarded and not task_id.strip():
         return services_module._context_input_error("guarded context requires a non-empty task_id")
     return None
 

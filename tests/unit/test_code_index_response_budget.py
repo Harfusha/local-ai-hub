@@ -162,7 +162,7 @@ def test_registered_code_index_returns_bounded_symbol_instead_of_413(tmp_path, m
         "action": "code_index",
         "root": str(tmp_path),
         "query": "generate_tests",
-        "max_response_tokens": 1200,
+        "max_response_tokens": 768,
     }))
     contents, structured = result if isinstance(result, tuple) else (result, None)
     payload = json.loads(contents[0].text)
@@ -179,6 +179,8 @@ def test_registered_code_index_returns_bounded_symbol_instead_of_413(tmp_path, m
     assert payload["symbols"][0]["line"] == 120
     assert payload["has_more"] is True
     assert payload["next_offset"] == 1
-    assert payload["response_budget"]["requested_tokens"] == 1200
-    assert payload["response_budget"]["returned_tokens"] <= 1200
+    assert payload["response_budget"]["requested_tokens"] == 768
+    assert payload["response_budget"]["returned_tokens"] <= 768
+    assert payload["partial"] is True
+    assert "coverage" in payload["omitted_fields"]
     assert payload["response_budget"]["unit"] == "estimated_tokens"

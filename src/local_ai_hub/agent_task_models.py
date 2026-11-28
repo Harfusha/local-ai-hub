@@ -4,11 +4,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any
 
 from .agent_identity import AgentScope, ScopeContext
+from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 
 MAX_TASK_QUERY_SCAN_ROWS = 10_000
 MAX_TASK_REAP_BATCH = 64
@@ -444,10 +446,20 @@ def _validate_checkpoint_memory_context(
         or requested_state_data["_agent_task_scope"] != current_state_data["_agent_task_scope"]
     ):
         raise ValueError("Cannot checkpoint: _agent_task_scope is server-managed and cannot be modified")
-    if "repo_root" in requested_state_data and (
-        requested_state_data["repo_root"] != current_state_data.get("repo_root")
-    ):
-        raise ValueError("Cannot checkpoint: repo_root is server-managed and cannot be modified")
+    if "repo_root" in requested_state_data:
+        current_root = current_state_data.get("repo_root")
+        if current_root is None:
+            scope = current_state_data.get("_agent_task_scope")
+            if isinstance(scope, Mapping):
+                current_root = scope.get("repo_root")
+        try:
+            same_root = os.path.normcase(_canonical_repository_root(requested_state_data["repo_root"])) == os.path.normcase(
+                _canonical_repository_root(current_root)
+            )
+        except (TypeError, ValueError):
+            same_root = False
+        if not same_root:
+            raise ValueError("Cannot checkpoint: repo_root is server-managed and cannot be modified")
     current_worktree = current_state_data.get("worktree")
     requested_worktree = requested_state_data.get("worktree")
     if isinstance(requested_worktree, Mapping):
@@ -561,8 +573,15 @@ def _task_scope_root(task: TaskState) -> str:
     scope = task.checkpoint.state_data.get("_agent_task_scope")
     if scope is None:
         return ""
-    if (not isinstance(scope, Mapping) or set(scope) != {"version", "repo_root"}
-            or type(scope.get("version")) is not int or scope.get("version") != 2):
+    if (
+        not isinstance(scope, Mapping)
+        or set(scope) != {"version", "project_id", "worktree_id", "repo_root", "snapshot_id"}
+        or type(scope.get("version")) is not int
+        or scope.get("version") != 4
+        or not isinstance(scope.get("project_id"), str)
+        or not isinstance(scope.get("worktree_id"), str)
+        or not isinstance(scope.get("snapshot_id"), str)
+    ):
         raise RuntimeError("retired task scope contract requires explicit offline conversion")
     try:
         return _canonical_repository_root(scope["repo_root"])
@@ -573,10 +592,20 @@ def _task_scope_root(task: TaskState) -> str:
 def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = None) -> bool:
     if task_id and task.task_id != task_id:
         return False
-    root = _task_scope_root(task)
-    if not root:
-        return False
     try:
-        return Path(root).samefile(repo_root)
+        scope = task.checkpoint.state_data.get("_agent_task_scope")
+        if not isinstance(scope, Mapping) or scope.get("version") != 4:
+            return False
+        canonical_root = _canonical_repository_root(repo_root)
+        if scope.get("project_id") != project_scope_id(canonical_root):
+            return False
+        if scope.get("snapshot_id") != repository_snapshot_id(canonical_root):
+            return False
+        if getattr(task, "owner", "") == "canonical-git":
+            return True
+        return (
+            scope.get("worktree_id") == worktree_scope_id(canonical_root)
+            and _canonical_repository_root(scope.get("repo_root", "")) == canonical_root
+        )
     except (OSError, RuntimeError, TypeError, ValueError):
         return False

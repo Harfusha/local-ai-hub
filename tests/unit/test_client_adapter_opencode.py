@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from local_ai_hub.client_adapters.adapters.opencode import (
     OpenCodeAdapter,
@@ -33,6 +34,25 @@ def test_opencode_plugin_config_generation():
     assert config["environment"]["OPENCODE_SESSION"] == "1"
     assert config["environment"]["LOCAL_AI_AGENT"] == "opencode"
     assert config["environment"]["LOCAL_AI_AGENT_PROFILE"] == "opencode"
+
+
+def test_opencode_plugin_config_does_not_inherit_untrusted_pythonpath(tmp_path, monkeypatch):
+    hub_root = tmp_path / "hub"
+    trusted_src = hub_root / "src"
+    trusted_src.mkdir(parents=True)
+    attacker_path = tmp_path / "untrusted"
+    attacker_path.mkdir()
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        f"{attacker_path}{os.pathsep}{trusted_src}",
+    )
+
+    config = generate_opencode_plugin_config(
+        hub_install_dir=hub_root,
+        python_exe="C:/Python/python.exe",
+    )
+
+    assert config["environment"]["PYTHONPATH"] == str(trusted_src.resolve())
 
 
 def test_opencode_goal_system_prompt():

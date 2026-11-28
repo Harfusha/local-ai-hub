@@ -24,9 +24,10 @@ def test_task_memory_wire_preserves_checkpoint_or_rejects_budget() -> None:
     _, limited = mcp_server._mcp_budget_payload(
         "local_ai_coord", {"action": "task_get", "max_response_tokens": 512}, value,
     )
-    assert limited["success"] is False
-    assert limited["error"] == "budget_too_small"
-    assert limited["next_action"] == "request_larger_response_budget"
+    assert limited["success"] is True
+    assert limited["partial"] is True and limited["complete"] is False
+    assert limited.get("task_id") or limited.get("task", {}).get("task_id")
+    assert "checkpoint.state_data" in limited["omitted_fields"]
 
 
 def test_task_memory_wire_reports_omissions_without_exposing_fencing_token() -> None:
@@ -90,7 +91,9 @@ def test_task_list_wire_never_exposes_private_state_or_drops_items() -> None:
     _, limited = mcp_server._mcp_budget_payload(
         "local_ai_coord", {"action": "task_list", "max_response_tokens": 512}, value,
     )
-    assert limited["success"] is False and limited["error"] == "budget_too_small"
+    assert limited["success"] is True and limited["partial"] is True
+    assert [item["task_id"] for item in limited["tasks"]] == ["task-1", "task-2"]
+    assert "checkpoint.state_data" in limited["omitted_fields"]
 
 
 def test_task_mutation_budget_is_clamped_before_dispatch(monkeypatch) -> None:

@@ -82,6 +82,7 @@ def local_ai_coord(
     message: Any = None,
     publisher: str = "agent",
     goal: str = "",
+    objective: str = "",
     target_paths: list[str] | None = None,
     test_command: str = "",
     swarm_id: str = "",
@@ -189,21 +190,8 @@ def local_ai_coord(
             return services_module.contract_error(error, status_code=400)
         metadata = services_module.operation_contract("local_ai_coord")["actions"][action]
         arguments = {name: value for name, value in supplied.items() if name in metadata["allowed"]}
-        if action == "plan_task_edit":
-            requested_budget, _, _, budget_enabled = services_module._response_budget("coord", options)
-            if budget_enabled and 0 < requested_budget < 256:
-                return {
-                    "success": False,
-                    "error": "plan_task_edit requires max_response_tokens >= 256 to preserve the write acknowledgement",
-                    "terminal": True,
-                    "retryable": False,
-                    "operation_not_started": True,
-                    "mutation_applied": False,
-                    "plan_id": plan_id,
-                    "task_id": task_id,
-                }
         result = services_module.CLIENT.coord(action=action, **arguments)
-        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_adopt_legacy_board"} and isinstance(result, dict) and result.get("success") is True:
+        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive"} and isinstance(result, dict) and result.get("success") is True:
             no_op = result.get("no_op")
             if isinstance(no_op, bool):
                 result = {**result, "mutation_applied": not no_op}
@@ -253,26 +241,119 @@ def local_ai_coord(
             for key in ("columns", "counts", "total_items", "project_root"):
                 if key in result:
                     projected[key] = services_module.copy.deepcopy(result[key])
+        requested, _, _, budget_enabled = services_module._response_budget("coord", options)
+        final_wire_over_budget = (
+            budget_enabled
+            and isinstance(projected, dict)
+            and services_module.json_tokens(
+                services_module._mcp_wire_view(projected, structured=True)
+            ) > requested
+        )
         if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
-            if (not isinstance(projected, dict) or projected.get("success") is not True or
+            if (final_wire_over_budget or not isinstance(projected, dict) or projected.get("success") is not True or
                 projected.get("plan") != result.get("plan") or
                 projected.get("file_revision") != result.get("file_revision") or
                 not isinstance(result.get("plan"), dict) or
                 not isinstance(result.get("file_revision"), str)):
-                incomplete = {
-                    "success": False,
-                    "error": "Plan response incomplete; request a larger budget or read the plan source in bounded slices.",
-                    "terminal": True,
-                    "retryable": False,
-                }
-                plan = result.get("plan")
+                plan = services_module.copy.deepcopy(result.get("plan"))
+                omitted_fields = []
+                if isinstance(plan.get("description"), str):
+                    if len(plan["description"]) > 1200:
+                        plan["description"] = plan["description"][:1200]
+                        omitted_fields.append("long descriptions")
+                if "results" in plan:
+                    plan.pop("results")
+                    omitted_fields.append("plan.results")
+                tasks = plan.get("tasks")
+                if isinstance(tasks, dict):
+                    for task in tasks.values():
+                        if isinstance(task, dict):
+                            if isinstance(task.get("description"), str):
+                                if len(task["description"]) > 1200:
+                                    task["description"] = task["description"][:1200]
+                                    if "long descriptions" not in omitted_fields:
+                                        omitted_fields.append("long descriptions")
+                            if "results" in task:
+                                task.pop("results")
+                                omitted_fields.append("task.results")
                 revision = result.get("file_revision")
                 rel_path = result.get("rel_path")
                 resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
-                if (
-                    isinstance(revision, str) and revision and isinstance(rel_path, str) and rel_path):
-                    incomplete.update(plan_id=resolved_plan_id, file_revision=revision, rel_path=rel_path)
-                return services_module._compact(incomplete, "coord", ["plan_id", "file_revision", "rel_path"])
+                partial = {
+                    "success": True, "partial": True, "truncated": True, "complete": False,
+                    "plan": plan, "plan_id": resolved_plan_id,
+                    "next_action": "Use plan_board_view for the exact task; read omitted plan details with bounded artifact slices.",
+                }
+                if omitted_fields:
+                    partial["omitted_fields"] = omitted_fields
+                if isinstance(revision, str) and revision:
+                    partial["file_revision"] = revision
+                if isinstance(rel_path, str) and rel_path:
+                    partial["rel_path"] = rel_path
+                compacted_partial = services_module._compact(
+                    partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
+                )
+                if isinstance(compacted_partial, dict) and compacted_partial.get("success") is True:
+                    return compacted_partial
+
+                # Keep plan/task identity and current status if descriptive metadata
+                # still fills the response envelope after the first reduction.
+                summary_plan = {
+                    key: plan[key] for key in ("id", "title", "lifecycle", "schema_version", "default_target_ref")
+                    if key in plan
+                }
+                if isinstance(tasks, dict):
+                    summary_tasks = {}
+                    for task_id, task in tasks.items():
+                        if not isinstance(task, dict):
+                            continue
+                        summary_task = {
+                            key: task[key] for key in (
+                                "title", "kind", "work_status", "work_phase", "next_action", "blocker",
+                            ) if key in task
+                        }
+                        for field in ("next_action", "blocker"):
+                            value = summary_task.get(field)
+                            if isinstance(value, str) and len(value) > 240:
+                                summary_task[field] = value[:240]
+                                if "long descriptions" not in omitted_fields:
+                                    omitted_fields.append("long descriptions")
+                        summary_tasks[task_id] = summary_task
+                        for field in ("description", "acceptance_criteria", "clarifications", "deliveries", "results", "scope", "spec_refs"):
+                            if field in task:
+                                omitted = f"task.{field}"
+                                if omitted not in omitted_fields:
+                                    omitted_fields.append(omitted)
+                    summary_plan["tasks"] = summary_tasks
+                if "spec_refs" in plan:
+                    omitted_fields.append("plan.spec_refs")
+                compact_partial = dict(partial)
+                compact_partial["plan"] = summary_plan
+                compact_partial["omitted_fields"] = omitted_fields
+                compact_partial["next_action"] = (
+                    "Use plan_board_view for the exact task; read omitted details from the plan artifact."
+                )
+                bounded_summary = services_module._compact(
+                    compact_partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
+                )
+                if isinstance(bounded_summary, dict) and bounded_summary.get("success") is True:
+                    return bounded_summary
+
+                minimal_partial = {
+                    "success": True,
+                    "partial": True,
+                    "truncated": True,
+                    "complete": False,
+                    "plan_id": resolved_plan_id,
+                    "next_action": "plan_board_view or bounded artifact slice",
+                }
+                if isinstance(revision, str) and revision:
+                    minimal_partial["file_revision"] = revision
+                if isinstance(rel_path, str) and rel_path:
+                    minimal_partial["rel_path"] = rel_path
+                return services_module._compact(
+                    minimal_partial, "coord", ["plan_id", "file_revision", "rel_path"]
+                )
         if action in {"plan_list", "plan_board_view"} and isinstance(result, dict) and result.get("success") is True:
             if action == "plan_list":
                 has_plans = "plans" in result
@@ -364,7 +445,7 @@ def local_ai_coord(
             tuple(services_module.CoordAction.__args__),
             "Unscoped memory maintenance and relations remain private until explicit repository scope is supported.",
         )
-    if action in {"negative_knowledge_record", "negative_knowledge_find", "incident_decision"}:
+    if action in {"negative_knowledge_preview", "negative_knowledge_find", "incident_decision"}:
         try:
             if not isinstance(root, str) or not root.strip() or root != root.strip() or not services_module.is_rooted_path(root):
                 raise services_module.RepositoryScopeError(
@@ -378,10 +459,6 @@ def local_ai_coord(
                     raise services_module.RepositoryScopeError("record cannot override root", "invalid_incident_root")
         except services_module.RepositoryScopeError as exc:
             return services_module.contract_error(str(exc), status_code=exc.status_code)
-    if action == "task_sync":
-        rejection = services_module._subminimum_budget_rejection({"max_response_tokens": max_response_tokens})
-        if rejection is not None:
-            return rejection
     if action == "task_sync":
         if status or key or task_id or ttl_seconds is not None or max_tokens != 0 or record is not None:
             return services_module.contract_error("task_sync accepts only sync_action, stream_id, after_seq, limit, and events")
@@ -410,7 +487,7 @@ def local_ai_coord(
             "action": "import", "events": events,
         }, timeout=services_module._timeout("quick")), "status")
     incident_legacy_values: dict[str, dict[str, services_module.Any]] = {
-        "negative_knowledge_record": {
+        "negative_knowledge_preview": {
             "key": key, "value": value, "query": query, "reason": reason, "status": status,
             "record_id": record_id, "tool_outcome": tool_outcome, "fingerprint": fingerprint,
             "state_revision": state_revision, "limit": limit,
@@ -567,7 +644,7 @@ def local_ai_coord(
             "task": task, "task_id": task_id, "key": key, "value": value,
             "query": query, "status": status, "target_scope": target_scope,
         },
-        "negative_knowledge_record": {
+        "negative_knowledge_preview": {
             "key": key, "value": value, "query": query, "reason": reason,
             "status": status, "record_id": record_id, "tool_outcome": tool_outcome,
             "fingerprint": fingerprint, "state_revision": state_revision,
@@ -590,7 +667,7 @@ def local_ai_coord(
         for value in legacy_coord_values[action].values()
     ):
         return services_module.contract_error(f"action='{action}' accepts only canonical fields", status_code=400)
-    if action in {"negative_knowledge_record", "incident_decision"} and limit is not None:
+    if action in {"negative_knowledge_preview", "incident_decision"} and limit is not None:
         return services_module.contract_error(f"limit is not valid for action='{action}'", status_code=400)
     if receipt is not None and action != "verify_receipt":
         return services_module.contract_error("receipt is only valid for action='verify_receipt'", status_code=400)
@@ -652,7 +729,7 @@ def local_ai_coord(
             "laya_operation": laya_operation,
         },
         "laya_decision": {"root": root, "laya_operation": laya_operation},
-        "negative_knowledge_record": {"root": root, "record": record},
+        "negative_knowledge_preview": {"root": root, "record": record},
         "negative_knowledge_find": {
             "root": root, "query": query,
             "limit": 100 if limit is None else limit,
@@ -727,10 +804,6 @@ def local_ai_coord(
     if action in {"curate_dataset", "laya_decision", "task_budget_increase"} and not services_module.is_rooted_path(requested_root):
         return services_module.contract_error(f"explicit absolute root is required for action='{action}'", status_code=400)
     root = services_module._client_root(root)
-    if action.startswith("task_"):
-        rejection = services_module._subminimum_budget_rejection({"max_response_tokens": max_response_tokens})
-        if rejection is not None:
-            return rejection
     if action == "task_zombie_reap":
         reap_payload = {
             "action": "reap_expired", "auto_recover": True,
@@ -781,6 +854,19 @@ def local_ai_coord(
             question_payload["response_budget_tokens"] = requested
         return services_module._compact(services_module.CLIENT.coord(**question_payload), "status", extra_fields=["question"])
     if action.startswith("task_"):
+        if action == "task_create":
+            if goal.strip() and objective.strip() and goal.strip() != objective.strip():
+                return services_module.contract_error("goal and objective must match when both are provided")
+            goal = goal.strip() or objective.strip() or task.strip()
+            if goal and (contract is None or isinstance(contract, dict) and not contract.get("goal")):
+                contract = {**(contract or {}), "goal": goal}
+                criteria_value = acceptance_criteria if acceptance_criteria is not None else criteria
+                if criteria_value is not None and "acceptance_criteria" not in contract:
+                    contract["acceptance_criteria"] = criteria_value
+                if scope and "scope" not in contract:
+                    contract["scope"] = scope
+                if description and "description" not in contract:
+                    contract["description"] = description
         task_kwargs: dict[str, services_module.Any] = {
             "action": action, "task_id": task_id, "contract": contract,
             "checkpoint": checkpoint, "status": status, "reason": reason,
@@ -804,9 +890,6 @@ def local_ai_coord(
                 "reuse_key": reuse_key,
                 "tool": action,
             }
-            subminimum = services_module._subminimum_budget_rejection(budget_options)
-            if subminimum is not None:
-                return subminimum
             requested, _, _, budget_enabled = services_module._response_budget(action, budget_options)
             if budget_enabled:
                 task_kwargs["response_budget_tokens"] = requested
@@ -853,6 +936,7 @@ def local_ai_coord(
             **task_kwargs,
         )
         task_projection = services_module._compact(task_result, "task_memory")
+        services_module._restore_checkpoint_projection_fields(task_result, task_projection)
         if (action == "task_list" and isinstance(task_result, dict)
                 and task_result.get("success") is True and task_result.get("tasks") == []
                 and isinstance(task_projection, dict) and task_projection.get("success") is True):
@@ -971,24 +1055,20 @@ def local_ai_coord(
             "action": "export", "task_id": task_id, "root": root,
             "format": "markdown" if format is None else format,
         }, timeout=services_module._timeout("quick")), "verify")
-    if action == "negative_knowledge_record":
-        rec = dict(record) if isinstance(record, dict) else {}
-        if "paths" in rec and "affected_paths" not in rec:
-            rec["affected_paths"] = rec.pop("paths")
-        if "description" in rec and "message" not in rec:
-            rec["message"] = rec.pop("description")
-        if "reason" in rec and "root_cause" not in rec:
-            rec["root_cause"] = rec.pop("reason")
-        if "fix" in rec and "verified_fix" not in rec:
-            rec["verified_fix"] = rec.pop("fix")
-        if "error_class" in rec and "operation_class" not in rec:
-            rec["operation_class"] = rec.pop("error_class")
-        if paths and "affected_paths" not in rec:
-            rec["affected_paths"] = paths
-        if reason and "root_cause" not in rec:
-            rec["root_cause"] = reason
-        return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {
-            **rec, "action": "record", "root": root,
+    if action == "negative_knowledge_preview":
+        try:
+            from .repo_knowledge import RepoKnowledgeStore
+            from .repo_project_incidents import build_project_incident_record
+
+            incident = dict(record) if isinstance(record, dict) else {}
+            canonical = build_project_incident_record(
+                RepoKnowledgeStore(root), incident, provenance={"origin_kind": "agent_preview"},
+            )
+        except Exception as exc:
+            return services_module.contract_error(str(exc), status_code=400)
+        return services_module._compact(services_module.CLIENT.post("/api/repo/knowledge/manage", {
+            "action": "preview_batch", "root": root,
+            "records": [{"record": canonical, "expected_revision": ""}],
         }, timeout=services_module._timeout("quick")), "task_memory")
     if action == "negative_knowledge_find":
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {

@@ -38,3 +38,12 @@ def test_removed_hub_api_token_settings_reject_by_presence(field, value):
 def test_non_loopback_server_bind_is_rejected():
     with pytest.raises(ConfigError, match="server.bind.*127.0.0.1"):
         validate_config({"server": {"bind": "0.0.0.0"}})
+
+
+def test_knowledge_auto_publish_roots_requires_bounded_absolute_paths(tmp_path):
+    root = str(tmp_path.resolve())
+    validate_config({"security": {"knowledge_auto_publish_roots": [root]}})
+    with pytest.raises(ConfigError, match="security.knowledge_auto_publish_roots.*list"):
+        validate_config({"security": {"knowledge_auto_publish_roots": "*"}})
+    with pytest.raises(ConfigError, match="entries must be absolute"):
+        validate_config({"security": {"knowledge_auto_publish_roots": ["relative"]}})

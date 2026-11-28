@@ -162,6 +162,7 @@ def test_registered_mcp_checkpoint_roundtrip_with_real_store(tmp_path, monkeypat
 
     _activate_coord(monkeypatch)
     store = _store(tmp_path)
+    monkeypatch.setattr(store, "_task_memory_context", lambda task_id, *_a, **_k: _memory(task_id=task_id))
     task = store.create(_contract(), ScopeContext(), task_id="registered-wire-roundtrip")
 
     class StoreTransport:
@@ -205,6 +206,7 @@ def test_registered_mcp_checkpoint_roundtrip_with_real_store(tmp_path, monkeypat
         for key in ("phase", "next_action", "affected_paths", "evidence_ids", "blockers"):
             assert actual[key] == checkpoint[key]
         assert actual["state_data"]["marker"] == checkpoint["state_data"]["marker"]
+        assert actual["state_data"]["memory_audit_pending"] is True
 
 
 def test_registered_mcp_task_list_sanitizes_private_state_without_memory(tmp_path, monkeypatch):
@@ -267,8 +269,10 @@ def test_registered_mcp_task_list_rejects_budget_too_small_without_dropping_task
     visible = json.loads(next(item.text for item in contents if item.type == "text"))
     structured = result[1] if isinstance(result, tuple) else visible
     for response in (visible, structured):
-        assert response["success"] is False
-        assert response.get("error")
+        assert response["success"] is True
+        assert response["partial"] is True
+        assert response["tasks"][0]["task_id"] == "large-task"
+        assert response["next_offset"] == 1
 
 
 def test_task_without_memory_context_still_preflights_full_response_budget(tmp_path, monkeypatch):
@@ -538,15 +542,40 @@ def test_goal_contract_rejects_non_string_goal(goal):
         GoalContract.from_dict({"goal": goal})
 
 
-@pytest.mark.parametrize("alias", ["title", "description", "summary", "intent", "prompt", "query", "goal", "task", "criteria", "acceptance_criteria"])
+@pytest.mark.parametrize("alias", ["title", "description", "summary", "intent", "prompt", "query", "task", "criteria"])
 def test_http_task_create_requires_canonical_contract(alias):
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="contract must be an object"):
+    with pytest.raises(ValueError, match="task_create requires contract.goal"):
         _task_create_contract({alias: "legacy task text"})
 
     object_contract = _task_create_contract({"contract": {"goal": "canonical goal"}})
     assert object_contract.goal == "canonical goal"
+
+
+@pytest.mark.parametrize("field", ["goal", "objective"])
+def test_http_task_create_accepts_top_level_goal_or_objective(field):
+    from local_ai_hub.http_server import _task_create_contract
+
+    contract = _task_create_contract({field: "Fix agent responses"})
+    assert contract.goal == "Fix agent responses"
+
+
+def test_http_task_create_accepts_top_level_acceptance_criteria():
+    from local_ai_hub.http_server import _task_create_contract
+
+    contract = _task_create_contract({
+        "objective": "Fix agent responses",
+        "acceptance_criteria": ["partial pages retain cursors"],
+    })
+    assert contract.acceptance_criteria == ("partial pages retain cursors",)
+
+
+def test_http_task_create_rejects_conflicting_goal_sources():
+    from local_ai_hub.http_server import _task_create_contract
+
+    with pytest.raises(ValueError, match="must match"):
+        _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
 
 
 def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
@@ -772,21 +801,21 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         structured = result[1] if isinstance(result, tuple) else visible
         return visible, structured
 
-    rejected, rejected_structured = invoke(128)
+    soft_limited, soft_limited_structured = invoke(128)
     assert client.requests[-1]["response_budget_tokens"] == 128
-    assert rejected_structured.get("mutation_applied") is False, rejected_structured
-    assert rejected_structured["operation_not_started"] is True
-    assert rejected_structured["context_id"] == "context-wire"
-    assert "request_id" not in rejected_structured
+    assert soft_limited_structured["success"] is False
+    assert soft_limited_structured["request_id"] == "request-wire"
+    assert soft_limited_structured["mutation_applied"] is False
+    assert soft_limited_structured["operation_not_started"] is True
+    assert soft_limited_structured["response_budget"]["returned_tokens"] <= 128
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
     assert accepted_structured.get("context_id") == "context-wire", accepted_structured
-    assert "request_id" not in accepted_structured
+    assert accepted_structured["request_id"] == "request-wire"
     assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
-    assert "original_tokens" not in accepted["response_budget"]
     assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
-    assert accepted["response_budget"]["returned_tokens"] <= adequate_budget
+    assert task_memory_wire_tokens(accepted_structured, 2048) <= 2048
 
 
 @pytest.mark.parametrize("action", ["fail", "transition", "complete"])
@@ -1188,7 +1217,7 @@ def test_http_cleanup_worktree_maps_response_budget_preflight(monkeypatch):
 
     def reject_budget(*args, **kwargs):
         calls.append(kwargs)
-        raise CheckpointResponseBudgetError(128, 129)
+        raise CheckpointResponseBudgetError(kwargs["response_budget_tokens"], 129)
 
     task_store = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True), cleanup_worktree=reject_budget,
@@ -1226,6 +1255,7 @@ def test_http_cleanup_worktree_maps_response_budget_preflight(monkeypatch):
 @pytest.mark.parametrize("action", ["ask", "answer"])
 def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeypatch, action):
     from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
 
     calls = []
 
@@ -1262,7 +1292,7 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     responses = []
     handler._send = lambda status, payload: responses.append((status, payload))
 
-    handler.do_POST()
+    handle_agent_state_tasks(handler, handler._read_json())
 
     assert calls[-1]["response_budget_tokens"] == 128
     status, body = responses[-1]

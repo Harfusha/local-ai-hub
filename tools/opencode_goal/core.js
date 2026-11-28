@@ -21,11 +21,12 @@ export function createGoal({ goal, taskId, root, criteria, maxTurns = 20 }) {
 }
 
 export function pauseGoal(state, reason = "paused by user") {
-  if (state.status === "DONE" || state.status === "FAILED") return state
+  if (state.status === "DONE" || state.status === "FAILED" || state.status === "CANCELLED") return state
   return { ...state, status: "PAUSED", reason }
 }
 
 export function resumeGoal(state) {
+  if (state.status === "CANCELLED") return state
   if (state.status !== "PAUSED" && state.status !== "BLOCKED") return state
   if (state.outcomeUnknown === true || state.bindingUnverified === true) return state
   if (state.turns >= state.maxTurns) return { ...state, status: "FAILED", reason: "continuation limit reached" }

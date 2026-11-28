@@ -77,6 +77,7 @@ from local_ai_hub.state_lifecycle import ensure_state_version
 from local_ai_hub.task_memory_wire import (
     mcp_wire_tokens as _task_memory_mcp_wire_tokens,  # noqa: F401
     normalize_task_memory_response as _normalize_task_memory_response,  # noqa: F401
+    restore_checkpoint_projection_fields as _restore_checkpoint_projection_fields,  # noqa: F401
     task_memory_essential_response as _task_memory_essential_response,  # noqa: F401
     task_memory_original_tokens as _task_memory_original_tokens,  # noqa: F401
     task_memory_projection as _task_memory_projection,  # noqa: F401
@@ -194,7 +195,6 @@ from local_ai_hub.mcp_response_budget import (
     _reuse_state as _reuse_state,  # noqa: F401
     _search_page_with_prefix as _search_page_with_prefix,  # noqa: F401
     _search_prefix_fitting as _search_prefix_fitting,  # noqa: F401
-    _subminimum_budget_rejection as _subminimum_budget_rejection,  # noqa: F401
     _validate_context_pack_inputs as _validate_context_pack_inputs,  # noqa: F401
 )
 
@@ -1265,7 +1265,6 @@ __all__ = [
     '_semantic_handoff_contract',
     '_semantic_handoff_contract_impl',
     '_specialized_note',
-    '_subminimum_budget_rejection',
     '_task_delivery_contract',
     '_task_delivery_contract_impl',
     '_task_memory_essential_response',
