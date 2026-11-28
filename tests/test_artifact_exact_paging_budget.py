@@ -9,7 +9,7 @@ from local_ai_hub.token_accounting import json_tokens
 
 
 @pytest.mark.parametrize("limit", [128, 256, 512, 1024, 4096])
-def test_artifact_get_is_exact_or_explicitly_rejected(tmp_path, monkeypatch, limit):
+def test_artifact_get_returns_exact_or_paged_prefix(tmp_path, monkeypatch, limit):
     store = ArtifactStore(tmp_path)
     content = "ž🙂\\x\n" * 900
     artifact_id = store.put(content, kind="text")
@@ -18,14 +18,13 @@ def test_artifact_get_is_exact_or_explicitly_rejected(tmp_path, monkeypatch, lim
                          max_chars=payload.get("max_chars", 4000))
     monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     result = mcp_server.local_ai_artifact(action="get", artifact_id=artifact_id, max_response_tokens=limit)
-    if limit == 4096:
-        assert result["success"] is True
-    if result["success"]:
-        assert result["text"] == content[:4000]
-        assert result["next_offset"] == 4000
-    else:
-        assert result.get("status_code") != 500
-        assert "output contract failed" not in result["error"]
+    assert result["success"] is True
+    assert content.startswith(result["text"])
+    assert result["next_offset"] == len(result["text"])
+    assert result["next_offset"] <= 4000
+    if result["next_offset"] < 4000:
+        assert result["partial"] is result["truncated"] is True
+        assert result["complete"] is False
 
 
 @pytest.mark.parametrize("limit", [128, 256, 1024, 4096])
@@ -37,8 +36,11 @@ def test_wire_projection_never_silently_corrupts_page(tmp_path, limit):
         "local_ai_artifact", {"action": "get", "max_response_tokens": limit}, page,
     )
     if result.get("success"):
-        assert result["text"] == page["text"]
-        assert result["next_offset"] == page["next_offset"]
+        assert page["text"].startswith(result["text"])
+        assert result["next_offset"] == result["offset"] + len(result["text"])
+        if result["text"] != page["text"]:
+            assert result["partial"] is result["truncated"] is True
+            assert result["complete"] is False
         assert json.loads(content[0].text)["text"] == page["text"]
     else:
         assert result.get("status_code") != 500
@@ -65,7 +67,7 @@ def test_small_page_succeeds_and_offset_tracks_exact_text(tmp_path, monkeypatch)
     ids=["slice-window", "slice-multiple", "get-multiple", "default-get"],
 )
 @pytest.mark.parametrize("limit", [384, 4096])
-def test_mcp_artifact_call_returns_complete_payload_or_budget_error(tmp_path, monkeypatch, action, multi, limit):
+def test_mcp_artifact_call_returns_complete_payload_or_paged_prefix(tmp_path, monkeypatch, action, multi, limit):
     store = ArtifactStore(tmp_path)
     text = "a\u0301🙂\\n\n" * 400
     artifact_id = store.put(text, kind="text")
@@ -86,15 +88,19 @@ def test_mcp_artifact_call_returns_complete_payload_or_budget_error(tmp_path, mo
         "artifact_id": artifact_id, "max_response_tokens": limit, **request,
     }))
     wire_text = json.loads(content[0].text)
-    if limit == 384:
-        assert result["success"] is False
-        assert wire_text["success"] is False
-        assert result["status_code"] == 413
-        assert result["artifact_id"] == artifact_id
+    assert result["success"] is True, result
+    assert wire_text["success"] is True
+    if multi:
+        assert result["slices"] == wire_text["slices"]
+        assert result["slices"]
+        assert result["truncated"] is True if limit == 384 else result["truncated"] == page["truncated"]
     else:
-        assert result["success"] is True, result
-        for key in exact_fields:
-            assert result[key] == wire_text[key] == page[key]
+        assert page["text"].startswith(result["text"])
+        assert result["offset"] == page["offset"]
+        assert result["next_offset"] == result["offset"] + len(result["text"])
+        assert result["text"] == wire_text["text"]
+        if limit == 384:
+            assert result["partial"] is result["truncated"] is True
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
             "structuredContent": result, "isError": False}
     assert json_tokens(wire) <= limit
@@ -111,8 +117,10 @@ def test_multi_slice_is_exact_or_rejected(tmp_path, monkeypatch, limit):
     result = mcp_server.local_ai_artifact(action="slice", artifact_id=artifact_id,
                                           slices=requested, max_response_tokens=limit)
     if result.get("success"):
-        assert result["slices"] == [{"offset": 0, "text": text[:800]},
-                                     {"offset": 1000, "text": text[1000:1800]}]
+        assert len(result["slices"]) == len(requested)
+        for actual, requested_slice in zip(result["slices"], requested):
+            assert actual["offset"] == requested_slice["offset"]
+            assert text[actual["offset"]:].startswith(actual["text"])
     else:
         assert result.get("status_code") != 500
         assert "output contract failed" not in result["error"]

@@ -65,7 +65,7 @@
         "Routing minimizes repeated reads and token use through indexed evidence, bounded artifact slices, compact responses, reuse keys, and no redundant retrieval; it respects latency and preprocessing rules.",
         "Semantic calls remain advisory where required; deterministic facts, tests, builds, security, permissions, user approval, task identity, and model capability/quality gates remain authoritative."
       ],
-      "blocker": "Focused provider/setup, goal-completion, and stale-PID reaper tests pass. Live provider routing remains unverified: localhost:28894 has no listener and Ollama reports no active model; VRAM pressure unknown.",
+      "blocker": "Laya/provider/Codex/Antigravity targeted tests pass 154/154; OpenCode coverage was verified separately. Live provider receipts remain absent. Fresh Hub status: gpu_admission_state=unknown and vram_pressure=unknown; reservation status is free but target-model admission is still unproven.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -137,7 +137,7 @@
       "depends_on": [],
       "description": "Checkpoint 2026-11-25: Gemini CLI workspace root was trusted with explicit user approval; gemini mcp list from Hub root now reports local-ai Connected. Cursor installed native plugin refreshed to 8.1.0 and its live MCP wrapper completed initialize/tools/list with 7 tools. Handshake verifier now compares Antigravity/Cursor native plugin versions against the source release; stale Cursor 6.1.0 regression was observed failing before the fix. Focused provider/setup suite: 194 passed; release_check --allow-installed passed; full provider verifier reports all configured provider bundles current, Codex runtime current, Hub ready, and stdio handshake 7/7. GPU reservation unknown fence was released through the authorized endpoint and rechecked free. Remaining work: investigate unattributed admin.action.result 500 telemetry; do not claim active app windows reloaded from wrapper evidence. Checkpoint 2026-11-25 21:42 CET: durable inventory recovery guidance now lives in tracked src/local_ai_hub/generator.py; provider bundle parity and runtime/release version consistency are regression-tested. Bumped package/runtime/manifests/docs to 8.2.1, refreshed Gemini extension, Cursor, and Antigravity/Multigravity profiles, restarted Hub; health and doctor both report 8.2.1. Fifteen source/installed MCP launchers plus four Multigravity profiles completed initialize/tools/list with 7 tools. Focused suites passed: 251 + 125; release_check, compileall and diff-check passed. Codex global skill and active cached launcher work, but plugin cache still reports 8.2.0: plugin inventory exceeded 30s and official cache refresh failed Access denied under running Codex app. Historical 8 admin.action.result 500s remain unattributed; current 8.2.1 runtime has no failures in its active preprocessing/scheduler status. Continue only after safe Codex host cache refresh and attributable historical failure evidence.",
       "kind": "code",
-      "next_action": "After an OpenCode listener and model are active, verify Laya advisories in OpenCode, Codex, and Antigravity; attach live receipts before task closure.",
+      "next_action": "Find a supported Hub safe-admission path. After confirmed admission, perform authorized live OpenCode/Codex/Antigravity routing checks, attach authentic receipts, then complete the task.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-laya-full-provider-integration.md",
@@ -156,7 +156,7 @@
       ],
       "title": "Plná integrace Laya a všech podporovaných providerů",
       "work_phase": "verification",
-      "work_status": "in_progress"
+      "work_status": "blocked"
     },
     "task_opencode_max_integration": {
       "acceptance_criteria": [
@@ -167,10 +167,15 @@
         "Concurrent OpenCode and Hub inference obey one atomic GPU admission/fence; unknown requests, shutdown, process identity or VRAM state fail closed and retain the reservation until verified safe release.",
         "The managed launcher enforces bounded configuration, environment, secret, filesystem/workspace and network access; OpenCode's own internal transport works within the boundary; adversarial checks cover junction/path changes and child-process cleanup without broadening host loopback or applying out-of-scope security changes.",
         "Setup and diagnostics distinguish proposed, generated, configured, installed, trusted, connected, visible and runtime-verified states; docs report remaining blockers precisely.",
-        "Focused tests cover changed config, routing, lifecycle/recovery, receipts, GPU fencing and sandbox behavior; final acceptance separately records a real local-model and GPU run, live client handshake, installation state, and sandbox evidence."
+        "Focused tests cover changed config, routing, lifecycle/recovery, receipts, GPU fencing and sandbox behavior; final acceptance separately records a real local-model and GPU run, live client handshake, installation state, and sandbox evidence.",
+        "Every TaskStore.complete call claims a task-scoped attempt with a unique owner and monotonically increasing fencing token.",
+        "The complete task mutation runs inside the shared FencingLeaseStore commit_guard; stale or expired tokens cannot write.",
+        "Lease and attempt release require matching owner and token; unknown outcomes fail closed and retries reread task state.",
+        "Independent store instances contend on the same task completion lease, while different tasks remain correctly scoped.",
+        "A committed completion can be read idempotently after an unknown response, without weakening receipt validation."
       ],
       "accountable_role": "primary_agent",
-      "blocker": "Existing Agent OS interfaces cannot safely fence cross-process task lifecycle writes: task_claim accepts root/task_id/owner only; semaphore leases use a separate agent_semaphores.sqlite with TTL/random lease IDs; lifecycle writes do not validate a lease/fence token in the same AgentStateStore transaction. New task-scoped API/storage contract is required. Live acceptance remains open: no OpenCode listener on 28894; launcher diagnostics disabled; generated manifest absent and configured/trusted/connected/visible NOT_VERIFIED. Hub is online on 11435 with qwen2.5-coder:3b; VRAM unknown. Current OpenCode config routes through local-ai-hub/gemma4:12b-128k and disables the direct Ollama provider, but no live MCP/model/GPU/receipt run is verified.",
+      "blocker": "OpenCode Python 282 passed, 2 skipped; Node 28/28; task fencing/reaper 17/17; Laya/provider/Codex/Antigravity 154 passed; release_check OK; diff-check clean. Fresh Hub status: gpu_admission_state=unknown, vram_pressure=unknown, active_model=qwen2.5-coder:7b-instruct-q4_K_M; separate GPU reservation status is free. Target Gemma admission remains unproven. Two old generated profile stages remain and policy rejected their deletion.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -186,12 +191,57 @@
           ],
           "summary": "User requests maximum integration with OpenCode and instructs continuation of the active goal. Preserve the full scope: V2 MCP/config/agents/commands, Hub local model/context routing, Agent OS lifecycle/receipts, GPU admission, managed launcher, and security sandbox. Use the current Gemma 4 12B Q4_K_M route and 128k only after runtime confirms it. Existing probes and fake-model tests do not satisfy real installation/model/GPU/sandbox acceptance.",
           "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_68eed36cdeb8e5071929_d8b23991b16bfc5e8da4a0838a199e08_r2",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
+              "revision": {
+                "content_sha256": "16e18e09f732a194ff6efa3ba48ea12238ac5cf3f60b67939ecf9cb3e03b06d7",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User approved an atomic task-scoped completion lease with a monotonic fencing token. Reuse the existing Hub FencingLeaseStore and its commit_guard for every TaskStore.complete mutation, preserving receipt validation, CAS, idempotency, and fail-closed handling after unknown outcomes.",
+          "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_3ccdff44ada492785310_6c223f90c23af2fb372ffa406e7dea62_r3",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
+              "revision": {
+                "content_sha256": "16e18e09f732a194ff6efa3ba48ea12238ac5cf3f60b67939ecf9cb3e03b06d7",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "Preserve the original eight maximum-integration acceptance criteria while adding the five approved task-scoped completion-fencing criteria. The previous reconciliation replaced the criteria list; this steering restores the original scope and records the approved lease design.",
+          "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_opencode_targeted_tests_20261128",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
+              "revision": {
+                "content_sha256": "9c9595791c504232eccf95ee5096ed69985b6ce3894c560a8ed6f6eee3634220",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "Uživatel výslovně požaduje během rozpracování pouze cílené testy; úplnou testovací sadu spustit až po dokončení a ověření všech ostatních akceptačních kritérií. Nikdy nespouštět holý pytest.",
+          "supersedes": []
         }
       ],
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
-      "next_action": "Review the pending operator choice on an atomic task-scoped lease and monotonic fence token. If approved, document the contract and test same-transaction generation checks before implementation. Then continue least-privilege OpenCode/MCP-child startup and capture live initialize/tools/list, safe Hub status, model/GPU, lifecycle and receipt evidence.",
+      "next_action": "Use an exposed Hub admission path and require explicit safe admission for Gemma before one authorized OpenCode run. Keep launcher fail-closed while status is unknown. Resolve stale generated descriptors only through an allowed cleanup mechanism.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
@@ -209,8 +259,8 @@
         }
       ],
       "title": "Maximální bezpečná integrace Local AI Hub s OpenCode",
-      "work_phase": "implementation",
-      "work_status": "in_progress"
+      "work_phase": "verification",
+      "work_status": "blocked"
     }
   },
   "title": "Make applicable Local AI Hub endpoints default in Codex and Antigravity"

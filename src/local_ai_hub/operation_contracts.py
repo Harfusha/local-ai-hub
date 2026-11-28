@@ -12,7 +12,7 @@ from typing import Any
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
-REPO_PHASES = ("", "plan", "edit", "review", "test", "handoff")
+REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
@@ -284,7 +284,7 @@ _ADOPTION_TOOL_NAMES = (
 )
 
 _RESPONSE_BUDGET_PROPERTIES = {
-    "max_response_tokens": {"type": ["integer", "null"], "minimum": 128, "default": None},
+    "max_response_tokens": {"type": ["integer", "null"], "minimum": 0, "default": None},
     "response_profile": {
         "type": "string",
         "enum": ["minimal", "compact", "standard", "debug", "delta", "dense"],
@@ -456,9 +456,10 @@ _ACTION_SCOPED_FIELDS = {
         "publisher": frozenset({"pubsub_publish"}),
         "topic": frozenset({"pubsub_publish", "pubsub_poll", "wait_for_event"}),
         "after_ts": frozenset({"pubsub_poll"}),
-        "goal": frozenset({"swarm_dispatch", "task_update"}),
-        "acceptance_criteria": frozenset({"task_update", "plan_reconcile_steering"}),
-        "criteria": frozenset({"task_update"}),
+        "goal": frozenset({"swarm_dispatch", "task_create", "task_update"}),
+        "objective": frozenset({"task_create"}),
+        "acceptance_criteria": frozenset({"task_create", "task_update", "plan_reconcile_steering"}),
+        "criteria": frozenset({"task_create", "task_update"}),
         "kind": frozenset({"memory_record", "memory_find", "memory_get", "memory_list"}),
         "target_paths": frozenset({"swarm_dispatch"}),
         "test_command": frozenset({"swarm_dispatch"}),
@@ -946,7 +947,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_reservation_release_authorized": ("consent", "audit_reason"),
             "gpu_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
-            "task_create": ("root", "task_id", "contract"),
+            "task_create": ("root", "task_id", "contract", "goal", "objective", "task", "paths", "scope", "acceptance_criteria", "criteria", "description"),
             "task_checkpoint": ("root", "task_id", "checkpoint"),
             "task_update": ("root", "task_id", "checkpoint", "contract", "goal", "acceptance_criteria", "criteria"),
             "memory_list": ("root", "scope", "query", "limit", "kind"),
@@ -972,7 +973,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary"),
         },
         required={
-            "task_create": ("root", "contract"),
+            "task_create": ("root",),
             "task_checkpoint": ("root", "task_id", "checkpoint"),
             "plan_init": ("root",),
             "plan_list": ("root",),
@@ -1022,7 +1023,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
         },
         non_empty={
-            "task_create": ("contract",),
             "task_checkpoint": ("root", "task_id"),
             "ask": ("root", "session_id"),
             "curate_dataset": ("root",),
@@ -1118,6 +1118,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                                       "max_compute_seconds": {"type": "number", "minimum": 0},
                                       "max_external_calls": {"type": "integer", "minimum": 0}}},
             "goal": {"type": "string", "default": ""},
+            "objective": {"type": "string", "default": ""},
             "target_paths": {"type": ["array", "null"], "items": {"type": "string"}},
             "test_command": {"type": "string", "default": ""},
             "author": {"type": "string", "default": "agent"},
@@ -1175,7 +1176,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "contract": {"type": "object"},
             "checkpoint": {
                 "type": "object",
-                "description": "TaskCheckpoint. When server memory items or warnings exist, every checkpoint must include state_data.memory_audit; completion checks the same audit.",
+                "description": "TaskCheckpoint. Intermediate checkpoints may omit memory_audit; task completion requires an audit when server memory items or warnings exist.",
                 "properties": {"state_data": {
                     "type": "object",
                     "properties": {"memory_audit": {
@@ -2215,7 +2216,7 @@ def _cached_operation_parameters_schema(
                 "required": [selector_field],
             },
             "then": {
-                "properties": {"max_chars": {"minimum": 512, "maximum": 12000}},
+                "properties": {"max_chars": {"minimum": 0}},
             },
         })
     if tool == "local_ai_coord" and "task_sync" in available_actions:
@@ -2432,6 +2433,9 @@ def validate_operation_arguments(
     if not isinstance(action, str) or action not in available_actions:
         supported = ", ".join(available_actions)
         return f"invalid action for {tool}: expected one of {supported}"
+    response_limit = arguments.get("max_response_tokens")
+    if type(response_limit) is int and 0 < response_limit < 128:
+        return "max_response_tokens must be 0 (default) or at least 128"
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
 
@@ -2603,8 +2607,14 @@ def validate_operation_arguments(
                 return nested_error
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
-            return "max_chars must be between 512 and 12000 for action='source'"
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
+            return "max_chars must be a non-negative integer for action='source'"
+    if tool == "local_ai_coord" and action == "task_create":
+        task_contract = arguments.get("contract")
+        has_goal = any(isinstance(arguments.get(field), str) and arguments[field].strip() for field in ("goal", "objective"))
+        has_contract_goal = isinstance(task_contract, dict) and isinstance(task_contract.get("goal"), str) and task_contract["goal"].strip()
+        if not has_goal and not has_contract_goal:
+            return "task_create requires goal, objective, or contract.goal"
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]

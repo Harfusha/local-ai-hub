@@ -9,6 +9,8 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -678,6 +680,52 @@ class ManagedAppContainerProcessSession:
         self.state = "cancelled"
         self._stop_pipe_listener()
 
+    def _remove_session_descriptors(self) -> None:
+        descriptors = [self.stage / "opencode.json"]
+        bridge_port_path = getattr(self, "bridge_port_path", None)
+        if bridge_port_path is not None:
+            descriptors.append(Path(bridge_port_path))
+        for descriptor in descriptors:
+            if descriptor.parent != self.stage:
+                self.state = "cleanup_failed"
+                raise AppContainerCleanupError("refusing to remove a session descriptor outside its stage")
+            try:
+                descriptor.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                self.state = "cleanup_failed"
+                raise AppContainerCleanupError("session descriptor cleanup could not be confirmed") from exc
+
+    def _remove_session_stage(self, *, remove: bool) -> bool:
+        if not _PROFILE_NAME.fullmatch(self.profile.name) or not re.fullmatch(
+            r"workspace-[0-9a-f]{32}", self.stage.name
+        ):
+            return False
+        if not self.stage.exists():
+            return True
+        expected_parent = (
+            Path(os.environ["LOCALAPPDATA"]) / "Packages" / self.profile.name / "AC" / "Temp"
+        )
+        try:
+            if self.stage.parent.resolve(strict=True) != expected_parent.resolve(strict=True):
+                return False
+            info = self.stage.lstat()
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & 0x400):
+                return False
+            if not remove:
+                return True
+            shutil.rmtree(self.stage)
+            if self.stage.exists():
+                raise AppContainerCleanupError("session stage removal could not be confirmed")
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            self.state = "cleanup_failed"
+            raise AppContainerCleanupError("session stage cleanup could not be confirmed") from exc
+
     def close(self) -> None:
         if self.state == "closed":
             return
@@ -696,5 +744,11 @@ class ManagedAppContainerProcessSession:
             import win32api
             win32api.CloseHandle(self.stage_handle)
             self.stage_handle = None
+        remove_stage = self.workspace_snapshot is None or self.workspace_finalized
+        self.stage_cleanup_confirmed = self._remove_session_stage(remove=False)
+        if self.stage_cleanup_confirmed:
+            self._remove_session_descriptors()
+            if remove_stage:
+                self.stage_cleanup_confirmed = self._remove_session_stage(remove=True)
         self.profile.close()
         self.state = "closed"

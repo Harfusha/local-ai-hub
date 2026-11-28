@@ -338,6 +338,39 @@ def test_pipe_listener_rejects_unc_repository_root():
         )
 
 
+def test_pipe_listener_rearms_after_client_disconnect():
+    from types import SimpleNamespace
+
+    listener = SimpleNamespace(_serve_error=None, _stop_event=threading.Event())
+    calls = 0
+
+    def serve_once():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise BrokenPipeError(109, "The pipe has been ended.")
+        listener._stop_event.set()
+
+    listener.serve_once = serve_once
+    pipe_broker.WindowsOpenCodePipeListener.serve_forever(listener)
+
+    assert calls == 2
+    assert listener._serve_error is None
+
+
+def test_pipe_listener_stops_on_unknown_server_error():
+    from types import SimpleNamespace
+
+    listener = SimpleNamespace(_serve_error=None, _stop_event=threading.Event())
+    error = ValueError("invalid pipe protocol")
+    listener.serve_once = lambda: (_ for _ in ()).throw(error)
+
+    with pytest.raises(ValueError, match="invalid pipe protocol"):
+        pipe_broker.WindowsOpenCodePipeListener.serve_forever(listener)
+
+    assert listener._serve_error is error
+
+
 @pytest.mark.parametrize("port", [0, -1, 65536, True, "1234"])
 def test_hub_forwarder_rejects_invalid_ports_before_connecting(port):
     forward = getattr(pipe_broker, "forward_hub_chat", None)

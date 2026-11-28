@@ -83,6 +83,7 @@ def normalize_context_phase(value: Any) -> str:
     normalized = value.strip().lower()
     if not normalized:
         return ""
+    normalized = {"testing": "test", "planning": "plan", "discovery": "discover"}.get(normalized, normalized)
     try:
         return ContextPhase(normalized).value
     except ValueError as exc:

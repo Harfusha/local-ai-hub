@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 _DEFAULT_EXECUTABLE = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "OpenCode-LocalAIHub" / "2.2.5" / "opencode.exe"
+_MAX_MANAGED_CONTEXT_TOKENS = 131072
 
 
 def _resolve_hub_port(config_path: str | None, fallback: int) -> int:
@@ -33,6 +34,20 @@ def _resolve_hub_port(config_path: str | None, fallback: int) -> int:
 
 def _run_managed(args: argparse.Namespace, *, session_factory=None,
                  opencode_args: list[str] | None = None) -> int:
+    """Keep the user-facing launcher disabled until live acceptance is recorded."""
+    if (not isinstance(args.model, str) or not args.model.strip() or args.model != args.model.strip()
+            or len(args.model) > 256 or any(ord(char) < 32 for char in args.model)):
+        print("--model must name one installed Local AI Hub model.", file=sys.stderr)
+        return 2
+    print(
+        "Managed OpenCode launcher is disabled until real AppContainer and MCP runtime acceptance is recorded.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=None,
+                                  opencode_args: list[str] | None = None) -> int:
     """Run OpenCode only inside its owned AppContainer and Job Object session."""
     if os.name != "nt":
         print("Experimental launcher currently supports Windows only.", file=sys.stderr)
@@ -43,8 +58,8 @@ def _run_managed(args: argparse.Namespace, *, session_factory=None,
         return 2
     context_tokens = getattr(args, "context_tokens", 32768)
     if (isinstance(context_tokens, bool) or not isinstance(context_tokens, int)
-            or not 4096 <= context_tokens <= 262144):
-        print("--context-tokens must be an integer from 4096 to 262144.", file=sys.stderr)
+            or not 4096 <= context_tokens <= _MAX_MANAGED_CONTEXT_TOKENS):
+        print("--context-tokens must be an integer from 4096 to 131072 for the managed launcher.", file=sys.stderr)
         return 2
     try:
         hub_port = _resolve_hub_port(getattr(args, "config", None), args.hub_port)
@@ -198,9 +213,12 @@ def _run_managed(args: argparse.Namespace, *, session_factory=None,
             cursor = run_index + 1
             if cursor < len(command) and command[cursor] == "--standalone":
                 cursor += 1
+            else:
+                command.insert(cursor, "--standalone")
+                cursor += 1
             command[cursor:cursor] = model_selector
         else:
-            command[0:0] = model_selector
+            command.insert(0, "--standalone")
         child_pid = session.launch(str(staged_executable), command, opencode_environment)
         result = session.wait_child(child_pid, int(float(args.timeout_seconds) * 1000))
     except TimeoutError:
@@ -215,7 +233,11 @@ def _run_managed(args: argparse.Namespace, *, session_factory=None,
                 session.close()
                 if (session.state != "closed" or session.secret or session.pipe_listener is not None
                         or session.pipe_thread is not None or session.processes or session.job_handle
-                        or session.stage_handle is not None or session.stage.exists()):
+                        or session.stage_handle is not None
+                        or not getattr(session, "stage_cleanup_confirmed", not session.stage.exists())
+                        or (session.stage / "opencode.json").exists()
+                        or (getattr(session, "bridge_port_path", None) is not None
+                            and session.bridge_port_path.exists())):
                     raise RuntimeError("managed session cleanup was not fully confirmed")
             except Exception as exc:
                 cleanup_error = exc
@@ -244,11 +266,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="Optional OpenCode command and arguments after --")
     args = parser.parse_args(argv)
     if args.diagnostics:
-        manifest_path = Path(__file__).resolve().parents[1] / "generated" / "opencode-mcp.json"
         report = {
             "generated_manifest": {
                 "path": "generated/opencode-mcp.json",
-                "status": "present" if manifest_path.is_file() else "not_present",
+                "status": "not_required",
+                "reason": (
+                    "OpenCode setup writes mcp.servers directly to its profile; "
+                    "the managed launcher uses a named-pipe bridge"
+                ),
             },
             "configured": "NOT_VERIFIED",
             "installed": "NOT_VERIFIED",
@@ -256,8 +281,15 @@ def main(argv: list[str] | None = None) -> int:
             "connected": "NOT_VERIFIED",
             "user_visible_tools": "NOT_VERIFIED",
             "launcher": {
-                "status": "available" if os.name == "nt" else "unsupported_platform",
+                "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
                 "mode": "Windows AppContainer + named-pipe bridge",
+                "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
+                "blockers": [
+                    "AppContainer named-pipe tool round-trip was tested with fake model and repo callbacks; live Hub backend is unverified",
+                    "User-visible live Hub MCP invocation is not verified",
+                    "128K context and Q4 KV capacity are not verified",
+                    "Real-model GPU and task-receipt end-to-end acceptance is not verified",
+                ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
             },
         }
         print(json.dumps(report, sort_keys=True))

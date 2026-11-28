@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import base64
+import copy
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+import local_ai_hub.client as hub_client
 import local_ai_hub.opencode_pipe_broker as broker
 
 
@@ -255,19 +257,21 @@ socket.on('error', error => {{ if (ackSent) return; clearTimeout(timer); process
 
 def _managed_mcp_client_js(
     pipe_basename: str, secret: bytes, status: dict[str, object],
-    repo_status: dict[str, object], repository_root: str,
+    repo_status: dict[str, object], repository_root: str, goal_task_result: dict[str, object],
 ) -> str:
-    """Exercise status and fixed-root repo status over one secured MCP pipe session."""
+    """Exercise status, fixed-root repo status and bound task dispatch over one secured MCP pipe session."""
     pipe_path = json.dumps(r"\\.\pipe" + "\\" + pipe_basename)
     encoded_secret = json.dumps(secret.hex())
     expected_status = json.dumps(json.dumps(status, separators=(",", ":")))
     expected_repo_status = json.dumps(json.dumps(repo_status, separators=(",", ":")))
+    expected_goal_task = json.dumps(json.dumps(goal_task_result, separators=(",", ":")))
     return f"""
 const net = require('node:net');
 const pipe = {pipe_path};
 const secret = {encoded_secret};
 const expectedStatus = {expected_status};
 const expectedRepoStatus = {expected_repo_status};
+const expectedGoalTask = {expected_goal_task};
 const timer = setTimeout(() => process.exit(250), 15000);
 function transact(message) {{
   return new Promise((resolve, reject) => {{
@@ -327,11 +331,28 @@ function transact(message) {{
   const ready = await transact({{jsonrpc:'2.0',method:'notifications/initialized',params:{{}}}}).catch(() => process.exit(241));
   if (ready !== undefined) process.exit(232);
   const catalog = await transact({{jsonrpc:'2.0',id:2,method:'tools/list',params:{{}}}}).catch(() => process.exit(242));
-  if (catalog.id !== 2 || catalog.result.tools.length !== 2 || catalog.result.tools[0].name !== 'local_ai_status' || catalog.result.tools[1].name !== 'local_ai_repo') process.exit(233);
-  const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}}}}}}).catch(() => process.exit(243));
+  if (catalog.id !== 2 || catalog.result.tools.length !== 3 || catalog.result.tools[0].name !== 'local_ai_status' || catalog.result.tools[1].name !== 'local_ai_repo' || catalog.result.tools[2].name !== 'local_ai_goal_task') process.exit(233);
+  const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}},_meta:{{'ai.opencode/sessionID':'ses_appcontainer_test'}}}}}}).catch(() => process.exit(243));
   if (called.id !== 3 || called.result.isError !== false || called.result.content[0].text !== expectedStatus) process.exit(234);
   const calledRepo = await transact({{jsonrpc:'2.0',id:4,method:'tools/call',params:{{name:'local_ai_repo',arguments:{{action:'git_status'}}}}}}).catch(() => process.exit(244));
   if (calledRepo.id !== 4 || calledRepo.result.isError !== false || calledRepo.result.content[0].text !== expectedRepoStatus) process.exit(245);
+  const callGoalTask = (id, args) => transact({{jsonrpc:'2.0',id,method:'tools/call',params:{{name:'local_ai_goal_task',arguments:args,_meta:{{'ai.opencode/sessionID':'ses_appcontainer_test'}}}}}});
+  const created = await callGoalTask(5, {{action:'create',task_id:'task-safe',goal:'safe managed task',acceptance_criteria:['inspect safely']}}).catch(() => process.exit(246));
+  if (created.id !== 5 || created.result.isError !== false || JSON.parse(created.result.content[0].text).task?.status !== 'planned') process.exit(247);
+  const calledGoalTask = await callGoalTask(6, {{action:'get',task_id:'task-safe'}}).catch(() => process.exit(248));
+  if (calledGoalTask.id !== 6 || calledGoalTask.result.isError !== false || calledGoalTask.result.content[0].text !== expectedGoalTask) process.exit(249);
+  const checkpoint = {{phase:'pipe checkpoint',next_action:'resume through MCP',affected_paths:[],evidence_ids:[],blockers:[],state_data:{{probe:'isolated'}}}};
+  const checkpointed = await callGoalTask(7, {{action:'checkpoint',task_id:'task-safe',checkpoint}}).catch(() => process.exit(250));
+  if (checkpointed.id !== 7 || checkpointed.result.isError !== false || JSON.parse(checkpointed.result.content[0].text).success !== true) process.exit(251);
+  const resumed = await callGoalTask(8, {{action:'resume',task_id:'task-safe'}}).catch(() => process.exit(252));
+  if (resumed.id !== 8 || resumed.result.isError !== false || JSON.parse(resumed.result.content[0].text).task?.status !== 'active') process.exit(253);
+  const verified = await callGoalTask(9, {{action:'verify',task_id:'task-safe',alias:'safe-alias'}}).catch(() => process.exit(254));
+  if (verified.id !== 9 || verified.result.isError !== false || JSON.parse(verified.result.content[0].text).receipt?.passed !== true) process.exit(255);
+  const completed = await callGoalTask(10, {{action:'complete',task_id:'task-safe'}}).catch(() => process.exit(256));
+  const completionResult = JSON.parse(completed.result.content[0].text);
+  if (completed.id !== 10 || completed.result.isError !== false || completionResult.success !== false || completionResult.outcome_unknown !== true) process.exit(257);
+  const cancelled = await callGoalTask(11, {{action:'cancel',task_id:'task-safe'}}).catch(() => process.exit(258));
+  if (cancelled.id !== 11 || cancelled.result.isError !== false || JSON.parse(cancelled.result.content[0].text).task?.status !== 'cancelled') process.exit(259);
   process.exit(0);
 }})().catch(() => process.exit(235));
 """
@@ -534,20 +555,83 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     mcp_repo_status = {"success": True, "branch": "master", "modified_count": 0}
     repository_root = r"C:\\opencode-test"
     mcp_repo_calls: list[str] = []
+    mcp_goal_calls: list[tuple[dict[str, object], str, str]] = []
+    goal_task_client_calls: list[tuple[str, str, str]] = []
+    goal_task_client_started: list[bool] = []
+    goal_task_client_closed: list[bool] = []
+    goal_task_post_calls: list[tuple[str, dict[str, object], float, str]] = []
+    bound_goal_task = {
+        "task_id": "task-safe",
+        "owner": "opencode-local",
+        "repo_root": repository_root,
+        "status": "planned",
+        "context": {"session_id": "ses_appcontainer_test"},
+        "contract": {"goal": "safe managed task", "acceptance_criteria": ["inspect safely"]},
+        "checkpoint": {"state_data": {"_agent_task_scope": {"version": 2, "repo_root": repository_root}}},
+    }
+
+    class NoAutostartHubClient:
+        def __init__(self, *, auto_start):
+            goal_task_client_started.append(auto_start)
+            assert auto_start is False
+            self.agent = ""
+            self.max_request_timeout = 30
+
+        def coord(self, *, action, root, task_id, **kwargs):
+            goal_task_client_calls.append((action, root, task_id))
+            assert self.agent == "opencode-local"
+            assert kwargs["response_budget_tokens"] == 3072
+            if action == "task_create":
+                assert kwargs["context"] == {"session_id": "ses_appcontainer_test"}
+                assert kwargs["contract"] == {
+                    "goal": "safe managed task", "acceptance_criteria": ["inspect safely"],
+                }
+            elif action == "task_checkpoint":
+                assert kwargs["checkpoint"]["phase"] == "pipe checkpoint"
+            elif action == "task_resume":
+                bound_goal_task["status"] = "active"
+            elif action == "task_transition":
+                assert kwargs["status"] == "cancelled"
+                assert kwargs["expected_binding"] == {
+                    "goal": "safe managed task", "session_id": "ses_appcontainer_test",
+                }
+                bound_goal_task["status"] = "cancelled"
+            elif action == "task_complete":
+                return {"success": False, "error": "verification receipt required"}
+            elif action != "task_get":
+                raise AssertionError(f"unexpected Hub task action: {action}")
+            return {"success": True, "task": copy.deepcopy(bound_goal_task)}
+
+        def post(self, path, payload, *, timeout, request_id):
+            goal_task_post_calls.append((path, payload, timeout, request_id))
+            return {"success": True, "receipt": {"passed": True, "source": "test double"}}
+
+        def close(self):
+            goal_task_client_closed.append(True)
+
+    monkeypatch.setattr(hub_client, "HubClient", NoAutostartHubClient)
+    goal_task_result = {"success": True, "task": bound_goal_task}
+    expected_goal_task = json.dumps(goal_task_result, separators=(",", ":"))
     if client_kind == "node-mcp":
         dispatch_original = broker.dispatch_managed_mcp_request
 
         def record_mcp_request(
             payload, status_handler, *, session_state=None,
-            repo_status_handler=None, repository_root=None,
+            repo_status_handler=None, goal_task_handler=None, repository_root=None,
         ):
             mcp_requests.append(payload)
             return dispatch_original(
                 payload, status_handler, session_state=session_state,
-                repo_status_handler=repo_status_handler, repository_root=repository_root,
+                repo_status_handler=repo_status_handler, goal_task_handler=goal_task_handler,
+                repository_root=repository_root,
             )
 
         monkeypatch.setattr(broker, "dispatch_managed_mcp_request", record_mcp_request)
+
+    def call_goal_task(arguments, session, root):
+        mcp_goal_calls.append((arguments, session, root))
+        return broker._call_local_ai_goal_task(arguments, session, root)
+
     listener = broker.WindowsOpenCodePipeListener(
         session_id=session_id,
         appcontainer_sid=sid_text.value,
@@ -558,6 +642,8 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         mcp_status_handler=(lambda args: mcp_calls.append(args) or mcp_status) if client_kind == "node-mcp" else None,
         repository_root=repository_root if client_kind == "node-mcp" else None,
         mcp_repo_status_handler=(lambda root: mcp_repo_calls.append(root) or mcp_repo_status)
+        if client_kind == "node-mcp" else None,
+        mcp_goal_task_handler=call_goal_task
         if client_kind == "node-mcp" else None,
     )
     if client_kind == "powershell-createfile":
@@ -593,7 +679,7 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     )
     if client_kind == "node-mcp":
         client_script = _managed_mcp_client_js(
-            f"lah-opencode-{session_id}", secret, mcp_status, mcp_repo_status, repository_root
+            f"lah-opencode-{session_id}", secret, mcp_status, mcp_repo_status, repository_root, goal_task_result
         )
     try:
         if client_kind in dotnet_cases:
@@ -695,10 +781,45 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         if client_kind == "node-mcp":
             assert observed == {}
             assert [request["method"] for request in mcp_requests] == [
-                "initialize", "notifications/initialized", "tools/list", "tools/call", "tools/call",
+                "initialize", "notifications/initialized", "tools/list", *(["tools/call"] * 9),
             ]
             assert mcp_calls == [{"detail": "brief", "response_profile": "minimal"}]
+            assert mcp_requests[3]["params"]["_meta"] == {"ai.opencode/sessionID": "ses_appcontainer_test"}
             assert mcp_repo_calls == [repository_root]
+            goal_calls = mcp_requests[5:]
+            assert [request["params"]["arguments"]["action"] for request in goal_calls] == [
+                "create", "get", "checkpoint", "resume", "verify", "complete", "cancel",
+            ]
+            assert all(request["params"]["_meta"] == {"ai.opencode/sessionID": "ses_appcontainer_test"}
+                       for request in goal_calls)
+            assert [call[0]["action"] for call in mcp_goal_calls] == [
+                "create", "get", "checkpoint", "resume", "verify", "complete", "cancel",
+            ]
+            assert all(call[1:] == ("ses_appcontainer_test", repository_root) for call in mcp_goal_calls)
+            assert goal_task_client_started == [False] * 7
+            assert goal_task_client_calls == [
+                ("task_create", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_checkpoint", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_resume", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_complete", repository_root, "task-safe"),
+                ("task_get", repository_root, "task-safe"),
+                ("task_transition", repository_root, "task-safe"),
+            ]
+            assert goal_task_client_closed == [True] * 7
+            assert len(goal_task_post_calls) == 1
+            verify_path, verify_payload, verify_timeout, verify_request_id = goal_task_post_calls[0]
+            assert verify_path == "/api/agent-state/verification"
+            assert verify_payload == {
+                "action": "project_command", "root": repository_root, "task_id": "task-safe",
+                "session_id": "ses_appcontainer_test", "alias": "safe-alias",
+            }
+            assert verify_timeout == 30.0
+            assert len(verify_request_id) == 32 and all(char in "0123456789abcdef" for char in verify_request_id)
         else:
             assert observed == {"path": "/api/chat/completions", "body": b"{}"}
     finally:
@@ -939,6 +1060,8 @@ def test_managed_session_rejects_stage_path_replacement_before_launch():
         root = Path(temp_root)
         target = root / "external"
         target.mkdir()
+        sentinel = target / "opencode.json"
+        sentinel.write_text("keep", encoding="utf-8")
         session = ManagedAppContainerProcessSession.create()
         stage = session.stage
         try:
@@ -959,6 +1082,7 @@ def test_managed_session_rejects_stage_path_replacement_before_launch():
                 })
         finally:
             session.close()
+        assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
 def test_managed_session_stops_owned_pipe_listener_before_profile_cleanup():
@@ -1005,27 +1129,73 @@ def test_managed_session_close_invalidates_credentials_and_removes_stage():
     assert not stage.exists()
 
 
-def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session():
+def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch):
     import importlib.util
     from types import SimpleNamespace
 
-    observed: dict[str, object] = {}
+    observed: dict[str, object] = {"requests": [], "repo_roots": []}
+
+    def fake_repo_status(root):
+        observed["repo_roots"].append(root)
+        return {"success": True, "root": root, "branch": "mcp-e2e", "is_git": True}
+
+    real_listener = broker.WindowsOpenCodePipeListener
+
+    def test_listener(**kwargs):
+        kwargs["mcp_repo_status_handler"] = fake_repo_status
+        listener = real_listener(**kwargs)
+        serve_once = listener.serve_once
+        def track_pipe_instance():
+            observed["pipe_instance_attempts"] = int(observed.get("pipe_instance_attempts", 0)) + 1
+            try:
+                return serve_once()
+            except BaseException as exc:
+                observed.setdefault("pipe_errors", []).append(f"{type(exc).__name__}: {exc}")
+                raise
+        listener.serve_once = track_pipe_instance
+        observed["pipe_listener"] = listener
+        return listener
+
+    # Exercise the real repo MCP handler while keeping its Hub HTTP client offline.
+    monkeypatch.setattr(broker, "WindowsOpenCodePipeListener", test_listener)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            observed["request_count"] = int(observed.get("request_count", 0)) + 1
             observed["path"] = self.path
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            observed["body"] = body
             request = json.loads(body)
+            observed["requests"].append(request)
+            observed["model"] = request.get("model")
+            observed["stream"] = request.get("stream") is True
             if request.get("stream") is True:
-                chunks = [
+                tool_names = {
+                    item.get("function", {}).get("name")
+                    for item in request.get("tools", []) if isinstance(item, dict)
+                }
+                tool_result_seen = any(message.get("role") == "tool" for message in request.get("messages", []))
+                title_request = any(
+                    message.get("role") == "system" and "You name conversations" in str(message.get("content", ""))
+                    for message in request.get("messages", [])
+                )
+                if "local_ai_repo" in tool_names and not tool_result_seen:
+                    chunks = [
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                          "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_repo_status","type":"function","function":{"name":"local_ai_repo","arguments":"{\"action\":\"git_status\"}"}}]},"finish_reason":None}]},
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":request.get("model"),"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},
+                    ]
+                else:
+                    chunks = [
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","content":"Local AI repo status" if title_request else "managed tool ok"},"finish_reason":None}]},
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":request.get("model"),"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]},
+                    ]
+                chunks.append(
                     {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                     "model":"fake-model","choices":[{"index":0,"delta":{"role":"assistant","content":"managed ok"},"finish_reason":None}]},
-                    {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                     "model":"fake-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]},
-                    {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                     "model":"fake-model","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}},
-                ]
+                     "model":request.get("model"),"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}
+                )
                 response = b"".join(
                     b"data: " + json.dumps(chunk, separators=(",", ":")).encode("utf-8") + b"\n\n"
                     for chunk in chunks
@@ -1034,8 +1204,8 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session():
             else:
                 response = (
                 b'{"id":"chatcmpl-test","object":"chat.completion","created":0,'
-                b'"model":"fake-model","choices":[{"index":0,"message":'
-                b'{"role":"assistant","content":"managed ok"},"finish_reason":"stop"}]}'
+                b'"model":"' + str(request.get("model", "")).encode("utf-8") + b'","choices":[{"index":0,"message":'
+                b'{"role":"assistant","content":"managed tool ok"},"finish_reason":"stop"}]}'
                 )
                 content_type = "application/json"
             self.send_response(200)
@@ -1043,7 +1213,7 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session():
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()
             self.wfile.write(response)
-            observed["response_sent"] = True
+            observed["response_sent_count"] = int(observed.get("response_sent_count", 0)) + 1
 
         def log_message(self, *_args):
             pass
@@ -1068,23 +1238,60 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session():
                 model="auto",
                 project=project_root,
                 executable=Path(opencode),
-                timeout_seconds=15,
+                timeout_seconds=45,
                 hub_port=hub.server_port,
                 config=None,
                 opencode_args=[
                     "--print-logs", "--log-level", "error", "run", "--standalone",
-                    "--format", "json", "respond with exactly managed ok",
+                    "--format", "json", "call local_ai_repo git_status, then report its branch",
                 ],
             )
-            launcher_exit = launcher._run_managed(args)
-            assert launcher_exit == 0, f"launcher exit={launcher_exit}; Hub observation={observed}"
-            request = json.loads(observed["body"])
+            # Exercise the isolated mechanics without opening the public launcher gate.
+            launcher_exit = launcher._run_managed_after_acceptance(args)
+            requests = observed["requests"]
+            request_summary = [
+                {
+                    "tools": sorted(
+                        tool.get("function", {}).get("name", "")
+                        for tool in request.get("tools", []) if isinstance(tool, dict)
+                    ),
+                    "message_roles": [message.get("role") for message in request.get("messages", [])],
+                    "tool_calls": [
+                        call.get("function", {}).get("name")
+                        for message in request.get("messages", [])
+                        for call in message.get("tool_calls", []) if isinstance(call, dict)
+                    ],
+                }
+                for request in requests
+            ]
+            assert launcher_exit == 0, (
+                f"launcher exit={launcher_exit}; requests={request_summary}; "
+                f"repo_roots={observed['repo_roots']}; sent={observed.get('response_sent_count')}; "
+                f"pipe_error={getattr(observed.get('pipe_listener'), '_serve_error', None)!r}; "
+                f"pipe_instance_attempts={observed.get('pipe_instance_attempts')}; "
+                f"pipe_errors={observed.get('pipe_errors', [])}"
+            )
+            first_request = requests[0]
             assert observed["path"] == "/api/chat/completions"
-            assert request["model"] == "auto"
-            assert request.get("root") == str(project_root.resolve())
-            assert any("respond with exactly managed ok" in str(message.get("content"))
-                       for message in request["messages"])
-            assert observed["response_sent"] is True
+            assert first_request["model"] == "auto"
+            assert first_request.get("root") == str(project_root.resolve())
+            assert any(
+                tool.get("function", {}).get("name") == "local_ai_repo"
+                for request in requests for tool in request.get("tools", [])
+            ), f"local_ai_repo tool was not advertised in model requests: {requests}"
+            assert observed["repo_roots"] == [str(project_root.resolve())]
+            tool_messages = [
+                message for request in requests for message in request.get("messages", [])
+                if message.get("role") == "tool"
+            ]
+            assert len(tool_messages) == 1
+            assert "mcp-e2e" in str(tool_messages[0].get("content", ""))
+            assert any("call local_ai_repo git_status" in str(message.get("content"))
+                       for message in first_request["messages"])
+            assert int(observed.get("request_count", 0)) >= 2
+            assert observed.get("response_sent_count") == observed.get("request_count")
+            assert observed.get("model") == "auto"
+            assert observed.get("stream") is True
     finally:
         hub.shutdown()
         hub_thread.join(timeout=2)

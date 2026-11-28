@@ -549,6 +549,7 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
     assert plugins[0] == "existing-plugin"
     by_package = {entry["package"]: entry for entry in plugins if isinstance(entry, dict)}
     assert by_package[str(mcp_plugin.resolve())]["options"]["server"]["environment"]["OPENCODE_SESSION"] == "1"
+    assert by_package[str(mcp_plugin.resolve())]["options"]["hubURL"] == "http://127.0.0.1:11435"
     assert by_package[str(goal_plugin.resolve())]["options"] == {
         "hubURL": "http://127.0.0.1:11435", "actor": "opencode-local",
     }
@@ -557,11 +558,18 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {"baseURL": "http://127.0.0.1:11435/api"},
         "headers": {"X-LocalAI-Agent": "opencode"},
-        "models": {"gemma4:12b-128k": {
-            "name": "Local AI Hub / gemma4:12b-128k", "modelID": "gemma4:12b-128k",
-            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-            "limit": {"context": 16384, "output": 2048},
-        }},
+        "models": {
+            "auto": {
+                "name": "Local AI Hub / Auto", "modelID": "auto",
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 16384, "output": 2048},
+            },
+            "gemma4:12b-128k": {
+                "name": "Local AI Hub / gemma4:12b-128k", "modelID": "gemma4:12b-128k",
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 16384, "output": 2048},
+            },
+        },
     }
     assert json.loads(written)["model"] == "local-ai-hub/gemma4:12b-128k"
     configured = json.loads(written)
@@ -635,6 +643,7 @@ def test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config(tmp
         "plugins": ["existing-plugin"],
         "default_agent": "reviewer",
         "agents": {"reviewer": {"mode": "subagent", "system": "preserve me"}},
+        "commands": {"review": {"template": "preserve my command"}},
         "providers": {"existing-provider": {"name": "preserve me"}},
         "mcp": {"servers": {"existing-server": {"type": "local", "command": ["keep"]}}},
     }
@@ -653,6 +662,11 @@ def test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config(tmp
     assert installed["default_agent"] == "reviewer"
     assert installed["providers"]["existing-provider"] == original["providers"]["existing-provider"]
     assert installed["mcp"]["servers"]["existing-server"] == original["mcp"]["servers"]["existing-server"]
+    assert installed["commands"]["review"] == original["commands"]["review"]
+    assert {"local-ai-hub-plan", "local-ai-hub-review", "local-ai-hub-verify"} <= set(installed["commands"])
+    assert all(installed["commands"][name]["agent"] == "local-ai-hub" for name in (
+        "local-ai-hub-plan", "local-ai-hub-review", "local-ai-hub-verify",
+    ))
 
     uninstall_spec = importlib.util.spec_from_file_location("test_opencode_uninstall", ROOT / "tools" / "uninstall.py")
     assert uninstall_spec and uninstall_spec.loader
@@ -672,6 +686,29 @@ def test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config(tmp
     ownership = setup._install_ownership_module.read_install_manifest(install)["external_ownership"]
     uninstall.clean_external_configurations(ownership, install)
     assert json.loads(minimal_config.read_text(encoding="utf-8")) == minimal_original
+
+
+def test_opencode_plugin_route_preserves_unowned_hub_command_collision(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    (install / "plugins" / "opencode" / "local-ai-hub").mkdir(parents=True)
+    goal_plugin = install / "tools" / "opencode_goal"
+    goal_plugin.mkdir(parents=True)
+    (goal_plugin / "index.js").write_text("export default {}\n", encoding="utf-8")
+    setup.write_install_manifest(install)
+    config = tmp_path / "opencode.json"
+    original = {"commands": {"local-ai-hub-review": {"template": "preserve user command"}}}
+    config.write_text(json.dumps(original), encoding="utf-8")
+    monkeypatch.setattr(setup, "_ACTIVE_INSTALL_ROOT", install)
+    monkeypatch.setattr(setup, "build_mcp_entries", lambda *_args, **_kwargs: {
+        "local-ai": {"command": "C:/Python/python.exe", "args": ["-m", "local_ai_hub.mcp_server"],
+                     "cwd": str(install), "env": {"LOCAL_AI_AGENT": "opencode"}},
+    })
+
+    assert not setup.sync_opencode_plugin_config(
+        config, install, Path("C:/Python/python.exe"),
+        {"server": {"bind": "127.0.0.1", "port": 11435}, "models": {"general": "gemma4:12b"}}, False,
+    )
+    assert json.loads(config.read_text(encoding="utf-8")) == original
 
 
 def test_opencode_plugin_route_removes_new_config_on_rollback(tmp_path, monkeypatch):
@@ -771,7 +808,7 @@ def test_opencode_provider_prefers_explicit_opencode_model_without_changing_othe
 
     assert written["model"] == "local-ai-hub/gemma4:12b-128k"
     assert set(written["providers"]["local-ai-hub"]["models"]) == {
-        "qwen3.5:9b-nvfp4", "gemma4:12b-128k",
+        "auto", "qwen3.5:9b-nvfp4", "gemma4:12b-128k",
     }
     assert written["providers"]["local-ai-hub"]["models"]["gemma4:12b-128k"]["limit"]["context"] == 131072
     assert written["providers"]["local-ai-hub"]["models"]["qwen3.5:9b-nvfp4"]["limit"]["context"] == 16384

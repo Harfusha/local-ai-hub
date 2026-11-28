@@ -1,4 +1,7 @@
 import { validateBinding } from "./core.js"
+import { createHash } from "node:crypto"
+
+const GOAL_STATE_KEY = "_opencode_goal"
 
 function transport(options) {
   if (!options || typeof options !== "object" || Object.hasOwn(options, "token")) throw new Error("Hub token option was removed")
@@ -20,7 +23,7 @@ function transport(options) {
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         body: JSON.stringify(payload),
       })
-      if (!response.ok) throw new Error("HTTP error")
+      if (!response.ok) return { success: false, status_code: response.status, outcome_unknown: mutating && response.status >= 500, error: "HTTP error" }
       reader = response.body?.getReader()
       if (!reader) throw new Error("missing body")
       const chunks = []
@@ -98,6 +101,118 @@ export async function getCompletedTask(state, sessionId, options) {
   return result
 }
 
+/** Reconcile only the exact task/session cancellation binding. */
+export async function getCancelledTask(state, sessionId, options) {
+  return readBoundTask(state, sessionId, options, ["cancelled"])
+}
+
+function storedGoalState(state) {
+  const copy = { ...state }
+  delete copy._hubRevision
+  return copy
+}
+
+function hasGoalTaskBinding(task, taskId, root, sessionId, actor) {
+  return task?.task_id === taskId && task?.owner === actor && task?.repo_root === root &&
+    task?.context?.session_id === sessionId && task?.checkpoint?.state_data?._agent_task_scope?.version === 2 &&
+    task?.checkpoint?.state_data?._agent_task_scope?.repo_root === root &&
+    typeof task?.contract?.goal === "string" && Array.isArray(task?.contract?.acceptance_criteria)
+}
+
+function validGoalStateRecord(record, task) {
+  const state = record?.state
+  return record?.version === 1 && Number.isSafeInteger(record.revision) && record.revision >= 0 &&
+    state && typeof state === "object" && !Array.isArray(state) && state.taskId === task.task_id &&
+    state.root === task.repo_root && state.goal === task.contract.goal &&
+    Array.isArray(state.criteria) && state.criteria.length === task.contract.acceptance_criteria.length &&
+    state.criteria.every((item, index) => item === task.contract.acceptance_criteria[index])
+}
+
+/** Load the OpenCode recovery state from its session-derived Agent OS task. */
+export async function getGoalStateForSession(sessionId, root, options) {
+  if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
+  if (typeof root !== "string" || !root || root !== root.trim() || root.includes("\0")) throw new Error("repository root is required")
+  const taskId = `goal-${createHash("sha256").update(sessionId, "utf8").digest("hex")}`
+  const { request, actor } = transport(options)
+  const result = await request("/api/agent-state/tasks", { action: "get", root, task_id: taskId }, false)
+  if (result?.status_code === 404) return { success: false, not_found: true }
+  const task = result?.task
+  if (result?.success !== true || !hasGoalTaskBinding(task, taskId, root, sessionId, actor)) {
+    return { success: false, error: "Agent OS goal task binding could not be verified" }
+  }
+  const record = task.checkpoint.state_data?.[GOAL_STATE_KEY]
+  if (record === undefined && task.status === "planned") {
+    return {
+      success: true,
+      checkpoint_missing: true,
+      state: {
+        taskId,
+        root,
+        goal: task.contract.goal,
+        criteria: [...task.contract.acceptance_criteria],
+        maxTurns: 20,
+        turns: 0,
+        status: "BLOCKED",
+        reason: "task checkpoint is missing; verify the task binding before resuming",
+        observations: [],
+        eventIds: [],
+        epoch: "recovery-required",
+        bindingUnverified: true,
+        _hubRevision: 0,
+      },
+    }
+  }
+  if (!validGoalStateRecord(record, task)) return { success: false, error: "Agent OS goal recovery checkpoint is unavailable" }
+  return { success: true, state: { ...record.state, _hubRevision: record.revision } }
+}
+
+/** Persist goal state through the existing task-bound checkpoint CAS. */
+export async function saveGoalState(state, sessionId, options) {
+  validateBinding(state)
+  if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
+  const { request, actor } = transport(options)
+  const loaded = await request("/api/agent-state/tasks", { action: "get", root: state.root, task_id: state.taskId }, false)
+  if (loaded?.status_code === 404) return { success: false, not_found: true }
+  const task = loaded?.task
+  if (loaded?.success !== true || !hasGoalTaskBinding(task, state.taskId, state.root, sessionId, actor) ||
+      task.contract.goal !== state.goal || task.contract.acceptance_criteria.length !== state.criteria.length ||
+      !state.criteria.every((item, index) => item === task.contract.acceptance_criteria[index])) {
+    return { success: false, error: "Agent OS goal task binding changed" }
+  }
+  if (typeof task.updated_at !== "number" || !Number.isFinite(task.updated_at) || task.updated_at < 0) {
+    return { success: false, error: "Agent OS goal task revision is unavailable" }
+  }
+  const stateData = task.checkpoint.state_data ?? {}
+  const currentRecord = stateData[GOAL_STATE_KEY]
+  const revision = state._hubRevision ?? 0
+  if (currentRecord === undefined ? revision !== 0 : !validGoalStateRecord(currentRecord, task) || currentRecord.revision !== revision) {
+    return { success: false, conflict: true, error: "Agent OS goal checkpoint changed; reload before writing" }
+  }
+  const nextRevision = revision + 1
+  const nextState = storedGoalState(state)
+  const checkpoint = {
+    phase: task.checkpoint.phase ?? "",
+    next_action: task.checkpoint.next_action ?? "",
+    affected_paths: task.checkpoint.affected_paths ?? [],
+    evidence_ids: task.checkpoint.evidence_ids ?? [],
+    blockers: task.checkpoint.blockers ?? [],
+    state_data: { ...stateData, [GOAL_STATE_KEY]: { version: 1, revision: nextRevision, state: nextState } },
+  }
+  const requestId = createHash("sha256").update(JSON.stringify([state.taskId, sessionId, revision, nextState]), "utf8").digest("hex").slice(0, 32)
+  const saved = await request("/api/agent-state/tasks", {
+    action: "checkpoint", root: state.root, task_id: state.taskId, checkpoint,
+    expected_binding: { goal: state.goal, session_id: sessionId }, expected_root: state.root,
+    expected_criteria: state.criteria, expected_revision: task.updated_at,
+    idempotency_key: `opencode-goal-${requestId}`,
+  }, true, requestId)
+  if (saved?.status_code === 409) return { success: false, conflict: true, error: "Agent OS goal checkpoint changed; reload before writing" }
+  if (saved?.success !== true || !validGoalStateRecord(saved?.task?.checkpoint?.state_data?.[GOAL_STATE_KEY], saved.task) ||
+      saved.task.checkpoint.state_data[GOAL_STATE_KEY].revision !== nextRevision) {
+    return { success: false, outcome_unknown: saved?.outcome_unknown === true, error: "Agent OS goal checkpoint was not confirmed" }
+  }
+  return { success: true, revision: nextRevision }
+}
+
 /** Create a task only after the caller has durably recorded its intent. */
 export async function createTask(state, sessionId, options) {
   validateBinding(state)
@@ -112,9 +227,36 @@ export async function createTask(state, sessionId, options) {
   const actual = task?.contract?.acceptance_criteria
   if (result?.success !== true || task?.task_id !== state.taskId || task?.status !== "planned" || task?.owner !== actor ||
       task?.context?.session_id !== sessionId || task?.contract?.goal !== state.goal ||
+      task?.checkpoint?.state_data?._agent_task_scope?.version !== 2 ||
       task?.checkpoint?.state_data?._agent_task_scope?.repo_root !== state.root ||
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return { success: false, outcome_unknown: true, error: "Agent OS creation outcome is not confirmed" }
+  }
+  return result
+}
+
+/** Cancel only the owner task whose goal, session, root, and criteria still match. */
+export async function cancelTask(state, sessionId, options) {
+  validateBinding(state)
+  if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) {
+    throw new Error("session ID is required")
+  }
+  const { request, actor } = transport(options)
+  const requestId = createHash("sha256").update(`${state.taskId}\0${sessionId}`, "utf8").digest("hex").slice(0, 32)
+  const idempotencyKey = `goal-cancel-${requestId}`
+  const result = await request("/api/agent-state/tasks", {
+    action: "transition", root: state.root, task_id: state.taskId, status: "cancelled",
+    reason: "cancelled by OpenCode goal command", idempotency_key: idempotencyKey,
+    expected_binding: { goal: state.goal, session_id: sessionId }, expected_criteria: state.criteria,
+  }, true, requestId)
+  const task = result?.task
+  const actual = task?.contract?.acceptance_criteria
+  if (result?.success !== true || task?.task_id !== state.taskId || task?.status !== "cancelled" ||
+      task?.owner !== actor || task?.context?.session_id !== sessionId || task?.contract?.goal !== state.goal ||
+      task?.repo_root !== state.root || task?.checkpoint?.state_data?._agent_task_scope?.version !== 2 ||
+      task?.checkpoint?.state_data?._agent_task_scope?.repo_root !== state.root ||
+      !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
+    return { success: false, outcome_unknown: result?.outcome_unknown === true, error: "Agent OS cancellation outcome is not confirmed" }
   }
   return result
 }

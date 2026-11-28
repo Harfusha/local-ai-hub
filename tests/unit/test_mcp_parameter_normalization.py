@@ -25,7 +25,7 @@ def test_mcp_module_comes_from_current_checkout():
 
 
 @pytest.mark.parametrize("profile", ["standard", "debug"])
-def test_response_profile_does_not_raise_explicit_budget(profile):
+def test_explicit_small_response_budget_is_not_silently_raised(profile):
     budget, actual_profile, _, _ = mcp_server._response_budget(
         "repo", {"max_response_tokens": 128, "response_profile": profile},
     )
@@ -34,20 +34,103 @@ def test_response_profile_does_not_raise_explicit_budget(profile):
     assert budget == 128
 
 
-def test_response_budget_contract_accepts_none_and_rejects_invalid_explicit_values():
+def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values():
     from local_ai_hub.operation_contracts import operation_parameters_schema
 
     schema = operation_parameters_schema("local_ai_repo")["properties"]["max_response_tokens"]
     assert schema["type"] == ["integer", "null"]
-    assert schema["minimum"] == 128
+    assert schema["minimum"] == 0
     assert schema["default"] is None
     assert validate_operation_arguments(
         "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": None},
     ) is None
-    for value in (True, 0, 127, "128", 128.0):
+    for value in (0, 128):
+        assert validate_operation_arguments(
+            "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": value},
+        ) is None
+    for value in (True, "128", 128.0, -1, 1, 127):
         assert validate_operation_arguments(
             "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": value},
         ) is not None
+
+
+def test_context_accepts_common_phase_aliases():
+    assert validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "Widget", "phase": "testing"},
+    ) is None
+    assert validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "Widget", "phase": "discovery"},
+    ) is None
+
+
+def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
+    captured = {}
+
+    class DummyClient:
+        def post(self, url, payload, **kwargs):
+            if url == "/api/context/pack":
+                captured.update(url=url, payload=payload)
+            return {"success": True, "context": "partial context"}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+
+    result = mcp_server.local_ai_repo(
+        action="context", root=str(tmp_path), query="inspect source", phase="discovery",
+        focus=["src/example.py"],
+    )
+
+    assert result["success"] is True
+    assert captured["url"] == "/api/context/pack"
+    assert captured["payload"]["phase"] == "discover"
+    assert captured["payload"].get("guarded", False) is False
+    assert captured["payload"].get("task_id", "") == ""
+
+
+def test_task_create_accepts_objective_without_contract():
+    assert validate_operation_arguments(
+        "local_ai_coord", "task_create", {"root": "C:/repo", "objective": "Fix agent responses"},
+    ) is None
+
+
+def test_task_create_uses_task_text_as_goal_alias(monkeypatch, tmp_path):
+    captured = {}
+
+    class DummyClient:
+        def coord(self, **kwargs):
+            captured.update(kwargs)
+            return {"success": True, "task_id": "task-1"}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    result = mcp_server.local_ai_coord(
+        action="task_create", root=str(tmp_path), task="Fix agent response contracts",
+    )
+
+    assert result["success"] is True
+    assert captured["contract"]["goal"] == "Fix agent response contracts"
+
+
+def test_context_focus_without_identity_does_not_force_guard(monkeypatch, tmp_path):
+    captured = {}
+
+    class DummyClient:
+        def post(self, url, payload, **kwargs):
+            if url == "/api/context/pack":
+                captured.update(url=url, payload=payload)
+            return {"success": False, "error": "stub"}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    mcp_server.local_ai_repo(
+        action="context", root=str(tmp_path), query="needle",
+        focus=["sample.py"], changed_paths=["sample.py"],
+    )
+
+    assert captured["url"] == "/api/context/pack"
+    assert captured["payload"].get("guarded", False) is False
+    assert captured["payload"]["focus"] == ["sample.py"]
+    assert captured["payload"]["changed_paths"] == ["sample.py"]
+    assert "task_id" not in captured["payload"]
+    assert "base" not in captured["payload"]
+    assert "token_budget" not in captured["payload"]
 
 
 

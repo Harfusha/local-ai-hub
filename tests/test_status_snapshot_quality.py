@@ -242,6 +242,16 @@ def make_realtime_app():
     return app
 
 
+def test_runtime_profile_marks_kv_cache_as_configured_but_unverified():
+    app = make_realtime_app()
+
+    profile = app.realtime_status(light=True)["runtime_profile"]
+
+    assert profile["kv_cache_type_configured"] == "q4_0"
+    assert profile["kv_cache_type_runtime_verified"] is False
+    assert "kv_cache_type" not in profile
+
+
 def test_light_live_status_preserves_bounded_preprocessing_progress():
     app = make_realtime_app()
     project = {

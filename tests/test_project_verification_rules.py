@@ -187,6 +187,7 @@ def test_http_task_completion_uses_persisted_project_receipts(
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[local_ai_hub]\nconfig_schema_version = 1\n"
         "\n[agent_state]\nenabled = true\n"
         '[security]\n',
         encoding="utf-8",
@@ -313,6 +314,43 @@ def test_http_task_completion_uses_persisted_project_receipts(
         assert binding_rejected.value.code == 400
         binding_rejected.value.close()
         assert app.agent_tasks.get(task_id).status.value != "completed"
+        stale_root = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
+            data=json.dumps({
+                "action": "complete", "task_id": task_id, "root": str(project_root),
+                "expected_root": str(tmp_path / "stale-project-root"),
+                "expected_criteria": ["required_commands"],
+                "expected_binding": {
+                    "goal": "verify configured project rules",
+                    "session_id": "session-http-completion",
+                },
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-LocalAI-Agent": "agent"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as stale_root_rejected:
+            urllib.request.urlopen(stale_root, timeout=5)
+        assert stale_root_rejected.value.code == 400
+        stale_root_rejected.value.close()
+        assert app.agent_tasks.get(task_id).status.value != "completed"
+        valid_completion = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
+            data=json.dumps({
+                "action": "complete", "task_id": task_id, "root": str(project_root),
+                "expected_root": str(project_root.resolve()),
+                "expected_criteria": ["required_commands"],
+                "expected_binding": {
+                    "goal": "verify configured project rules",
+                    "session_id": "session-http-completion",
+                },
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-LocalAI-Agent": "agent"},
+            method="POST",
+        )
+        with urllib.request.urlopen(valid_completion, timeout=5) as response:
+            completion = json.loads(response.read().decode("utf-8"))
+        assert completion["success"] is True
+        assert completion["task"]["status"] == "completed"
     finally:
         server.shutdown()
         server.server_close()

@@ -621,7 +621,7 @@ class TaskMemoryMixin:
             }
 
     @staticmethod
-    def _validate_memory_audit(task: TaskState) -> None:
+    def _validate_memory_audit(task: TaskState, *, require_audit: bool = True) -> None:
         state_data = task.checkpoint.state_data
         memory_context = state_data.get("memory_context")
         if not isinstance(memory_context, Mapping):
@@ -647,6 +647,8 @@ class TaskMemoryMixin:
             return
         audit = state_data.get("memory_audit")
         if not isinstance(audit, Mapping):
+            if not require_audit:
+                return
             raise CompletionGateError(
                 "Invalid checkpoint memory audit: memory context requires checkpoint memory_audit at state_data.memory_audit"
             )

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -35,6 +37,22 @@ def test_openai_request_maps_to_hub_queued_ollama_chat_without_streaming_upstrea
         "tools": request["tools"],
         "options": {"num_predict": 321, "temperature": 0.2, "top_p": 0.8, "stop": ["<END>"]},
     }
+
+
+@pytest.mark.parametrize("context_override", [
+    {"options": {"num_ctx": 131072}},
+    {"num_ctx": 131072},
+    {"context_tokens": 131072},
+])
+def test_openai_client_cannot_override_hub_context_policy(context_override):
+    request = {
+        "model": "gemma4:12b-128k",
+        "messages": [{"role": "user", "content": "Use the Hub's configured context."}],
+        **context_override,
+    }
+
+    with pytest.raises(ValueError, match="invalid or unsupported chat request fields"):
+        to_ollama_chat(request, {"gemma4:12b-128k"})
 
 
 def test_openai_tool_call_history_normalizes_arguments_for_ollama():
@@ -100,7 +118,13 @@ def test_openai_sse_can_emit_final_usage_chunk():
     assert output[-1] == b"data: [DONE]\n\n"
 
 
-def test_opencode_auto_model_routes_with_authorized_repository_scope(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("requested_model", "expected_model"), [
+    ("auto", "smart-model"),
+    ("base-model", "base-model"),
+])
+def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
+    tmp_path, monkeypatch, requested_model, expected_model,
+):
     from types import SimpleNamespace
 
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
@@ -108,7 +132,7 @@ def test_opencode_auto_model_routes_with_authorized_repository_scope(tmp_path, m
     from local_ai_hub.services import LocalAIServices
 
     root = str(tmp_path.resolve())
-    config = {"models": {"general": "base-model", "opencode": "base-model"}}
+    config = {"models": {"general": "base-model", "opencode": "gemma4:12b-128k"}}
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = config
     service.model_policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None))
@@ -116,11 +140,16 @@ def test_opencode_auto_model_routes_with_authorized_repository_scope(tmp_path, m
     service.router = SimpleNamespace(classify=lambda *_args: {"task_type": "code", "complexity": "fast"})
     service._resolve_local_task_project = lambda *_args: (None, None, None, None)
     service.scheduled_models = []
-    service._request_laya_model_route = lambda _args, route, *_rest, **_kwargs: (
-        route.update(model="smart-model") or "smart"
-    )
+    routed_baselines = []
+
+    def route_laya(_args, route, *_rest, **_kwargs):
+        routed_baselines.append(route["model"])
+        route["model"] = "smart-model"
+        return "smart"
+
+    service._request_laya_model_route = route_laya
     service.runtime = SimpleNamespace(
-        installed_models=lambda: ["base-model", "smart-model"],
+        installed_models=lambda: ["base-model", "gemma4:12b-128k", "smart-model"],
         request=lambda _endpoint, payload, **_kwargs: {
             "model": payload["model"], "done": True,
             "message": {"role": "assistant", "content": "routed"},
@@ -147,12 +176,13 @@ def test_opencode_auto_model_routes_with_authorized_repository_scope(tmp_path, m
     handler = Handler()
     handler._handle_post_opencode_gateway({
         "root": root,
-        "model": "auto",
+        "model": requested_model,
         "messages": [{"role": "user", "content": "Explain this repository module"}],
     })
 
     assert handler.response[0] == 200
-    assert service.scheduled_models == ["smart-model"]
+    assert service.scheduled_models == [expected_model]
+    assert routed_baselines == (["gemma4:12b-128k"] if requested_model == "auto" else [])
 
 
 def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):
@@ -174,3 +204,11 @@ def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):
 def test_openai_gateway_rejects_unapproved_or_ambiguous_requests(payload):
     with pytest.raises(ValueError):
         to_ollama_chat(payload, {"gemma4:12b-128k"})
+
+
+def test_default_opencode_route_uses_the_selected_gemma_model():
+    defaults = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "src/local_ai_hub/defaults.toml").read_text(encoding="utf-8")
+    )
+
+    assert defaults["models"]["opencode"] == "gemma4:12b-128k"
