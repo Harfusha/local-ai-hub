@@ -390,7 +390,7 @@ def test_capture_enrichment_rechecks_selective_wire_budget_before_checkpoint_com
     }
     current = replace(task, checkpoint=TaskCheckpoint(state_data={"memory_context": memory}))
     monkeypatch.setattr(store, "get", lambda task_id: current)
-    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task: None)
+    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task, **_kwargs: None)
 
     captured = tmp_path / "large-source.txt"
     captured.write_text("source detail " * 5000, encoding="utf-8")
@@ -435,7 +435,7 @@ def test_budget_watchdog_preflights_failed_state_with_preserved_checkpoint(store
     task = store.create(contract_with_criteria(), task_context(), task_id="preflight-watchdog")
     current = replace(task, status=TaskStatus.ACTIVE, checkpoint=old_checkpoint)
     monkeypatch.setattr(store, "get", lambda task_id: current)
-    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task: None)
+    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task, **_kwargs: None)
     store.policy_engine = SimpleNamespace(
         get_budget=lambda _task_id: SimpleNamespace(
             is_exhausted=lambda: True, used_tokens=1, max_tokens=1,
@@ -480,10 +480,17 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
         '[verification_rules]\ntests = ["test"]\n',
         encoding="utf-8",
     )
+    project_dir = root / ".local-ai-hub"
+    project_dir.mkdir()
+    (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (project_dir / "project.json").write_text(
+        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
+        encoding="utf-8",
+    )
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T08 test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t08-test@example.invalid"], cwd=root, check=True)
-    subprocess.run(["git", "add", ".local-ai.toml"], cwd=root, check=True)
+    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "test project config"], cwd=root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True

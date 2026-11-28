@@ -248,20 +248,22 @@ def _code_index_prefix_fitting(
                         *omitted,
                     ]))
             if compact_metadata:
-                omitted = [
-                    key for key in (
-                        "parse_outcomes", "confidence_basis", "confidence",
-                        "freshness", "coverage", "truncation",
-                    )
-                    if key in candidate
-                ]
-                for key in omitted:
-                    candidate.pop(key, None)
+                retained = {
+                    "success", "root", "query", "request_id", "context_id",
+                    "evidence_id", "evidence_ids", "offset", "limit",
+                    "returned_count", "total_matches", "has_more", "next_offset",
+                    "symbols", "response_budget", "omitted_fields", "truncated",
+                    "partial", "stale", "budget_limited", "status_code",
+                }
+                omitted = [key for key in candidate if key not in retained]
+                candidate = {key: value for key, value in candidate.items() if key in retained}
                 if omitted:
                     candidate["omitted_fields"] = list(dict.fromkeys([
                         *(candidate.get("omitted_fields") if isinstance(candidate.get("omitted_fields"), list) else []),
                         *omitted,
                     ]))
+            if reduced or compact_metadata or count < len(symbols):
+                candidate["partial"] = True
             candidate = services_module._normalize_deterministic(services_module.account_projection(raw, candidate))
             if services_module.json_tokens(candidate) > requested:
                 continue

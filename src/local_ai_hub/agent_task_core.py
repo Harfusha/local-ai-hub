@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any
 import unicodedata
 import uuid
@@ -16,14 +17,16 @@ from .agent_task_models import (
     MAX_TASK_QUERY_SCAN_ROWS,
     GoalContract,
     TaskCheckpoint,
+    TaskIdempotencyConflictError,
     TaskPage,
     TaskState,
     TaskStatus,
     TaskWorktreeError,
     _canonical_repository_root,
-    _task_scope_root,
+    _task_matches_scope,
 )
 from .json_utils import dumps as json_dumps
+from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from .sqlite_support import connect_sqlite, retry_busy
 
 
@@ -31,6 +34,86 @@ TaskStore = None
 
 
 class TaskCoreMixin:
+    def _publish_project_task_contract(
+        self,
+        state: TaskState,
+        *,
+        repo_root: str,
+        actor: str,
+        idempotency_key: str,
+    ) -> bool | None:
+        """Publish the portable task contract before creating its local projection."""
+        if not repo_root:
+            return True
+        from .repo_knowledge import RepoKnowledgeStore
+        from .repo_plan.schema_validation import RepoPlanConflictError
+        from .repo_project_tasks import build_project_task_record
+        project_dir = Path(repo_root) / ".local-ai-hub"
+        manifest_path = project_dir / "project.json"
+        if not project_dir.exists():
+            return None
+        if not manifest_path.is_file():
+            raise ValueError("A stable project identity must be bootstrapped before creating a project task")
+
+        store = RepoKnowledgeStore(repo_root)
+        manifest, _ = store.manifest()
+        if manifest["mode"] != "shared":
+            return None
+        task_payload: dict[str, Any] = {
+            "task_id": state.task_id,
+            "status": state.status.value,
+            "contract": state.contract.to_dict(),
+            "checkpoint": state.checkpoint.to_dict(),
+        }
+        lineage = state.checkpoint.state_data.get("_portable_attempt")
+        if lineage is not None:
+            if not isinstance(lineage, Mapping):
+                raise ValueError("Portable task ancestry must be an object")
+            task_payload["previous_attempt"] = {
+                "attempt_id": lineage.get("origin_task_id"),
+                "parent_revision": lineage.get("handoff_revision"),
+            }
+        record = build_project_task_record(store, task_payload, provenance={
+            "origin_kind": "model" if actor.casefold() not in {"human", "user", "local-operator"} else "manual",
+        })
+        try:
+            existing = store.get("task", state.task_id, verify_sources=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            existing_payload = existing["record"].get("payload", {})
+            if (
+                existing["record"].get("project_id") == record["project_id"]
+                and existing_payload.get("task_id") == state.task_id
+                and existing_payload.get("contract") == record["payload"]["contract"]
+            ):
+                return False
+            raise RepoPlanConflictError("Canonical project task already exists with different contents")
+        result = store.save(
+            record, expected_revision="", owner="agent-task-create",
+            idempotency_key=idempotency_key,
+            authorize_write=lambda: True,
+        )
+        if result.get("success") is not True:
+            # Another agent may have won the create race after our read. Accept
+            # only the identical project contract; every divergent write stays
+            # an explicit conflict.
+            try:
+                concurrent = store.get("task", state.task_id, verify_sources=False)
+            except FileNotFoundError:
+                concurrent = None
+            if concurrent is not None:
+                concurrent_record = concurrent["record"]
+                concurrent_payload = concurrent_record.get("payload", {})
+                if (
+                    concurrent_record.get("project_id") == record["project_id"]
+                    and concurrent_payload.get("task_id") == state.task_id
+                    and concurrent_payload.get("contract") == record["payload"]["contract"]
+                ):
+                    return False
+            raise RepoPlanConflictError("Canonical project task publication was not confirmed")
+        return True
+
     def create(
         self,
         contract: GoalContract,
@@ -116,7 +199,13 @@ class TaskCoreMixin:
                 ) from exc
 
         if canonical_root:
-            initial_sd["_agent_task_scope"] = {"version": 2, "repo_root": canonical_root}
+            initial_sd["_agent_task_scope"] = {
+                "version": 4,
+                "project_id": project_scope_id(canonical_root),
+                "worktree_id": worktree_scope_id(canonical_root),
+                "repo_root": canonical_root,
+                "snapshot_id": repository_snapshot_id(canonical_root),
+            }
 
         memory_context = self._task_memory_context(
             t_id, contract, context, root_override=canonical_root or repo_root
@@ -184,7 +273,28 @@ class TaskCoreMixin:
             actor=actor,
         )
         try:
-            return self._commit_create(initial_state, event)
+            project_task_created = self._publish_project_task_contract(
+                initial_state,
+                repo_root=canonical_root,
+                actor=actor,
+                idempotency_key=event.idempotency_key,
+            )
+            if canonical_root and project_task_created is False:
+                from .repo_agent_state import rebuild_agent_state_projection
+
+                rebuilt = rebuild_agent_state_projection(canonical_root, Path(self.state_store.db_path).parent)
+                if rebuilt.get("success") is not True:
+                    raise TaskIdempotencyConflictError(
+                        rebuilt.get("error", "Canonical project task projection refresh failed")
+                    )
+                existing = self.get(t_id, repo_root=canonical_root)
+                if existing is None:
+                    raise TaskIdempotencyConflictError("Canonical project task is unavailable after projection refresh")
+                return existing
+            return self._commit_create(
+                initial_state, event,
+                canonical_project_root=canonical_root if project_task_created is True else "",
+            )
         except Exception as exc:
             if worktree_plan is not None:
                 raise TaskWorktreeError(
@@ -217,10 +327,25 @@ class TaskCoreMixin:
         except sqlite3.Error:
             return False
 
-    def get(self, task_id: str) -> TaskState | None:
+    def get(self, task_id: str, *, repo_root: str | None = None) -> TaskState | None:
         if not self._db_path_available():
             return None
         self._init_projection_table()
+        canonical_root: str | None = None
+        if repo_root is not None:
+            try:
+                canonical_root = _canonical_repository_root(repo_root)
+            except ValueError:
+                return None
+            project_dir = Path(canonical_root) / ".local-ai-hub"
+            if (project_dir / "project.json").is_file() and (project_dir / "agent-os").is_dir():
+                from .repo_agent_state import ensure_agent_state_projection_current
+
+                projection = ensure_agent_state_projection_current(
+                    canonical_root, Path(self.state_store.db_path).parent,
+                )
+                if projection.get("success") is not True:
+                    raise RuntimeError(projection.get("error", "Agent OS projection refresh failed"))
         def _fetch_task() -> Any:
             with closing(connect_sqlite(self.state_store.db_path)) as con:
                 return con.execute(
@@ -236,7 +361,10 @@ class TaskCoreMixin:
         row = retry_busy(_fetch_task, retries=5, base_delay_seconds=0.02)
         if not row:
             return None
-        return self._row_to_state(row)
+        task = self._row_to_state(row)
+        if canonical_root is not None and not _task_matches_scope(task, canonical_root, task_id):
+            return None
+        return task
 
     @staticmethod
     def _normalize_search_text(value: Any) -> str:
@@ -460,11 +588,26 @@ class TaskCoreMixin:
             return TaskPage()
         self._init_projection_table()
         canonical_root: str | None = None
+        canonical_project_id: str | None = None
+        canonical_worktree_id: str | None = None
+        canonical_snapshot_id: str | None = None
         if repo_root is not None:
             try:
                 canonical_root = _canonical_repository_root(repo_root)
+                canonical_project_id = project_scope_id(canonical_root)
+                canonical_worktree_id = worktree_scope_id(canonical_root)
+                canonical_snapshot_id = repository_snapshot_id(canonical_root)
             except ValueError:
                 return TaskPage()
+            project_dir = Path(canonical_root) / ".local-ai-hub"
+            if (project_dir / "project.json").is_file() and (project_dir / "agent-os").is_dir():
+                from .repo_agent_state import ensure_agent_state_projection_current
+
+                projection = ensure_agent_state_projection_current(
+                    canonical_root, Path(self.state_store.db_path).parent,
+                )
+                if projection.get("success") is not True:
+                    raise RuntimeError(projection.get("error", "Agent OS projection refresh failed"))
         now = time.time()
         normalized_query = self._normalize_search_text(query or "")
         query_terms = [term for term in normalized_query.split() if term]
@@ -491,10 +634,12 @@ class TaskCoreMixin:
                 if canonical_root is not None:
                     where_clauses.append(
                         "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 2 "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.repo_root') = ?"
+                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
+                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
+                        "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?) "
+                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
                     )
-                    params.append(canonical_root)
+                    params.extend((canonical_project_id, canonical_worktree_id, canonical_snapshot_id))
                 if not query_terms and not include_stale:
                     where_clauses.append(
                         "(status IN ('completed', 'cancelled', 'failed', 'abandoned') "
@@ -569,11 +714,26 @@ class TaskCoreMixin:
             return 0
         self._init_projection_table()
         canonical_root: str | None = None
+        canonical_project_id: str | None = None
+        canonical_worktree_id: str | None = None
+        canonical_snapshot_id: str | None = None
         if repo_root is not None:
             try:
                 canonical_root = _canonical_repository_root(repo_root)
+                canonical_project_id = project_scope_id(canonical_root)
+                canonical_worktree_id = worktree_scope_id(canonical_root)
+                canonical_snapshot_id = repository_snapshot_id(canonical_root)
             except ValueError:
                 return 0
+            project_dir = Path(canonical_root) / ".local-ai-hub"
+            if (project_dir / "project.json").is_file() and (project_dir / "agent-os").is_dir():
+                from .repo_agent_state import ensure_agent_state_projection_current
+
+                projection = ensure_agent_state_projection_current(
+                    canonical_root, Path(self.state_store.db_path).parent,
+                )
+                if projection.get("success") is not True:
+                    raise RuntimeError(projection.get("error", "Agent OS projection refresh failed"))
         def _fetch_count() -> int:
             with closing(connect_sqlite(self.state_store.db_path)) as con:
                 where_clauses = []
@@ -584,10 +744,12 @@ class TaskCoreMixin:
                 if canonical_root is not None:
                     where_clauses.append(
                         "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 2 "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.repo_root') = ?"
+                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
+                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
+                        "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?) "
+                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
                     )
-                    params.append(canonical_root)
+                    params.extend((canonical_project_id, canonical_worktree_id, canonical_snapshot_id))
                 if not include_stale:
                     where_clauses.append(
                         "(status IN ('completed', 'cancelled', 'failed', 'abandoned') "
@@ -613,7 +775,7 @@ class TaskCoreMixin:
         def _matches(task: TaskState) -> bool:
             if task.is_stale or task.is_terminal():
                 return False
-            if target_root and self._canonical_memory_root(_task_scope_root(task)) != target_root:
+            if target_root and not _task_matches_scope(task, target_root):
                 return False
             return True
 
