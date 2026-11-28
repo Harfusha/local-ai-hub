@@ -55,12 +55,19 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
 
 
 def test_context_accepts_common_phase_aliases():
-    assert validate_operation_arguments(
-        "local_ai_repo", "context", {"query": "Widget", "phase": "testing"},
-    ) is None
+    for phase in ("", "plan", "planning", "discover", "discovery", "edit",
+                  "implementation", "review", "test", "testing", "handoff"):
+        assert validate_operation_arguments(
+            "local_ai_repo", "context", {"query": "Widget", "phase": phase},
+        ) is None
     assert validate_operation_arguments(
         "local_ai_repo", "context", {"query": "Widget", "phase": "discovery"},
     ) is None
+    error = validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "Widget", "phase": "bogus"},
+    )
+    assert error is not None and "empty string, plan" in error
+    assert "must be one of ," not in error
 
 
 def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
@@ -86,18 +93,143 @@ def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypat
     assert captured["payload"].get("task_id", "") == ""
 
 
-def test_task_create_accepts_objective_without_contract():
+def test_task_create_requires_canonical_contract():
     assert validate_operation_arguments(
-        "local_ai_coord", "task_create", {"root": "C:/repo", "objective": "Fix agent responses"},
+        "local_ai_coord", "task_create", {"root": "C:/repo", "contract": {"goal": "Fix agent responses"}},
     ) is None
+    for field in ("goal", "objective", "task"):
+        assert validate_operation_arguments(
+            "local_ai_coord", "task_create", {"root": "C:/repo", field: "Fix agent responses"},
+        ) is not None
 
 
-def test_task_create_uses_task_text_as_goal_alias(monkeypatch, tmp_path):
+def test_registered_task_create_contract_passes_public_mcp_dispatch(monkeypatch, tmp_path):
+    _use_active_operational_mode(monkeypatch)
     captured = {}
 
     class DummyClient:
         def coord(self, **kwargs):
             captured.update(kwargs)
+            return {"success": True, "task_id": "task-public-dispatch"}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    result = _call_tool("local_ai_coord", {
+        "action": "task_create", "root": str(tmp_path),
+        "contract": {
+            "goal": "Fix agent responses", "acceptance_criteria": ["preserve pagination"],
+            "scope": "repository", "description": "Keep useful partial pages",
+        },
+    })
+
+    assert result[1]["success"] is True, result[1]
+    assert captured["contract"]["goal"] == "Fix agent responses"
+    assert captured["contract"]["acceptance_criteria"] == ["preserve pagination"]
+    assert captured["contract"]["scope"] == "repository"
+    assert captured["contract"]["description"] == "Keep useful partial pages"
+
+
+def test_registered_task_create_rejects_flat_objective_before_dispatch(monkeypatch, tmp_path):
+    _use_active_operational_mode(monkeypatch)
+    called = False
+
+    class DummyClient:
+        def coord(self, **kwargs):
+            nonlocal called
+            called = True
+            return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    result = _call_tool("local_ai_coord", {
+        "action": "task_create", "root": str(tmp_path), "objective": "Fix agent responses",
+    })
+
+    assert result[1]["success"] is False
+    assert "unexpected argument" in result[1]["error"]
+    assert called is False
+
+
+def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, tmp_path):
+    _use_active_operational_mode(monkeypatch)
+    captured = {}
+
+    class DummyClient:
+        def post(self, url, payload, **_kwargs):
+            captured.update(url=url, payload=payload)
+            return {"success": True, "context": "bounded context"}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    result = _call_tool("local_ai_repo", {
+        "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": "planning",
+    })
+
+    assert result[1]["success"] is True, result[1]
+    assert captured["url"] == "/api/context/pack"
+    assert captured["payload"]["phase"] == "plan"
+
+
+def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeypatch, tmp_path):
+    _use_active_operational_mode(monkeypatch)
+    called = False
+
+    class DummyClient:
+        def post(self, *_args, **_kwargs):
+            nonlocal called
+            called = True
+            return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    result = _call_tool("local_ai_repo", {
+        "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": "bogus",
+    })
+
+    assert result[1]["success"] is False
+    assert "must be one of empty string, plan" in result[1]["error"]
+    assert called is False
+
+
+def test_registered_guarded_context_schema_reports_required_task_id(monkeypatch):
+    from local_ai_hub.operation_contracts import operation_input_schema
+
+    schema = operation_input_schema("local_ai_repo", "context")
+    assert any(
+        rule.get("if", {}).get("properties", {}).get("guarded", {}).get("const") is True
+        and "task_id" in rule.get("then", {}).get("required", ())
+        for rule in schema.get("allOf", ())
+    )
+
+
+def test_registered_guarded_context_without_task_id_fails_before_http_dispatch(monkeypatch, tmp_path):
+    _use_active_operational_mode(monkeypatch)
+    called = False
+
+    class DummyClient:
+        def post(self, *_args, **_kwargs):
+            nonlocal called
+            called = True
+            return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    result = _call_tool("local_ai_repo", {
+        "action": "context", "root": str(tmp_path), "query": "renderer cache", "guarded": True,
+    })
+
+    assert result[1]["success"] is False
+    assert result[1]["error"] == "guarded context requires a non-empty task_id"
+    assert called is False
+
+
+def test_task_create_direct_dispatch_requires_contract_goal(monkeypatch, tmp_path):
+    called = False
+
+    class DummyClient:
+        def coord(self, **kwargs):
+            nonlocal called
+            called = True
             return {"success": True, "task_id": "task-1"}
 
     monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
@@ -105,8 +237,9 @@ def test_task_create_uses_task_text_as_goal_alias(monkeypatch, tmp_path):
         action="task_create", root=str(tmp_path), task="Fix agent response contracts",
     )
 
-    assert result["success"] is True
-    assert captured["contract"]["goal"] == "Fix agent response contracts"
+    assert result["success"] is False
+    assert result["error"] == "task_create requires contract.goal"
+    assert called is False
 
 
 def test_context_focus_without_identity_does_not_force_guard(monkeypatch, tmp_path):

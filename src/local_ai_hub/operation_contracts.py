@@ -453,10 +453,9 @@ _ACTION_SCOPED_FIELDS = {
         "publisher": frozenset({"pubsub_publish"}),
         "topic": frozenset({"pubsub_publish", "pubsub_poll", "wait_for_event"}),
         "after_ts": frozenset({"pubsub_poll"}),
-        "goal": frozenset({"swarm_dispatch", "task_create", "task_update"}),
-        "objective": frozenset({"task_create"}),
-        "acceptance_criteria": frozenset({"task_create", "task_update", "plan_reconcile_steering"}),
-        "criteria": frozenset({"task_create", "task_update"}),
+        "goal": frozenset({"swarm_dispatch", "task_update"}),
+        "acceptance_criteria": frozenset({"task_update", "plan_reconcile_steering"}),
+        "criteria": frozenset({"task_update"}),
         "kind": frozenset({"memory_record", "memory_find", "memory_get", "memory_list"}),
         "target_paths": frozenset({"swarm_dispatch"}),
         "test_command": frozenset({"swarm_dispatch"}),
@@ -944,7 +943,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_reservation_release_authorized": ("consent", "audit_reason"),
             "gpu_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
-            "task_create": ("root", "task_id", "contract", "goal", "objective", "task", "paths", "scope", "acceptance_criteria", "criteria", "description"),
+            "task_create": ("root", "task_id", "contract"),
             "task_checkpoint": ("root", "task_id", "checkpoint"),
             "task_update": ("root", "task_id", "checkpoint", "contract", "goal", "acceptance_criteria", "criteria"),
             "memory_list": ("root", "scope", "query", "limit", "kind"),
@@ -969,7 +968,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary"),
         },
         required={
-            "task_create": ("root",),
+            "task_create": ("root", "contract"),
             "task_checkpoint": ("root", "task_id", "checkpoint"),
             "plan_init": ("root",),
             "plan_list": ("root",),
@@ -1113,7 +1112,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                                       "max_compute_seconds": {"type": "number", "minimum": 0},
                                       "max_external_calls": {"type": "integer", "minimum": 0}}},
             "goal": {"type": "string", "default": ""},
-            "objective": {"type": "string", "default": ""},
             "target_paths": {"type": ["array", "null"], "items": {"type": "string"}},
             "test_command": {"type": "string", "default": ""},
             "author": {"type": "string", "default": "agent"},
@@ -1168,7 +1166,16 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "stream_id": {"type": "string", "default": ""},
             "events": {"type": "array", "items": {"type": "object"}},
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1000},
-            "contract": {"type": "object"},
+            "contract": {"type": "object", "required": ["goal"], "properties": {
+                "goal": {"type": "string", "minLength": 1},
+                "description": {"type": "string"},
+                "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                "scope": {"type": "string", "enum": ["global", "repository", "clone", "worktree", "branch", "task", "session"]},
+                "non_goals": {"type": "array", "items": {"type": "string"}},
+                "constraints": {"type": "array", "items": {"type": "string"}},
+                "risk_profile": {"type": "string"},
+                "slo_profile": {"type": "object"},
+            }},
             "checkpoint": {
                 "type": "object",
                 "description": "TaskCheckpoint. Intermediate checkpoints may omit memory_audit; task completion requires an audit when server memory items or warnings exist.",
@@ -1466,6 +1473,11 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
     # Global union conditions are redundant once the selector is fixed.
     schema = {key: deepcopy(raw[key]) for key in ("type", "properties", "required") if key in raw}
     schema["additionalProperties"] = False
+    if tool == "local_ai_repo" and action == "context":
+        schema["allOf"] = [{
+            "if": {"properties": {"guarded": {"const": True}}, "required": ["guarded"]},
+            "then": {"required": ["task_id"]},
+        }]
 
     def example_value(spec: dict[str, Any]) -> Any:
         if spec.get("enum"):
@@ -2204,6 +2216,17 @@ def _cached_operation_parameters_schema(
                 },
             },
         })
+    if tool == "local_ai_repo" and "context" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {
+                "properties": {
+                    selector_field: {"const": "context"},
+                    "guarded": {"const": True},
+                },
+                "required": [selector_field, "guarded"],
+            },
+            "then": {"required": ["task_id"]},
+        })
     if tool == "local_ai_artifact":
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -2606,10 +2629,12 @@ def validate_operation_arguments(
             return "max_chars must be a non-negative integer for action='source'"
     if tool == "local_ai_coord" and action == "task_create":
         task_contract = arguments.get("contract")
-        has_goal = any(isinstance(arguments.get(field), str) and arguments[field].strip() for field in ("goal", "objective"))
-        has_contract_goal = isinstance(task_contract, dict) and isinstance(task_contract.get("goal"), str) and task_contract["goal"].strip()
-        if not has_goal and not has_contract_goal:
-            return "task_create requires goal, objective, or contract.goal"
+        if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
+            return "task_create requires contract.goal"
+    if tool == "local_ai_repo" and action == "context" and arguments.get("guarded") is True:
+        task_id = arguments.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            return "guarded context requires a non-empty task_id"
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]
@@ -2640,7 +2665,7 @@ def validate_operation_arguments(
         allowed_values = schema.get("enum")
         if allowed_values is not None and field != contract.get("selector_field"):
             if value not in allowed_values:
-                values = ", ".join(str(item) for item in allowed_values)
+                values = ", ".join("empty string" if item == "" else str(item) for item in allowed_values)
                 return f"{field} must be one of {values} for action='{action}'"
         if isinstance(value, str) and "minLength" in schema and len(value) < int(schema["minLength"]):
             return f"{field} must have at least {schema['minLength']} characters for action='{action}'"
