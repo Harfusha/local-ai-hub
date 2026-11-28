@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from local_ai_hub.agent_tasks import (
     _task_scope_root,
 )
 from local_ai_hub.operation_contracts import operation_parameters_schema, validate_operation_arguments
+from local_ai_hub.repo_agent_state import ensure_agent_os_layout
 
 
 @pytest.fixture
@@ -58,6 +60,40 @@ def test_reaper_filters_root_and_recovers_same_repository_agents(store: TaskStor
     assert store.get("matching").status is TaskStatus.WAITING
     assert store.get("wrong-root").status is TaskStatus.ACTIVE
     assert store.get("same-root-peer").status is TaskStatus.WAITING
+
+
+def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(root)
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json",
+                    ".local-ai-hub/.gitignore"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, capture_output=True)
+    creator = TaskStore(AgentStateStore(tmp_path / "creator.sqlite"))
+    active = _create_task(creator, root, "clone-task")
+    subprocess.run(["git", "-C", str(root), "add", "-f", ".local-ai-hub/agent-os/tasks"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "publish task"],
+                   check=True, capture_output=True)
+
+    fresh_state_dir = tmp_path / "fresh"
+    fresh_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "agent_state.sqlite"))
+    loaded = fresh_checkout_runtime.get("clone-task", repo_root=str(root))
+
+    assert loaded is not None, (fresh_checkout_runtime.state_store.enabled,
+                                (root / ".local-ai-hub/agent-os").exists(),
+                                list((root / ".local-ai-hub/agent-os").rglob("*.json")))
+    assert loaded.task_id == active.task_id
+    assert loaded.status is active.status
+    assert (fresh_state_dir / "agent_state.sqlite").is_file()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths are case-insensitive by default")
