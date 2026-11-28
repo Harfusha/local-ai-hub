@@ -119,6 +119,15 @@ def test_project_task_update_rejects_missing_git_owner(store: TaskStore, tmp_pat
     assert record_path.read_bytes() == canonical_before
 
 
+def test_project_task_read_rejects_checkout_without_migrated_identity(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "old-checkout"
+    root.mkdir()
+    task = _create_task(store, root, "old-checkout-task")
+    (root / ".local-ai-hub/project.json").unlink()
+
+    assert store.get(task.task_id, repo_root=str(root)) is None
+
+
 def test_two_agent_checkouts_reject_stale_project_task_checkpoint(store: TaskStore, tmp_path: Path):
     root = tmp_path / "shared-project"
     root.mkdir()
