@@ -55,6 +55,14 @@ def test_build_and_validate_canonical_incident(tmp_path: Path):
     assert all_inc[0]["payload"]["root_cause"] == "Unclosed SQLite connection in worker fixture"
 
 
+def test_project_incident_inventory_fails_closed_on_invalid_json(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    (store.root / ".local-ai-hub/agent-os/incidents/inc-broken.json").write_text("{broken", encoding="utf-8")
+
+    with pytest.raises(RepoPlanValidationError):
+        list_project_incidents(store.root)
+
+
 def test_incident_rejects_trivial_resolved(tmp_path: Path):
     store = _setup_repo(tmp_path)
     trivial_input = {

@@ -99,7 +99,6 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path):
         assert con.execute(
             "SELECT repository_key FROM agent_incidents WHERE incident_id='inc-rebuild-1'"
         ).fetchone()[0] == _incident_scope_key("repository", project)
-
     with closing(sqlite3.connect(state_dir / "agent_project_projection.sqlite")) as con:
         assert con.execute("SELECT COUNT(*) FROM records").fetchone()[0] == 3
     AgentStateStore(db)._preflight_schema_read_only()
@@ -139,6 +138,32 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path):
             "OSError",
             "Applied input sanitization before processing and retried once",
         )
+
+
+@pytest.mark.parametrize("record_dir,record_name", [
+    ("tasks", "task-broken.json"),
+    ("memory", "mem-broken.json"),
+    ("incidents", "inc-broken.json"),
+])
+def test_projection_rebuild_rejects_incomplete_canonical_inventory(
+    tmp_path: Path, record_dir: str, record_name: str,
+):
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(root)
+    (root / ".local-ai-hub/agent-os" / record_dir / record_name).write_text("{broken", encoding="utf-8")
+    state_dir = tmp_path / "state"
+
+    result = rebuild_agent_state_projection(root, state_dir)
+
+    assert result["success"] is False
+    assert "inventory" in result["error"].lower()
+    assert not (state_dir / "agent_state.sqlite").exists()
 
 
 def test_rebuild_removes_deleted_canonical_records_without_touching_other_projects(tmp_path: Path):

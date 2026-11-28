@@ -63,6 +63,14 @@ def test_build_and_validate_canonical_task(tmp_path: Path):
     assert all_tasks[0]["id"] == "task-v4-core"
 
 
+def test_project_task_inventory_fails_closed_on_invalid_json(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    (store.root / ".local-ai-hub/agent-os/tasks/task-broken.json").write_text("{broken", encoding="utf-8")
+
+    with pytest.raises(RepoPlanValidationError):
+        list_project_tasks(store.root)
+
+
 def test_canonical_task_rejects_legacy_in_progress_status(tmp_path: Path):
     store = _setup_repo(tmp_path)
     record = build_project_task_record(store, {

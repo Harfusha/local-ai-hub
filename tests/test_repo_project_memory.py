@@ -53,6 +53,14 @@ def test_build_and_validate_canonical_memory(tmp_path: Path):
     assert all_mem[0]["payload"]["key"] == "test_result_cache_rule"
 
 
+def test_project_memory_inventory_fails_closed_on_invalid_json(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    (store.root / ".local-ai-hub/agent-os/memory/mem-broken.json").write_text("{broken", encoding="utf-8")
+
+    with pytest.raises(RepoPlanValidationError):
+        list_project_memory(store.root)
+
+
 def test_memory_rejects_credentials_and_session_tokens(tmp_path: Path):
     store = _setup_repo(tmp_path)
     leaky_input = {
