@@ -82,7 +82,6 @@ def local_ai_coord(
     message: Any = None,
     publisher: str = "agent",
     goal: str = "",
-    objective: str = "",
     target_paths: list[str] | None = None,
     test_command: str = "",
     swarm_id: str = "",
@@ -854,19 +853,6 @@ def local_ai_coord(
             question_payload["response_budget_tokens"] = requested
         return services_module._compact(services_module.CLIENT.coord(**question_payload), "status", extra_fields=["question"])
     if action.startswith("task_"):
-        if action == "task_create":
-            if goal.strip() and objective.strip() and goal.strip() != objective.strip():
-                return services_module.contract_error("goal and objective must match when both are provided")
-            goal = goal.strip() or objective.strip() or task.strip()
-            if goal and (contract is None or isinstance(contract, dict) and not contract.get("goal")):
-                contract = {**(contract or {}), "goal": goal}
-                criteria_value = acceptance_criteria if acceptance_criteria is not None else criteria
-                if criteria_value is not None and "acceptance_criteria" not in contract:
-                    contract["acceptance_criteria"] = criteria_value
-                if scope and "scope" not in contract:
-                    contract["scope"] = scope
-                if description and "description" not in contract:
-                    contract["description"] = description
         task_kwargs: dict[str, services_module.Any] = {
             "action": action, "task_id": task_id, "contract": contract,
             "checkpoint": checkpoint, "status": status, "reason": reason,
@@ -909,16 +895,6 @@ def local_ai_coord(
             task_inputs: dict[str, services_module.Any] = {
                 "root": root, "task_id": task_id, "contract": contract,
             }
-            flat_fields = {
-                "goal": goal, "task": task, "paths": paths, "scope": scope,
-                "acceptance_criteria": acceptance_criteria, "criteria": criteria,
-                "title": title, "description": description,
-                "criterion": criterion,
-            }
-            task_inputs.update({
-                field: value for field, value in flat_fields.items()
-                if value is not None and value not in ("", [], False, 0)
-            })
             validation_error = services_module.validate_operation_arguments(
                 "local_ai_coord", "task_create", task_inputs,
             )

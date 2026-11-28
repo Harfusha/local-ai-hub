@@ -41,7 +41,7 @@ def test_wire_projection_never_silently_corrupts_page(tmp_path, limit):
         if result["text"] != page["text"]:
             assert result["partial"] is result["truncated"] is True
             assert result["complete"] is False
-        assert json.loads(content[0].text)["text"] == page["text"]
+        assert json.loads(content[0].text)["text"] == result["text"]
     else:
         assert result.get("status_code") != 500
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
@@ -88,7 +88,7 @@ def test_mcp_artifact_call_returns_complete_payload_or_paged_prefix(tmp_path, mo
         "artifact_id": artifact_id, "max_response_tokens": limit, **request,
     }))
     wire_text = json.loads(content[0].text)
-    assert result["success"] is True, result
+    assert result["success"] is True
     assert wire_text["success"] is True
     if multi:
         assert result["slices"] == wire_text["slices"]
@@ -103,6 +103,67 @@ def test_mcp_artifact_call_returns_complete_payload_or_paged_prefix(tmp_path, mo
             assert result["partial"] is result["truncated"] is True
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
             "structuredContent": result, "isError": False}
+    assert json_tokens(wire) <= limit
+
+
+def test_minimum_artifact_budget_returns_a_paged_prefix(tmp_path, monkeypatch):
+    store = ArtifactStore(tmp_path)
+    text = "á🙂\n" * 400
+    artifact_id = store.put(text, kind="text")
+    page = store.get(artifact_id, offset=13, max_chars=350)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_args, **_kwargs: page)
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
+
+    content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_artifact", {
+        "action": "get", "artifact_id": artifact_id, "offset": 13,
+        "max_chars": 350, "max_response_tokens": 128,
+    }))
+
+    wire_text = json.loads(content[0].text)
+    assert result["success"] is True, result
+    assert result["text"] and page["text"].startswith(result["text"])
+    assert result["next_offset"] == result["offset"] + len(result["text"])
+    assert result["partial"] is result["truncated"] is True
+    wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+            "structuredContent": result, "isError": False}
+    assert wire_text == {key: result[key] for key in ("text", "next_offset")}
+    assert json_tokens(wire) <= 128
+
+
+@pytest.mark.parametrize("limit", [128, 512])
+def test_source_paging_preserves_identity_or_returns_a_bounded_error(tmp_path, limit):
+    source = "".join(f"line {index:03d} payload\n" for index in range(100))
+    path = tmp_path / "source.txt"
+    path.write_bytes(source.encode("utf-8"))
+    content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_artifact", {
+        "action": "source", "root": str(tmp_path), "path": path.name,
+        "line_start": 1, "line_end": 100, "max_chars": 2000,
+        "max_response_tokens": limit,
+    }))
+
+    assert isinstance(result, dict), result
+    if limit == 128:
+        assert result["success"] is False
+        assert result["status_code"] == 413
+        assert result["error"] == "Required source identity exceeds response budget"
+        assert result["terminal"] is True and result["retryable"] is False
+        assert content[0].text == result["error"]
+    else:
+        assert result["success"] is True, result
+        assert result["text"] and source.startswith(result["text"])
+        assert result["offset"] == 0
+        assert result["next_offset"] == len(result["text"])
+        assert result["truncated"] is True and result["complete"] is False
+        assert result["path"] and result["relative_path"] == path.name
+        assert result["file_sha256"]
+    wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+            "structuredContent": result, "isError": False}
+    if result["success"]:
+        try:
+            content_result = json.loads(content[0].text)
+        except json.JSONDecodeError:
+            content_result = {"text": content[0].text}
+        assert content_result["text"] == result["text"]
     assert json_tokens(wire) <= limit
 
 

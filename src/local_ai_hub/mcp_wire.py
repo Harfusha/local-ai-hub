@@ -919,6 +919,140 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             return contents, safe
         return result
 
+    def artifact_page_prefix() -> Any:
+        if (name != "local_ai_artifact" or arguments.get("action") != "get"
+                or not isinstance(value, dict) or value.get("success") is not True
+                or not isinstance(value.get("artifact_id"), str)
+                or isinstance(value.get("offset"), bool) or not isinstance(value.get("offset"), int)
+                or not isinstance(value.get("text"), str)):
+            return None
+        offset, source_text = value["offset"], value["text"]
+        if offset < 0:
+            return None
+        requested, _profile, _reuse_key, enabled = services_module._response_budget("get", {
+            "max_response_tokens": arguments.get("max_response_tokens", 0),
+            "response_profile": arguments.get("response_profile", ""),
+            "reuse_key": arguments.get("reuse_key", ""), "tool": name,
+        })
+        if not enabled:
+            return None
+        def wire_view(candidate: dict[str, Any]) -> dict[str, Any]:
+            wire = services_module._mcp_wire_view(candidate, structured=True)
+            wire["content"][0]["text"] = services_module.json_dumps({
+                key: candidate[key] for key in ("text", "next_offset") if key in candidate
+            })
+            return wire
+
+        low, high, best = 1, len(source_text), None
+        while low <= high:
+            chars = (low + high) // 2
+            next_offset = offset + chars
+            partial = bool(value.get("partial") or value.get("truncated") or chars < len(source_text))
+            total_chars = value.get("total_chars")
+            has_more = bool(value.get("has_more")) or (
+                next_offset < total_chars if isinstance(total_chars, int) and not isinstance(total_chars, bool)
+                else chars < len(source_text)
+            )
+            candidate = {
+                "success": True, "artifact_id": value["artifact_id"],
+                "kind": value.get("kind", "text"), "total_chars": value.get("total_chars", offset + len(source_text)),
+                "sections": value.get("sections", []), "offset": offset,
+                "text": source_text[:chars], "next_offset": next_offset,
+                "has_more": has_more, "partial": partial, "truncated": partial,
+                "complete": not has_more and not partial,
+                "response_budget": {"requested_tokens": requested, "returned_tokens": 0,
+                                    "truncated": partial, "unit": "estimated_tokens"},
+            }
+            for _ in range(16):
+                returned = services_module.json_tokens(wire_view(candidate))
+                candidate["response_budget"]["returned_tokens"] = returned
+                if services_module.json_tokens(wire_view(candidate)) == returned:
+                    break
+            if returned <= requested:
+                best = candidate
+                low = chars + 1
+            else:
+                high = chars - 1
+        if best is None:
+            return None
+        content = [services_module.mcp_types.TextContent(
+            type="text", text=wire_view(best)["content"][0]["text"],
+        )]
+        return content, best
+
+    def source_slice_prefix() -> Any:
+        if (name != "local_ai_artifact" or arguments.get("action") != "source"
+                or not isinstance(value, dict) or value.get("success") is not True
+                or not isinstance(value.get("text"), str)
+                or isinstance(value.get("offset"), bool) or not isinstance(value.get("offset"), int)):
+            return None
+        from .source_slice import SOURCE_SLICE_FIELDS
+        offset, source_text = value["offset"], value["text"]
+        requested, _profile, _reuse_key, enabled = services_module._response_budget("artifact", {
+            "max_response_tokens": arguments.get("max_response_tokens", 0),
+            "response_profile": arguments.get("response_profile", ""),
+            "reuse_key": arguments.get("reuse_key", ""), "tool": name,
+        })
+        if not enabled or offset < 0 or not source_text:
+            return None
+        def wire_view(candidate: dict[str, Any]) -> dict[str, Any]:
+            wire = services_module._mcp_wire_view(candidate, structured=True)
+            wire["content"][0]["text"] = candidate["text"]
+            return wire
+
+        def bounded_error() -> Any:
+            candidate = {
+                "success": False, "status_code": 413, "terminal": True, "retryable": False,
+                "error": "Required source identity exceeds response budget",
+                "response_budget": {"requested_tokens": requested, "returned_tokens": 0,
+                                    "truncated": True, "unit": "estimated_tokens"},
+            }
+            for _ in range(16):
+                wire = services_module._mcp_wire_view(candidate, structured=True)
+                wire["content"][0]["text"] = candidate["error"]
+                returned = services_module.json_tokens(wire)
+                candidate["response_budget"]["returned_tokens"] = returned
+                wire = services_module._mcp_wire_view(candidate, structured=True)
+                wire["content"][0]["text"] = candidate["error"]
+                if services_module.json_tokens(wire) == returned:
+                    break
+            if returned > requested:
+                return None
+            content = [services_module.mcp_types.TextContent(
+                type="text", text=candidate["error"],
+            )]
+            return content, candidate
+
+        low, high, best = 1, len(source_text), None
+        while low <= high:
+            chars = (low + high) // 2
+            prefix = source_text[:chars]
+            truncated = bool(value.get("truncated") or chars < len(source_text) or value.get("next_offset") is not None)
+            candidate = {"success": True, **{key: value[key] for key in SOURCE_SLICE_FIELDS if key in value}}
+            candidate.update(
+                text=prefix,
+                line_end=value["line_end"] - max(0, len(source_text.splitlines()) - len(prefix.splitlines())),
+                next_offset=offset + chars if truncated else value.get("next_offset"),
+                truncated=truncated,
+                complete=not truncated,
+                response_budget={"requested_tokens": requested, "returned_tokens": 0,
+                                 "unit": "estimated_tokens"},
+            )
+            for _ in range(16):
+                returned = services_module.json_tokens(wire_view(candidate))
+                candidate["response_budget"]["returned_tokens"] = returned
+                if services_module.json_tokens(wire_view(candidate)) == returned:
+                    break
+            if returned <= requested:
+                best = candidate
+                low = chars + 1
+            else:
+                high = chars - 1
+        if best is None:
+            return bounded_error()
+        content = [services_module.mcp_types.TextContent(type="text", text=wire_view(best)["content"][0]["text"])]
+        return content, best
+
     def batch_recovery_wire(source: dict[str, Any]) -> Any:
         artifact_id = source.get("output_artifact_id")
         if not isinstance(artifact_id, str) or not artifact_id or source.get("request_not_sent") is True:
@@ -952,6 +1086,25 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         if recovery is not None:
             return project_early_result(recovery)
     contents, structured = services_module._build_mcp_budget_payload(name, arguments, value)
+    if (name == "local_ai_artifact" and arguments.get("action") == "source"
+            and isinstance(value, dict) and value.get("success") is True
+            and isinstance(value.get("text"), str)):
+        from .source_slice import SOURCE_SLICE_FIELDS
+        returned_text = structured.get("text") if isinstance(structured, dict) else None
+        if (not isinstance(structured, dict) or structured.get("success") is not True
+                or not isinstance(returned_text, str) or not value["text"].startswith(returned_text)
+                or any(structured.get(key) != value.get(key) for key in SOURCE_SLICE_FIELDS
+                       if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
+                or (returned_text == value["text"] and structured.get("next_offset") != value.get("next_offset"))
+                or (returned_text != value["text"]
+                    and structured.get("next_offset") != structured.get("offset", 0) + len(returned_text))):
+            partial_source = source_slice_prefix()
+            if partial_source is not None:
+                return partial_source
+            return project_early_result(services_module._build_mcp_budget_payload(name, arguments, {
+                "success": False, "status_code": 413, "terminal": True,
+                "retryable": False, "error": "Source identity exceeds response budget",
+            }))
     if (name == "local_ai_coord" and arguments.get("action") == "wait_for_event"
             and isinstance(value, dict) and value.get("success") is True):
         try:
@@ -1009,8 +1162,11 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                  or (structured.get("text") == value["text"] and structured.get("next_offset") != value.get("next_offset"))
                  or (structured.get("text") != value["text"]
                      and structured.get("next_offset") != structured.get("offset", 0) + len(structured["text"])) )):
+        partial_page = artifact_page_prefix()
+        if partial_page is not None:
+            return partial_page
         rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
-                     "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
+                     "error": "Artifact page could not be serialized as an exact bounded prefix",
                      "artifact_id": value.get("artifact_id", "")}
         return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
     if name == "local_ai_task" and arguments.get("action") == "batch" and isinstance(value, dict):

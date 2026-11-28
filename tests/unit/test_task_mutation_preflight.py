@@ -546,27 +546,32 @@ def test_goal_contract_rejects_non_string_goal(goal):
 def test_http_task_create_requires_canonical_contract(alias):
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="task_create requires contract.goal"):
+    with pytest.raises(ValueError, match="task_create (requires contract.goal|accepts contract fields only inside contract)"):
         _task_create_contract({alias: "legacy task text"})
 
     object_contract = _task_create_contract({"contract": {"goal": "canonical goal"}})
     assert object_contract.goal == "canonical goal"
 
 
-@pytest.mark.parametrize("field", ["goal", "objective"])
-def test_http_task_create_accepts_top_level_goal_or_objective(field):
+@pytest.mark.parametrize("field", [
+    "goal", "objective", "task", "title", "description", "scope", "acceptance_criteria",
+    "criteria", "non_goals", "constraints", "risk_profile", "slo_profile", "paths", "criterion",
+])
+def test_http_task_create_rejects_flat_contract_fields(field):
     from local_ai_hub.http_server import _task_create_contract
 
-    contract = _task_create_contract({field: "Fix agent responses"})
-    assert contract.goal == "Fix agent responses"
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
+        _task_create_contract({field: "Fix agent responses"})
 
 
-def test_http_task_create_accepts_top_level_acceptance_criteria():
+def test_http_task_create_accepts_nested_contract_fields():
     from local_ai_hub.http_server import _task_create_contract
 
     contract = _task_create_contract({
-        "objective": "Fix agent responses",
-        "acceptance_criteria": ["partial pages retain cursors"],
+        "contract": {
+            "goal": "Fix agent responses",
+            "acceptance_criteria": ["partial pages retain cursors"],
+        },
     })
     assert contract.acceptance_criteria == ("partial pages retain cursors",)
 
@@ -574,7 +579,7 @@ def test_http_task_create_accepts_top_level_acceptance_criteria():
 def test_http_task_create_rejects_conflicting_goal_sources():
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="must match"):
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
         _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
 
 

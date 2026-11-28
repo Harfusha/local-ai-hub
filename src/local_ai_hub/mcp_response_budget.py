@@ -60,7 +60,8 @@ def _response_budget(task_kind: str, options: dict[str, Any]) -> tuple[int, str,
         requested = max(requested, services_module.RESPONSE_DEFAULT_TOKENS)
     elif profile == "debug" and not explicit_budget:
         requested = max(requested, int(services_module.RESPONSE_DEFAULT_TOKENS * 2))
-    return max(128, requested), profile, str(options.get("reuse_key") or "")[:160], services_module.RESPONSE_BUDGET_ENABLED
+    actual_budget = requested if explicit_budget and 0 < requested < 128 else max(128, requested)
+    return actual_budget, profile, str(options.get("reuse_key") or "")[:160], services_module.RESPONSE_BUDGET_ENABLED
 
 def _reuse_only(key: str, value: Any) -> bool:
     services_module = get_mcp_server_module()

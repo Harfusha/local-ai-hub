@@ -296,7 +296,12 @@ class TaskMemoryMixin:
                 if previous.get("items") and previous["context"] != snapshot_context:
                     return {
                         "schema_version": 2, "context": snapshot_context,
-                        "instruction": "Memory scope changed; verify memory against current context before use.",
+                        "instruction": (
+                            "Memory scope changed; verify memory against current context before use. "
+                            "In the next checkpoint set state_data.memory_audit to "
+                            "{used_ids:[used memory IDs]} or {used_ids:[],not_used_reason:'reason'}; "
+                            "add current-source checks for volatile IDs."
+                        ),
                         "items": [], "warnings": [{"code": "memory_scope_mismatch"}], "estimated_tokens": 0,
                     }
 
@@ -376,8 +381,10 @@ class TaskMemoryMixin:
                     warnings.append({"code": "memory_expiry_check_unavailable"})
             self._check_memory_deadline(deadline, cancelled)
             instruction = (
-                "Memory is advisory. Cite used memory IDs in the next checkpoint; "
-                "otherwise record not_used_reason. Verify volatile facts against current source before relying on them."
+                "Memory is advisory. In the next checkpoint set state_data.memory_audit to "
+                "{used_ids:[IDs actually used]} or {used_ids:[],not_used_reason:'reason'}. "
+                "For volatile IDs add current-source checks under source_checks. "
+                "Verify volatile facts against current source before relying on them."
             )
             token_budget = 512
             used_tokens = self._memory_token_count(instruction)
@@ -617,7 +624,11 @@ class TaskMemoryMixin:
             return {
                 "schema_version": 2,
                 "context": {},
-                "instruction": "Memory unavailable; continue without memory claims. Cite used memory IDs or record not_used_reason in the next checkpoint.",
+                "instruction": (
+                    "Memory unavailable; continue without memory claims. In the next checkpoint set "
+                    "state_data.memory_audit to {used_ids:[],not_used_reason:'memory unavailable'}; "
+                    "do not claim memory use."
+                ),
                 "items": [],
                 "warnings": [{"code": "memory_context_unavailable"}],
                 "estimated_tokens": 0,
