@@ -51,7 +51,7 @@ def local_ai_coord(
     tool_outcome: dict[str, Any] | None = None,
     state_revision: str = "",
     extra_fields: list[str] | None = None,
-    max_response_tokens: int = 0,
+    max_response_tokens: int | None = None,
     response_profile: str = "",
     reuse_key: str = "",
     include_diagnostics: bool = False,

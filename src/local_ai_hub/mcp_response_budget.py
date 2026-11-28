@@ -9,7 +9,7 @@ def _explicit_budget_rejection(arguments: dict[str, Any]) -> dict[str, Any] | No
     if "max_response_tokens" not in arguments:
         return None
     requested = arguments["max_response_tokens"]
-    if requested is None or requested == 0:
+    if requested is None:
         return None
     if type(requested) is not int or requested < 0:
         return {
@@ -19,13 +19,13 @@ def _explicit_budget_rejection(arguments: dict[str, Any]) -> dict[str, Any] | No
             "retryable": False,
             "error": "max_response_tokens must be a non-negative integer",
         }
-    if 0 < requested < 128:
+    if requested < 128:
         return {
             "success": False,
             "status_code": 400,
             "terminal": True,
             "retryable": False,
-            "error": "max_response_tokens must be 0 (default) or at least 128",
+            "error": "max_response_tokens must be at least 128 when provided",
         }
     return None
 
