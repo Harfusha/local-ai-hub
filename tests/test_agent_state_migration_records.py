@@ -90,7 +90,7 @@ def test_update_bootstraps_same_identity_in_independent_old_checkouts(tmp_path: 
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="Git unavailable")
-def test_update_bootstraps_old_checkout_without_origin_and_identity_survives_relocation(tmp_path: Path):
+def test_update_bootstraps_old_checkout_with_origin_and_identity_survives_relocation(tmp_path: Path):
     checkout = tmp_path / "old-checkout"
     checkout.mkdir()
     (checkout / ".local-ai-hub").mkdir()
@@ -99,6 +99,11 @@ def test_update_bootstraps_old_checkout_without_origin_and_identity_survives_rel
     subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m",
                     "old checkout"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(checkout), "remote", "add", "origin",
+         "https://example.invalid/org/old-checkout.git"],
+        check=True,
+    )
     old_revision = subprocess.run(
         ["git", "-C", str(checkout), "rev-parse", "HEAD"],
         check=True, capture_output=True, text=True,
@@ -140,6 +145,11 @@ def test_update_bootstraps_old_checkout_without_origin_and_identity_survives_rel
     subprocess.run(["git", "-C", str(unrelated), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m",
                     "unrelated checkout"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(unrelated), "remote", "add", "origin",
+         "https://example.invalid/org/unrelated-project.git"],
+        check=True,
+    )
     unrelated_state = tmp_path / "unrelated-state"
     unrelated_state.mkdir()
     migrate_project_state_on_update(unrelated_state, unrelated)
@@ -159,6 +169,11 @@ def test_concurrent_updates_bootstrap_one_identity_for_same_old_checkout(tmp_pat
     subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m",
                     "old checkout"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(checkout), "remote", "add", "origin",
+         "https://example.invalid/org/concurrent-project.git"],
+        check=True,
+    )
     states = [tmp_path / "state-a", tmp_path / "state-b"]
     for state in states:
         state.mkdir()
@@ -209,6 +224,34 @@ def test_update_migration_resumes_after_a_late_blocker(tmp_path: Path):
     resumed = migrate_project_state_on_update(state_dir, root)
     assert resumed["status"] == "migrated"
     assert resumed["records"] == {"task": 0, "memory": 0, "incident": 1}
+
+
+def test_update_migration_pages_project_roots_over_64(tmp_path: Path):
+    root, _, state_dir = _setup_migration_env(tmp_path)
+    project_id = project_scope_id(root)
+    db = state_dir / "agent_state.sqlite"
+    with closing(sqlite3.connect(db)) as con:
+        for index in range(65):
+            checkout = tmp_path / f"checkout-{index:02d}"
+            (checkout / ".local-ai-hub").mkdir(parents=True)
+            (checkout / ".local-ai-hub/project.json").write_text(json.dumps({
+                "schema_version": 1, "project_id": project_id, "mode": "shared",
+            }), encoding="utf-8")
+            checkpoint = json.dumps({"phase": "done", "state_data": {
+                "_agent_task_scope": {"version": 2, "repo_root": str(checkout)},
+            }})
+            contract = json.dumps({"goal": "Migrate task", "acceptance_criteria": ["done"]})
+            con.execute(
+                "INSERT INTO agent_tasks_projection VALUES (?, 'completed', ?, ?, '{}', 'local-user', '', '[]', 100, 200, 0)",
+                (f"task-extra-{index:02d}", contract, checkpoint),
+            )
+        con.commit()
+
+    result = migrate_project_state_on_update(state_dir, root)
+
+    assert result["status"] == "migrated"
+    assert result["records"] == {"task": 66, "memory": 1, "incident": 1}
+    assert len(list((root / ".local-ai-hub/agent-os/tasks").glob("task-*.json"))) == 66
 
 
 def test_update_migration_rejects_source_change_between_record_kinds(tmp_path: Path, monkeypatch):
@@ -522,7 +565,7 @@ def test_release_update_bootstraps_missing_identity_for_old_git_checkout(tmp_pat
     assert json.loads((root / ".local-ai-hub/project.json").read_text(encoding="utf-8"))["project_id"] == manifest["project_id"]
 
 
-def test_release_update_enrolls_old_checkout_without_stable_origin(tmp_path: Path, monkeypatch):
+def test_release_update_rejects_old_checkout_without_stable_origin(tmp_path: Path, monkeypatch):
     root, _, state_dir = _setup_migration_env(tmp_path)
     (root / ".local-ai-hub/project.json").unlink()
     (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
@@ -540,11 +583,14 @@ def test_release_update_enrolls_old_checkout_without_stable_origin(tmp_path: Pat
     monkeypatch.setattr(setup_module, "apply_embedding_reset", lambda *args, **kwargs: {"status": "not_required"})
     monkeypatch.setattr(setup_module, "discard_stale_migration_artifacts", lambda *args, **kwargs: [])
 
-    result = setup_module.migrate_release_state(state_dir)
-    assert result["project_state_migration"]["status"] == "migrated"
-    assert migration_calls == [(state_dir,)]
-    assert project_scope_id(root)
-    assert (state_dir / "project_state_migration_v1.json").is_file()
+    database = state_dir / "agent_state.sqlite"
+    snapshot = database.read_bytes()
+    with pytest.raises(RepoPlanValidationError, match="origin"):
+        setup_module.migrate_release_state(state_dir)
+    assert migration_calls == []
+    assert database.read_bytes() == snapshot
+    assert not (root / ".local-ai-hub/project.json").exists()
+    assert not (state_dir / "project_state_migration_v1.json").exists()
 
 
 def test_real_repository_update_hook_has_a_published_project_identity(tmp_path: Path, monkeypatch):
@@ -568,6 +614,11 @@ def test_release_update_bootstraps_old_git_checkout_without_legacy_database(tmp_
     subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
     subprocess.run(["git", "-C", str(root), "add", ".gitignore"], check=True)
     subprocess.run(["git", "-C", str(root), "commit", "--quiet", "-m", "old checkout"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), "remote", "add", "origin",
+         "https://example.invalid/org/no-legacy-db.git"],
+        check=True,
+    )
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     from tools import setup as setup_module

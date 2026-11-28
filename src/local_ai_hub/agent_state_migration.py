@@ -28,6 +28,7 @@ _MAX_BATCH = 16
 _MAX_JSON_BYTES = 65536
 _MAX_DATABASE_BYTES = 512 * 1024 * 1024
 _MAX_DATABASE_ROWS = 100_000
+_MAX_ROOTS_PER_BATCH = 64
 _MAX_DATABASE_SNAPSHOT_SECONDS = 15.0
 _MIGRATED_TABLES = ("agent_tasks_projection", "agent_memory_records", "agent_incidents")
 _CHECKPOINT = "CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END"
@@ -244,20 +245,33 @@ def _database_project_roots(state_dir: Path, root: Path, project_id: str) -> tup
             con.execute("PRAGMA trusted_schema=OFF")
             con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            sources = []
             if "agent_tasks_projection" in tables:
-                roots.update(str(row[0]) for row in con.execute(
-                    f"SELECT DISTINCT json_extract({_CHECKPOINT}, '{_SCOPE}.repo_root') "
-                    f"FROM agent_tasks_projection WHERE ({_SCOPED}) LIMIT 65"
-                ) if row[0])
+                sources.append(
+                    f"SELECT json_extract({_CHECKPOINT}, '{_SCOPE}.repo_root') "
+                    f"FROM agent_tasks_projection WHERE ({_SCOPED})"
+                )
             if "agent_memory_records" in tables:
-                roots.update(str(row[0]) for row in con.execute(
-                    "SELECT DISTINCT json_extract(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.root') "
-                    "FROM agent_memory_records WHERE json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.root')='text' LIMIT 65"
-                ) if row[0])
+                sources.append(
+                    "SELECT json_extract(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.root') "
+                    "FROM agent_memory_records WHERE json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.root')='text'"
+                )
+            after = ""
+            while sources:
+                page = con.execute(
+                    f"WITH roots(value) AS ({' UNION '.join(sources)}) "
+                    "SELECT value FROM roots WHERE typeof(value)='text' AND value>? ORDER BY value LIMIT 65",
+                    (after,),
+                ).fetchall()
+                if not page:
+                    break
+                values = [str(row[0]) for row in page[:_MAX_ROOTS_PER_BATCH] if row[0]]
+                roots.update(values)
+                if len(roots) > _MAX_DATABASE_ROWS:
+                    raise RepoPlanValidationError("Legacy project root inventory exceeds the migration bound")
+                after = str(page[min(len(page), _MAX_ROOTS_PER_BATCH) - 1][0])
     except sqlite3.Error as exc:
         raise RepoPlanValidationError("Legacy project root inventory unavailable") from exc
-    if len(roots) > 64:
-        raise RepoPlanValidationError("Legacy project root inventory exceeds the migration bound")
     accepted = {str(root.resolve(strict=True))}
     for value in roots:
         candidate = Path(value)
@@ -305,7 +319,7 @@ def preview_legacy_canonical_task_batch(
     epoch = store.read_epoch()
     manifest, manifest_revision = store.manifest()
     roots = repository_roots or (str(store.root),)
-    if not roots or len(roots) > 64 or any(
+    if not roots or len(roots) > _MAX_ROOTS_PER_BATCH or any(
         not _is_project_checkout(Path(item), store.root, manifest["project_id"]) for item in roots
     ):
         raise RepoPlanValidationError("Legacy task roots do not match the current project identity")
@@ -410,7 +424,7 @@ def preview_legacy_memory_batch(
     epoch = store.read_epoch()
     manifest, manifest_revision = store.manifest()
     roots = repository_roots or (str(store.root),)
-    if not roots or len(roots) > 64 or any(
+    if not roots or len(roots) > _MAX_ROOTS_PER_BATCH or any(
         not _is_project_checkout(Path(item), store.root, manifest["project_id"]) for item in roots
     ):
         raise RepoPlanValidationError("Legacy memory roots do not match the current project identity")
@@ -507,7 +521,7 @@ def preview_legacy_incident_batch(
     epoch = store.read_epoch()
     manifest, manifest_revision = store.manifest()
     roots = repository_roots or (str(store.root),)
-    if not roots or len(roots) > 64 or any(
+    if not roots or len(roots) > _MAX_ROOTS_PER_BATCH or any(
         not _is_project_checkout(Path(item), store.root, manifest["project_id"]) for item in roots
     ):
         raise RepoPlanValidationError("Legacy incident roots do not match the current project identity")
@@ -604,10 +618,12 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
             hashlib.sha256(f"agent-incident:repository\0{path_identity}".encode("utf-8")).hexdigest(),
         )))
         origin = _git_origin_identity(root)
-        # Without a remote, independent clones cannot be identified safely; enroll this checkout once.
-        project_id = (
-            read_git_project_id(root)
-            or (str(uuid.uuid5(uuid.NAMESPACE_URL, f"local-ai-hub-project:{origin}")) if origin else str(uuid.uuid4()))
+        if not origin:
+            raise RepoPlanValidationError(
+                "A credential-free Git origin is required to bootstrap a pre-manifest project during update"
+            )
+        project_id = read_git_project_id(root) or str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"local-ai-hub-project:{origin}")
         )
         try:
             store.bootstrap(
@@ -669,6 +685,8 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
     repository_roots = tuple(sorted(set(_registered_project_roots(root, project_id)) | set(
         _database_project_roots(state, root, project_id)
     )))
+    if len(repository_roots) > _MAX_DATABASE_ROWS:
+        raise RepoPlanValidationError("Legacy project root inventory exceeds the migration bound")
     if _identity(db) != source_identity or _database_snapshot(db) != source_snapshot:
         raise RepoPlanValidationError("Legacy project state snapshot changed during migration inventory")
 
@@ -679,39 +697,42 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
         ("incident", "agent_incidents", preview_legacy_incident_batch, "after_incident_id", "next_after_incident_id"),
     ) if plan[1] in source_tables)
     for kind, _table, previewer, cursor_name, next_name in plans:
-        cursor = ""
-        while True:
-            batch = previewer(
-                state, store, limit=16,
-                **{cursor_name: cursor, "expected_snapshot": source_snapshot, "repository_roots": repository_roots},
-                **({"repository_key_aliases": legacy_repository_keys}
-                   if kind == "incident" and legacy_repository_keys else {}),
-            )
-            states = batch["states"]
-            blocked = [item for item in states if item["state"] not in {"review_required", "already_published", "blocked_live_attempt"}]
-            if blocked:
-                raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
-            records = batch["batch"]["records"]
-            if records:
-                preview = batch.get("preview")
-                if not isinstance(preview, dict) or not isinstance(preview.get("preview_digest"), str):
-                    raise RepoPlanValidationError(f"Project {kind} migration preview is unavailable")
-                operation = hashlib.sha256(
-                    f"project-state-v1\0{project_id}\0{kind}\0{source_snapshot}\0{cursor}".encode("utf-8")
-                ).hexdigest()
-                result = apply_knowledge_batch(
-                    store, records, preview_digest=preview["preview_digest"], operation_id=operation,
-                    authorize_write=lambda: True,
+        for offset in range(0, len(repository_roots), _MAX_ROOTS_PER_BATCH):
+            root_batch = repository_roots[offset:offset + _MAX_ROOTS_PER_BATCH]
+            root_batch_id = hashlib.sha256("\0".join(root_batch).encode("utf-8")).hexdigest()
+            cursor = ""
+            while True:
+                batch = previewer(
+                    state, store, limit=16,
+                    **{cursor_name: cursor, "expected_snapshot": source_snapshot, "repository_roots": root_batch},
+                    **({"repository_key_aliases": legacy_repository_keys}
+                       if kind == "incident" and legacy_repository_keys else {}),
                 )
-                if result.get("success") is not True:
-                    raise RepoPlanValidationError(f"Project {kind} migration publication failed")
-                counts[kind] += len(records)
-            if batch["page_complete"]:
-                break
-            next_cursor = batch.get(next_name)
-            if not isinstance(next_cursor, str) or not next_cursor or next_cursor <= cursor:
-                raise RepoPlanValidationError(f"Project {kind} migration pagination did not advance")
-            cursor = next_cursor
+                states = batch["states"]
+                blocked = [item for item in states if item["state"] not in {"review_required", "already_published", "blocked_live_attempt"}]
+                if blocked:
+                    raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
+                records = batch["batch"]["records"]
+                if records:
+                    preview = batch.get("preview")
+                    if not isinstance(preview, dict) or not isinstance(preview.get("preview_digest"), str):
+                        raise RepoPlanValidationError(f"Project {kind} migration preview is unavailable")
+                    operation = hashlib.sha256(
+                        f"project-state-v1\0{project_id}\0{kind}\0{source_snapshot}\0{root_batch_id}\0{cursor}".encode("utf-8")
+                    ).hexdigest()
+                    result = apply_knowledge_batch(
+                        store, records, preview_digest=preview["preview_digest"], operation_id=operation,
+                        authorize_write=lambda: True,
+                    )
+                    if result.get("success") is not True:
+                        raise RepoPlanValidationError(f"Project {kind} migration publication failed")
+                    counts[kind] += len(records)
+                if batch["page_complete"]:
+                    break
+                next_cursor = batch.get(next_name)
+                if not isinstance(next_cursor, str) or not next_cursor or next_cursor <= cursor:
+                    raise RepoPlanValidationError(f"Project {kind} migration pagination did not advance")
+                cursor = next_cursor
 
     if _identity(db) != source_identity or _database_snapshot(db) != source_snapshot:
         raise RepoPlanValidationError("Legacy project state snapshot changed before migration cutover")
