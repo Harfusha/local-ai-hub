@@ -265,6 +265,37 @@ def test_common_knowledge_budget_and_attachment_does_not_mint_evidence(tmp_path)
     assert unchanged == 2000
 
 
+def test_hybrid_context_automatically_includes_bounded_project_knowledge(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.services import ServiceContextMixin
+
+    root = tmp_path / "repo"
+    _setup(root)
+    _save(RepoKnowledgeStore(root), _rule(root))
+    calls = []
+    services = SimpleNamespace(
+        config={"security": {"allowed_roots": [str(root)]}, "features": {"rag": False}},
+        deterministic=None,
+        rag=None,
+        _repo_cached=lambda _kind, _root, _identity, compute: compute(),
+        _hybrid_context_uncached=lambda _root, _query, **kwargs: (
+            calls.append(kwargs) or {
+                "success": True, "context": "technical source", "evidence": [],
+                "estimated_tokens": 20, "retrieval": {},
+            }
+        ),
+    )
+
+    result = ServiceContextMixin._hybrid_context(
+        services, str(root), "paid order", workspace=None, max_tokens=2000,
+    )
+
+    assert calls[0]["max_tokens"] < 2000
+    assert "Paid order rescheduling" in result["context"]
+    assert result["retrieval"]["knowledge_context_status"] == "available"
+    assert result["evidence"] == []
+
+
 def test_native_query_reuses_authorized_root_and_preserves_declaration(tmp_path):
     from local_ai_hub.repo_knowledge import query_repository_knowledge
 

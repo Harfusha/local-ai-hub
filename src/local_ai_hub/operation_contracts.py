@@ -434,6 +434,7 @@ _ACTION_SCOPED_FIELDS = {
         "changed_paths": frozenset({"context"}),
     },
     "local_ai_coord": {
+        "contract": frozenset({"task_create", "task_update"}),
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -2195,6 +2196,32 @@ def _cached_operation_parameters_schema(
                 "properties": {"mode": {"type": "string", "const": "bounded"}},
             },
         })
+    if tool == "local_ai_coord" and "task_create" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {
+                "properties": {selector_field: {"const": "task_create"}},
+                "required": [selector_field],
+            },
+            "then": {
+                "properties": {"contract": {
+                    "type": "object",
+                    "required": ["goal", "acceptance_criteria"],
+                    "properties": {
+                        "goal": {"type": "string", "minLength": 1},
+                        "acceptance_criteria": {
+                            "type": "array", "minItems": 1,
+                            "items": {"type": "string", "minLength": 1},
+                        },
+                        "scope": {"type": "string"},
+                        "non_goals": {"type": "array", "items": {"type": "string"}},
+                        "constraints": {"type": "array", "items": {"type": "string"}},
+                        "risk_profile": {"type": "string"},
+                        "slo_profile": {"type": "object"},
+                        "description": {"type": "string"},
+                    },
+                }},
+            },
+        })
     if tool == "local_ai_repo" and "hotspots" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -2432,6 +2459,12 @@ def validate_operation_arguments(
     if not isinstance(action, str) or action not in available_actions:
         supported = ", ".join(available_actions)
         return f"invalid action for {tool}: expected one of {supported}"
+<<<<<<< HEAD
+=======
+    response_limit = arguments.get("max_response_tokens")
+    if type(response_limit) is int and response_limit < 128:
+        return f"max_response_tokens must be >= 128 for action='{action}'"
+>>>>>>> 4ff358ec (feat(agent-os): enforce git-first business contracts)
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
 
@@ -2603,8 +2636,21 @@ def validate_operation_arguments(
                 return nested_error
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
+<<<<<<< HEAD
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
             return "max_chars must be between 512 and 12000 for action='source'"
+=======
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
+            return "max_chars must be a non-negative integer for action='source'"
+    if tool == "local_ai_coord" and action == "task_create":
+        task_contract = arguments.get("contract")
+        if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
+            return "task_create requires a contract with a non-empty goal"
+        criteria = task_contract.get("acceptance_criteria")
+        if (not isinstance(criteria, list) or not criteria
+                or any(not isinstance(item, str) or not item.strip() for item in criteria)):
+            return "task_create requires at least one non-empty acceptance criterion"
+>>>>>>> 4ff358ec (feat(agent-os): enforce git-first business contracts)
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]

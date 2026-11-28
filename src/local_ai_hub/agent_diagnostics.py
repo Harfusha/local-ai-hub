@@ -233,6 +233,8 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 pass
             elif key == "advisory_only" and bool(item):
                 pass
+            elif key == "untracked_files_excluded" and value.get("review_scope_complete") is False:
+                pass
             else:
                 continue
         if not enabled and key in {"bypass_reason", "quality_warning"} and item is None:
