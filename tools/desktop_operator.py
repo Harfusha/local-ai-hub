@@ -67,7 +67,7 @@ OPERATIONS: dict[str, Operation] = {
     "Clean build/cache files": Operation(("clean",), mutation=True, timeout=120),
     "Cleanup agent state and inspect ports": Operation(("cleanup", "--ports"), mutation=True, timeout=120),
     "Optimize offline databases": Operation(("cleanup", "--vacuum"), mutation=True, timeout=600),
-    "Stage compressed instructions": Operation(("compress-instructions",), (Field("model", "Optional model"),), mutation=True, root=True, timeout=720, json_output=False),
+    "Stage compressed instructions": Operation(("compress-instructions",), (Field("model", "Optional model"), Field("all-agents", "All configured agent directories", "bool")), mutation=True, root=True, timeout=720, json_output=False),
     "Review staged instructions": Operation(("compress-instructions", "review-staged"), (MANIFEST,), root=True),
     "Apply reviewed instructions": Operation(("compress-instructions", "apply-staged"), (MANIFEST, MANIFEST_DIGEST), mutation=True, root=True),
     "Restore staged instructions": Operation(("compress-instructions", "restore-staged"), (MANIFEST, MANIFEST_DIGEST), mutation=True, root=True),
@@ -92,7 +92,7 @@ OPERATIONS: dict[str, Operation] = {
     "Handoff export preview": Operation(("knowledge", "handoff-export"), (TASK, Field("include-historical-verification", "Include historical verification summaries", "bool")), root=True),
     "Handoff export apply": Operation(("knowledge", "handoff-export", "--apply"), (TASK, REVISION, DIGEST, OP_ID, Field("include-historical-verification", "Include historical verification summaries", "bool")), mutation=True, root=True),
     "Handoff resume preview": Operation(("knowledge", "handoff-resume"), (HANDOFF,), root=True),
-    "Handoff resume apply": Operation(("knowledge", "handoff-resume", "--apply"), (HANDOFF, TASK, REVISION, DIGEST, OP_ID), mutation=True, root=True),
+    "Handoff resume apply": Operation(("knowledge", "handoff-resume", "--apply"), (HANDOFF, TASK, REVISION, DIGEST), mutation=True, root=True),
 }
 
 
@@ -118,7 +118,10 @@ def build_argv(args: dict[str, Any]) -> tuple[tuple[str, ...], Operation]:
     argv = [*op.argv, "--no-auto-start"]
     if op.json_output:
         argv.append("--json")
-    if op.root:
+    all_agent_instruction_scope = (
+        name == "Stage compressed instructions" and supplied.get("all-agents") is True
+    )
+    if op.root and not all_agent_instruction_scope:
         root_value = args.get("root")
         if not isinstance(root_value, str) or not root_value.strip():
             raise ValueError("Select an explicit repository root")

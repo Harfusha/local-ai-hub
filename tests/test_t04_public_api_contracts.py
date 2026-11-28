@@ -101,7 +101,7 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
     seen = []
 
-    def proxy(endpoint, payload, *, source):
+    def proxy(endpoint, payload, *, source, **_kwargs):
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "hello"},
                 "prompt_eval_count": 3, "eval_count": 1}
@@ -126,7 +126,7 @@ def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeyp
     app.config.setdefault("models", {})["opencode"] = model
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
     seen = []
-    monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source: (
+    monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, **_kwargs: (
         seen.append((endpoint, payload, source)) or {
             "done": True, "model": model, "message": {"role": "assistant", "content": "ok"},
             "prompt_eval_count": 1, "eval_count": 1,
@@ -166,7 +166,7 @@ def test_chat_completions_sse_is_openai_shaped_and_still_uses_hub_queue(live_api
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
     seen = []
 
-    def proxy(endpoint, payload, *, source):
+    def proxy(endpoint, payload, *, source, **_kwargs):
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "streamed"},
                 "prompt_eval_count": 2, "eval_count": 1}

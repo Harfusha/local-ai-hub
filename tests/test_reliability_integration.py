@@ -206,7 +206,7 @@ def test_client_caps_get_timeout_and_treats_overload_as_not_ready(tmp_path: Path
     assert seen == [5.0]
 
 
-def test_setup_supports_explicit_generic_mcp_config_paths(tmp_path: Path):
+def test_setup_supports_explicit_generic_mcp_config_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     spec = importlib.util.spec_from_file_location("local_ai_hub_setup_v15", ROOT / "tools" / "setup.py")
     assert spec and spec.loader
     setup = importlib.util.module_from_spec(spec)
@@ -225,6 +225,7 @@ def test_setup_supports_explicit_generic_mcp_config_paths(tmp_path: Path):
     }
     install = tmp_path / "install"
     install.mkdir()
+    monkeypatch.setattr(setup, "sync_packaged_defaults", lambda *_args, **_kwargs: False)
     setup.configure_agents(install, tmp_path / "python", None, cfg)
     assert json.loads(generic.read_text(encoding="utf-8"))["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "generic"
     assert json.loads(vscode.read_text(encoding="utf-8"))["servers"]["local-ai"]["type"] == "stdio"
@@ -769,7 +770,7 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-        "`local_ai_task`: after evidence, default to exposed semantic QA",
+        "Required semantic second pass: after deterministic/indexed evidence, call a matching exposed `local_ai_task` action",
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",
@@ -824,7 +825,7 @@ def test_agent_policy_has_default_delegation_triggers():
     }
     expected = (
         "Direct ownership is the default.",
-        "Semantic delegation is on-demand under the active schema and quality gates",
+        "Required semantic second pass: after deterministic/indexed evidence",
         "Use native Codex subagents only for independent bounded implementation or an explicit user request.",
         "Do not duplicate tasks or chats.",
     )

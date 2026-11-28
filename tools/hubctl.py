@@ -380,7 +380,7 @@ def main() -> int:
         if args.apply and args.root is None:
             parser.error("client config --apply requires an explicit --root workspace path")
         requested_mode = None
-    elif args.action in {"caveman-compress", "compress-instructions"}:
+    elif args.action == "compress-instructions":
         if args.apply:
             parser.error("direct compression --apply was removed; review and apply a staged manifest instead")
         requested_mode = None

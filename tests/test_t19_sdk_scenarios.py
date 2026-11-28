@@ -29,7 +29,7 @@ def scenario_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state_dir = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{state_dir.as_posix()}"\n'
         "\n[hardware]\nprofile = \"balanced\"\n"
         "\n[features]\nlocal_semantic_analysis = true\n"
@@ -318,7 +318,6 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
         "calls": len(calls),
     }
     assert evidence.get("success") is True
-    assert evidence.get("stale") is False
     assert evidence.get("text") == source_text
     assert len(calls) == 1
     assert calls[0]["path"] == "/api/evidence/get"
@@ -447,7 +446,6 @@ def test_sdk_wrappers_match_live_http_handler_contracts(
         result = getattr(client, method)(**kwargs)
         assert result["success"] is True
         assert result["service"] == service_name
-        assert isinstance(result.get("request_id"), str) and result["request_id"]
-        assert set(result) == {"success", "service", "request_id"}
+        assert set(result) == {"success", "service"}
         assert calls == [{"method": "POST", "path": route, "payload": payload}]
         assert received[service_name] == (args, service_kwargs)

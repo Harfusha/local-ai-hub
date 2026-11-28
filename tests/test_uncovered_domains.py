@@ -95,7 +95,7 @@ def test_telemetry_timeline(tmp_path: Path) -> None:
         )
         assert telemetry.flush(), "telemetry writer did not acknowledge the recorded events"
 
-        timeline = telemetry.get_timeline(limit=10)
+        timeline = telemetry.get_timeline_page(limit=10, event_type="http")["timeline"]
         assert len(timeline) >= 2
         actions = [item["action"] for item in timeline]
         assert "local_ai_command" in actions

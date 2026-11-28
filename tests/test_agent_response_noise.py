@@ -80,7 +80,7 @@ def test_mcp_boundary_omits_infrastructure_noise_and_preserves_outcome(monkeypat
     assert payload["stdout"] == "private output"
 
 
-def test_mcp_boundary_detail_requires_dashboard_toggle(monkeypatch):
+def test_mcp_boundary_detail_requires_persistent_toggle(monkeypatch):
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **k: None)

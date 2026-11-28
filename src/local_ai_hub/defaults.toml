@@ -580,7 +580,7 @@ flush_interval_seconds = 0.5
 queue_size = 10000
 snapshot_interval_seconds = 60
 # Avoid self-observation noise from cheap health/status/report polling.
-exclude_http_paths = ["/health", "/dashboard", "/favicon.ico", "/api/status", "/api/live", "/api/live/status", "/api/metrics", "/api/telemetry/report", "/api/audit/tail"]
+exclude_http_paths = ["/health", "/api/status", "/api/live", "/api/live/status", "/api/metrics", "/api/telemetry/report", "/api/audit/tail"]
 
 [logging]
 # Operational rotating logs. Do not log prompts/source/model output.
@@ -1074,7 +1074,6 @@ respect_disabled_marker = true
 stop_managed_ollama_on_stop = true
 
 [monitoring]
-dashboard_enabled = true # legacy compatibility flag; browser UI retired
 live_event_buffer = 2500
 live_max_batch = 200
 

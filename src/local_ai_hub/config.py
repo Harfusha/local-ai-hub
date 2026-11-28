@@ -124,8 +124,11 @@ def validate_config(data: dict[str, Any]) -> None:
     features = data.get("features", {})
     if isinstance(features, dict) and "dashboard" in features:
         raise ConfigError("features.dashboard is retired; run the Local AI Hub updater to remove it")
+    monitoring = data.get("monitoring", {})
+    if isinstance(monitoring, dict) and "dashboard_enabled" in monitoring:
+        raise ConfigError("monitoring.dashboard_enabled is retired; run the Local AI Hub updater to remove it")
 
-    for name in ("server", "security", "hardware", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
+    for name in ("server", "security", "hardware", "monitoring", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 

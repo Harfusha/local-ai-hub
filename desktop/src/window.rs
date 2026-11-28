@@ -432,8 +432,29 @@ impl Desktop {
                             records::sort_records(&mut filtered, &self.endpoint_sort, self.endpoint_desc);
                         }
                         if self.current() == "Requests" {
-                            filtered.retain(|item| records::request_matches(item, &self.request_status, &self.request_action));
+                            let now_epoch_seconds = if self.request_period.is_empty() {
+                                None
+                            } else {
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .ok()
+                                    .map(|duration| duration.as_secs_f64())
+                            };
+                            filtered.retain(|item| {
+                                records::request_matches(item, &self.request_status, &self.request_action)
+                                    && (self.request_period.is_empty()
+                                        || now_epoch_seconds.is_some_and(|now| {
+                                            records::request_period_matches(item, &self.request_period, now)
+                                        }))
+                            });
                             records::sort_records(&mut filtered, &self.request_sort, self.request_desc);
+                        }
+                        if self.current() == "Agent event stream" {
+                            filtered.retain(|item| records::event_matches(item, &self.event_kind_filter));
+                        }
+                        if self.current() == "Trace index" {
+                            filtered.retain(|item| records::trace_matches(item, &self.trace_query));
+                            records::sort_trace_records(&mut filtered, &self.trace_sort);
                         }
                         ui.label(format!("{} matching records (bounded response)", filtered.len()));
                         if self.current() == "Plans" && snapshot["count"].as_u64().zip(snapshot["desktop_list_limit"].as_u64())
@@ -648,5 +669,39 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render(ctx);
+    }
+}
+
+#[cfg(test)]
+mod event_follow_tests {
+    use super::*;
+
+    #[test]
+    fn live_sse_follow_is_opt_in_and_pauses_when_unfocused() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Agent event stream").unwrap();
+        app.navigate(page, view);
+        app.auto_probe = false;
+        app.last_live = Instant::now() - Duration::from_secs(2);
+        let ctx = egui::Context::default();
+
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| app.render(ctx),
+        );
+        assert!(app.busy.is_none(), "live SSE must be opt-in");
+
+        app.auto_live = true;
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ctx| app.render(ctx),
+        );
+        assert!(app.busy.is_none(), "unfocused windows must pause live SSE");
     }
 }

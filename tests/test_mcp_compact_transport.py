@@ -699,7 +699,8 @@ def test_local_ai_repo_context_bounds_oversized_authoritative_fields(monkeypatch
     )
 
     assert json_tokens(result) <= 220
-    assert "response_budget" not in result
+    assert result["response_budget"]["requested_tokens"] == 220
+    assert result["response_budget"]["returned_tokens"] <= 220
 
 
 def test_local_ai_repo_context_low_budget_preserves_authoritative_envelope(monkeypatch) -> None:

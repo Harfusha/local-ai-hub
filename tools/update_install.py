@@ -49,9 +49,8 @@ def configured_state(install: Path) -> Path:
     return state
 
 
-def _release_requires_embedding_reset(version: str) -> bool:
-    """The persisted-vector cleanup belongs to the 8.0.0 release boundary."""
-    return version_parts(version) >= version_parts("8.0.0")
+def _release_crosses_embedding_reset_boundary(previous: str, candidate: str) -> bool:
+    return version_parts(previous) < version_parts("8.0.0") <= version_parts(candidate)
 
 
 def prepare_dependencies(python: Path, requirements: Path, wheel: Path, wheelhouse: Path) -> None:
@@ -171,7 +170,7 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         except StateMigrationError as exc:
             migration["backups"] = [str(exc.backup_path)]
             raise
-        if _release_requires_embedding_reset(version):
+        if _release_crosses_embedding_reset_boundary(previous, version):
             try:
                 reset = apply_embedding_reset(state)
                 embedding_reset_backup = reset.get("backup")

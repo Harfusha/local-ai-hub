@@ -114,13 +114,15 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     if result.structuredContent is None:
                         wire.pop("structuredContent")
                     assert json_tokens(wire) <= budget, value
+                    assert isinstance(value.get("response_budget"), dict), value
+                    assert value["response_budget"]["requested_tokens"] == budget
+                    assert value["response_budget"]["returned_tokens"] <= budget
                     if detailed:
-                        assert value["response_budget"]["requested_tokens"] == budget
                         assert not {"token_efficiency", "reused"}.intersection(value)
                         if "request_id" in value:
                             assert isinstance(value["request_id"], str) and value["request_id"]
                     else:
-                        assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(value)
+                        assert not {"token_efficiency", "request_id", "reused"}.intersection(value)
                     artifact_id = value.get("task_context_artifact_id")
                     if not artifact_id:
                         artifact_id = (value.get("task_context") or {}).get("artifact_id")
@@ -128,8 +130,7 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         assert value["success"] is False
                         assert value["error"] == "max_response_tokens too small"
                         assert value["next_action"] == "request_larger_response_budget"
-                        if detailed:
-                            assert value["response_budget"]["rejected"] is True
+                        assert value["response_budget"]["rejected"] is True
                         continue
                     if not isinstance(artifact_id, str) or not artifact_id:
                         pytest.fail(f"{profile}/{budget}: {json.dumps(value)}", pytrace=False)

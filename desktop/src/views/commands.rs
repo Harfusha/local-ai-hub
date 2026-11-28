@@ -1,9 +1,427 @@
 use super::super::*;
+use std::collections::BTreeMap;
+
+fn approved_operation_fields(operation: &Value, values: &BTreeMap<String, Value>) -> Value {
+    let fields = operation
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|field| {
+            let name = field.get("name")?.as_str()?;
+            values
+                .get(name)
+                .cloned()
+                .map(|value| (name.to_owned(), value))
+        })
+        .collect();
+    Value::Object(fields)
+}
+
+fn command_metrics(snapshot: &Value) -> Vec<(&'static str, String)> {
+    let Some(stats) = snapshot.get("commands").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut metrics: Vec<_> = [("Executed", "executed"), ("Blocked", "blocked")]
+        .into_iter()
+        .filter_map(|(label, key)| {
+            stats
+                .get(key)
+                .and_then(Value::as_u64)
+                .map(|count| (label, count.to_string()))
+        })
+        .collect();
+    if let Some(count) = stats.get("active_count").and_then(Value::as_u64) {
+        metrics.push(("Running", count.to_string()));
+    }
+    metrics
+}
+
+fn command_active_rows(snapshot: &Value) -> Option<Vec<String>> {
+    let active = snapshot.get("commands")?.get("active")?.as_array()?;
+    Some(
+        active
+            .iter()
+            .map(|entry| {
+                let class: String = entry
+                    .get("class")
+                    .and_then(Value::as_str)
+                    .unwrap_or("command")
+                    .chars()
+                    .take(40)
+                    .collect();
+                let age = entry
+                    .get("age_ms")
+                    .and_then(Value::as_u64)
+                    .map(|age| format!("{age} ms"))
+                    .unwrap_or_else(|| "age unavailable".into());
+                let id: String = entry
+                    .get("execution_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .filter(char::is_ascii_hexdigit)
+                    .take(8)
+                    .collect();
+                let id = if id.is_empty() {
+                    "ID unavailable".into()
+                } else {
+                    id
+                };
+                format!("{class} · {age} · {id}")
+            })
+            .collect(),
+    )
+}
+
+fn command_blocked_reasons(snapshot: &Value) -> Option<Vec<String>> {
+    let reasons = snapshot
+        .get("commands")?
+        .get("blocked_by_reason")?
+        .as_object()?;
+    let mut rows: Vec<_> = reasons
+        .iter()
+        .filter_map(|(reason, count)| {
+            let count = count.as_u64()?;
+            let reason: String = reason.chars().take(160).collect();
+            Some((count, reason))
+        })
+        .collect();
+    rows.sort_by(|(left_count, left_reason), (right_count, right_reason)| {
+        right_count
+            .cmp(left_count)
+            .then_with(|| left_reason.cmp(right_reason))
+    });
+    Some(
+        rows.into_iter()
+            .map(|(count, reason)| format!("{reason}: {count}"))
+            .collect(),
+    )
+}
+
+fn command_recent_rows(snapshot: &Value) -> Option<Vec<String>> {
+    let recent = snapshot.get("commands")?.get("recent")?.as_array()?;
+    Some(
+        recent
+            .iter()
+            .take(24)
+            .map(|entry| {
+                let class: String = entry
+                    .get("class")
+                    .and_then(Value::as_str)
+                    .unwrap_or("command")
+                    .chars()
+                    .take(40)
+                    .collect();
+                let outcome = match entry.get("outcome").and_then(Value::as_str) {
+                    Some("succeeded") => "succeeded",
+                    Some("failed") => "failed",
+                    Some("cancelled") => "cancelled",
+                    Some("timed_out") => "timed out",
+                    _ => "unknown",
+                };
+                let duration = entry
+                    .get("duration_ms")
+                    .and_then(Value::as_u64)
+                    .map(|ms| format!("{ms} ms"))
+                    .unwrap_or_else(|| "duration unavailable".into());
+                let age = entry
+                    .get("age_ms")
+                    .and_then(Value::as_u64)
+                    .map(|ms| format!("{ms} ms ago"))
+                    .unwrap_or_else(|| "age unavailable".into());
+                let id: String = entry
+                    .get("execution_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .filter(char::is_ascii_hexdigit)
+                    .take(8)
+                    .collect();
+                let id = if id.is_empty() {
+                    "ID unavailable".into()
+                } else {
+                    id
+                };
+                format!("{class} · {outcome} · {duration} · {age} · {id}")
+            })
+            .collect(),
+    )
+}
 
 impl Desktop {
     pub(super) fn commands(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+        if self.current() == "Commands" {
+            ui.heading("Command broker activity");
+            let snapshot = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Commands");
+            let metrics = snapshot.map(command_metrics).unwrap_or_default();
+            if metrics.is_empty() {
+                ui.label("Command counters unavailable in the current snapshot.");
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, count) in metrics {
+                        ui.label(format!("{label}: {count}"));
+                    }
+                });
+            }
+            ui.heading("Running commands");
+            match snapshot.and_then(command_active_rows) {
+                Some(rows) if rows.is_empty() => {
+                    ui.label("No commands running.");
+                }
+                Some(rows) => {
+                    for row in rows {
+                        ui.label(row);
+                    }
+                }
+                None => {
+                    ui.label("Running command details unavailable in the current snapshot.");
+                }
+            }
+            ui.heading("Blocked command reasons");
+            match snapshot.and_then(command_blocked_reasons) {
+                Some(rows) if rows.is_empty() => {
+                    ui.label("No blocked commands reported.");
+                }
+                Some(rows) => {
+                    for row in rows {
+                        ui.label(row);
+                    }
+                }
+                None => {
+                    ui.label("Blocked command reasons unavailable in the current snapshot.");
+                }
+            }
+            ui.heading("Recent executions");
+            match snapshot.and_then(command_recent_rows) {
+                Some(rows) if rows.is_empty() => {
+                    ui.label("No recent command executions.");
+                }
+                Some(rows) => {
+                    for row in rows {
+                        ui.label(row);
+                    }
+                }
+                None => {
+                    ui.label("Command execution history unavailable in the current snapshot.");
+                }
+            }
+        }
         if self.current() == "Worktrees" {
             self.worktrees(ui);
         }
+        if self.current() == "Approved actions" {
+            self.approved_actions(ui, _ctx);
+        }
+    }
+
+    fn approved_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.small("Run named local operator actions from the fixed catalog. No shell or executable input.");
+        if self.operator_catalog.is_empty() {
+            if ui.button("Load approved actions").clicked() {
+                self.refresh(ctx);
+            }
+            return;
+        }
+
+        let operations = self.operator_catalog.clone();
+        if !operations
+            .iter()
+            .any(|operation| operation["name"].as_str() == Some(&self.operator_operation))
+        {
+            self.operator_operation = operations
+                .first()
+                .and_then(|operation| operation["name"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+        }
+        let previous_operation = self.operator_operation.clone();
+        egui::ComboBox::from_label("Approved operation")
+            .selected_text(&self.operator_operation)
+            .show_ui(ui, |ui| {
+                for operation in &operations {
+                    if let Some(name) = operation["name"].as_str() {
+                        ui.selectable_value(&mut self.operator_operation, name.to_owned(), name);
+                    }
+                }
+            });
+        if self.operator_operation != previous_operation {
+            self.operator_values.clear();
+        }
+        let Some(operation) = operations
+            .iter()
+            .find(|operation| operation["name"].as_str() == Some(&self.operator_operation))
+        else {
+            ui.label("No approved operations are available.");
+            return;
+        };
+        let required_root = operation["requires_root"].as_bool().unwrap_or(false);
+        if required_root && self.repo.trim().is_empty() {
+            ui.label("Select the repository root in the toolbar first.");
+        }
+
+        let fields = operation["fields"].as_array().cloned().unwrap_or_default();
+        for field in &fields {
+            let Some(name) = field["name"].as_str() else {
+                continue;
+            };
+            let label = field["label"].as_str().unwrap_or(name);
+            let required = field["required"].as_bool().unwrap_or(false);
+            let label = if required {
+                format!("{label} *")
+            } else {
+                label.to_owned()
+            };
+            match field["kind"].as_str().unwrap_or("text") {
+                "bool" => {
+                    let mut value = self
+                        .operator_values
+                        .get(name)
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    ui.checkbox(&mut value, label);
+                    self.operator_values
+                        .insert(name.to_owned(), Value::Bool(value));
+                }
+                "choice" => {
+                    let choices = field["choices"].as_array().cloned().unwrap_or_default();
+                    let mut value = self
+                        .operator_values
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or_else(|| choices.first().and_then(Value::as_str).unwrap_or(""))
+                        .to_owned();
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        egui::ComboBox::from_id_salt(("approved_operator_field", name))
+                            .selected_text(&value)
+                            .show_ui(ui, |ui| {
+                                for choice in &choices {
+                                    if let Some(choice) = choice.as_str() {
+                                        ui.selectable_value(&mut value, choice.to_owned(), choice);
+                                    }
+                                }
+                            });
+                    });
+                    self.operator_values
+                        .insert(name.to_owned(), Value::String(value));
+                }
+                "lines" => {
+                    let mut value = self
+                        .operator_values
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    ui.label(label);
+                    ui.add(egui::TextEdit::multiline(&mut value).desired_rows(4));
+                    self.operator_values
+                        .insert(name.to_owned(), Value::String(value));
+                }
+                _ => {
+                    let mut value = self
+                        .operator_values
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.text_edit_singleline(&mut value);
+                    });
+                    self.operator_values
+                        .insert(name.to_owned(), Value::String(value));
+                }
+            }
+        }
+        let fields = approved_operation_fields(operation, &self.operator_values);
+        let enabled = self.busy.is_none() && (!required_root || !self.repo.trim().is_empty());
+        if ui
+            .add_enabled(enabled, egui::Button::new("Run approved action"))
+            .clicked()
+        {
+            let name = self.operator_operation.clone();
+            self.run_operator_operation(ctx, &name, fields);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        approved_operation_fields, command_active_rows, command_blocked_reasons, command_metrics,
+        command_recent_rows,
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn command_metrics_preserve_unknown_and_report_real_zeroes() {
+        assert!(command_metrics(&json!({})).is_empty());
+        assert_eq!(
+            command_metrics(&json!({"commands": {"executed": 0, "blocked": 3, "active_count": 2}})),
+            vec![
+                ("Executed", "0".to_owned()),
+                ("Blocked", "3".to_owned()),
+                ("Running", "2".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn command_snapshot_exposes_bounded_active_metadata_and_block_reasons() {
+        let snapshot = json!({"commands": {
+            "active": [{"class": "write", "execution_id": "1234567890abcdef", "age_ms": 1200, "command": "secret --token value"}],
+            "blocked_by_reason": {"policy denied": 2, "unsafe path": 1}
+        }});
+        assert_eq!(
+            command_active_rows(&snapshot),
+            Some(vec!["write · 1200 ms · 12345678".to_owned()])
+        );
+        assert_eq!(
+            command_blocked_reasons(&snapshot),
+            Some(vec![
+                "policy denied: 2".to_owned(),
+                "unsafe path: 1".to_owned()
+            ])
+        );
+        assert!(command_active_rows(&json!({"commands": {"active": []}}))
+            .unwrap()
+            .is_empty());
+        assert!(
+            command_blocked_reasons(&json!({"commands": {"blocked_by_reason": {}}}))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn command_snapshot_displays_redacted_recent_execution_history() {
+        let snapshot = json!({"commands": {"recent": [{
+            "class": "validation", "outcome": "succeeded", "execution_id": "1234567890abcdef",
+            "duration_ms": 83, "age_ms": 2300, "command": "secret --token value"
+        }]}});
+        assert_eq!(
+            command_recent_rows(&snapshot),
+            Some(vec![
+                "validation · succeeded · 83 ms · 2300 ms ago · 12345678".to_owned()
+            ])
+        );
+    }
+
+    #[test]
+    fn approved_action_fields_follow_only_the_selected_catalog_entry() {
+        let operation = json!({"fields": [{"name": "client"}, {"name": "model"}]});
+        let values = BTreeMap::from([
+            ("client".to_owned(), json!("codex")),
+            ("command".to_owned(), json!("arbitrary shell")),
+        ]);
+        assert_eq!(
+            approved_operation_fields(&operation, &values),
+            json!({"client": "codex"})
+        );
     }
 }

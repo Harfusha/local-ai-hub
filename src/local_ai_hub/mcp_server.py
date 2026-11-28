@@ -775,7 +775,7 @@ def _compact_endpoint_stats(value: Any) -> dict[str, Any]:
         kind = raw.get("type")
         name = raw.get("name")
         calls = raw.get("calls")
-        if (not isinstance(kind, str) or kind not in {"http", "mcp"} or not isinstance(name, str)
+        if (not isinstance(kind, str) or kind not in {"endpoint", "http", "mcp"} or not isinstance(name, str)
                 or isinstance(calls, bool) or not isinstance(calls, int) or calls <= 0):
             continue
         item: dict[str, Any] = {"type": kind, "name": name[:160], "calls": calls}

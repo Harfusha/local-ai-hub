@@ -718,6 +718,11 @@ class EmbeddingModel:
             release_model(self, used_cuda=used_cuda)
             return True
 
+    def close(self, timeout_seconds: float = 3.0) -> bool:
+        if self._model is None:
+            return True
+        return self.release(timeout_seconds) or self._model is None
+
     def _ensure_model(self) -> bool:
         if not getattr(self, "enabled", True):
             return False

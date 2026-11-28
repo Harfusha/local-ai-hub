@@ -13,6 +13,7 @@ on:
       - 'tests/test_dashboard_operational_surfaces.py'
       - 'tests/test_operator_settings_contract.py'
       - 'src/local_ai_hub/http_*.py'
+      - 'src/local_ai_hub/desktop_updates.py'
       - 'tools/hubctl.py'
       - 'tools/service.py'
       - 'src/local_ai_hub/supervisor.py'
@@ -24,6 +25,7 @@ on:
       - 'LICENSE'
       - 'tools/check_desktop_cutover.py'
       - 'tests/test_desktop_install.py'
+      - 'tests/test_desktop_updates.py'
       - 'pyproject.toml'
       - 'MANIFEST.in'
       - '.github/workflows/desktop.yml'
@@ -114,7 +116,7 @@ jobs:
       - run: python tools/check_desktop_cutover.py
       - run: python -m pip install -e . pytest
       - run: python -m compileall -q tools/desktop.py tests/test_desktop_control.py
-      - run: python -m pytest tests/test_desktop_control.py tests/test_desktop_http_acceptance.py tests/test_dashboard_operational_surfaces.py::test_retired_dashboard_route_returns_json_not_found tests/test_packaging_assets.py tests/test_dashboard_updates.py tests/test_operator_settings_contract.py tests/test_desktop_install.py tests/test_endpoint_stats_integration.py -q
+      - run: python -m pytest tests/test_desktop_control.py tests/test_desktop_http_acceptance.py tests/test_dashboard_operational_surfaces.py::test_retired_dashboard_and_update_routes_have_no_compatibility_handler tests/test_packaging_assets.py tests/test_desktop_updates.py tests/test_operator_settings_contract.py tests/test_desktop_install.py tests/test_endpoint_stats_integration.py -q
       - name: Real isolated supervisor lifecycle (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 10

@@ -20,7 +20,7 @@ from local_ai_hub.repo_tools import RepositoryTools
 def _config(tmp_path: Path):
     path = tmp_path / "config.toml"
     path.write_text(
-        f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nsqlite_busy_timeout_seconds=0.05\nsqlite_write_retries=5\n[workspace_cache]\nfingerprint_ttl_seconds=0.1\ngit_probe_timeout_seconds=0.1\ngit_status_timeout_seconds=0.1\nslow_git_cooldown_seconds=2\n''',
+        f'''[local_ai_hub]\nconfig_schema_version=1\n\n[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nsqlite_busy_timeout_seconds=0.05\nsqlite_write_retries=5\n[workspace_cache]\nfingerprint_ttl_seconds=0.1\ngit_probe_timeout_seconds=0.1\ngit_status_timeout_seconds=0.1\nslow_git_cooldown_seconds=2\n''',
         encoding="utf-8",
     )
     return load_config(str(path))
@@ -230,7 +230,7 @@ def test_http_server_binds_before_constructing_app(tmp_path: Path, monkeypatch: 
     port = listener.getsockname()[1]
     cfg = tmp_path / "server.toml"
     cfg.write_text(
-        f'''[server]\nbind="127.0.0.1"\nport={port}\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n''',
+        f'''[local_ai_hub]\nconfig_schema_version=1\n\n[server]\nbind="127.0.0.1"\nport={port}\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n''',
         encoding="utf-8",
     )
     monkeypatch.setattr(http_server, "_require_owned_supervisor_parent", lambda _state_dir: None)

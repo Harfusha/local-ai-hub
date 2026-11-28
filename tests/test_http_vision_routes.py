@@ -40,6 +40,9 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
     config_path.write_text(
         "\n".join(
             [
+                '[local_ai_hub]',
+                'config_schema_version = 1',
+                '',
                 '[server]',
                 'bind = "127.0.0.1"',
                 'port = 11498',
@@ -218,7 +221,6 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
         assert review == {
             "success": True,
             "bundle_artifact_id": captured["bundle_artifact_id"],
-            "request_id": "t17-vision-review-route",
         }
     finally:
         server.shutdown()
@@ -233,6 +235,9 @@ def test_browser_stage_commit_and_abandon_http_lifecycle(tmp_path: Path, monkeyp
     config_path.write_text(
         "\n".join(
             [
+                '[local_ai_hub]',
+                'config_schema_version = 1',
+                '',
                 '[server]',
                 'bind = "127.0.0.1"',
                 'port = 11499',
@@ -364,6 +369,7 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         "\n".join([
+            "[local_ai_hub]", "config_schema_version = 1", "",
             "[server]", 'bind = "127.0.0.1"', "port = 11499", f'state_dir = "{state_dir.as_posix()}"',
             "[security]",
             "[browser_bridge]", "enabled = true", 'allowed_origins = ["chrome-extension://token-only"]',
@@ -427,10 +433,7 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
             )
         finally:
             app.services.vision = original_vision
-        assert review == {
-            "success": True,
-            "request_id": "t17-token-vision-review-route",
-        }
+        assert review == {"success": True}
         denied = _post(
             f"{base}/api/vision/review",
             {"bundle_artifact_id": "frontend-review-bundle:artifact", "prompt": "Review"},

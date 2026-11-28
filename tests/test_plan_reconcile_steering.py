@@ -339,7 +339,10 @@ def test_http_reconcile_updates_bound_task_and_plan(test_environment, tmp_path, 
     state = tmp_path / "http-state"
     state.mkdir()
     config = tmp_path / "http-test.toml"
-    config.write_text(f'''[server]
+    config.write_text(f'''[local_ai_hub]
+config_schema_version = 1
+
+[server]
 bind = "127.0.0.1"
 state_dir = "{state.as_posix()}"
 [agent_state]

@@ -27,7 +27,7 @@ def _client(tmp_path: Path) -> HubClient:
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f"[server]\nport=39123\nstate_dir='{state_dir.as_posix()}'\n",
+        f"[local_ai_hub]\nconfig_schema_version=1\n[server]\nport=39123\nstate_dir='{state_dir.as_posix()}'\n",
         encoding="utf-8",
     )
     return HubClient(config_path=str(config_path))

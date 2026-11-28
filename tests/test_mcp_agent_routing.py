@@ -156,13 +156,7 @@ def test_status_exposes_profile_capability_reasons_without_model_inference(monke
     assert result["capabilities"]["search_summaries"]["reason"] == "requires_balanced_profile"
     assert result["capabilities"]["bounded_local_work"]["available"] is False
     assert result["gpu_admission_state"] == "external_reservation"
-    assert result["vram_telemetry"] == {
-        "available": False,
-        "error": "sample_pending",
-        "sampling": True,
-        "stale": True,
-        "wait_timed_out": False,
-    }
+    assert "vram_telemetry" not in result
     assert {"gpu_admission_state", "vram_telemetry"} <= set(local_ai_mcp._STATUS_PROTECTED_KEYS)
 
 
@@ -183,13 +177,7 @@ def test_status_hides_unrecognized_gpu_diagnostics(monkeypatch) -> None:
 
     assert result["gpu_admission_state"] == "unknown"
     assert result["vram_pressure"] == "unknown"
-    assert result["vram_telemetry"] == {
-        "available": None,
-        "error": None,
-        "sampling": None,
-        "stale": None,
-        "wait_timed_out": None,
-    }
+    assert "vram_telemetry" not in result
 
 
 def test_status_can_expose_compact_endpoint_stats_on_request(monkeypatch) -> None:

@@ -27,7 +27,7 @@ def test_service_status_honors_explicit_config(tmp_path, monkeypatch, capsys):
     environment_config = tmp_path / "environment.toml"
     root_config = tmp_path / "root.toml"
     explicit_config.write_text(
-        f'[server]\nstate_dir = "{explicit_state.as_posix()}"\n', encoding="utf-8"
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{explicit_state.as_posix()}"\n', encoding="utf-8"
     )
     environment_config.write_text(
         f'[server]\nstate_dir = "{environment_state.as_posix()}"\n', encoding="utf-8"

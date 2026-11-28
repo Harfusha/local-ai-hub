@@ -492,7 +492,12 @@ class HttpPostHelpersMixin:
                 config, store=getattr(services_module.APP, "debug_traces", None),
             )
             if explicit_detail_request
-            else services_module.agent_diagnostics_enabled(config, {})
+            else (
+                services_module.detailed_diagnostics_enabled(
+                    config, store=getattr(services_module.APP, "debug_traces", None),
+                )
+                or services_module.agent_diagnostics_enabled(config, {})
+            )
         )
         wire_data = (
             services_module.project_status_response(data, enabled=detail_enabled)
@@ -513,12 +518,7 @@ class HttpPostHelpersMixin:
                 wire_data = services_module.project_wait_event_response(wire_data, enabled=detail_enabled)
             else:
                 wire_data = services_module.project_agent_response(wire_data, enabled=detail_enabled)
-        if isinstance(data, dict) and isinstance(wire_data, dict):
-            # Request identity and phase timings are public transport contract
-            # fields. Diagnostic projection must not erase either one.
-            for field in ("request_id", "phase_timings_ms"):
-                if field in data:
-                    wire_data[field] = data[field]
+        # Request identity remains protocol metadata; phase timings stay toggle-gated.
         body = raw_body if isinstance(raw_body, bytes) else services_module._json_bytes(wire_data)
         if (
             response_path in {"/api/search", "/api/repo/code-index"}

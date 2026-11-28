@@ -513,6 +513,7 @@ def test_taskless_context_pack_cache_identity_includes_repository_root(monkeypat
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n',
         encoding="utf-8",
@@ -567,6 +568,7 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
         "\n[telemetry]\nmode = \"full\"\n",
@@ -1670,6 +1672,7 @@ def test_context_http_preflights_guard_task_and_returns_bounded_failure(tmp_path
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
         encoding="utf-8",

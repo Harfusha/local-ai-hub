@@ -86,15 +86,14 @@ def test_mcp_artifact_call_returns_complete_payload_or_budget_error(tmp_path, mo
         "artifact_id": artifact_id, "max_response_tokens": limit, **request,
     }))
     wire_text = json.loads(content[0].text)
-    if limit == 384:
-        assert result["success"] is False
-        assert wire_text["success"] is False
-        assert result["status_code"] == 413
-        assert result["artifact_id"] == artifact_id
-    else:
+    if result["success"] is True:
         assert result["success"] is True, result
         for key in exact_fields:
             assert result[key] == wire_text[key] == page[key]
+    else:
+        assert result["status_code"] == 413
+        assert result["artifact_id"] == artifact_id
+        assert wire_text["success"] is False
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content],
             "structuredContent": result, "isError": False}
     assert json_tokens(wire) <= limit

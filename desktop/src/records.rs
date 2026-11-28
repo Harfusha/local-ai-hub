@@ -22,7 +22,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
     }
     let (paths, columns): (&[&str], &[&str]) = match view {
         "Requests" => (
-            &["/observability/recent_http"],
+            &["/timeline"],
             &[
                 "request_id",
                 "project",
@@ -217,10 +217,28 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             &[
                 "root",
                 "project",
+                "status",
                 "phase",
+                "overall_progress_pct",
                 "phase_progress_pct",
+                "phase_progress_measured",
+                "speed_str",
+                "eta_str",
+                "progress_age_seconds",
+                "paused",
+                "waiting",
                 "active_detail",
                 "waiting_reason",
+                "last_error_short",
+                "files",
+                "hashed_files",
+                "file_cards",
+                "pending_file_card_enrichment",
+                "code_index_files",
+                "rag_files",
+                "rag_indexed_files",
+                "rag_chunked_files",
+                "rag_chunks",
             ],
         ),
         "Plans" => (
@@ -334,6 +352,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
 
 pub fn selection_id<'a>(view: &str, item: &'a Value) -> Option<&'a str> {
     let key = match view {
+        "Requests" => "request_id",
         "Trace index" => "trace_id",
         "Tasks" | "Run history" => "task_id",
         "Async jobs" | "Scheduler queue" | "Scheduler running" => "job_id",
@@ -345,6 +364,10 @@ pub fn selection_id<'a>(view: &str, item: &'a Value) -> Option<&'a str> {
         _ => return None,
     };
     item.get(key)?.as_str().filter(|id| !id.trim().is_empty())
+}
+
+pub fn event_matches(event: &Value, kind_filter: &str) -> bool {
+    kind_filter.is_empty() || event.get("kind").and_then(Value::as_str) == Some(kind_filter)
 }
 
 pub fn field<'a>(item: &'a Value, name: &str) -> &'a Value {
@@ -371,6 +394,25 @@ pub fn request_matches(item: &Value, status: &str, action: &str) -> bool {
         "5xx" => code.is_some_and(|n| (500..600).contains(&n)),
         _ => true,
     }
+}
+
+pub fn request_period_matches(item: &Value, period: &str, now_epoch_seconds: f64) -> bool {
+    let window_seconds = match period {
+        "" => return true,
+        "3600" => 3600.0,
+        "86400" => 86_400.0,
+        "604800" => 604_800.0,
+        "2592000" => 2_592_000.0,
+        _ => return false,
+    };
+    item.get("created_at")
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            item.get("created_at")
+                .and_then(Value::as_i64)
+                .map(|value| value as f64)
+        })
+        .is_some_and(|created_at| created_at >= now_epoch_seconds - window_seconds)
 }
 
 pub fn endpoint_matches(item: &Value, scope: &str) -> bool {
@@ -401,6 +443,58 @@ pub fn sort_records(values: &mut [&Value], key: &str, descending: bool) {
                     order
                 }
             }
+        }
+    });
+}
+
+pub fn trace_matches(item: &Value, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || [
+            "trace_id",
+            "request_id",
+            "action",
+            "source",
+            "kind",
+            "project",
+            "agent",
+            "model",
+            "error_type",
+            "error",
+        ]
+        .iter()
+        .filter_map(|field| item.get(field))
+        .filter(|value| !value.is_null())
+        .any(|value| display(value).to_lowercase().contains(&query))
+}
+
+pub fn sort_trace_records(values: &mut [&Value], mode: &str) {
+    let time = |item: &Value| {
+        item["updated_at"]
+            .as_f64()
+            .or_else(|| item["created_at"].as_f64())
+            .unwrap_or(0.0)
+    };
+    values.sort_by(|a, b| {
+        let latest = || time(b).total_cmp(&time(a));
+        match mode {
+            "oldest" => time(a).total_cmp(&time(b)),
+            "action" => display(&a["action"])
+                .to_lowercase()
+                .cmp(&display(&b["action"]).to_lowercase())
+                .then_with(latest),
+            "duration" => {
+                let duration = |item: &Value| {
+                    item["updated_at"].as_f64().unwrap_or(0.0)
+                        - item["created_at"].as_f64().unwrap_or(0.0)
+                };
+                duration(b).total_cmp(&duration(a)).then_with(latest)
+            }
+            "state" => display(&a["status"])
+                .to_lowercase()
+                .cmp(&display(&b["status"]).to_lowercase())
+                .then_with(latest),
+            _ => latest(),
         }
     });
 }
@@ -488,11 +582,11 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn selection_uses_view_specific_identity_not_trace_or_request_aliases() {
-        let item =
-            json!({"trace_id":"trace_a","task_id":"task_a","job_id":"job_a","lease_id":"lease_a"});
+    fn selection_uses_view_specific_identity() {
+        let item = json!({"trace_id":"trace_a","request_id":"request_a","task_id":"task_a","job_id":"job_a","lease_id":"lease_a"});
         assert_eq!(selection_id("Tasks", &item), Some("task_a"));
         assert_eq!(selection_id("Trace index", &item), Some("trace_a"));
+        assert_eq!(selection_id("Requests", &item), Some("request_a"));
         assert_eq!(selection_id("Async jobs", &item), Some("job_a"));
         assert_eq!(selection_id("File leases", &item), Some("lease_a"));
         assert_eq!(selection_id("Work orders", &item), None);
@@ -512,12 +606,19 @@ mod tests {
     #[test]
     fn missing_is_not_empty() {
         assert!(records("Requests", &json!({})).is_none());
-        assert!(
-            records("Requests", &json!({"observability":{"recent_http":[]}}))
-                .unwrap()
-                .values
-                .is_empty()
-        );
+        assert!(records("Requests", &json!({"observability":{"recent_http":[]}})).is_none());
+        assert!(records("Requests", &json!({"timeline":[]}))
+            .unwrap()
+            .values
+            .is_empty());
+    }
+
+    #[test]
+    fn requests_read_the_paged_http_timeline() {
+        let response = json!({"timeline":[{"request_id":"request-1"}],"observability":{"recent_http":[{"request_id":"legacy"}]}});
+        let table = records("Requests", &response).unwrap();
+        assert_eq!(table.values.len(), 1);
+        assert_eq!(table.values[0]["request_id"], "request-1");
     }
     #[test]
     fn verified_completion_is_not_declared_completion() {
@@ -539,6 +640,14 @@ mod tests {
         );
     }
     #[test]
+    fn event_kind_filter_matches_exact_kind_and_keeps_all_when_unset() {
+        let event = json!({"seq": 1, "kind": "task.created"});
+        assert!(event_matches(&event, ""));
+        assert!(event_matches(&event, "task.created"));
+        assert!(!event_matches(&event, "task.updated"));
+        assert!(!event_matches(&json!({"seq": 2}), "task.created"));
+    }
+    #[test]
     fn memory_provenance_is_not_discarded() {
         let response = json!({"records":[{"key":"fact","provenance":{"root":"/project","repository":"repo"},"created_at":123}]});
         let table = records("Memory", &response).unwrap();
@@ -551,6 +660,40 @@ mod tests {
         let response = json!({"workspaces":[{"root":"/project","status":"unknown"}]});
         let table = records("Search workspaces", &response).unwrap();
         assert_eq!(table.values[0]["status"], "unknown");
+    }
+    #[test]
+    fn project_inventory_surfaces_progress_and_index_health_metrics() {
+        let response = json!({"projects":[{"root":"/project","status":"running","phase":"rag","overall_progress_pct":72.0,"phase_progress_pct":40.0,"phase_progress_measured":true,"speed_str":"20 files/min","eta_str":"2m","progress_age_seconds":3.0,"paused":false,"waiting":true,"waiting_reason":"Waiting for scheduler background capacity","last_error_short":"","files":120,"hashed_files":115,"file_cards":110,"code_index_files":100,"rag_files":90,"rag_indexed_files":80,"rag_chunked_files":75,"rag_chunks":240,"pending_file_card_enrichment":13}]});
+        let table = records("Projects", &response).unwrap();
+        for column in [
+            "status",
+            "overall_progress_pct",
+            "phase_progress_pct",
+            "phase_progress_measured",
+            "speed_str",
+            "eta_str",
+            "progress_age_seconds",
+            "paused",
+            "waiting",
+            "waiting_reason",
+            "last_error_short",
+            "files",
+            "hashed_files",
+            "file_cards",
+            "code_index_files",
+            "rag_files",
+            "rag_indexed_files",
+            "rag_chunked_files",
+            "rag_chunks",
+            "pending_file_card_enrichment",
+        ] {
+            assert!(
+                table.columns.contains(&column),
+                "missing project column {column}"
+            );
+        }
+        assert_eq!(table.values[0]["rag_chunks"], 240);
+        assert_eq!(table.values[0]["pending_file_card_enrichment"], 13);
     }
     #[test]
     fn unavailable_fields_are_not_zero() {
@@ -588,6 +731,17 @@ mod endpoint_filter_tests {
 mod request_filter_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn request_period_filter_uses_epoch_window_and_keeps_all_loaded() {
+        let item = json!({"created_at": 9_900});
+        assert!(request_period_matches(&item, "3600", 13_500.0));
+        assert!(!request_period_matches(&item, "3600", 13_500.1));
+        assert!(request_period_matches(&json!({}), "", 13_500.0));
+        assert!(!request_period_matches(&json!({}), "3600", 13_500.0));
+        assert!(!request_period_matches(&item, "invalid", 13_500.0));
+    }
+
     #[test]
     fn request_filters_preserve_unknown_status_and_exact_action() {
         assert!(!request_matches(&json!({"action":"read"}), "2xx", ""));
@@ -602,5 +756,40 @@ mod request_filter_tests {
             "re"
         ));
         assert!(request_matches(&json!({"success":false}), "failed", ""));
+    }
+}
+
+#[cfg(test)]
+mod trace_sort_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn trace_sort_matches_table_modes_and_uses_latest_as_tie_breaker() {
+        let older = json!({"action":"zeta","status":"failed","created_at":10,"updated_at":20,"duration_ms":10});
+        let longer = json!({"action":"alpha","status":"running","created_at":10,"updated_at":40,"duration_ms":30});
+        let newest = json!({"action":"alpha","status":"failed","created_at":30,"updated_at":50,"duration_ms":20});
+        let mut rows = vec![&older, &newest, &longer];
+
+        sort_trace_records(&mut rows, "newest");
+        assert_eq!(rows, vec![&newest, &longer, &older]);
+        sort_trace_records(&mut rows, "oldest");
+        assert_eq!(rows, vec![&older, &longer, &newest]);
+        sort_trace_records(&mut rows, "action");
+        assert_eq!(rows, vec![&newest, &longer, &older]);
+        sort_trace_records(&mut rows, "duration");
+        assert_eq!(rows, vec![&longer, &newest, &older]);
+        sort_trace_records(&mut rows, "state");
+        assert_eq!(rows, vec![&newest, &older, &longer]);
+    }
+
+    #[test]
+    fn trace_search_checks_dashboard_metadata_fields_case_insensitively() {
+        let item = json!({"trace_id":"trace-1","request_id":"req-2","action":"MCP Call","project":"alpha","error":"timeout"});
+        assert!(trace_matches(&item, "REQ-2"));
+        assert!(trace_matches(&item, "timeout"));
+        assert!(trace_matches(&item, ""));
+        assert!(!trace_matches(&item, "missing"));
+        assert!(!trace_matches(&item, "unavailable"));
     }
 }

@@ -1,22 +1,161 @@
 use super::super::*;
 
 impl Desktop {
+    fn agent_setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.small("Generate current agent integration files. Deployment is an explicit, confirmed choice.");
+        if self.operator_catalog.is_empty() {
+            if ui.button("Load agent setup actions").clicked() {
+                self.refresh(ctx);
+            }
+            return;
+        }
+        ui.checkbox(
+            &mut self.install_agent_artifacts,
+            "Deploy generated files to configured agents",
+        );
+        let registered = self
+            .operator_catalog
+            .iter()
+            .any(|operation| operation["name"] == AGENT_OPERATIONS[1].1);
+        if ui
+            .add_enabled(registered, egui::Button::new("Generate agent files"))
+            .clicked()
+        {
+            self.run_operator_operation(
+                ctx,
+                AGENT_OPERATIONS[1].1,
+                json!({"install":self.install_agent_artifacts}),
+            );
+        }
+    }
+
+    fn client_integrations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.small("Inspect and manage agent-client integration through named, scoped workflows.");
+        if self.operator_catalog.is_empty() {
+            if ui.button("Load client integration actions").clicked() {
+                self.refresh(ctx);
+            }
+            return;
+        }
+
+        let clients = self
+            .operator_catalog
+            .iter()
+            .find(|operation| operation["name"] == "Client status")
+            .and_then(|operation| operation["fields"].as_array())
+            .and_then(|fields| fields.first())
+            .and_then(|field| field["choices"].as_array())
+            .map(|choices| choices.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if clients.is_empty() {
+            ui.label("Client integration choices are unavailable. Reload the catalog.");
+            if ui.button("Reload client integration actions").clicked() {
+                self.refresh(ctx);
+            }
+            return;
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Agent client");
+            egui::ComboBox::from_id_salt("client_integration_target")
+                .selected_text(if self.client_name.is_empty() {
+                    "Auto-detect"
+                } else {
+                    &self.client_name
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.client_name, String::new(), "Auto-detect");
+                    for client in &clients {
+                        ui.selectable_value(&mut self.client_name, (*client).to_owned(), *client);
+                    }
+                });
+        });
+        let root_ready = !self.repo.trim().is_empty();
+        if !root_ready {
+            ui.label("Select a repository root in the toolbar first.");
+        }
+
+        ui.heading("Status and discovery");
+        for &(label, name) in &CLIENT_OPERATIONS[..2] {
+            self.client_operation_button(ui, ctx, root_ready, label, name);
+        }
+        ui.heading("Instructions");
+        for &(label, name) in &CLIENT_OPERATIONS[2..6] {
+            self.client_operation_button(ui, ctx, root_ready, label, name);
+        }
+        ui.heading("Configuration");
+        for &(label, name) in &CLIENT_OPERATIONS[6..] {
+            self.client_operation_button(ui, ctx, root_ready, label, name);
+        }
+    }
+
+    fn client_operation_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        root_ready: bool,
+        label: &str,
+        name: &str,
+    ) {
+        let registered = self
+            .operator_catalog
+            .iter()
+            .any(|operation| operation["name"] == name);
+        if ui
+            .add_enabled(root_ready && registered, egui::Button::new(label))
+            .clicked()
+        {
+            let fields = match name {
+                "Detect client" | "Apply VS Code config" => json!({}),
+                _ => json!({"client":self.client_name}),
+            };
+            self.run_operator_operation(ctx, name, fields);
+        }
+    }
+
     pub(super) fn settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.current() == "Operator tools" {
-            self.operator_tools(ui, ctx);
+        if self.current() == "Agent setup" {
+            self.agent_setup(ui, ctx);
+            return;
+        }
+        if self.current() == "Client integrations" {
+            self.client_integrations(ui, ctx);
             return;
         }
         if self.current() == "Instruction compression" {
             ui.small("Stage generates a local candidate and semantic review without replacing source files. Inspect the exact manifest before apply or restore; the reviewed digest must match.");
+            ui.horizontal(|ui| {
+                ui.label("Model override (optional)");
+                ui.text_edit_singleline(&mut self.compression_model);
+            });
+            ui.checkbox(
+                &mut self.compression_all_agents,
+                "Scan configured agent directories across detected user homes",
+            );
+            if self.compression_all_agents {
+                ui.small("Uses .gemini, .codex, .claude, .agents, .cursor and .copilot directories; repository selection is not used.");
+            }
+            let stage_enabled = self.compression_all_agents || !self.repo.trim().is_empty();
             if ui
                 .add_enabled(
-                    !self.repo.trim().is_empty(),
+                    stage_enabled,
                     egui::Button::new("Stage compressed instructions"),
                 )
                 .clicked()
             {
-                self.confirm("Stage compressed instructions", request("operator_run",
-                    json!({"name":"Stage compressed instructions","root":self.repo,"fields":{},"confirmed":true})));
+                let label = if self.compression_all_agents {
+                    "Stage compressed instructions across detected user homes"
+                } else {
+                    "Stage compressed instructions"
+                };
+                self.confirm(
+                    label,
+                    instruction_stage_request(
+                        &self.repo,
+                        &self.compression_model,
+                        self.compression_all_agents,
+                    ),
+                );
             }
             if ui.button("Choose staged manifest…").clicked() {
                 if let Some(path) = rfd::FileDialog::new()

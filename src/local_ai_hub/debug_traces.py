@@ -138,7 +138,7 @@ _TRACE_DETAIL_MAX_BYTES = 128 * 1024 * 1024
 
 
 class DebugTraceStore:
-    """Bounded, dashboard-only execution traces kept apart from telemetry."""
+    """Bounded, desktop-only execution traces kept apart from telemetry."""
 
     TERMINAL_STATES = {"done", "failed", "cancelled", "expired"}
     JSON_FIELDS = {"request", "effective_payload", "response"}
@@ -1125,6 +1125,7 @@ class DebugTraceStore:
     def list(
         self,
         *,
+        request_id: str = "",
         kind: str = "",
         state: str = "",
         agent: str = "",
@@ -1139,7 +1140,7 @@ class DebugTraceStore:
         min_duration_ms = min(86_400_000, max(0, int(min_duration_ms)))
         where: list[str] = []
         values: list[Any] = []
-        for column, value in (("kind", kind), ("state", state), ("agent", agent), ("model", model), ("action", action)):
+        for column, value in (("request_id", request_id), ("kind", kind), ("state", state), ("agent", agent), ("model", model), ("action", action)):
             if value:
                 where.append(f"{column}=?"); values.append(str(value))
         duration_sql = "MAX(0, CAST((COALESCE(NULLIF(finished_at, 0), updated_at) - created_at) * 1000 AS INTEGER))"

@@ -50,26 +50,23 @@ def test_external_gpu_reservation_behavior_and_blocks_scheduler(tmp_path):
     assert scheduler.release_external_gpu(token) is True
     assert scheduler._external_gpu_reserved() is False
 
-    # Legacy exclusive reservation (without store) blocks scheduler completely
+    # Reservation creation requires generation-fenced store metadata.
     scheduler._external_gpu_store = None
     token_exclusive = scheduler.reserve_external_gpu("ext_task_exclusive", owner_vram_budget_bytes=1024**3)
-    assert token_exclusive is not None
-    assert scheduler._external_gpu_reserved() is True
-    assert scheduler._external_gpu_blocks_scheduler() is True
-    assert scheduler.release_external_gpu(token_exclusive) is True
+    assert token_exclusive is None
     assert scheduler._external_gpu_reserved() is False
 
 
 def test_external_gpu_reservation_expiry_reap(tmp_path):
     """Verifies expired external reservation is reaped without deadlocks."""
-    import os
     from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
 
     res_file = tmp_path / "ext_gpu_res_exp"
-    res_file.write_text("a" * 64, encoding="ascii")
-    expired_at = time.time() - 2.0
-    os.utime(res_file, (expired_at, expired_at))
-    store = ExternalGpuReservationStore(res_file, ttl_seconds=1)
+    clock = [time.time()]
+    store = ExternalGpuReservationStore(res_file, ttl_seconds=1, clock=lambda: clock[0])
+    reservation = store.reserve("a" * 64, owner="expired-test", owner_vram_budget_bytes=1024)
+    assert reservation is not None
+    clock[0] += 2.0
 
     scheduler = object.__new__(AffinityScheduler)
     scheduler._cond = threading.Condition()

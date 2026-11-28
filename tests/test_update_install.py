@@ -235,6 +235,53 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() == ("8.0",)
 
 
+def test_embedding_reset_only_runs_when_update_crosses_v8_boundary(tmp_path, monkeypatch):
+    install, source, state = tmp_path / "install", tmp_path / "source", tmp_path / "state"
+    install.mkdir()
+    source.mkdir()
+    (install / ".venv").mkdir()
+    (install / "config.toml").write_text("", encoding="utf-8")
+    state.mkdir()
+    recovery = tmp_path / "recovery"
+    events = []
+
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
+    monkeypatch.setattr(update_install, "venv_python", lambda _venv: tmp_path / "python.exe")
+    monkeypatch.setattr(
+        update_install,
+        "run_state_migrations",
+        lambda *_args, **_kwargs: {"status": "current", "version": 3, "backups": []},
+    )
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "stopped"))
+
+    def reset(_state):
+        events.append("reset")
+        return {"status": "migrated", "backup": None}
+
+    monkeypatch.setattr(update_install, "apply_embedding_reset", reset)
+    def replace_payload(*_args, **callbacks):
+        stopped, detail = callbacks["before_commit"]()
+        return callbacks["after_swap"]() if stopped else (False, detail)
+
+    monkeypatch.setattr(update_install, "replace_install_payload", replace_payload)
+
+    result = update_install._activate(
+        source,
+        install,
+        state,
+        tmp_path / "wheel.whl",
+        tmp_path / "wheelhouse",
+        "8.1.0",
+        "8.0.0",
+        3,
+        recovery,
+    )
+
+    assert result["success"] is True
+    assert events == []
+
+
 def test_update_lock_blocks_other_operations(tmp_path):
     install = tmp_path / "install"
     attempted = []

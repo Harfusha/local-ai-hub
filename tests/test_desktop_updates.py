@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import dashboard_updates as updates
+from local_ai_hub import desktop_updates as updates
 from local_ai_hub import http_server
 
 
@@ -23,10 +23,10 @@ def controller(tmp_path, monkeypatch):
     config.touch()
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(sys, "_base_executable", sys.executable)
-    return updates.DashboardUpdates(str(config)), script
+    return updates.DesktopUpdates(str(config)), script
 
 
-def test_dashboard_requires_fresh_exact_candidate_and_pins_launcher(tmp_path, monkeypatch):
+def test_desktop_update_requires_fresh_exact_candidate_and_pins_launcher(tmp_path, monkeypatch):
     control, path = controller(tmp_path, monkeypatch)
     started = []
     monkeypatch.setattr(updates, "_launch", lambda root, args, job: started.append(args))
@@ -47,7 +47,7 @@ def test_dashboard_requires_fresh_exact_candidate_and_pins_launcher(tmp_path, mo
         control.install(VERSION, REVISION)
 
 
-def test_dashboard_reads_completion_from_previous_process(tmp_path, monkeypatch):
+def test_desktop_update_reads_completion_from_previous_process(tmp_path, monkeypatch):
     control, _ = controller(tmp_path, monkeypatch)
     monkeypatch.setattr(updates, "_check_release", lambda command: {"status": "up_to_date"})
     (tmp_path / "auto-update-desktop.json").write_text(json.dumps({
@@ -57,7 +57,7 @@ def test_dashboard_reads_completion_from_previous_process(tmp_path, monkeypatch)
     assert control.status()["report"]["status"] == "installed"
 
 
-def test_dashboard_reads_unconfirmed_update_result(tmp_path, monkeypatch):
+def test_desktop_update_reads_unconfirmed_update_result(tmp_path, monkeypatch):
     control, _ = controller(tmp_path, monkeypatch)
     report = {"success": False, "status": "failed", "outcome_unknown": True,
               "attempt_directory": str(tmp_path.parent / ".install.auto-update-attempt")}
@@ -65,39 +65,33 @@ def test_dashboard_reads_unconfirmed_update_result(tmp_path, monkeypatch):
     assert control.status(check=False)["report"] == report
 
 
-def test_dashboard_refuses_config_outside_running_environment(tmp_path, monkeypatch):
+def test_desktop_update_refuses_config_outside_running_environment(tmp_path, monkeypatch):
     control, _ = controller(tmp_path, monkeypatch)
-    other = updates.DashboardUpdates(str(tmp_path / "other.toml"))
+    other = updates.DesktopUpdates(str(tmp_path / "other.toml"))
     assert control.status(check=False)["eligible"]
     assert not other.status()["eligible"]
     with pytest.raises(ValueError, match="managed"):
         other.install(VERSION, REVISION)
 
 
-@pytest.mark.parametrize(("peer", "origin", "confirmed", "expected"), [
-    ("192.0.2.1", "http://127.0.0.1:11435", True, 403),
-    ("127.0.0.1", "https://example.invalid", True, 403),
-    ("127.0.0.1", "http://127.0.0.1:11435", False, 400),
-    ("127.0.0.1", "http://127.0.0.1:11435", True, 202),
-])
-def test_update_post_enforces_http_boundary(monkeypatch, peer, origin, confirmed, expected):
+def test_retired_dashboard_update_identity_is_rejected(monkeypatch):
     launched = []
     controller = SimpleNamespace(install=lambda version, revision: launched.append((version, revision)) or {"success": True})
     telemetry = SimpleNamespace(record_system=lambda *args, **kwargs: True)
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
-        config={"server": {"bind": "127.0.0.1", "port": 11435}}, dashboard_updates=controller, telemetry=telemetry,
+        config={"server": {"bind": "127.0.0.1", "port": 11435}}, desktop_updates=controller, telemetry=telemetry,
     ))
     handler = object.__new__(http_server.Handler)
-    handler.path, handler.command, handler.client_address = "/api/updates", "POST", (peer, 10000)
+    handler.path, handler.command, handler.client_address = "/api/updates", "POST", ("127.0.0.1", 10000)
     handler.server = SimpleNamespace()
-    handler.headers = {"Host": "127.0.0.1:11435", "Origin": origin,
+    handler.headers = {"Host": "127.0.0.1:11435", "Origin": "http://127.0.0.1:11435",
                        "X-LocalAI-Client": "dashboard", "Sec-Fetch-Site": "same-origin"}
-    handler._read_json = lambda: {"action": "install", "version": VERSION, "revision": REVISION, "confirm_restart": confirmed}
+    handler._read_json = lambda: {"action": "install", "version": VERSION, "revision": REVISION, "confirm_restart": True}
     codes = []
     handler._send = lambda status, payload: codes.append(status)
     handler.do_POST()
-    assert codes == [expected]
-    assert launched == ([(VERSION, REVISION)] if expected == 202 else [])
+    assert codes == [403]
+    assert launched == []
 
 
 @pytest.mark.parametrize(("peer", "origin", "fetch", "confirmed", "expected"), [
@@ -112,7 +106,7 @@ def test_native_update_boundary(monkeypatch, peer, origin, fetch, confirmed, exp
     control = SimpleNamespace(install=lambda version, revision: launched.append((version, revision)) or {"success": True})
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         config={"server": {"bind": "127.0.0.1", "port": 11435}},
-        dashboard_updates=control, telemetry=SimpleNamespace(record_system=lambda *a, **k: True),
+        desktop_updates=control, telemetry=SimpleNamespace(record_system=lambda *a, **k: True),
     ))
     handler = object.__new__(http_server.Handler)
     handler.path, handler.command, handler.client_address = "/api/updates", "POST", (peer, 10000)

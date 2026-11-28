@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -831,15 +832,42 @@ class CommandRunMixin:
                 except OSError:
                     pass
             with self._lock:
+                completed_result = locals().get("result")
+                if not isinstance(completed_result, dict):
+                    completed_result = locals().get("timeout_result")
+                active_command = self._active_commands.get(execution_key, {})
+                if isinstance(completed_result, dict):
+                    finished_at = time.time()
+                    uncertain = any(
+                        bool(completed_result.get(flag))
+                        for flag in (
+                            "aborted_interactive", "outcome_unknown", "in_progress",
+                            "cleanup_unconfirmed", "output_capture_unconfirmed",
+                            "log_callback_delivery_unconfirmed",
+                        )
+                    )
+                    outcome = (
+                        "unknown" if uncertain else
+                        "cancelled" if completed_result.get("cancelled") else
+                        "timed_out" if completed_result.get("timed_out") else
+                        "succeeded" if completed_result.get("success") else "failed"
+                    )
+                    duration_ms = completed_result.get("duration_ms")
+                    if not isinstance(duration_ms, (int, float)) or not math.isfinite(duration_ms):
+                        duration_ms = (finished_at - float(active_command.get("started_at", finished_at))) * 1000
+                    self._recent_commands.append({
+                        "execution_id": execution_id,
+                        "class": str(active_command.get("class") or "unknown"),
+                        "outcome": outcome,
+                        "duration_ms": max(0, int(duration_ms)),
+                        "finished_at": finished_at,
+                    })
                 if singleflight:
                     self._inflight.pop(key, None)
                 self._active_commands.pop(execution_key, None)
                 self._cancel_events.pop(execution_key, None)
                 self._active_cancel_keys.pop(execution_key, None)
                 if event is not None:
-                    completed_result = locals().get("result")
-                    if not isinstance(completed_result, dict):
-                        completed_result = locals().get("timeout_result")
                     if isinstance(event, _CommandSingleflightEvent) and isinstance(completed_result, dict):
                         event.owner_result = dict(completed_result)
                     event.set()

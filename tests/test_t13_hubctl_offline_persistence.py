@@ -19,7 +19,7 @@ def test_offline_cli_persists_mode_under_configured_state_dir(
     state_dir = tmp_path / "configured-state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        "[server]\nstate_dir = " + json.dumps(str(state_dir)) + "\n",
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = " + json.dumps(str(state_dir)) + "\n",
         encoding="utf-8",
     )
 

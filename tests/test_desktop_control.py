@@ -2,13 +2,28 @@
 import io
 import json
 import os
+import re
 import stat
 import zipfile
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from tools import desktop
+
+
+def test_native_settings_form_matches_the_server_override_allowlist():
+    from local_ai_hub.dashboard_contracts import _BOOLEAN_SETTINGS, _PROFILES
+
+    source = (Path(__file__).parents[1] / "desktop/src/settings.rs").read_text(encoding="utf-8")
+    profiles_block = source.split("const PROFILES", 1)[1].split("];", 1)[0]
+    flags_block = source.split("const FLAGS", 1)[1].split("];", 1)[0]
+    profiles = set(re.findall(r'^\s*"([a-z_]+)",\s*$', profiles_block, re.MULTILINE))
+    settings = set(re.findall(r'\("([^\"]+)",\s*"[^\"]+"\)', flags_block))
+
+    assert profiles == _PROFILES
+    assert settings == _BOOLEAN_SETTINGS
 
 
 def test_read_never_autostarts_or_calls_offline_hub():
@@ -182,7 +197,7 @@ def test_http_web_ui_route_is_retired(path):
     handler._reject_identity_fields.return_value = True
     HttpGetMixin.do_GET(handler)
     handler._send.assert_called_once_with(
-        404, {"success": False, "error": "Web UI removed; use Local AI Hub Desktop."}
+        404, {"error": "not found"}
     )
 
 
@@ -190,6 +205,31 @@ def test_trace_identifier_cannot_select_another_route():
     control = MagicMock()
     with pytest.raises(ValueError, match="Invalid trace identifier"):
         desktop.dispatch(control, {"op": "trace_detail", "args": {"id": "../config"}})
+    control._client.assert_not_called()
+
+
+def test_trace_page_filters_by_request_id():
+    from urllib.parse import parse_qs, urlsplit
+
+    control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    client.get.return_value = {"success": True, "items": [], "total": 0}
+
+    result = desktop.dispatch(control, {"op": "trace_page", "args": {"request_id": "req-42"}})
+
+    assert result["success"] is True
+    url = client.get.call_args.args[0]
+    assert parse_qs(urlsplit(url).query)["request_id"] == ["req-42"]
+    client.close.assert_called_once()
+
+
+def test_trace_page_bounds_request_id_filter():
+    control = MagicMock()
+
+    with pytest.raises(ValueError, match="Invalid trace filter: request_id"):
+        desktop.dispatch(control, {"op": "trace_page", "args": {"request_id": "x" * 161}})
+
     control._client.assert_not_called()
 
 
@@ -241,6 +281,105 @@ def test_native_event_stream_requires_repository_and_stream():
         desktop.dispatch(MagicMock(), {"op": "event_stream", "args": {"stream": "task_1"}})
 
 
+def test_native_event_stream_rejects_missing_stream_before_transport(tmp_path):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="stream"):
+        desktop.dispatch(control, {
+            "op": "event_stream",
+            "args": {"root": str(tmp_path)},
+        })
+    control._client.assert_not_called()
+
+
+def test_native_event_stream_deduplicates_and_reports_retention_gaps(tmp_path):
+    rows = (
+        ("event", {"seq": 4, "kind": "task.started"}),
+        ("event", {"seq": 4, "kind": "task.started"}),
+        ("retention_gap", {"first_retained_seq": 4, "gap_ranges": [[1, 3]]}),
+        ("event", {"seq": 5, "kind": "task.completed"}),
+    )
+    closed = []
+
+    def stream(**_kwargs):
+        try:
+            yield from rows
+        finally:
+            closed.append(True)
+
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.stream_events.side_effect = stream
+        result = desktop.dispatch(desktop.HubControl(), {
+            "op": "event_stream",
+            "args": {"root": str(tmp_path), "stream": "task:one", "after": 3},
+        })
+
+    assert [event["seq"] for event in result["events"]] == [4, 5]
+    assert result["controls"] == [{
+        "kind": "retention_gap",
+        "first_retained_seq": 4,
+        "gap_ranges": [[1, 3]],
+    }]
+    assert result["next_seq"] == 5
+    client.stream_events.assert_called_once_with(
+        stream_id="task:one", after_seq=3, timeout=5.0, root=str(tmp_path)
+    )
+    client.close.assert_called_once()
+    assert closed == [True]
+
+
+def test_native_event_stream_cursor_reset_discards_prior_buffer(tmp_path):
+    rows = (
+        ("event", {"seq": 11, "kind": "task.started"}),
+        ("replay_cursor_reset", {"next_seq": 5, "requested_after_seq": 10}),
+        ("event", {"seq": 6, "kind": "task.resumed"}),
+    )
+
+    def stream(**_kwargs):
+        yield from rows
+
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.stream_events.side_effect = stream
+        result = desktop.dispatch(desktop.HubControl(), {
+            "op": "event_stream",
+            "args": {"root": str(tmp_path), "stream": "task:one", "after": 10},
+        })
+
+    assert [event["seq"] for event in result["events"]] == [6]
+    assert result["next_seq"] == 6
+    assert result["controls"][0]["kind"] == "replay_cursor_reset"
+    client.close.assert_called_once()
+
+
+def test_native_event_stream_disconnect_preserves_cursor_for_reconnect(tmp_path):
+    closed = []
+
+    def stream(**_kwargs):
+        try:
+            yield "replay_error", {"error": "stream reset"}
+        finally:
+            closed.append(True)
+
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.stream_events.side_effect = stream
+        with pytest.raises(RuntimeError, match="stream reset"):
+            desktop.dispatch(desktop.HubControl(), {
+                "op": "event_stream",
+                "args": {"root": str(tmp_path), "stream": "task:one", "after": 8},
+            })
+
+    client.stream_events.assert_called_once_with(
+        stream_id="task:one", after_seq=8, timeout=5.0, root=str(tmp_path)
+    )
+    client.close.assert_called_once()
+    assert closed == [True]
+
+
 def test_native_update_install_requires_confirmation():
     control = MagicMock()
     with pytest.raises(ValueError, match="confirmation"):
@@ -271,6 +410,43 @@ def test_operator_fields_cannot_inject_cli_flags(tmp_path):
     assert "--no-auto-start" in argv
     with pytest.raises(ValueError, match="Unknown operator field"):
         build_argv({"name": "Knowledge query", "root": str(tmp_path), "fields": {"apply": True}})
+
+
+def test_native_knowledge_view_maps_every_fixed_knowledge_operation():
+    import re
+    from pathlib import Path
+    from tools.desktop_operator import OPERATIONS
+
+    source = Path("desktop/src/main.rs").read_text(encoding="utf-8")
+    start = source.index("const KNOWLEDGE_OPERATIONS:")
+    end = source.index("];", start)
+    actual = set(re.findall(r'"([^"]+)"', source[start:end]))
+    expected = {
+        name for name in OPERATIONS
+        if name.startswith(("Knowledge ", "Handoff "))
+        or name in {
+            "Initialize knowledge", "Save knowledge record", "Review knowledge finding",
+            "Rebuild knowledge projection", "List task handoffs",
+        }
+    }
+    assert actual == expected
+
+
+def test_native_maintenance_view_maps_fixed_maintenance_operations():
+    import re
+    from pathlib import Path
+    from tools.desktop_operator import OPERATIONS
+
+    source = Path("desktop/src/main.rs").read_text(encoding="utf-8")
+    start = source.index("const MAINTENANCE_OPERATIONS:")
+    end = source.index("];", start)
+    actual = set(re.findall(r'"([^"]+)"', source[start:end]))
+    assert actual == {
+        "Clean build/cache files",
+        "Cleanup agent state and inspect ports",
+        "Optimize offline databases",
+    }
+    assert actual <= OPERATIONS.keys()
 
 
 @pytest.mark.parametrize(("name", "subcommand", "digest", "mutation"), [
@@ -485,6 +661,24 @@ def test_plan_text_patch_does_not_overwrite_omitted_fields():
         desktop.plan_text_patch({}, task=True)
 
 
+def test_plan_text_patch_round_trips_canonical_spec_refs():
+    spec_refs = [{
+        "path": "docs/superpowers/specs/example.md",
+        "revision": {"kind": "working", "content_sha256": "a" * 64},
+    }]
+    encoded = json.dumps(spec_refs)
+    assert desktop.plan_text_patch({"spec_refs_json": encoded}, task=False) == {
+        "spec_refs": spec_refs,
+    }
+    assert desktop.plan_text_patch({"spec_refs_json": encoded}, task=True) == {
+        "spec_refs": spec_refs,
+    }
+    with pytest.raises(ValueError, match="specification references"):
+        desktop.plan_text_patch({"spec_refs_json": "[{\"path\":\"x\"}]"}, task=False)
+    with pytest.raises(ValueError, match="specification references"):
+        desktop.plan_text_patch({"spec_refs_json": "[] " * 30000}, task=True)
+
+
 @pytest.mark.parametrize("existing,observed_revision", [(True, "rev"), (False, "stale")])
 def test_add_task_refuses_existing_id_or_stale_revision(tmp_path, existing, observed_revision):
     plan = {"success": True, "file_revision": observed_revision,
@@ -547,6 +741,28 @@ def test_telemetry_page_uses_exclusive_cursor_and_never_autostarts():
         route = urlsplit(client.get.call_args.args[0])
         assert route.path == "/api/telemetry/timeline"
         assert parse_qs(route.query) == {"limit": ["50"], "before_id": ["13"]}
+        client.close.assert_called_once()
+
+
+def test_request_history_page_filters_http_events():
+    from urllib.parse import parse_qs, urlsplit
+
+    page = {"success": True, "timeline": [{"id": 11}], "has_more": False, "next_cursor": None}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = page
+        result = desktop.dispatch(
+            desktop.HubControl(),
+            {"op": "timeline_page", "args": {"before": 13, "limit": 50, "event_type": "http"}},
+        )
+        assert result == page
+        route = urlsplit(client.get.call_args.args[0])
+        assert parse_qs(route.query) == {
+            "limit": ["50"],
+            "before_id": ["13"],
+            "event_type": ["http"],
+        }
         client.close.assert_called_once()
 
 

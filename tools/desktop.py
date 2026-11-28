@@ -273,6 +273,28 @@ def plan_text_patch(args: dict[str, Any], *, task: bool, create: bool = False) -
         if not isinstance(target, str) or (target and not TARGET_REF_REGEX.fullmatch(target)):
             raise ValueError("Invalid default target ref; use refs/heads/... or blank for none")
         result["default_target_ref"] = target or None
+    if "spec_refs_json" in args:
+        from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError, validate_plan_dict
+        raw = args["spec_refs_json"]
+        if not isinstance(raw, str) or len(raw) > 100000:
+            raise ValueError("Invalid bounded specification references")
+        try:
+            spec_refs = json.loads(raw)
+            if not isinstance(spec_refs, list) or len(spec_refs) > 64:
+                raise ValueError("Specification references must be an array of at most 64 entries")
+            validate_plan_dict({
+                "schema_version": 1,
+                "id": "plan_desktop",
+                "title": "Desktop specification validation",
+                "description": "",
+                "lifecycle": "draft",
+                "default_target_ref": None,
+                "spec_refs": spec_refs,
+                "tasks": {},
+            })
+        except (ValueError, TypeError, RecursionError, RepoPlanValidationError) as exc:
+            raise ValueError("Invalid specification references: expected canonical path and revision objects") from exc
+        result["spec_refs"] = spec_refs
     if task:
         for key, choices in (
             ("kind", ("code", "documentation", "analysis", "operation")),
@@ -470,11 +492,18 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
     if op == "timeline_page":
         before = args.get("before", 0)
         limit = args.get("limit", 100)
+        event_type = args.get("event_type")
         if type(before) is not int or not 0 <= before <= (1 << 63) - 1:
             raise ValueError("Invalid telemetry cursor")
         if type(limit) is not int or limit not in (50, 100, 250):
             raise ValueError("Invalid telemetry page size")
-        query = {"limit": limit, **({"before_id": before} if before else {})}
+        if event_type not in (None, "http"):
+            raise ValueError("Invalid telemetry event type")
+        query = {
+            "limit": limit,
+            **({"before_id": before} if before else {}),
+            **({"event_type": event_type} if event_type else {}),
+        }
         client = control._client()
         try:
             if not client._online(timeout=2.0):
@@ -524,9 +553,10 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
         if type(minimum) is not int or not 0 <= minimum <= 86400000:
             raise ValueError("Invalid trace duration")
         params: dict[str, Any] = {"limit": 100, "offset": offset, "min_duration_ms": minimum}
-        for key in ("kind", "state", "agent", "model", "action"):
+        for key in ("kind", "state", "agent", "model", "action", "request_id"):
             value = args.get(key, "")
-            if not isinstance(value, str) or len(value) > (64 if key == "action" else 200):
+            max_length = 64 if key == "action" else 160 if key == "request_id" else 200
+            if not isinstance(value, str) or len(value) > max_length:
                 raise ValueError("Invalid trace filter: " + key)
             if value:
                 params[key] = value

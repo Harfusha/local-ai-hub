@@ -82,6 +82,7 @@ def test_plan_list_budget_rejection_reports_size_before_inner_clipping(
     monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({"success": True, "plans": plans}))
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _cfg: diagnostics_enabled)
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda _cfg, _arguments: diagnostics_enabled)
     content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_list",
         "root": str(tmp_path),

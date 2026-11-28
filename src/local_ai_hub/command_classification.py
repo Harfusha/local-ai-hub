@@ -121,7 +121,7 @@ class CommandClassificationMixin:
         return True
     @staticmethod
     def _safe_label(command: str) -> str:
-        # Local dashboard metadata only; redact common credential-bearing options.
+        # Local UI metadata only; redact common credential-bearing options.
         text = re.sub(r"(?i)(--?(?:password|token|secret|api[-_]?key)\s*[= ]\s*)([^\s]+)", r"\1***", command.strip())
         text = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+", r"\1***", text)
         return text[:240]

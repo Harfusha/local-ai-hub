@@ -612,6 +612,9 @@ def test_http_transcribe_route_preserves_requested_model(tmp_path: Path, monkeyp
     config_path.write_text(
         "\n".join(
             [
+                '[local_ai_hub]',
+                'config_schema_version = 1',
+                '',
                 '[server]',
                 'bind = "127.0.0.1"',
                 'port = 11436',
@@ -653,7 +656,7 @@ def test_http_transcribe_route_preserves_requested_model(tmp_path: Path, monkeyp
         assert error.value.code == 500
         result = json.loads(error.value.read().decode("utf-8"))
         assert result["success"] is False
-        assert result["request_id"] == request_id
+        assert "request_id" not in result
         assert result["model"] == "base.en"
         assert result["language"] == "cs"
         assert result["audio_path"] == "/fixture/sample.wav"

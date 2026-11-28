@@ -116,7 +116,7 @@ def describe_task(
             "Command failure diagnosis remains disabled by default; never pass raw logs or open-ended coding. "
             "Codex retains ownership of native subagent orchestration; that does not replace direct Hub endpoint use by the main agent. "
             "Use when: after deterministic/indexed evidence, an independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask has a matching exposed action. Make the bounded call by default, once per independent semantic unit, not per mechanical command. "
-            "Skip only for trivial/purely deterministic work, sensitive input that cannot be safely minimized, an unavailable action, or a concrete authorization/backend/quality gate; name that gate. Semantic output stays advisory and cannot grant permission or execute changes. "
+            "Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is unavailable, or a concrete authorization/backend/quality gate blocks it; name that gate. Semantic output stays advisory and cannot grant permission or execute changes. "
             f"{action_note}"
         )
     profile_note = ""
@@ -152,7 +152,7 @@ def describe_task(
         " Async wait is bounded to 90 seconds; never poll loops."
         " Start a short-lived conversation with `conversation=true` on delegate or reason, then use `continue` with its opaque `conversation_id`; conversations are sync-only and process-memory only."
         " Use when: after deterministic/indexed evidence, a matching exposed semantic action fits an independent non-trivial subtask; call by default and once per independent semantic unit."
-        " Skip only for trivial/purely deterministic work, sensitive input that cannot be safely minimized, unavailable action, or a concrete authorization/backend/quality gate; state the gate."
+        " Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is unavailable, or a concrete authorization/backend/quality gate blocks it; state the gate."
     )
 
 

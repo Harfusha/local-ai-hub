@@ -1354,7 +1354,7 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
                 "success": False,
                 "status_code": 409,
                 "error_code": "detailed_diagnostics_disabled",
-                "error": "Enable detailed diagnostics in the dashboard to use this operator diagnostic.",
+                "error": "Enable detailed diagnostics in desktop settings to use this operator diagnostic.",
             }
 
     monkeypatch.setattr(hubctl, "client", lambda: DisabledLogsClient())

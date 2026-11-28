@@ -10,6 +10,9 @@ class HttpGetMixin:
         path = parsed.path
         if not self._reject_identity_fields(query_params := services_module.parse_qs(parsed.query, keep_blank_values=True)):
             return
+        if path in {"/", "/dashboard", "/dashboard/", "/favicon.ico"}:
+            self._send(404, {"error": "not found"})
+            return
         if "root" in query_params and query_params["root"]:
             self._request_root = str(query_params["root"][0])
         if path == "/health":
@@ -17,9 +20,6 @@ class HttpGetMixin:
             return
         if path == "/ready":
             self._handle_health_route(path)
-            return
-        if path.rstrip("/") in {"", "/dashboard", "/favicon.ico"}:
-            self._send(404, {"success": False, "error": "Web UI removed; use Local AI Hub Desktop."})
             return
         if services_module.APP is None:
             self._send(503, {"success": False, "error": "hub starting up; please retry", "status_code": 503, "retryable": True})
@@ -35,7 +35,7 @@ class HttpGetMixin:
         elif not self._require_authorized():
             return
         if path == "/api/updates":
-            self._handle_dashboard_updates()
+            self._handle_desktop_updates()
             return
         mode_error = services_module._http_mode_gate_error("GET", path)
         if mode_error is not None:
@@ -73,6 +73,7 @@ class HttpGetMixin:
                 trace_store.update(trace_id, request={"query": query})
             except Exception:
                 pass
+
         allowed_agent_state_get = {
             "/api/agent-state/memory",
             "/api/agent-state/tasks",
@@ -557,8 +558,11 @@ class HttpGetMixin:
             if path == "/api/telemetry/timeline":
                 limit = (query.get("limit") or [100])[0]
                 before_id = (query.get("before_id") or [None])[0]
+                event_type = (query.get("event_type") or [None])[0]
                 try:
-                    page = services_module.APP.telemetry.get_timeline_page(limit, before_id=before_id)
+                    page = services_module.APP.telemetry.get_timeline_page(
+                        limit, before_id=before_id, event_type=event_type
+                    )
                 except (TypeError, ValueError):
                     raise
                 except Exception as exc:
@@ -601,11 +605,14 @@ class HttpGetMixin:
                 try:
                     trace_min_duration = int((query.get("min_duration_ms") or [0])[0])
                     trace_action = str((query.get("action") or [""])[0])
-                    if not 0 <= trace_min_duration <= 86_400_000 or len(trace_action) > 64:
+                    trace_request_id = str((query.get("request_id") or [""])[0]).strip()
+                    if (not 0 <= trace_min_duration <= 86_400_000 or len(trace_action) > 64
+                            or len(trace_request_id) > 160 or "\x00" in trace_request_id):
                         raise ValueError("trace filter outside allowed bounds")
                 except (TypeError, ValueError, OverflowError):
-                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000 and action of at most 64 characters", "terminal": True, "retryable": False}); return
+                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000, action of at most 64 characters, and request_id of at most 160 characters", "terminal": True, "retryable": False}); return
                 result = services_module.APP.debug_traces.list(
+                    request_id=trace_request_id,
                     kind=str((query.get("kind") or [""])[0]),
                     state=str((query.get("state") or [""])[0]),
                     agent=str((query.get("agent") or [""])[0]),
@@ -1012,18 +1019,15 @@ class HttpGetMixin:
                 })
             except Exception:
                 pass
-
-    def _handle_dashboard_updates(self, *, mutate: bool = False) -> None:
-        # Existing dashboard callers remain compatible until cutover; native callers
-        # must be loopback, authenticated by normal host/origin checks, and not a browser.
+    def _handle_desktop_updates(self, *, mutate: bool = False) -> None:
         marker = self.headers.get("X-LocalAI-Client", "")
         desktop = marker == "desktop" and not self.headers.get("Origin") and not any(
             self.headers.get(name) for name in ("Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest")
         )
-        if not services_module._is_loopback_peer(self) or not (marker == "dashboard" or desktop):
+        if not services_module._is_loopback_peer(self) or not desktop:
             self._send(403, {"success": False, "error": "Update controls require the local desktop."})
             return
-        controller = getattr(services_module.APP, "dashboard_updates", None)
+        controller = getattr(services_module.APP, "desktop_updates", None)
         if controller is None:
             self._send(503, {"success": False, "error": "Update controls are unavailable."})
             return
@@ -1051,4 +1055,3 @@ class HttpGetMixin:
             self._send(503, {"success": False, "error": str(exc)})
         else:
             self._send(202, result)
-

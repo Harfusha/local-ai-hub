@@ -10,6 +10,7 @@ mod window;
 use eframe::egui;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     io::{self, Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
@@ -56,7 +57,7 @@ const PAGES: &[(&str, &[&str])] = &[
         ],
     ),
     ("Projects", &["Projects", "Project config"]),
-    ("Commands", &["Commands", "Worktrees"]),
+    ("Commands", &["Commands", "Approved actions", "Worktrees"]),
     (
         "Models & search",
         &[
@@ -86,6 +87,8 @@ const PAGES: &[(&str, &[&str])] = &[
             "Recovery journal",
             "Diagnostics",
             "Audit",
+            "Agent storage",
+            "Maintenance",
         ],
     ),
     (
@@ -94,13 +97,26 @@ const PAGES: &[(&str, &[&str])] = &[
             "Settings",
             "Settings — activity mode",
             "Updates",
-            "Operator tools",
+            "Agent setup",
+            "Client integrations",
             "Instruction compression",
         ],
     ),
     ("Activity", &["Activity", "Agent event stream"]),
     ("Transfers", &["Project and diagnostics archives"]),
+    ("Knowledge", &["Knowledge"]),
 ];
+
+fn knowledge_operation_id_is_unique(operation_id: &str, known_ids: &[&str]) -> bool {
+    let operation_id = operation_id.trim();
+    operation_id.is_empty()
+        || known_ids
+            .iter()
+            .filter(|candidate| candidate.trim() == operation_id)
+            .count()
+            == 1
+}
+
 const OVERVIEW_DRILLDOWNS: &[(&str, &str)] = &[
     ("Active API requests", "Active requests"),
     ("Queued work", "Scheduler queue"),
@@ -126,6 +142,74 @@ const MAINTENANCE: &[&str] = &[
     "Purge detailed traces",
     "Reset all statistics",
 ];
+const MAINTENANCE_OPERATIONS: &[(&str, &str)] = &[
+    ("Clean build/cache files", "Clean build/cache files"),
+    (
+        "Cleanup agent state and inspect ports",
+        "Cleanup agent state and inspect ports",
+    ),
+    ("Optimize offline databases", "Optimize offline databases"),
+];
+const CLIENT_OPERATIONS: &[(&str, &str)] = &[
+    ("Client status", "Client status"),
+    ("Detect clients", "Detect client"),
+    ("Preview instruction install", "Preview client instructions"),
+    ("Install client instructions", "Inject client instructions"),
+    ("Preview instruction removal", "Preview instruction removal"),
+    ("Remove client instructions", "Remove client instructions"),
+    ("Preview client configuration", "Preview client config"),
+    ("Apply VS Code configuration", "Apply VS Code config"),
+];
+const AGENT_OPERATIONS: &[(&str, &str)] = &[
+    ("Inspect agent storage", "Agent storage inventory"),
+    ("Generate agent artifacts", "Generate agent artifacts"),
+];
+const KNOWLEDGE_OPERATIONS: &[&str] = &[
+    "Knowledge catalog",
+    "Knowledge query",
+    "Knowledge validate",
+    "Knowledge audit",
+    "Knowledge sync status",
+    "Knowledge diff",
+    "Knowledge impact",
+    "Knowledge remediation preview",
+    "Knowledge remediation apply",
+    "Initialize knowledge",
+    "Save knowledge record",
+    "Review knowledge finding",
+    "Knowledge batch preview",
+    "Knowledge batch apply",
+    "Knowledge batch recovery",
+    "Rebuild knowledge projection",
+    "List task handoffs",
+    "Handoff preflight",
+    "Handoff export preview",
+    "Handoff export apply",
+    "Handoff resume preview",
+    "Handoff resume apply",
+];
+fn knowledge_preview_values<'a>(
+    operation: &str,
+    response: &'a Value,
+) -> Option<(&'a str, Option<&'a str>)> {
+    if !response["preview"].as_bool()? {
+        return None;
+    }
+    if operation == "Handoff resume preview" && response["resume_allowed"] != true {
+        return None;
+    }
+    let digest = response["preview_digest"].as_str()?.trim();
+    if digest.is_empty() {
+        return None;
+    }
+    let revision = match operation {
+        "Knowledge batch preview" => None,
+        "Handoff export preview" => Some(response["expected_revision"].as_str()?),
+        "Handoff resume preview" => Some(response["revision"].as_str()?),
+        _ => return None,
+    };
+    Some((digest, revision))
+}
 const MAX_ROWS: usize = 12_000;
 const MAX_ADAPTER_RESPONSE: usize = 8_100_000;
 
@@ -401,6 +485,27 @@ fn flatten(value: &Value, path: &str, depth: usize, rows: &mut Vec<Row>) {
 fn request(op: &str, args: Value) -> Value {
     json!({"op": op, "args": args})
 }
+fn operator_request(name: &str, root: &str, fields: Value, confirmed: bool) -> Value {
+    request(
+        "operator_run",
+        json!({"name": name, "root": root, "fields": fields, "confirmed": confirmed}),
+    )
+}
+fn operator_scope_root<'a>(name: &str, root: &'a str, fields: &Value) -> &'a str {
+    if name == "Stage compressed instructions" && fields["all-agents"] == true {
+        ""
+    } else {
+        root
+    }
+}
+fn instruction_stage_request(root: &str, model: &str, all_agents: bool) -> Value {
+    operator_request(
+        "Stage compressed instructions",
+        if all_agents { "" } else { root },
+        json!({"model": model, "all-agents": all_agents}),
+        true,
+    )
+}
 
 struct TaskCreateInput<'a> {
     root: &'a str,
@@ -463,6 +568,27 @@ fn task_create_payload(input: TaskCreateInput<'_>) -> Result<Value, String> {
 // Never dump an arbitrary request (e.g. image bytes, archive passwords).
 fn confirmation_items(payload: &Value) -> Vec<(String, String)> {
     let args = &payload["args"];
+    if payload["op"] == "operator_run" {
+        let mut items = Vec::new();
+        for key in ["root", "name"] {
+            if let Some(value) = args.get(key).and_then(Value::as_str) {
+                if key == "root" && value.is_empty() {
+                    continue;
+                }
+                items.push((key.into(), value.into()));
+            }
+        }
+        if let Some(fields) = args["fields"].as_object() {
+            for (key, value) in fields {
+                let text = value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string());
+                items.push((key.clone(), text));
+            }
+        }
+        return items;
+    }
     if payload["op"] == "task_create" {
         let mut items = Vec::new();
         if let Some(root) = args["root"].as_str() {
@@ -508,6 +634,7 @@ fn confirmation_items(payload: &Value) -> Vec<(String, String)> {
         "scope",
         "kind",
         "name",
+        "client",
         "model",
         "mode",
         "stream",
@@ -560,6 +687,7 @@ fn confirmation_items(payload: &Value) -> Vec<(String, String)> {
 }
 fn view_request(view: &str, root: &str, id: &str) -> Value {
     let op = match view {
+        "Updates" => "update_status",
         "Plans" => "plans",
         "Plan board" => "plan_board",
         "Semaphores" => "semaphores",
@@ -625,6 +753,13 @@ impl PlanDraft {
             original.insert("accountable_role".into(), json!(value));
         } else if source.get("accountable_role").is_none() {
             original.insert("accountable_role".into(), json!(""));
+        }
+        if let Some(spec_refs) = source.get("spec_refs").filter(|value| value.is_array()) {
+            if let Ok(serialized) = serde_json::to_string_pretty(spec_refs) {
+                original.insert("spec_refs_json".into(), json!(serialized));
+            }
+        } else if source.get("spec_refs").is_none() {
+            original.insert("spec_refs_json".into(), json!("[]"));
         }
         if task_id.is_empty() {
             if let Some(value) = source.get("lifecycle").and_then(Value::as_str) {
@@ -702,6 +837,11 @@ impl PlanDraft {
             ("next_action", "Next action", true),
             ("accountable_role", "Accountable role", false),
             ("blocker", "Blocker", true),
+            (
+                "spec_refs_json",
+                "Specification references (JSON array: path + revision)",
+                true,
+            ),
             (
                 "default_target_ref",
                 "Default target ref (refs/heads/…; blank = none)",
@@ -826,10 +966,14 @@ struct Desktop {
     trace_offset: i64,
     trace_kind: String,
     trace_state: String,
+    trace_query: String,
+    trace_sort: String,
     trace_action: String,
+    trace_request_id: String,
     trace_min_ms: i64,
     request_status: String,
     request_action: String,
+    request_period: String,
     request_sort: String,
     request_desc: bool,
     trace_before: i64,
@@ -849,6 +993,7 @@ struct Desktop {
     endpoint_desc: bool,
     stream_id: String,
     event_cursor: i64,
+    event_kind_filter: String,
     live_events: Vec<Value>,
     auto_live: bool,
     last_live: Instant,
@@ -862,8 +1007,36 @@ struct Desktop {
     vision_path: String,
     filter: String,
     operator_catalog: Vec<Value>,
-    operator_name: String,
-    operator_fields: serde_json::Map<String, Value>,
+    operator_operation: String,
+    operator_values: BTreeMap<String, Value>,
+    client_name: String,
+    install_agent_artifacts: bool,
+    compression_model: String,
+    compression_all_agents: bool,
+    knowledge_query: String,
+    knowledge_base: String,
+    knowledge_head: String,
+    knowledge_paths: String,
+    knowledge_finding: String,
+    knowledge_subject: String,
+    knowledge_reason: String,
+    knowledge_task_id: String,
+    knowledge_project_id: String,
+    knowledge_mode: String,
+    knowledge_record_file: String,
+    knowledge_revision: String,
+    knowledge_handoff_revision: String,
+    knowledge_decision: String,
+    knowledge_init_operation_id: String,
+    knowledge_save_operation_id: String,
+    knowledge_review_operation_id: String,
+    knowledge_batch_operation_id: String,
+    knowledge_handoff_export_operation_id: String,
+    knowledge_preview_digest: String,
+    knowledge_handoff_id: String,
+    knowledge_limit: i64,
+    knowledge_handoff_limit: i64,
+    knowledge_historical: bool,
     rows: Vec<Row>,
     snapshot: Option<Value>,
     snapshot_view: String,
@@ -948,10 +1121,14 @@ impl Desktop {
             trace_offset: 0,
             trace_kind: String::new(),
             trace_state: String::new(),
+            trace_query: String::new(),
+            trace_sort: "newest".into(),
             trace_action: String::new(),
+            trace_request_id: String::new(),
             trace_min_ms: 0,
             request_status: "all".into(),
             request_action: String::new(),
+            request_period: String::new(),
             request_sort: "created_at".into(),
             request_desc: true,
             trace_before: 0,
@@ -971,6 +1148,7 @@ impl Desktop {
             endpoint_desc: true,
             stream_id: String::new(),
             event_cursor: 0,
+            event_kind_filter: String::new(),
             live_events: Vec::new(),
             auto_live: false,
             last_live: Instant::now(),
@@ -984,8 +1162,36 @@ impl Desktop {
             vision_path: String::new(),
             filter: String::new(),
             operator_catalog: Vec::new(),
-            operator_name: String::new(),
-            operator_fields: serde_json::Map::new(),
+            operator_operation: String::new(),
+            operator_values: BTreeMap::new(),
+            client_name: String::new(),
+            install_agent_artifacts: false,
+            compression_model: String::new(),
+            compression_all_agents: false,
+            knowledge_query: String::new(),
+            knowledge_base: String::new(),
+            knowledge_head: String::new(),
+            knowledge_paths: String::new(),
+            knowledge_finding: String::new(),
+            knowledge_subject: String::new(),
+            knowledge_reason: String::new(),
+            knowledge_task_id: String::new(),
+            knowledge_project_id: String::new(),
+            knowledge_mode: "shared".into(),
+            knowledge_record_file: String::new(),
+            knowledge_revision: String::new(),
+            knowledge_handoff_revision: String::new(),
+            knowledge_decision: "confirmed_issue".into(),
+            knowledge_init_operation_id: String::new(),
+            knowledge_save_operation_id: String::new(),
+            knowledge_review_operation_id: String::new(),
+            knowledge_batch_operation_id: String::new(),
+            knowledge_handoff_export_operation_id: String::new(),
+            knowledge_preview_digest: String::new(),
+            knowledge_handoff_id: String::new(),
+            knowledge_limit: 100,
+            knowledge_handoff_limit: 32,
+            knowledge_historical: false,
             rows: Vec::new(),
             snapshot: None,
             snapshot_view: String::new(),
@@ -1040,6 +1246,28 @@ impl Desktop {
             label: label.to_owned(),
             payload,
         });
+    }
+    fn run_operator_operation(&mut self, ctx: &egui::Context, name: &str, fields: Value) {
+        let Some(operation) = self
+            .operator_catalog
+            .iter()
+            .find(|operation| operation["name"] == name)
+        else {
+            self.status = format!("Operator operation unavailable: {name}");
+            return;
+        };
+        if operation["requires_root"] == true && self.repo.trim().is_empty() {
+            self.status = "Select a repository root before running this operation.".into();
+            return;
+        }
+        let confirmed = operation["requires_confirmation"] == true;
+        let root = operator_scope_root(name, &self.repo, &fields);
+        let payload = operator_request(name, root, fields, confirmed);
+        if confirmed {
+            self.confirm(name, payload);
+        } else {
+            self.submit(ctx, name.into(), payload);
+        }
     }
     fn refilter(&mut self) {
         let needle = self.filter.to_lowercase();
@@ -1176,8 +1404,12 @@ impl Desktop {
                         if done.label == "Operator catalog" {
                             self.operator_catalog =
                                 value["operations"].as_array().cloned().unwrap_or_default();
-                            self.operator_name.clear();
-                            self.operator_fields.clear();
+                        }
+                        if let Some((digest, revision)) =
+                            knowledge_preview_values(&done.label, &value)
+                        {
+                            self.knowledge_preview_digest = digest.into();
+                            self.knowledge_handoff_revision = revision.unwrap_or_default().into();
                         }
                         if done.label == "Updates" {
                             self.update_version = value
@@ -1323,11 +1555,38 @@ impl Desktop {
         self.trace_cursor = 0;
         self.trace_before = 0;
         self.trace_offset = 0;
+        self.trace_request_id.clear();
         self.trace_content_offset = 0;
         self.update_version.clear();
         self.update_revision.clear();
-        self.operator_name.clear();
-        self.operator_fields.clear();
+        self.client_name.clear();
+        self.install_agent_artifacts = false;
+        self.compression_model.clear();
+        self.compression_all_agents = false;
+        self.knowledge_query.clear();
+        self.knowledge_base.clear();
+        self.knowledge_head.clear();
+        self.knowledge_paths.clear();
+        self.knowledge_finding.clear();
+        self.knowledge_subject.clear();
+        self.knowledge_reason.clear();
+        self.knowledge_task_id.clear();
+        self.knowledge_project_id.clear();
+        self.knowledge_mode = "shared".into();
+        self.knowledge_record_file.clear();
+        self.knowledge_revision.clear();
+        self.knowledge_handoff_revision.clear();
+        self.knowledge_decision = "confirmed_issue".into();
+        self.knowledge_init_operation_id.clear();
+        self.knowledge_save_operation_id.clear();
+        self.knowledge_review_operation_id.clear();
+        self.knowledge_batch_operation_id.clear();
+        self.knowledge_handoff_export_operation_id.clear();
+        self.knowledge_preview_digest.clear();
+        self.knowledge_handoff_id.clear();
+        self.knowledge_limit = 100;
+        self.knowledge_handoff_limit = 32;
+        self.knowledge_historical = false;
         self.filter.clear();
     }
     // A view change must not reuse a different view's selection, edit draft,
@@ -1380,6 +1639,19 @@ impl Desktop {
                 json!({"id": self.entity, "after": 0, "before": 0}),
             ),
         );
+    }
+    fn open_request_trace_search(&mut self, ctx: &egui::Context, request_id: String) {
+        if !self.can_edit_context() || request_id.trim().is_empty() {
+            return;
+        }
+        let Some((page, view)) = view_destination("Trace index") else {
+            return;
+        };
+        self.navigate(page, view);
+        self.trace_request_id = request_id;
+        self.trace_offset = 0;
+        self.filter.clear();
+        self.refresh(ctx);
     }
     fn can_edit_context(&self) -> bool {
         self.busy.is_none() && self.pending.is_none() && !self.installation_open
@@ -1453,7 +1725,15 @@ impl Desktop {
                 "timeline_page",
                 json!({"before": self.telemetry_before, "limit": self.telemetry_limit}),
             ),
-            "Operator tools" => {
+            "Requests" => request(
+                "timeline_page",
+                json!({"before": self.telemetry_before, "limit": self.telemetry_limit, "event_type":"http"}),
+            ),
+            "Client integrations"
+            | "Agent setup"
+            | "Agent storage"
+            | "Maintenance"
+            | "Knowledge" => {
                 self.submit(
                     ctx,
                     "Operator catalog".into(),
@@ -1479,7 +1759,7 @@ impl Desktop {
             }
             "Trace index" => request(
                 "trace_page",
-                json!({"offset": self.trace_offset, "kind": self.trace_kind, "state": self.trace_state, "action": self.trace_action, "min_duration_ms": self.trace_min_ms}),
+                json!({"offset": self.trace_offset, "kind": self.trace_kind, "state": self.trace_state, "action": self.trace_action, "request_id": self.trace_request_id, "min_duration_ms": self.trace_min_ms}),
             ),
             "Tasks" | "Run history" => request(
                 "task_page",
@@ -1502,14 +1782,18 @@ impl Desktop {
         self.submit(ctx, view.into(), data);
     }
 }
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
+fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([800.0, 500.0]),
-        renderer: eframe::Renderer::Wgpu,
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
-    };
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = native_options();
     eframe::run_native(
         "Local AI Hub",
         options,
@@ -1520,6 +1804,159 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn updates_view_loads_the_native_update_status_contract() {
+        assert_eq!(view_request("Updates", "", "")["op"], "update_status");
+    }
+
+    #[test]
+    fn client_workflows_are_named_and_cover_preview_before_mutation() {
+        assert_eq!(
+            CLIENT_OPERATIONS,
+            [
+                ("Client status", "Client status"),
+                ("Detect clients", "Detect client"),
+                ("Preview instruction install", "Preview client instructions"),
+                ("Install client instructions", "Inject client instructions"),
+                ("Preview instruction removal", "Preview instruction removal"),
+                ("Remove client instructions", "Remove client instructions"),
+                ("Preview client configuration", "Preview client config"),
+                ("Apply VS Code configuration", "Apply VS Code config"),
+            ]
+        );
+    }
+
+    #[test]
+    fn client_mutation_confirmation_shows_exact_root_and_client() {
+        let payload = operator_request(
+            "Inject client instructions",
+            "C:\\repo",
+            json!({"client":"codex"}),
+            true,
+        );
+        let items: std::collections::BTreeMap<_, _> =
+            confirmation_items(&payload).into_iter().collect();
+        assert_eq!(items.get("root").map(String::as_str), Some("C:\\repo"));
+        assert_eq!(
+            items.get("name").map(String::as_str),
+            Some("Inject client instructions")
+        );
+        assert_eq!(items.get("client").map(String::as_str), Some("codex"));
+        assert_eq!(payload["args"]["confirmed"], true);
+    }
+
+    #[test]
+    fn native_renderer_is_glow() {
+        assert!(matches!(native_options().renderer, eframe::Renderer::Glow));
+    }
+
+    #[test]
+    fn agent_operations_have_named_native_destinations() {
+        assert_eq!(
+            AGENT_OPERATIONS,
+            [
+                ("Inspect agent storage", "Agent storage inventory"),
+                ("Generate agent artifacts", "Generate agent artifacts"),
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_artifact_confirmation_shows_deploy_choice() {
+        let payload = operator_request(
+            "Generate agent artifacts",
+            "",
+            json!({"install":true}),
+            true,
+        );
+        let items: std::collections::BTreeMap<_, _> =
+            confirmation_items(&payload).into_iter().collect();
+        assert_eq!(items.get("install").map(String::as_str), Some("true"));
+    }
+
+    #[test]
+    fn instruction_stage_confirmation_shows_exact_model_and_scope() {
+        let single = instruction_stage_request("C:\\repo", "model-a", false);
+        assert_eq!(single["args"]["root"], "C:\\repo");
+        assert_eq!(single["args"]["fields"]["all-agents"], false);
+
+        let all_agents = instruction_stage_request("", "model-b", true);
+        assert_eq!(all_agents["args"]["root"], "");
+        let items: std::collections::BTreeMap<_, _> =
+            confirmation_items(&all_agents).into_iter().collect();
+        assert_eq!(items.get("all-agents").map(String::as_str), Some("true"));
+        assert_eq!(items.get("model").map(String::as_str), Some("model-b"));
+    }
+
+    #[test]
+    fn approved_all_agent_action_confirmation_omits_repository_root() {
+        let fields = json!({"all-agents":true,"model":"model-b"});
+        let root = operator_scope_root("Stage compressed instructions", "C:\\repo", &fields);
+        let payload = operator_request("Stage compressed instructions", root, fields, true);
+        let items: std::collections::BTreeMap<_, _> =
+            confirmation_items(&payload).into_iter().collect();
+        assert_eq!(payload["args"]["root"], "");
+        assert!(!items.contains_key("root"));
+        assert_eq!(items.get("all-agents").map(String::as_str), Some("true"));
+        assert_eq!(items.get("model").map(String::as_str), Some("model-b"));
+    }
+
+    #[test]
+    fn knowledge_operations_are_named_and_bounded() {
+        assert_eq!(KNOWLEDGE_OPERATIONS.len(), 22);
+        assert_eq!(KNOWLEDGE_OPERATIONS.first(), Some(&"Knowledge catalog"));
+        assert_eq!(KNOWLEDGE_OPERATIONS.last(), Some(&"Handoff resume apply"));
+    }
+
+    #[test]
+    fn knowledge_mutations_use_only_successful_current_preview_values() {
+        let export =
+            json!({"preview":true,"expected_revision":"rev-a","preview_digest":"digest-a"});
+        assert_eq!(
+            knowledge_preview_values("Handoff export preview", &export),
+            Some(("digest-a", Some("rev-a")))
+        );
+        let resume = json!({"preview":true,"resume_allowed":true,"revision":"rev-b","preview_digest":"digest-b"});
+        assert_eq!(
+            knowledge_preview_values("Handoff resume preview", &resume),
+            Some(("digest-b", Some("rev-b")))
+        );
+        let batch = json!({"success":true,"preview":true,"preview_digest":"digest-c"});
+        assert_eq!(
+            knowledge_preview_values("Knowledge batch preview", &batch),
+            Some(("digest-c", None))
+        );
+        let blocked = json!({"preview":true,"resume_allowed":false,"revision":"rev-b","preview_digest":"digest-b"});
+        assert_eq!(
+            knowledge_preview_values("Handoff resume preview", &blocked),
+            None
+        );
+        assert_eq!(
+            knowledge_preview_values("Handoff export preview", &json!({"preview":false})),
+            None
+        );
+        assert_eq!(knowledge_preview_values("unrelated preview", &export), None);
+    }
+
+    #[test]
+    fn maintenance_cli_operations_have_named_native_destinations() {
+        assert_eq!(
+            MAINTENANCE_OPERATIONS,
+            [
+                ("Clean build/cache files", "Clean build/cache files"),
+                (
+                    "Cleanup agent state and inspect ports",
+                    "Cleanup agent state and inspect ports",
+                ),
+                ("Optimize offline databases", "Optimize offline databases"),
+            ]
+        );
+        assert!(view_destination("Maintenance").is_some());
+        assert!(!PAGES
+            .iter()
+            .any(|(_, views)| views.contains(&"Operator tools")));
+    }
+
     #[test]
     fn task_creation_sends_canonical_nested_contract() {
         let payload = task_create_payload(TaskCreateInput {
@@ -1667,8 +2104,6 @@ mod tests {
         app.trace_offset = 100;
         app.trace_content_offset = 200;
         app.task_offset = 100;
-        app.operator_fields
-            .insert("task-id".into(), json!("old-task"));
         app.snapshot = Some(json!({"old": true}));
         app.pending = Some(Pending {
             label: "old operation".into(),
@@ -1696,7 +2131,6 @@ mod tests {
             ),
             (0, 0, 0, 0, 0)
         );
-        assert!(app.operator_fields.is_empty());
         app.installation_open = true;
         assert!(!app.can_edit_context());
     }
@@ -1845,11 +2279,21 @@ mod tests {
         app.reason = "old continuation".into();
         app.event_cursor = 123;
         app.task_offset = 100;
+        app.knowledge_init_operation_id = "init".into();
+        app.knowledge_save_operation_id = "save".into();
+        app.knowledge_review_operation_id = "review".into();
+        app.knowledge_batch_operation_id = "batch".into();
+        app.knowledge_handoff_export_operation_id = "handoff".into();
         app.navigate(2, 1);
         assert_eq!(app.current(), "Memory");
         assert_eq!(app.repo, "/repo");
         assert!(app.entity.is_empty() && app.memory_record_id.is_empty());
         assert!(app.lease_owner.is_empty() && app.reason.is_empty());
+        assert!(app.knowledge_init_operation_id.is_empty());
+        assert!(app.knowledge_save_operation_id.is_empty());
+        assert!(app.knowledge_review_operation_id.is_empty());
+        assert!(app.knowledge_batch_operation_id.is_empty());
+        assert!(app.knowledge_handoff_export_operation_id.is_empty());
         assert_eq!((app.event_cursor, app.task_offset), (0, 0));
         app.pending = Some(Pending {
             label: "pending".into(),
@@ -1858,6 +2302,18 @@ mod tests {
         app.navigate(3, 0);
         assert_eq!(app.current(), "Memory");
         assert!(app.pending.is_some());
+    }
+    #[test]
+    fn knowledge_operation_id_must_not_be_reused_by_another_mutation() {
+        assert!(knowledge_operation_id_is_unique(
+            " batch-1 ",
+            &["init-1", "save-1", "review-1", "batch-1", "handoff-1"]
+        ));
+        assert!(!knowledge_operation_id_is_unique(
+            "same",
+            &["same", "save-1", "same", "batch-1", "handoff-1"]
+        ));
+        assert!(knowledge_operation_id_is_unique("", &["", "save-1"]));
     }
     #[test]
     fn trace_links_use_only_explicit_valid_trace_ids() {
@@ -1900,6 +2356,22 @@ mod tests {
         );
         assert!(PlanDraft::from_response(&response, "other", "task_a").is_none());
         assert!(PlanDraft::from_response(&response, "plan_a", "missing").is_none());
+    }
+    #[test]
+    fn plan_draft_edits_spec_refs_for_plans_and_tasks() {
+        let spec_refs = json!([{"path":"docs/spec.md","revision":{"kind":"working",
+            "content_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]);
+        let response = json!({"success":true,"file_revision":"rev1","plan":{"id":"plan_a",
+            "title":"Plan","description":"Description","spec_refs":spec_refs,"tasks":{"task_a":{
+            "title":"Task","description":"Task description","spec_refs":spec_refs}}}});
+        for task_id in ["", "task_a"] {
+            let mut draft = PlanDraft::from_response(&response, "plan_a", task_id).unwrap();
+            let loaded: Value =
+                serde_json::from_str(draft.edited["spec_refs_json"].as_str().unwrap()).unwrap();
+            assert_eq!(loaded, spec_refs);
+            draft.edited.insert("spec_refs_json".into(), json!("[]"));
+            assert_eq!(draft.patch()["spec_refs_json"], json!("[]"));
+        }
     }
     #[test]
     fn plan_draft_preserves_multiline_criteria_without_lossy_editing() {

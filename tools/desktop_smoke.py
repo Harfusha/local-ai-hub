@@ -132,6 +132,71 @@ def _linux_window_id(window_tree: str):
     return match.group(1) if match else None
 
 
+def _windows_f5_inputs():
+    import ctypes
+    from ctypes import wintypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", ctypes.c_uint16),
+            ("wScan", ctypes.c_uint16),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", ctypes.c_int32),
+            ("dy", ctypes.c_int32),
+            ("mouseData", ctypes.c_uint32),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", ctypes.c_uint32), ("wParamL", ctypes.c_uint16), ("wParamH", ctypes.c_uint16)]
+
+    class INPUTUNION(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = [("type", ctypes.c_uint32), ("u", INPUTUNION)]
+
+    events = (INPUT * 2)()
+    for event in events:
+        event.type = 1
+        event.ki.wVk = 0x74
+    events[1].ki.dwFlags = 0x0002
+    return events
+
+
+def _send_refresh_key(process):
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        events = _windows_f5_inputs()
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(type(events[0])), ctypes.c_int)
+        user32.SendInput.restype = wintypes.UINT
+        ctypes.set_last_error(0)
+        if user32.SendInput(len(events), events, ctypes.sizeof(events[0])) != len(events):
+            raise RuntimeError(f"Win32 F5 input failed: {ctypes.get_last_error()}")
+    elif sys.platform == "darwin":
+        import Quartz
+
+        for pressed in (True, False):
+            event = Quartz.CGEventCreateKeyboardEvent(None, 0x60, pressed)
+            if event is None:
+                raise RuntimeError("macOS could not create F5 input")
+            Quartz.CGEventPostToPid(process.pid, event)
+    else:
+        subprocess.run(["xdotool", "key", "F5"], check=True, timeout=3)
+
+
 def wait_for_window(process, errors, started):
     tree = ""
     while time.monotonic() - started < 30:
@@ -163,36 +228,47 @@ def wait_for_window(process, errors, started):
 
 def focus_window(process, window_id):
     deadline = time.monotonic() + 10
+    last_state = "foreground not observed"
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError("Desktop exited before focus")
         if sys.platform == "win32":
             import ctypes
             from ctypes import wintypes
+
             user32 = ctypes.WinDLL("user32", use_last_error=True)
             user32.GetForegroundWindow.restype = wintypes.HWND
             user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
-            user32.SetForegroundWindow(window_id)
-            if _same_windows_handle(user32.GetForegroundWindow(), window_id):
+            activated = user32.SetForegroundWindow(window_id)
+            foreground = user32.GetForegroundWindow()
+            foreground_value = getattr(foreground, "value", foreground) or 0
+            last_state = f"SetForegroundWindow={bool(activated)}, foreground=0x{int(foreground_value):x}"
+            if _same_windows_handle(foreground, window_id):
                 return
         elif sys.platform == "darwin":
             from AppKit import NSRunningApplication, NSWorkspace, NSApplicationActivateIgnoringOtherApps
+
             app = NSRunningApplication.runningApplicationWithProcessIdentifier_(process.pid)
             if app is not None:
                 app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
                 front = NSWorkspace.sharedWorkspace().frontmostApplication()
                 if front is not None and front.processIdentifier() == process.pid:
                     return
+                last_state = f"frontmost_pid={front.processIdentifier() if front is not None else 'none'}"
         else:
             try:
                 focused = subprocess.run(["xdotool", "windowfocus", "--sync", window_id],
                                          capture_output=True, text=True, timeout=1)
                 if focused.returncode == 0:
                     return
+                last_state = f"xdotool_exit={focused.returncode}: {focused.stderr.strip()}"
             except subprocess.TimeoutExpired:
-                pass
+                last_state = "xdotool_focus_timeout"
         time.sleep(0.1)
-    raise RuntimeError("Native window could not receive verified foreground focus; interactive desktop unavailable")
+    raise RuntimeError(
+        "Native window could not receive verified foreground focus; "
+        f"interactive desktop unavailable ({last_state})"
+    )
 
 
 def measure(binary: Path, temp: Path, env: dict[str, str], idle_seconds: float,
@@ -214,19 +290,10 @@ def measure(binary: Path, temp: Path, env: dict[str, str], idle_seconds: float,
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
-                if sys.platform.startswith("linux"):
-                    # Actual keyboard input on the focused native window must
-                    # reach the real read endpoint; startup probe alone is not
-                    # evidence of native view interaction.
-                    deadline = time.monotonic() + 20
-                    while not observed_refresh.is_set() and time.monotonic() < deadline:
-                        if process.poll() is not None:
-                            raise RuntimeError("Desktop exited during keyboard refresh")
-                        subprocess.run(["xdotool", "key", "F5"], check=True, timeout=3)
-                        observed_refresh.wait(timeout=1)
-                    if not observed_refresh.is_set():
-                        raise RuntimeError("Native F5 refresh did not reach the isolated Hub")
-                    refresh_verified = True
+                _send_refresh_key(process)
+                if not observed_refresh.wait(timeout=20):
+                    raise RuntimeError("Native F5 refresh did not reach the isolated Hub")
+                refresh_verified = True
             monitored = psutil.Process(process.pid)
             time.sleep(2)
             t0 = time.monotonic()

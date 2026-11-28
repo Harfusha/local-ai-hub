@@ -351,7 +351,7 @@ mode="full"
             if status==200: break
             time.sleep(.1)
         status,headers,html=_request(base+"/dashboard")
-        assert status==404 and b'"error":"Web UI removed; use Local AI Hub Desktop."' in html
+        assert status==404 and b'"error":"not found"' in html
         assert headers.get("X-Content-Type-Options") == "nosniff"
         assert _request(base+"/api/status")[0] == 200
         # The HTML listener can be ready while the first bounded telemetry

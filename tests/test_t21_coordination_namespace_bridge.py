@@ -17,6 +17,7 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state_dir = tmp_path / "hub-state"
     app_config = tmp_path / "hub.toml"
     app_config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nstate_dir = "{state_dir.as_posix()}"\n'
         "[agent_state]\nenabled = true\n",
         encoding="utf-8",
@@ -41,6 +42,7 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     client_config = tmp_path / "client.toml"
     client_config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = {server.server_port}\n'
         f'state_dir = "{state_dir.as_posix()}"\n',
         encoding="utf-8",

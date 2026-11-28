@@ -281,6 +281,8 @@ def _project_minimal_agent_response(result: dict[str, Any], tool: str, action: s
         minimal["error"] = result["error"]
     if "terminal" in result:
         minimal["terminal"] = result["terminal"]
+    if "context_id" in result:
+        minimal["context_id"] = result["context_id"]
 
     if "task" in result and isinstance(result["task"], dict):
         t = result["task"]

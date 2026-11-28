@@ -155,7 +155,7 @@ class AppStatusMixin:
             model_policy = getattr(getattr(self, "services", None), "model_policy", None)
             vram_balancer_obj = getattr(self, "vram_balancer", None)
             benchmark_obj = getattr(self, "benchmark_runner", None)
-            # The live endpoint is polled by the dashboard and MCP client. Start
+            # The live endpoint is polled by the native desktop and MCP clients. Start
             # its health-critical probes together so one slow store cannot make
             # the whole snapshot stale before runtime readiness is reported.
             core_probes = [
@@ -218,7 +218,7 @@ class AppStatusMixin:
                         "root": root,
                         "project": proj_name,
                     }
-                    # The dashboard polls this compact projection. Keep its
+                    # The native desktop polls this compact projection. Keep its
                     # progress and worktree identity fields, but not arbitrary
                     # project stats or lists of paths, in the frequent response.
                     for key in (
@@ -229,6 +229,7 @@ class AppStatusMixin:
                         "speed_str", "eta_str", "progress_age_seconds", "last_complete_at",
                         "files", "hashed_files", "code_index_files", "rag_files",
                         "rag_indexed_files", "rag_chunked_files", "rag_chunks", "file_cards",
+                        "pending_file_card_enrichment",
                     ):
                         if key in item:
                             row[key] = item[key]
@@ -312,7 +313,6 @@ class AppStatusMixin:
                     "preprocessing": fs.preprocessing,
                     "subagents": fs.subagents,
                     "agent_os": fs.agent_os,
-                    "dashboard": fs.dashboard,
                     "work_orchestrator": fs.work_orchestrator,
                     "laya": fs.laya,
                 },

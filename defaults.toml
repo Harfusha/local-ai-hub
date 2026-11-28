@@ -1074,7 +1074,6 @@ respect_disabled_marker = true
 stop_managed_ollama_on_stop = true
 
 [monitoring]
-dashboard_enabled = true # legacy compatibility flag; browser UI retired
 live_event_buffer = 2500
 live_max_batch = 200
 

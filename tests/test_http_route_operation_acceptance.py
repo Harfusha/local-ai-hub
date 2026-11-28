@@ -185,8 +185,8 @@ def test_http_post_declaration_not_found_returns_http_404(
         "retryable": False,
         "error_code": "declaration_not_found",
         "error": "Declaration of 'missing_symbol' not found",
-        "request_id": body["request_id"],
     }
+    assert "request_id" not in body
 
 
 def test_http_get_declaration_compatibility_route_is_removed(running_http_hub, tmp_path):
@@ -755,8 +755,8 @@ def test_http_post_agent_state_cleanup_forwards_retention_policy(running_http_hu
     assert url == f"{base_url}/api/agent-state/cleanup"
     assert status == 200
     assert calls == [21]
-    assert result == {**response_data, "request_id": result.get("request_id")}
-    assert isinstance(result["request_id"], str) and result["request_id"]
+    assert result == response_data
+    assert "request_id" not in result
 
 
 def test_http_post_agent_state_swarm_dispatch_forwards_explicit_scope(running_http_hub, monkeypatch, tmp_path):
@@ -798,8 +798,8 @@ def test_http_post_agent_state_swarm_dispatch_forwards_explicit_scope(running_ht
     assert url == f"{base_url}/api/agent-state/swarm/dispatch"
     assert status == 200
     assert calls == [payload]
-    assert result == {**response_data, "request_id": result.get("request_id")}
-    assert isinstance(result["request_id"], str) and result["request_id"]
+    assert result == response_data
+    assert "request_id" not in result
 
 
 def test_http_get_agent_state_swarm_forwards_state_and_limit(running_http_hub, monkeypatch, tmp_path):

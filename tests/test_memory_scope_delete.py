@@ -14,7 +14,7 @@ from local_ai_hub.app import LocalAIApp
 def test_retired_tenant_header_is_rejected_before_root_scoped_delete(tmp_path):
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 39129\nstate_dir = "{(tmp_path / "state").as_posix()}"\n',
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 39129\nstate_dir = "{(tmp_path / "state").as_posix()}"\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

@@ -151,7 +151,7 @@ def test_checkpoint_store_roundtrip_preserves_fields_at_mcp_wire(tmp_path, monke
     assert actual["next_action"] == checkpoint.next_action
     assert actual["affected_paths"] == list(checkpoint.affected_paths)
     assert actual["evidence_ids"] == list(checkpoint.evidence_ids)
-    assert actual["blockers"] == list(checkpoint.blockers)
+    assert actual.get("blockers") == list(checkpoint.blockers), actual
     assert actual["state_data"]["marker"] == "kept"
     assert actual["state_data"]["memory_context"]["context"]["task_id"] == task.task_id
 
@@ -526,7 +526,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
         1.0,
     )
 
-    with pytest.raises(ValueError, match="contract must be an object"):
+    with pytest.raises(ValueError, match="task contract requires goal"):
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -763,7 +763,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
-            "task": "wire task",
+            "contract": {"goal": "wire task"},
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -774,17 +774,15 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
 
     rejected, rejected_structured = invoke(128)
     assert client.requests[-1]["response_budget_tokens"] == 128
-    assert rejected_structured.get("mutation_applied") is False, {
-        key: rejected_structured.get(key)
-        for key in ("error", "status_code", "request_id", "mutation_applied", "operation_not_started", "task_id", "context_id")
-    }
+    assert rejected_structured.get("mutation_applied") is False, rejected_structured
     assert rejected_structured["operation_not_started"] is True
-    assert rejected_structured["request_id"] == "request-wire"
+    assert rejected_structured["context_id"] == "context-wire"
+    assert "request_id" not in rejected_structured
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
-    assert accepted_structured["context_id"] == "context-wire"
-    assert accepted_structured["request_id"] == "request-wire"
+    assert accepted_structured.get("context_id") == "context-wire", accepted_structured
+    assert "request_id" not in accepted_structured
     assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
     assert "original_tokens" not in accepted["response_budget"]
     assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
@@ -1243,7 +1241,7 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store, recovery=None, debug_traces=None))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_agent_state_tasks_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
+    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_agent_state_tasks")
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/tasks"
     handler.headers = {"Content-Type": "application/json"}

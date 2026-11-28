@@ -207,22 +207,22 @@ concise_local_output = true    # Default: true — injects Caveman style (ultra)
 compress_local_input = true    # Default: true — compacts excessive whitespace in safe plain-text prompts
 ```
 
-### Instruction & Skill Compression (`caveman-compress`)
+### Instruction & Skill Compression (`compress-instructions`)
 
 To automatically compress agent instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `rules.md`, `*.mdc`, `SKILL.md`) using local models in Caveman Ultra mode:
 
 ```bash
 # Stage a candidate with byte-verified backup and semantic review; source files stay unchanged:
-python tools/hubctl.py caveman-compress --root /path/to/project
+python tools/hubctl.py compress-instructions --root /path/to/project
 
 # Inspect the exact staged manifest; copy its manifest_sha256 from the JSON result:
-python tools/hubctl.py caveman-compress review-staged --root /path/to/project --manifest /path/from/staging/manifest.json
+python tools/hubctl.py compress-instructions review-staged --root /path/to/project --manifest /path/from/staging/manifest.json
 
 # Apply only those reviewed bytes using that exact digest:
-python tools/hubctl.py caveman-compress apply-staged --root /path/to/project --manifest /path/from/staging/manifest.json --manifest-sha256 DIGEST_FROM_REVIEW
+python tools/hubctl.py compress-instructions apply-staged --root /path/to/project --manifest /path/from/staging/manifest.json --manifest-sha256 DIGEST_FROM_REVIEW
 
 # Restore the original bytes using the same unchanged manifest digest:
-python tools/hubctl.py caveman-compress restore-staged --root /path/to/project --manifest /path/from/staging/manifest.json --manifest-sha256 DIGEST_FROM_REVIEW
+python tools/hubctl.py compress-instructions restore-staged --root /path/to/project --manifest /path/from/staging/manifest.json --manifest-sha256 DIGEST_FROM_REVIEW
 ```
 
 All compressions strictly enforce:

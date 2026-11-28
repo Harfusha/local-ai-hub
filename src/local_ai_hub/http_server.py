@@ -342,7 +342,7 @@ _GAMING_DRAIN_TIMEOUT_SECONDS = 4.5
 
 
 # Monitoring/control reads must never appear as workload. Keep this hard safety set
-# independent of user config so a dashboard refresh cannot create immortal active jobs.
+# independent of user config so a UI refresh cannot create immortal active jobs.
 MONITOR_PATHS = {
     "/health", "/ready", "/api/live", "/api/live/status",
     "/api/status", "/api/mode", "/api/capabilities", "/api/metrics", "/api/adoption",
@@ -509,10 +509,10 @@ def _http_admin_action(method: str, path: str) -> str | None:
             return "maintenance"
         return {
             "/api/admin/mode": "mode.control",
-            "/api/updates": "maintenance",
             "/api/bundle/import": "bundle.import",
             "/api/config": "config.write",
             "/api/config/update": "config.write",
+            "/api/updates": "maintenance",
             "/api/db/query": "db.query",
             "/api/models/manage": "model.manage",
         }.get(path)

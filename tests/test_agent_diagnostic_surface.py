@@ -6,6 +6,11 @@ from local_ai_hub.agent_diagnostics import (
     detailed_diagnostics_enabled,
     project_agent_response,
 )
+from local_ai_hub.agent_surface import diagnostics_disabled_response
+
+
+def test_disabled_diagnostics_point_to_desktop_settings():
+    assert "desktop settings" in diagnostics_disabled_response()["error"].casefold()
 
 
 def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics():
@@ -25,7 +30,7 @@ def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics()
     projected = project_agent_response(result, enabled=False)
     assert projected == {
         key: value for key, value in result.items()
-        if key not in {"_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
+        if key not in {"request_id", "_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
     } | {"results": [{"path": "a.py", "line": 7}]}
     assert projected["duration_ms"] == 12.5
     assert result["results"][0]["model_debug"] == "hidden"

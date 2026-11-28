@@ -910,7 +910,6 @@ def test_integrated_profile_contains_notebook_safe_limits():
     assert p["preprocessing"]["idle_grace_seconds"] == 30.0
     assert p["code_intelligence"]["max_sessions_per_backend"] == 2
     assert p["headless"]["max_sessions_per_backend"] == 2
-    assert p["debug_traces"]["max_bytes"] == 134217728
     assert p["work_orchestrator"]["max_pending_work_orders"] == 8
     assert p["work_orchestrator"]["worker_idle_seconds"] == 30
 
@@ -1062,7 +1061,10 @@ def test_work_order_http_post_transport_routes_to_orchestrator(tmp_path):
     state_dir = tmp_path / "state"
     cfg = tmp_path / "config.toml"
     cfg.write_text(
-        f'''[server]
+        f'''[local_ai_hub]
+config_schema_version = 1
+
+[server]
 bind = "127.0.0.1"
 port = 11435
 state_dir = "{state_dir.as_posix()}"

@@ -15,6 +15,7 @@ def test_config_migration_moves_legacy_trace_settings_and_keeps_recovery_copy(tm
         "# operator note\n[server]\nstate_dir = \"state\"\n\n"
         "[features]\ndashboard = true\nvision = false\n\n"
         "[telemetry]\nmode = \"minimal\"\n\n"
+        "[monitoring]\ndashboard_enabled = true\n\n"
         "[debug_traces]\nenabled = true\nmax_sessions = 17\nmax_bytes = 4096\n"
     )
     path.write_text(original, encoding="utf-8")
@@ -30,6 +31,7 @@ def test_config_migration_moves_legacy_trace_settings_and_keeps_recovery_copy(tm
     assert migrated["telemetry"]["max_bytes"] == 4096
     assert migrated["local_ai_hub"]["config_schema_version"] == 1
     assert migrated["features"] == {"vision": False}
+    assert "dashboard_enabled" not in migrated["monitoring"]
     assert "debug_traces" not in migrated
     assert "operator note" in path.read_text(encoding="utf-8")
     assert run_config_migrations(path)["status"] == "current"
@@ -40,11 +42,13 @@ def test_update_migration_removes_retired_dashboard_feature_once_from_both_confi
     runtime = tmp_path / "config.runtime.toml"
     original = (
         "[local_ai_hub]\nconfig_schema_version = 1\n\n"
-        "[features]\ndashboard = true\nvision = false\n"
+        "[features]\ndashboard = true\nvision = false\n\n"
+        "[monitoring]\ndashboard_enabled = true\n"
     )
     runtime_original = (
         "[local_ai_hub]\nconfig_schema_version = 1\n\n"
-        "[features]\ndashboard = true\n"
+        "[features]\ndashboard = true\n\n"
+        "[monitoring]\ndashboard_enabled = true\n"
     )
     path.write_text(original, encoding="utf-8")
     runtime.write_text(runtime_original, encoding="utf-8")
@@ -58,6 +62,8 @@ def test_update_migration_removes_retired_dashboard_feature_once_from_both_confi
     ]
     assert tomllib.loads(path.read_text(encoding="utf-8"))["features"] == {"vision": False}
     assert "dashboard" not in tomllib.loads(runtime.read_text(encoding="utf-8"))["features"]
+    assert "dashboard_enabled" not in tomllib.loads(path.read_text(encoding="utf-8"))["monitoring"]
+    assert "dashboard_enabled" not in tomllib.loads(runtime.read_text(encoding="utf-8"))["monitoring"]
     assert run_config_migrations(path)["status"] == "current"
 
 
@@ -73,6 +79,18 @@ def test_runtime_rejects_retired_dashboard_feature_until_update_migrates_it(tmp_
         load_config(path, probe_hardware=False)
 
 
+def test_runtime_rejects_retired_dashboard_monitoring_toggle_until_update_migrates_it(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+        "[monitoring]\ndashboard_enabled = true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match=r"monitoring\.dashboard_enabled.*retired"):
+        load_config(path, probe_hardware=False)
+
+
 def test_default_configs_do_not_reintroduce_retired_dashboard_feature():
     root = Path(__file__).resolve().parents[1]
     for path in (
@@ -80,7 +98,9 @@ def test_default_configs_do_not_reintroduce_retired_dashboard_feature():
         root / "src/local_ai_hub/defaults.toml",
         root / "config.toml.example",
     ):
-        assert "dashboard" not in tomllib.loads(path.read_text(encoding="utf-8"))["features"]
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+        assert "dashboard" not in config["features"]
+        assert "dashboard_enabled" not in config.get("monitoring", {})
 
 
 def test_config_migration_maps_nested_trace_table_and_respects_explicit_storage_limits(tmp_path):

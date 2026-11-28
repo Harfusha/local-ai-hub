@@ -79,6 +79,97 @@ fn workload_count(snapshot: &Value, total_key: &str, rows_key: &str) -> Option<(
         .map(|rows| (rows, false))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MetricCount {
+    Unavailable,
+    Unknown,
+    Value(u64),
+}
+
+fn active_count(snapshot: &Value, path: &str, states: &[&str]) -> MetricCount {
+    let Some(counts) = snapshot.pointer(path).and_then(Value::as_object) else {
+        return MetricCount::Unavailable;
+    };
+    if path
+        .rsplit_once('/')
+        .map(|(parent, key)| format!("{parent}/{key}_truncated"))
+        .and_then(|path| snapshot.pointer(&path))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return MetricCount::Unknown;
+    }
+    let mut total = 0_u64;
+    for state in states {
+        if let Some(count) = counts.get(*state) {
+            let Some(count) = count.as_u64().and_then(|count| total.checked_add(count)) else {
+                return MetricCount::Unknown;
+            };
+            total = count;
+        }
+    }
+    MetricCount::Value(total)
+}
+
+fn metric_stale(snapshot: &Value, dependency: &str) -> bool {
+    snapshot["snapshot_stale"].as_bool() == Some(true)
+        || snapshot
+            .get("dependency_status")
+            .and_then(|status| status.get(dependency))
+            .and_then(|status| status.get("stale"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+fn telemetry_line(snapshot: &Value) -> String {
+    let Some(obs) = snapshot.get("observability") else {
+        return "Telemetry unavailable".into();
+    };
+    if obs["enabled"].as_bool() == Some(false) {
+        return "Telemetry disabled".into();
+    }
+    if obs["stale"].as_bool() == Some(true) || obs["summary_cache_stale"].as_bool() == Some(true) {
+        return "Telemetry stale".into();
+    }
+    if obs["mode"].as_str() == Some("minimal") {
+        let requests = obs["requests_total"]
+            .as_u64()
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "Unknown".into());
+        let errors = obs["errors_total"]
+            .as_u64()
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "Unknown".into());
+        return format!("Process totals: {requests} requests · {errors} errors");
+    }
+    if obs["data_available"].as_bool() != Some(true) {
+        return "Telemetry unavailable".into();
+    }
+    let failures = obs["failures"]
+        .as_u64()
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "Unknown".into());
+    let failure_rate = obs["failure_rate"]
+        .as_f64()
+        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        .map(|value| format!("{:.1}%", value * 100.0))
+        .unwrap_or_else(|| "Unknown".into());
+    let p95 = obs["p95_duration_ms"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| format!("{value:.1} ms"))
+        .unwrap_or_else(|| "Unknown".into());
+    let queue = obs["avg_queue_wait_ms"]
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| format!("{value:.1} ms"))
+        .unwrap_or_else(|| "Unknown".into());
+    let scope = obs["scope"].as_str().unwrap_or("unknown");
+    format!(
+        "Failures: {failures} · failure rate: {failure_rate} · p95: {p95} · avg queue wait: {queue} · {scope} scope"
+    )
+}
+
 pub fn project_progress(project: &Value) -> Option<f32> {
     project["overall_progress_pct"]
         .as_f64()
@@ -203,6 +294,40 @@ pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
                     .unwrap_or_else(|| format!("{label}: Unavailable"));
                 ui.label(value);
             }
+            for (label, path, dependency, states) in [
+                (
+                    "Active async jobs",
+                    "/async_jobs/counts",
+                    "async_jobs",
+                    &["queued", "running"][..],
+                ),
+                (
+                    "Active work orders",
+                    "/work_orchestrator/states",
+                    "work_orchestrator",
+                    &[
+                        "queued",
+                        "planning",
+                        "executing",
+                        "integrating",
+                        "verifying",
+                    ][..],
+                ),
+            ] {
+                let value = match active_count(snapshot, path, states) {
+                    MetricCount::Unavailable => "Unavailable".into(),
+                    MetricCount::Unknown => "Unknown".into(),
+                    MetricCount::Value(count) => count.to_string(),
+                };
+                ui.label(format!(
+                    "{label}: {value}{}",
+                    if metric_stale(snapshot, dependency) {
+                        " (stale)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
         });
         ui.collapsing("Recent request durations (ms)", |ui| {
             let samples = recent_durations(snapshot);
@@ -234,6 +359,11 @@ pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
                     color,
                 );
             }
+        });
+    }
+    if view == "Overview" {
+        ui.collapsing("Request telemetry", |ui| {
+            ui.label(telemetry_line(snapshot));
         });
     }
     if matches!(
@@ -601,6 +731,89 @@ mod tests {
                 "pending_jobs"
             ),
             Some((2, false))
+        );
+    }
+    #[test]
+    fn active_workload_counts_distinguish_missing_zero_and_active_states() {
+        assert_eq!(
+            active_count(&json!({}), "/async_jobs/counts", &["queued", "running"]),
+            MetricCount::Unavailable
+        );
+        assert_eq!(
+            active_count(
+                &json!({"async_jobs":{"counts":{"done":4,"failed":2}}}),
+                "/async_jobs/counts",
+                &["queued", "running"]
+            ),
+            MetricCount::Value(0)
+        );
+        assert_eq!(
+            active_count(
+                &json!({"work_orchestrator":{"states":{"queued":2,"executing":3,"complete":9,"failed":4}}}),
+                "/work_orchestrator/states",
+                &[
+                    "queued",
+                    "planning",
+                    "executing",
+                    "integrating",
+                    "verifying"
+                ]
+            ),
+            MetricCount::Value(5)
+        );
+        assert_eq!(
+            active_count(
+                &json!({"async_jobs":{"counts":{"running":"unknown"}}}),
+                "/async_jobs/counts",
+                &["queued", "running"]
+            ),
+            MetricCount::Unknown
+        );
+        assert_eq!(
+            active_count(
+                &json!({"async_jobs":{"counts":{"done":12},"counts_truncated":true}}),
+                "/async_jobs/counts",
+                &["queued", "running"]
+            ),
+            MetricCount::Unknown
+        );
+        assert!(metric_stale(
+            &json!({"dependency_status":{"async_jobs":{"stale":true}}}),
+            "async_jobs"
+        ));
+    }
+    #[test]
+    fn request_telemetry_preserves_disabled_unavailable_stale_and_measured_values() {
+        assert_eq!(telemetry_line(&json!({})), "Telemetry unavailable");
+        assert_eq!(
+            telemetry_line(&json!({"observability":{"enabled":false}})),
+            "Telemetry disabled"
+        );
+        assert_eq!(
+            telemetry_line(
+                &json!({"observability":{"enabled":true,"mode":"full","data_available":false}})
+            ),
+            "Telemetry unavailable"
+        );
+        assert_eq!(
+            telemetry_line(
+                &json!({"observability":{"enabled":true,"stale":true,"data_available":true}})
+            ),
+            "Telemetry stale"
+        );
+        assert_eq!(
+            telemetry_line(
+                &json!({"observability":{"enabled":true,"mode":"minimal","requests_total":9,"errors_total":2}})
+            ),
+            "Process totals: 9 requests · 2 errors"
+        );
+        assert_eq!(
+            telemetry_line(&json!({"observability":{"enabled":true,"mode":"full","data_available":true,"failures":3,"failure_rate":0.15,"p95_duration_ms":42.0,"avg_queue_wait_ms":7.0,"scope":"process"}})),
+            "Failures: 3 · failure rate: 15.0% · p95: 42.0 ms · avg queue wait: 7.0 ms · process scope"
+        );
+        assert_eq!(
+            telemetry_line(&json!({"observability":{"enabled":true,"mode":"full","data_available":true,"failures":3,"failure_rate":1.5,"p95_duration_ms":-2.0,"avg_queue_wait_ms":7.0,"scope":"process"}})),
+            "Failures: 3 · failure rate: Unknown · p95: Unknown · avg queue wait: 7.0 ms · process scope"
         );
     }
     #[test]

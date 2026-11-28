@@ -289,7 +289,7 @@ def test_ci_separates_required_quality_and_release_gates() -> None:
         assert gate in package.group(1)
 
     release = re.search(r"(?ms)^  release:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", ci)
-    assert release is not None and "needs: [package]" in release.group(1)
+    assert release is not None and "needs: [package, native-desktop-release]" in release.group(1)
 
     assert "tests/test_gitlink_fixtures.py" in ci
     assert "git submodule status" in ci
