@@ -187,14 +187,16 @@ def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "publish task"],
                    check=True, capture_output=True)
+    checkout = tmp_path / "fresh-checkout"
+    subprocess.run(["git", "clone", "--quiet", str(root), str(checkout)], check=True, capture_output=True)
 
     fresh_state_dir = tmp_path / "fresh"
     fresh_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "agent_state.sqlite"))
-    loaded = fresh_checkout_runtime.get("clone-task", repo_root=str(root))
+    loaded = fresh_checkout_runtime.get("clone-task", repo_root=str(checkout))
 
     assert loaded is not None, (fresh_checkout_runtime.state_store.enabled,
-                                (root / ".local-ai-hub/agent-os").exists(),
-                                list((root / ".local-ai-hub/agent-os").rglob("*.json")))
+                                (checkout / ".local-ai-hub/agent-os").exists(),
+                                list((checkout / ".local-ai-hub/agent-os").rglob("*.json")))
     assert loaded.task_id == active.task_id
     assert loaded.status is active.status
     assert (fresh_state_dir / "agent_state.sqlite").is_file()
