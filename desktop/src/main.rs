@@ -125,6 +125,15 @@ fn view_location(target: &str) -> Option<(usize, usize)> {
     })
 }
 fn task_event_stream(task_id: &str) -> String { format!("task:{}", task_id.trim()) }
+fn plan_snapshot_changed(previous: &Value, next: &Value) -> bool {
+    match (
+        previous.pointer("/execution/execution_snapshot_id").and_then(Value::as_str),
+        next.pointer("/execution/execution_snapshot_id").and_then(Value::as_str),
+    ) {
+        (Some(previous), Some(next)) => previous != next,
+        _ => true,
+    }
+}
 fn view_request(view: &str, root: &str, id: &str, task_offset: i64) -> Value {
     let op = match view {
         "Plans" => "plans", "Plan board" => "plan_board", "Semaphores" => "semaphores",
@@ -272,6 +281,18 @@ impl Desktop {
                             }
                             value["events"] = Value::Array(self.live_events.clone());
                             value["desktop_event_buffer_limit"] = json!(500);
+                        }
+                        if done.label == "Plan execution" && self.plan_task_offset > 0
+                            && self.snapshot_view == "Plan execution"
+                            && self.snapshot.as_ref().is_some_and(|previous| plan_snapshot_changed(previous, &value))
+                        {
+                            self.plan_task_offset = 0;
+                            self.snapshot = None;
+                            self.snapshot_view.clear();
+                            self.rows.clear();
+                            self.visible.clear();
+                            self.status = "Plan changed while paging. Refresh to restart at the first page.".into();
+                            return;
                         }
                         self.rows.clear();
                         self.reveal_trace = false;
@@ -1035,6 +1056,16 @@ mod tests {
         assert_eq!(task_event_stream(" task_1 "), "task:task_1");
         let (page, view) = view_location("Agent event stream").expect("event stream view exists");
         assert_eq!(PAGES[page].1[view], "Agent event stream");
+    }
+    #[test]
+    fn plan_paging_rejects_changed_or_missing_snapshot_identity() {
+        let original = json!({"execution":{"execution_snapshot_id":"snapshot-a"}});
+        let same = json!({"execution":{"execution_snapshot_id":"snapshot-a"}});
+        let changed = json!({"execution":{"execution_snapshot_id":"snapshot-b"}});
+        let missing = json!({"execution":{}});
+        assert!(!plan_snapshot_changed(&original, &same));
+        assert!(plan_snapshot_changed(&original, &changed));
+        assert!(plan_snapshot_changed(&original, &missing));
     }
     #[test]
     fn rows_are_bounded() {
