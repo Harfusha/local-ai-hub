@@ -44,7 +44,7 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
     assert validate_operation_arguments(
         "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": None},
     ) is None
-    for value in (None, 128):
+    for value in (128,):
         assert validate_operation_arguments(
             "local_ai_repo", "search", {"query": "Widget", "max_response_tokens": value},
         ) is None
@@ -66,8 +66,12 @@ def test_context_accepts_common_phase_aliases():
     error = validate_operation_arguments(
         "local_ai_repo", "context", {"query": "Widget", "phase": "bogus"},
     )
-    assert error is not None and "must be one of plan" in error
+    assert error is not None and "must be one of plan, planning" in error
     assert "must be one of ," not in error
+    empty_phase_error = validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "Widget", "phase": ""},
+    )
+    assert empty_phase_error == error
 
 
 def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
@@ -189,7 +193,7 @@ def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeyp
     })
 
     assert result[1]["success"] is False
-    assert "must be one of plan" in result[1]["error"]
+    assert "must be one of plan, planning" in result[1]["error"]
     assert called is False
 
 

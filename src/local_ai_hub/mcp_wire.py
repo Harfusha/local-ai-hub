@@ -984,6 +984,84 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         )]
         return content, best
 
+    def pubsub_page_prefix() -> Any:
+        if (name != "local_ai_coord" or arguments.get("action") != "pubsub_poll"
+                or not isinstance(value, dict) or value.get("success") is not True
+                or not isinstance(value.get("messages"), list) or len(value["messages"]) < 2):
+            return None
+        after_seq = arguments.get("after_seq", 0)
+        if after_seq is None:
+            after_seq = 0
+        if type(after_seq) is not int or after_seq < 0:
+            return None
+        sequences = []
+        for message in value["messages"]:
+            if not isinstance(message, dict):
+                return None
+            sequence = message.get("sequence", message.get("seq"))
+            if type(sequence) is not int or sequence <= (sequences[-1] if sequences else after_seq):
+                return None
+            sequences.append(sequence)
+
+        requested, _profile, _reuse_key, enabled = services_module._response_budget("coord", {
+            "max_response_tokens": arguments.get("max_response_tokens", 0),
+            "response_profile": arguments.get("response_profile", ""),
+            "reuse_key": arguments.get("reuse_key", ""), "tool": name,
+        })
+        if not enabled:
+            return None
+        detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
+        detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
+        source = services_module.project_pubsub_poll_response(
+            value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"),
+        )
+        if not isinstance(source, dict) or not isinstance(source.get("messages"), list):
+            return None
+        source_messages = source["messages"]
+        if len(source_messages) != len(sequences):
+            return None
+
+        prior_budget = value.get("response_budget")
+        original_tokens = (
+            prior_budget.get("original_tokens")
+            if isinstance(prior_budget, dict)
+            and type(prior_budget.get("original_tokens")) is int
+            else services_module.json_tokens(source)
+        )
+        low, high, best = 1, len(source_messages) - 1, None
+        while low <= high:
+            count = (low + high) // 2
+            candidate = services_module.copy.deepcopy(source)
+            candidate["messages"] = source_messages[:count]
+            candidate["count"] = count
+            candidate["cursor"] = sequences[count - 1]
+            candidate["has_more"] = True
+            candidate.update(partial=True, truncated=True, complete=False)
+            candidate["response_budget"] = {
+                "requested_tokens": requested, "original_tokens": original_tokens,
+                "returned_tokens": 0, "truncated": True, "unit": "estimated_tokens",
+            }
+            for _ in range(16):
+                returned = services_module.json_tokens(
+                    services_module._mcp_wire_view(candidate, structured=True),
+                )
+                candidate["response_budget"]["returned_tokens"] = returned
+                if services_module.json_tokens(
+                    services_module._mcp_wire_view(candidate, structured=True),
+                ) == returned:
+                    break
+            if returned <= requested:
+                best = candidate
+                low = count + 1
+            else:
+                high = count - 1
+        if best is None:
+            return None
+        content = [services_module.mcp_types.TextContent(
+            type="text", text=services_module.json_dumps(best),
+        )]
+        return content, best
+
     def source_slice_prefix() -> Any:
         if (name != "local_ai_artifact" or arguments.get("action") != "source"
                 or not isinstance(value, dict) or value.get("success") is not True
@@ -1138,8 +1216,11 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
                 or services_module.json.dumps(structured.get("messages"), sort_keys=True, separators=(",", ":")) != expected_messages
                 or not isinstance(text_value, dict)
                 or services_module.json.dumps(text_value.get("messages"), sort_keys=True, separators=(",", ":")) != expected_messages):
+            partial_page = pubsub_page_prefix()
+            if partial_page is not None:
+                return partial_page
             rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
-                         "error": "Pubsub messages exceed response budget; reduce limit or increase max_response_tokens"}
+                         "error": "The first complete pubsub message exceeds response budget; increase max_response_tokens"}
             return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
     if (name == "local_ai_artifact" and arguments.get("action") == "get"
             and isinstance(value, dict) and value.get("success") is True

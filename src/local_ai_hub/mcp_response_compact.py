@@ -262,6 +262,11 @@ def _compact(
             *(services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if task_kind == "hardware_benchmark" else ()),
             *(services_module._VERIFY_PROTECTED_KEYS if task_kind == "verify" else ()),
         )))
+        pubsub_source = (
+            services_module.copy.deepcopy(compacted)
+            if pubsub_messages is not None and isinstance(compacted, dict)
+            else None
+        )
         compacted = services_module.budget_response(
             compacted,
             max_tokens=requested,
@@ -276,8 +281,55 @@ def _compact(
             or services_module.json.dumps(compacted.get("messages"), sort_keys=True, separators=(",", ":"))
             != services_module.json.dumps(pubsub_messages, sort_keys=True, separators=(",", ":"))
         ):
-            return {"success": False, "status_code": 413, "terminal": True, "retryable": False,
-                    "error": "Pubsub messages exceed response budget; reduce limit or increase max_response_tokens"}
+            source = pubsub_source
+            after_seq = options.get("after_seq", 0)
+            if after_seq is None:
+                after_seq = 0
+            if (isinstance(source, dict) and isinstance(source.get("messages"), list)
+                    and len(source["messages"]) > 1 and type(after_seq) is int and after_seq >= 0):
+                sequences = []
+                for message in source["messages"]:
+                    sequence = message.get("sequence", message.get("seq")) if isinstance(message, dict) else None
+                    if type(sequence) is not int or sequence <= (sequences[-1] if sequences else after_seq):
+                        sequences = []
+                        break
+                    sequences.append(sequence)
+                low, high, best = 1, len(sequences) - 1, None
+                while sequences and low <= high:
+                    count = (low + high) // 2
+                    prefix = source["messages"][:count]
+                    candidate = services_module.copy.deepcopy(source)
+                    candidate.update(
+                        messages=prefix, count=count, cursor=sequences[count - 1],
+                        has_more=True, partial=True, truncated=True, complete=False,
+                        response_budget={
+                            "requested_tokens": requested,
+                            "original_tokens": services_module.json_tokens(source),
+                            "returned_tokens": 0, "truncated": True,
+                            "unit": "estimated_tokens",
+                        },
+                    )
+                    prefix_budget = services_module.budget_response(
+                        candidate, max_tokens=requested, profile=profile,
+                        protected_keys=tuple(dict.fromkeys((
+                            *protected_keys, "count", "cursor", "has_more", "partial", "truncated", "complete",
+                        ))), token_metadata=services_module.efficiency_metadata(),
+                    )
+                    if (isinstance(prefix_budget, dict) and prefix_budget.get("success") is True
+                            and prefix_budget.get("messages") == prefix
+                            and prefix_budget.get("cursor") == sequences[count - 1]
+                            and services_module.json_tokens(prefix_budget) <= requested):
+                        best = prefix_budget
+                        low = count + 1
+                    else:
+                        high = count - 1
+                if best is None:
+                    return {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                            "error": "The first complete pubsub message exceeds response budget; increase max_response_tokens"}
+                compacted = best
+            else:
+                return {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                        "error": "The first complete pubsub message exceeds response budget; increase max_response_tokens"}
         if wait_event is not None and any(
             key in wait_event and (not isinstance(compacted, dict) or key not in compacted
                 or services_module.json.dumps(compacted[key], sort_keys=True, separators=(",", ":"))

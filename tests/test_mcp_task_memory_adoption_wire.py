@@ -341,9 +341,9 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             assert not {"token_efficiency", "reused"}.intersection(payload)
             if payload.get("success") is True:
                 assert isinstance(payload.get("request_id"), str)
+            if requested >= 128 and "requested_tokens" in payload["response_budget"]:
+                assert payload["response_budget"]["requested_tokens"] == requested
             if requested >= 128:
-                if "requested_tokens" in payload["response_budget"]:
-                    assert payload["response_budget"]["requested_tokens"] == requested
                 assert payload["response_budget"]["returned_tokens"] <= requested
     if return_store:
         return expected, calls, results, tasks
