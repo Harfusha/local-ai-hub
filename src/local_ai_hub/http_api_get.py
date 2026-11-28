@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .http_server_proxy import services_module
+from .repo_plan.schema_validation import RepoPlanValidationError
 
 
 class HttpGetMixin:
@@ -261,7 +262,7 @@ class HttpGetMixin:
                 from .http_post_agent_state import _canonical_project_incidents
                 try:
                     incidents = _canonical_project_incidents(request_root, limit=limit)
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, RepoPlanValidationError) as exc:
                     self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                 if resolved_raw is not None:
                     resolved = str(resolved_raw).strip().lower() in {"true", "1", "yes"}
@@ -307,7 +308,7 @@ class HttpGetMixin:
                         from .http_post_memory import _canonical_project_memory
                         try:
                             records = _canonical_project_memory(str(root_val), record_id=rec_id)
-                        except (OSError, ValueError) as exc:
+                        except (OSError, ValueError, RepoPlanValidationError) as exc:
                             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                         if not records:
                             self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
@@ -383,7 +384,7 @@ class HttpGetMixin:
                         records = _canonical_project_memory(
                             str(root_val), key=str(key_val or ""), query=str(query_val or ""), limit=limit_val,
                         )
-                    except (OSError, ValueError) as exc:
+                    except (OSError, ValueError, RepoPlanValidationError) as exc:
                         self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                     self._send(200, {"success": True, "records": records}); return
                 if scope_val is services_module.AgentScope.TASK:
@@ -413,7 +414,7 @@ class HttpGetMixin:
                     from .http_post_memory import _canonical_project_memory
                     try:
                         serialized.extend(_canonical_project_memory(str(root_val), limit=limit_val))
-                    except (OSError, ValueError) as exc:
+                    except (OSError, ValueError, RepoPlanValidationError) as exc:
                         self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                 self._send(200, {"success": True, "records": serialized[:limit_val]}); return
             if path == "/api/agent-state/events":
