@@ -1481,40 +1481,17 @@ class LocalAIHTTPServer(ThreadingHTTPServer):
 
 
 def _task_create_contract(payload: Mapping[str, Any]) -> GoalContract:
-    """Parse a contract object or construct one from its goal."""
+    """Parse the canonical nested GoalContract for a new task."""
+    if any(key in payload for key in (
+        "goal", "objective", "task", "title", "description", "scope", "acceptance_criteria",
+        "criteria", "non_goals", "constraints", "risk_profile", "slo_profile", "paths", "criterion",
+    )):
+        raise ValueError("task_create accepts contract fields only inside contract")
     contract_data = payload.get("contract")
-    goal = payload.get("goal")
-    objective = payload.get("objective")
-    criteria = payload.get("acceptance_criteria")
-    for name, value in (("goal", goal), ("objective", objective)):
-        if value is not None and (not isinstance(value, str) or not value.strip()):
-            raise ValueError(f"{name} must be a non-empty string")
-    if goal and objective and goal.strip() != objective.strip():
-        raise ValueError("goal and objective must match when both are provided")
-    if criteria is not None and type(criteria) is not list:
-        raise ValueError("acceptance_criteria must be an array")
-    flat_goal = (goal or objective or "").strip()
-    if contract_data is None:
-        if not flat_goal:
-            raise ValueError("task_create requires contract.goal, goal, or objective")
-        contract_data = {"goal": flat_goal}
-        if criteria is not None:
-            contract_data["acceptance_criteria"] = criteria
-    elif not isinstance(contract_data, Mapping):
-        raise ValueError("contract must be an object")
-    elif flat_goal:
-        nested_goal = contract_data.get("goal")
-        if nested_goal is not None:
-            if not isinstance(nested_goal, str) or nested_goal.strip() != flat_goal:
-                raise ValueError("contract.goal and goal/objective must match")
-        else:
-            contract_data = {**contract_data, "goal": flat_goal}
-    if criteria is not None and isinstance(contract_data, Mapping):
-        nested_criteria = contract_data.get("acceptance_criteria")
-        if nested_criteria is not None and list(nested_criteria) != criteria:
-            raise ValueError("contract.acceptance_criteria and acceptance_criteria must match")
-        if nested_criteria is None:
-            contract_data = {**contract_data, "acceptance_criteria": criteria}
+    if not isinstance(contract_data, Mapping):
+        raise ValueError("task_create requires contract.goal")
+    if not isinstance(contract_data.get("goal"), str) or not contract_data["goal"].strip():
+        raise ValueError("task_create requires contract.goal")
     return GoalContract.from_dict(contract_data)
 
 

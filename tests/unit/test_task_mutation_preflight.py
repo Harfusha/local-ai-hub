@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +34,9 @@ def _activate_coord(monkeypatch):
 
 
 def _contract() -> GoalContract:
-    return GoalContract(goal="preflight task", acceptance_criteria=(), scope=AgentScope.TASK)
+    return GoalContract(
+        goal="preflight task", acceptance_criteria=("complete preflight task",), scope=AgentScope.TASK,
+    )
 
 
 def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> dict[str, object]:
@@ -56,6 +59,19 @@ def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> 
 
 
 def _store(tmp_path) -> TaskStore:
+    control = tmp_path / ".local-ai-hub"
+    control.mkdir(exist_ok=True)
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "--quiet"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", ".local-ai-hub"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True, capture_output=True)
     return TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
 
 
@@ -430,7 +446,6 @@ def test_auto_worktree_git_failure_keeps_started_operation_unknown(tmp_path, mon
 def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
         task_id="complete-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
@@ -438,7 +453,11 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
     cleanup_calls = []
     monkeypatch.setattr(store, "cleanup_worktree", lambda *args, **kwargs: cleanup_calls.append(args))
 
-    completed = store.complete(created.task_id, actor=created.owner)
+    completed = store.complete(
+        created.task_id,
+        actor=created.owner,
+        operator_waiver={"consent": True, "reason": "unit test cleanup lifecycle"},
+    )
 
     assert completed.status is TaskStatus.COMPLETED
     assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
@@ -449,11 +468,11 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
 def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
         task_id="transition-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+    waiver = {"consent": True, "reason": "unit test cleanup lifecycle"}
     active = store.transition(
         created.task_id, TaskStatus.ACTIVE, reason="activate", actor=created.owner,
         idempotency_key="activate-transition-cleanup",
@@ -465,7 +484,7 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
 
     completed = store.transition(
         created.task_id, TaskStatus.COMPLETED, reason="complete", actor=created.owner,
-        idempotency_key="complete-transition-cleanup",
+        idempotency_key="complete-transition-cleanup", _operator_waiver=waiver,
     )
 
     assert active.status is TaskStatus.ACTIVE
@@ -480,12 +499,15 @@ def test_idle_reaper_accepts_scheduled_worktree_before_expiry(tmp_path, monkeypa
 
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
         auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-    completed = store.complete(created.task_id, actor=created.owner)
+    completed = store.complete(
+        created.task_id,
+        actor=created.owner,
+        operator_waiver={"consent": True, "reason": "unit test cleanup lifecycle"},
+    )
     monkeypatch.setattr(
         process_utils,
         "process_owner_state",
@@ -546,27 +568,32 @@ def test_goal_contract_rejects_non_string_goal(goal):
 def test_http_task_create_requires_canonical_contract(alias):
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="task_create requires contract.goal"):
+    with pytest.raises(ValueError, match="task_create (requires contract.goal|accepts contract fields only inside contract)"):
         _task_create_contract({alias: "legacy task text"})
 
     object_contract = _task_create_contract({"contract": {"goal": "canonical goal"}})
     assert object_contract.goal == "canonical goal"
 
 
-@pytest.mark.parametrize("field", ["goal", "objective"])
-def test_http_task_create_accepts_top_level_goal_or_objective(field):
+@pytest.mark.parametrize("field", [
+    "goal", "objective", "task", "title", "description", "scope", "acceptance_criteria",
+    "criteria", "non_goals", "constraints", "risk_profile", "slo_profile", "paths", "criterion",
+])
+def test_http_task_create_rejects_flat_contract_fields(field):
     from local_ai_hub.http_server import _task_create_contract
 
-    contract = _task_create_contract({field: "Fix agent responses"})
-    assert contract.goal == "Fix agent responses"
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
+        _task_create_contract({field: "Fix agent responses"})
 
 
-def test_http_task_create_accepts_top_level_acceptance_criteria():
+def test_http_task_create_accepts_nested_contract_fields():
     from local_ai_hub.http_server import _task_create_contract
 
     contract = _task_create_contract({
-        "objective": "Fix agent responses",
-        "acceptance_criteria": ["partial pages retain cursors"],
+        "contract": {
+            "goal": "Fix agent responses",
+            "acceptance_criteria": ["partial pages retain cursors"],
+        },
     })
     assert contract.acceptance_criteria == ("partial pages retain cursors",)
 
@@ -574,7 +601,7 @@ def test_http_task_create_accepts_top_level_acceptance_criteria():
 def test_http_task_create_rejects_conflicting_goal_sources():
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="must match"):
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
         _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
 
 
@@ -792,7 +819,10 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
-            "goal": "wire task",
+            "contract": {
+                "goal": "wire task",
+                "acceptance_criteria": ["preflight full memory response"],
+            },
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))

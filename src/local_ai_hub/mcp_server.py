@@ -927,7 +927,9 @@ def _repo_validation_arguments(action: str, candidates: dict[str, Any]) -> dict[
     }
     selected.update({
         name: value for name, value in candidates.items()
-        if (name in allowed_names or name in scoped_names) and value is not None
+        if (name in allowed_names or name in scoped_names)
+        and value is not None
+        and not (name == "phase" and value == "")
     })
     return selected
 

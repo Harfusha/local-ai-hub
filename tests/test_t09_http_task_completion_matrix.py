@@ -297,7 +297,7 @@ def test_task_completion_http_receipt_and_memory_matrix(
             assert app.agent_tasks.get(task_id) == before_checkpoint
             assert app.agent_state.events(f"task:{task_id}") == before_checkpoint_events
             with monkeypatch.context() as legacy_fixture:
-                legacy_fixture.setattr(app.agent_tasks, "_validate_memory_audit", lambda _task: None)
+                legacy_fixture.setattr(app.agent_tasks, "_validate_memory_audit", lambda _task, **_kwargs: None)
                 app.agent_tasks.checkpoint(task_id, checkpoint, actor="agent-t09")
         else:
             app.agent_tasks.checkpoint(task_id, checkpoint, actor="agent-t09")
@@ -376,7 +376,7 @@ def test_task_completion_http_receipt_and_memory_matrix(
                 "skipped-memory-requires-reason",
             }:
                 with monkeypatch.context() as legacy_fixture:
-                    legacy_fixture.setattr(app.agent_tasks, "_validate_memory_audit", lambda _task: None)
+                    legacy_fixture.setattr(app.agent_tasks, "_validate_memory_audit", lambda _task, **_kwargs: None)
                     app.agent_tasks.checkpoint(
                         task_id, checkpoint, actor=str(changes.get("task_owner", "agent-t09"))
                     )

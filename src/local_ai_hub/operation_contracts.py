@@ -1114,7 +1114,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                                       "max_compute_seconds": {"type": "number", "minimum": 0},
                                       "max_external_calls": {"type": "integer", "minimum": 0}}},
             "goal": {"type": "string", "default": ""},
-            "objective": {"type": "string", "default": ""},
             "target_paths": {"type": ["array", "null"], "items": {"type": "string"}},
             "test_command": {"type": "string", "default": ""},
             "author": {"type": "string", "default": "agent"},
@@ -1169,7 +1168,16 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "stream_id": {"type": "string", "default": ""},
             "events": {"type": "array", "items": {"type": "object"}},
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1000},
-            "contract": {"type": "object"},
+            "contract": {"type": "object", "required": ["goal"], "properties": {
+                "goal": {"type": "string", "minLength": 1},
+                "description": {"type": "string"},
+                "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                "scope": {"type": "string", "enum": ["global", "repository", "clone", "worktree", "branch", "task", "session"]},
+                "non_goals": {"type": "array", "items": {"type": "string"}},
+                "constraints": {"type": "array", "items": {"type": "string"}},
+                "risk_profile": {"type": "string"},
+                "slo_profile": {"type": "object"},
+            }},
             "checkpoint": {
                 "type": "object",
                 "description": "TaskCheckpoint. Intermediate checkpoints may omit memory_audit; task completion requires an audit when server memory items or warnings exist.",
@@ -1467,6 +1475,11 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
     # Global union conditions are redundant once the selector is fixed.
     schema = {key: deepcopy(raw[key]) for key in ("type", "properties", "required") if key in raw}
     schema["additionalProperties"] = False
+    if tool == "local_ai_repo" and action == "context":
+        schema["allOf"] = [{
+            "if": {"properties": {"guarded": {"const": True}}, "required": ["guarded"]},
+            "then": {"required": ["task_id"]},
+        }]
 
     def example_value(spec: dict[str, Any]) -> Any:
         if spec.get("enum"):
@@ -2091,7 +2104,7 @@ def _cached_operation_parameters_schema(
             properties.update(deepcopy(conditional_properties))
 
     if tool == "local_ai_repo":
-        properties["phase"] = {"type": "string", "enum": list(REPO_PHASES), "default": ""}
+        properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
         for field in ("max_tokens", "token_budget"):
             properties[field].update(minimum=0, maximum=100000)
         properties["steps"] = {
@@ -2230,6 +2243,17 @@ def _cached_operation_parameters_schema(
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
                 },
             },
+        })
+    if tool == "local_ai_repo" and "context" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {
+                "properties": {
+                    selector_field: {"const": "context"},
+                    "guarded": {"const": True},
+                },
+                "required": [selector_field, "guarded"],
+            },
+            "then": {"required": ["task_id"]},
         })
     if tool == "local_ai_artifact":
         parameters.setdefault("allOf", []).append({
@@ -2457,7 +2481,7 @@ def validate_operation_arguments(
         return f"invalid action for {tool}: expected one of {supported}"
     response_limit = arguments.get("max_response_tokens")
     if type(response_limit) is int and response_limit < 128:
-        return f"max_response_tokens must be >= 128 for action='{action}'"
+        return "max_response_tokens must be at least 128 when provided"
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
 
@@ -2639,6 +2663,10 @@ def validate_operation_arguments(
         if (not isinstance(criteria, list) or not criteria
                 or any(not isinstance(item, str) or not item.strip() for item in criteria)):
             return "task_create requires at least one non-empty acceptance criterion"
+    if tool == "local_ai_repo" and action == "context" and arguments.get("guarded") is True:
+        task_id = arguments.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            return "guarded context requires a non-empty task_id"
     for field in action_contract["required"]:
         if field not in arguments or (
             field in action_contract["non_empty"]
@@ -2669,7 +2697,7 @@ def validate_operation_arguments(
         allowed_values = schema.get("enum")
         if allowed_values is not None and field != contract.get("selector_field"):
             if value not in allowed_values:
-                values = ", ".join(str(item) for item in allowed_values)
+                values = ", ".join("empty string" if item == "" else str(item) for item in allowed_values)
                 return f"{field} must be one of {values} for action='{action}'"
         if isinstance(value, str) and "minLength" in schema and len(value) < int(schema["minLength"]):
             return f"{field} must have at least {schema['minLength']} characters for action='{action}'"

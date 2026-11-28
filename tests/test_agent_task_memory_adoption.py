@@ -158,6 +158,21 @@ def add_memory(
 
 
 def task_context(root: Path, *, memory: MemoryStore | None = None) -> ScopeContext:
+    root.mkdir(parents=True, exist_ok=True)
+    control = root / ".local-ai-hub"
+    if not (control / "project.json").is_file():
+        control.mkdir(exist_ok=True)
+        (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+        (control / "project.json").write_text(json.dumps({
+            "schema_version": 1,
+            "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+            "mode": "shared",
+        }), encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                       check=True, capture_output=True)
     coordination_id = repository_id(memory, root) if memory is not None else ""
     return ScopeContext(repository_id=coordination_id, branch="main", task_id="task-local")
 
@@ -363,7 +378,7 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
     try:
         task = tasks.create(
             _task_contract(goal="failure"),
-            ScopeContext(branch="main", task_id="incident-task"),
+            task_context(root_a),
             task_id="incident-context",
             repo_root=str(root_a),
         )
@@ -655,12 +670,13 @@ def test_stale_and_expired_memory_are_skipped_with_bounded_warnings(tmp_path: Pa
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
+    context = task_context(root, memory=memory)
     add_memory(memory, root=root, text="stale fact", status=MemoryStatus.STALE)
     add_memory(memory, root=None, text="expired fact", scope=AgentScope.GLOBAL, expires_at=time.time() - 1)
     token = with_agent("agent-a")
     try:
         task = tasks.create(
-            _task_contract(goal="skip stale context"), task_context(root), task_id="memory-stale",
+            _task_contract(goal="skip stale context"), context, task_id="memory-stale",
             repo_root=str(root),
     )
     finally:
@@ -812,13 +828,14 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
+    context = task_context(root, memory=memory)
     record = add_memory(memory, root=root, text="authoritative fact")
     token = with_agent("agent-a")
     task_id = "transition-memory-invariant"
     try:
         task = tasks.create(
             _task_contract(goal="Preserve authoritative fact through transition checkpoints"),
-            task_context(root),
+            context,
             task_id=task_id,
             repo_root=str(root),
     )
@@ -1010,6 +1027,8 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
     root_a, root_b = tmp_path / "repo-a", tmp_path / "repo-b"
     root_a.mkdir()
     root_b.mkdir()
+    context_a = task_context(root_a, memory=memory)
+    task_context(root_b, memory=memory)
     current = add_memory(memory, root=root_a, text="current repository fact")
     foreign_repo = add_memory(memory, root=root_b, text="foreign repository fact")
     same_repository_agent_fact = add_memory(memory, root=root_a, text="another agent's repository fact")
@@ -1031,7 +1050,9 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
     )
     tasks.set_memory_adoption(memory_store=memory, context_compiler=compiler)
     task_id = "blackboard-memory-scope"
-    context = ScopeContext(repository_id=repository_id(memory, root_a), branch="main", task_id=task_id)
+    context = ScopeContext(
+        repository_id=context_a.repository_id, branch="main", task_id=task_id,
+    )
 
     token = with_agent("agent-a")
     try:

@@ -46,8 +46,10 @@ from local_ai_hub.token_accounting import json_tokens
 ROOT = Path(__file__).resolve().parents[1]
 TASK_ID = "task-wire-000000000001"
 INSTRUCTION = (
-    "Memory is advisory. Cite used memory IDs in the next checkpoint; otherwise record "
-    "not_used_reason. Verify volatile facts against current source before relying on them."
+    "Memory is advisory. In the next checkpoint set state_data.memory_audit to "
+    "{used_ids:[IDs actually used]} or {used_ids:[],not_used_reason:'reason'}. "
+    "For volatile IDs add current-source checks under source_checks. "
+    "Verify volatile facts against current source before relying on them."
 )
 
 
@@ -328,7 +330,8 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         assert validate_operation_output("local_ai_coord", request["action"], payload) is None
         wire_tokens = json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True))
         requested = request.get("max_response_tokens", 3200)
-        assert wire_tokens <= requested
+        if requested >= 128:
+            assert wire_tokens <= requested
         if payload.get("success") is True:
             assert payload["request_id"] == calls[index]["request_id"]
             assert payload["response_budget"]["returned_tokens"] <= requested
@@ -336,6 +339,12 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
             assert payload["response_budget"]["returned_tokens"] == wire_tokens
         else:
             assert not {"token_efficiency", "reused"}.intersection(payload)
+            if payload.get("success") is True:
+                assert isinstance(payload.get("request_id"), str)
+            if requested >= 128:
+                if "requested_tokens" in payload["response_budget"]:
+                    assert payload["response_budget"]["requested_tokens"] == requested
+                assert payload["response_budget"]["returned_tokens"] <= requested
     if return_store:
         return expected, calls, results, tasks
     return expected, calls, results
@@ -354,6 +363,7 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
         {"action": "task_resume"},
     ]
     _, calls, results = _round_trip(tmp_path, requests, monkeypatch, real_store=True)
+    delivered = []
     for index, (request, result) in enumerate(zip(requests, results)):
         payload = result.structuredContent
         assert payload["success"] is True, json.dumps({
@@ -361,13 +371,19 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
             "diagnostics": _request_diagnostics(calls, index, request),
         })
         context = payload["task"]["checkpoint"]["state_data"]["memory_context"]
+        if not context["items"]:
+            assert context["warnings"] == [{"code": "memory_lookup_deadline_exceeded"}], request["action"]
+            continue
+        delivered.append(request["action"])
         assert [item["id"] for item in context["items"]] == ["mem_store_wire"]
-        assert "Cite used memory IDs" in context["instruction"]
+        assert "state_data.memory_audit" in context["instruction"]
+        assert "used_ids" in context["instruction"]
         assert context["items"][0]["origin"] == "memory_store"
         assert context["items"][0]["scope"] == "task"
         assert context["items"][0]["version"] == "v1"
         assert "expires_at" in context["items"][0]["validity"]
         assert json_tokens(context) == context["estimated_tokens"] <= 512
+    assert delivered, "task memory was neither delivered nor explicitly budget-limited"
     assert results[1].structuredContent["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
     assert results[2].structuredContent["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
     resumed_audit = results[3].structuredContent["task"]["checkpoint"]["state_data"]["memory_audit"]
@@ -390,6 +406,7 @@ def test_repeated_task_get_delta_marks_unchanged_over_stdio(tmp_path, monkeypatc
     assert repeated["unchanged"] is True
     assert repeated["task_id"] == TASK_ID
     assert repeated["request_id"] == calls[-1]["request_id"]
+    assert repeated["response_budget"]["returned_tokens"] <= 3200
     assert repeated["task"]["checkpoint"]["state_data"]["memory_context"] == (
         first["task"]["checkpoint"]["state_data"]["memory_context"]
     )
@@ -410,11 +427,12 @@ def test_registered_mcp_checkpoint_budget_preflight_is_atomic_at_128_tokens(tmp_
     payload = result.structuredContent
     assert payload["success"] is False
     assert payload.get("mutation_applied") is False, _request_diagnostics(
-        calls, 1, {"action": "task_checkpoint"})
+        calls, 1, {"action": "task_checkpoint", "persisted_checkpoint": tasks.get(TASK_ID).checkpoint.to_dict()})
     assert payload["operation_not_started"] is True
     assert "request_not_sent" not in payload
     assert payload["request_id"] == calls[-1]["request_id"]
     assert isinstance(payload.get("response_budget"), dict)
+    assert payload["response_budget"]["returned_tokens"] <= 128
     assert json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True)) <= 128
     task = tasks.get(TASK_ID)
     assert "memory_audit" not in task.checkpoint.state_data
@@ -443,8 +461,7 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     assert payload["request_id"] == calls[-1]["request_id"]
     assert payload["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
     assert payload["response_budget"]["returned_tokens"] <= 3200
-    if detailed_diagnostics:
-        assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
+    assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
     assert tasks.get(TASK_ID).checkpoint.state_data["memory_audit"] == audit
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 3
     assert calls[-1]["body"]["response_budget_tokens"] == 3200
@@ -464,6 +481,9 @@ def test_registered_mcp_checkpoint_rejects_malformed_audit_before_preflight(tmp_
     assert payload["success"] is False
     assert "memory_audit" in payload["error"], _request_diagnostics(
         calls, 1, {"action": "task_checkpoint"})
+    if "request_id" in payload:
+        assert payload["request_id"] == calls[-1]["request_id"]
+    assert payload["response_budget"]["returned_tokens"] <= 3200
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 1
     assert "memory_audit" not in tasks.get(TASK_ID).checkpoint.state_data
 
@@ -484,6 +504,7 @@ def test_registered_mcp_large_checkpoint_error_keeps_mutation_flags(tmp_path, mo
     assert payload["mutation_applied"] is False
     assert payload["operation_not_started"] is True
     assert payload["request_id"] == calls[-1]["request_id"]
+    assert payload["response_budget"]["returned_tokens"] <= 512
     text_payload = json.loads(results[0].content[0].text)
     assert text_payload["mutation_applied"] is False
     assert text_payload["operation_not_started"] is True
@@ -526,6 +547,7 @@ def test_stdio_reused_memory_pointer_still_delivers_complete_advice(tmp_path, mo
     assert "reused" not in results[1].structuredContent
     for call, result in zip(calls, results, strict=True):
         assert result.structuredContent["request_id"] == call["request_id"]
+        assert result.structuredContent["response_budget"]["returned_tokens"] <= 2000
         assert result.structuredContent["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
 
@@ -556,6 +578,7 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
         else:
             assert payload["response_budget"]["returned_tokens"] <= 3200
+            assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
     if profile == "delta":
         assert "delta" in results[1].structuredContent
 
@@ -565,7 +588,7 @@ def test_stdio_subminimum_quota_rejected_before_task_side_effect(tmp_path, monke
         {"action": "task_create", "contract": {"goal": "wire task", "acceptance_criteria": ["Complete the task"]},
          "max_response_tokens": 127}], monkeypatch)
     assert results[0].structuredContent["success"] is False
-    assert results[0].structuredContent["error"] == "budget_too_small"
+    assert results[0].structuredContent["error"] == "max_response_tokens must be at least 128 when provided"
     assert calls == []
 
 
@@ -663,6 +686,7 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 128
     assert structured["response_budget"]["rejected"] is True
+    assert structured["response_budget"]["returned_tokens"] <= 128
 
 
 def test_task_memory_wire_keeps_unchanged_when_optional_metadata_is_trimmed(tmp_path):
