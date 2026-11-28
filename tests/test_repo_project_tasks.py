@@ -63,6 +63,43 @@ def test_build_and_validate_canonical_task(tmp_path: Path):
     assert all_tasks[0]["id"] == "task-v4-core"
 
 
+<<<<<<< HEAD
+=======
+def test_project_task_inventory_fails_closed_on_invalid_json(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    (store.root / ".local-ai-hub/agent-os/tasks/task-broken.json").write_text("{broken", encoding="utf-8")
+
+    with pytest.raises(RepoPlanValidationError):
+        list_project_tasks(store.root)
+
+
+def test_canonical_task_rejects_legacy_in_progress_status(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    record = build_project_task_record(store, {
+        "task_id": "task-status-contract",
+        "status": "planned",
+        "contract": {
+            "goal": "Enforce canonical task statuses",
+            "description": "No runtime legacy aliases",
+            "acceptance_criteria": ["Legacy aliases are rejected"],
+            "non_goals": [],
+            "constraints": [],
+            "risk_profile": "normal",
+        },
+        "checkpoint": {
+            "phase": "test",
+            "next_action": "validate status",
+            "blockers": [],
+            "affected_paths": [],
+        },
+    })
+    record["payload"]["status"] = "in_progress"
+
+    with pytest.raises(RepoPlanValidationError):
+        validate_project_task_payload(record)
+
+
+>>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
 def test_task_validation_rejects_missing_criteria(tmp_path: Path):
     store = _setup_repo(tmp_path)
     invalid_task = {
