@@ -877,21 +877,12 @@ class TaskPlanSyncMixin:
         self, current: TaskState, updated: TaskState, event: AgentEvent, root: str,
     ) -> None:
         """CAS-publish shared task progress before updating its SQLite projection."""
-        project_dir = Path(root) / ".local-ai-hub"
-        if not project_dir.exists():
-            return
-        manifest_path = project_dir / "project.json"
-        if not manifest_path.is_file():
-            raise ValueError("A stable project identity must be bootstrapped before updating a project task")
-
-        from .repo_knowledge import RepoKnowledgeStore
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import build_project_task_record, validate_project_task_payload
+        from .agent_task_core import _shared_project_task_store
 
-        store = RepoKnowledgeStore(root)
+        store = _shared_project_task_store(root)
         manifest, _ = store.manifest()
-        if manifest["mode"] != "shared":
-            return
         scope = current.checkpoint.state_data.get("_agent_task_scope", {})
         if scope.get("project_id") != manifest["project_id"]:
             raise ValueError("Task project identity no longer matches its repository manifest")

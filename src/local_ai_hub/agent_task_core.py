@@ -33,6 +33,19 @@ from .sqlite_support import connect_sqlite, retry_busy
 TaskStore = None
 
 
+def _shared_project_task_store(repo_root: str) -> Any:
+    from .repo_knowledge import RepoKnowledgeStore
+
+    project_dir = Path(repo_root) / ".local-ai-hub"
+    if not (project_dir / "project.json").is_file():
+        raise ValueError("A stable project identity must be bootstrapped before project task operations")
+    store = RepoKnowledgeStore(repo_root)
+    manifest, _ = store.manifest()
+    if manifest["mode"] != "shared":
+        raise ValueError("Project tasks require shared Git-backed Agent OS storage")
+    return store
+
+
 class TaskCoreMixin:
     def _publish_project_task_contract(
         self,
@@ -45,20 +58,10 @@ class TaskCoreMixin:
         """Publish the portable task contract before creating its local projection."""
         if not repo_root:
             return True
-        from .repo_knowledge import RepoKnowledgeStore
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import build_project_task_record
-        project_dir = Path(repo_root) / ".local-ai-hub"
-        manifest_path = project_dir / "project.json"
-        if not project_dir.exists():
-            return None
-        if not manifest_path.is_file():
-            raise ValueError("A stable project identity must be bootstrapped before creating a project task")
-
-        store = RepoKnowledgeStore(repo_root)
+        store = _shared_project_task_store(repo_root)
         manifest, _ = store.manifest()
-        if manifest["mode"] != "shared":
-            return None
         task_payload: dict[str, Any] = {
             "task_id": state.task_id,
             "status": state.status.value,
@@ -156,6 +159,8 @@ class TaskCoreMixin:
                     outcome_unknown=False,
                 ) from exc
             raise
+        if canonical_root:
+            _shared_project_task_store(canonical_root)
         if _handoff_resume is not None:
             from .repo_task_handoff import validate_resume_creation
 

@@ -29,6 +29,21 @@ def store(tmp_path: Path) -> TaskStore:
 
 
 def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: str = "agent") -> TaskState:
+    if root is not None and not (root / ".local-ai-hub/project.json").is_file():
+        local = root / ".local-ai-hub"
+        local.mkdir(parents=True, exist_ok=True)
+        (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+        (local / "project.json").write_text(json.dumps({
+            "schema_version": 1,
+            "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+            "mode": "shared",
+        }) + "\n", encoding="utf-8")
+        subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json",
+                        ".local-ai-hub/.gitignore"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                       check=True, capture_output=True)
     task = store.create(
         GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
         ScopeContext(repository_id="logical-repository", task_id=task_id),
@@ -38,6 +53,69 @@ def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: st
         task.task_id, TaskStatus.ACTIVE, reason="start", actor=actor,
         idempotency_key=f"start-{task_id}",
     )
+
+
+def test_project_task_rejects_sqlite_only_fallback(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "uninitialized-repo"
+    root.mkdir()
+
+    with pytest.raises(ValueError, match="project identity must be bootstrapped"):
+        store.create(
+            GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+            ScopeContext(repository_id="logical-repository", task_id="uninitialized-task"),
+            task_id="uninitialized-task", repo_root=str(root),
+        )
+
+    assert store.get("uninitialized-task") is None
+    assert store.state_store.events("task:uninitialized-task") == []
+
+
+def test_project_task_rejects_non_shared_storage_mode(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "read-only-project"
+    root.mkdir()
+    local = root / ".local-ai-hub"
+    local.mkdir()
+    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (local / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "read_only",
+    }) + "\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, capture_output=True)
+
+    with pytest.raises(ValueError, match="require shared Git-backed Agent OS storage"):
+        store.create(
+            GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+            ScopeContext(repository_id="logical-repository", task_id="read-only-task"),
+            task_id="read-only-task", repo_root=str(root),
+        )
+
+    assert store.get("read-only-task") is None
+    assert store.state_store.events("task:read-only-task") == []
+
+
+def test_project_task_update_rejects_missing_git_owner(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "project-task"
+    root.mkdir()
+    task = _create_task(store, root, "owner-removed")
+    record_path = root / ".local-ai-hub/agent-os/tasks/owner-removed.json"
+    canonical_before = record_path.read_bytes()
+    (root / ".local-ai-hub/project.json").unlink()
+
+    with pytest.raises(ValueError, match="project identity must be bootstrapped"):
+        store.checkpoint(
+            task.task_id, TaskCheckpoint(phase="implementation", next_action="continue"),
+            idempotency_key="owner-removed-checkpoint",
+        )
+
+    current = store.get(task.task_id)
+    assert current is not None
+    assert current.checkpoint.phase == task.checkpoint.phase
+    assert record_path.read_bytes() == canonical_before
 
 
 def test_reaper_filters_root_and_recovers_same_repository_agents(store: TaskStore, tmp_path: Path):

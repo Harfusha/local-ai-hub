@@ -498,6 +498,21 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
     return root, revision
 
 
+def bootstrap_shared_task_project(root: Path) -> None:
+    project = root / ".local-ai-hub"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (project / "project.json").write_text(
+        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, capture_output=True)
+
+
 def record_test_receipt(
     store: TaskStore,
     task: TaskState,
@@ -1580,6 +1595,7 @@ def test_completed_forwards_project_rules_to_supported_verification_store(
 def test_expired_active_task_becomes_abandoned_with_checkpoint(store: TaskStore, tmp_path: Path):
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     trace_token = trace_context.set_context(agent="agent-a", request_id="reap-heartbeat", trace_id="reap-heartbeat")
     try:
         task = store.create(contract_with_criteria("tests"), task_context(), task_id="t-heartbeat", repo_root=str(repo_root))
@@ -1604,6 +1620,7 @@ def test_expired_active_task_becomes_abandoned_with_checkpoint(store: TaskStore,
 def test_resume_abandoned_task(store: TaskStore, tmp_path: Path):
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     trace_token = trace_context.set_context(agent="agent-a", request_id="resume-heartbeat", trace_id="resume-heartbeat")
     try:
         task = store.create(contract_with_criteria("tests"), task_context(), task_id="t-resume", repo_root=str(repo_root))
@@ -2226,6 +2243,7 @@ def test_commit_update_only_refreshes_search_index_when_indexed_fields_change(
 def test_projection_restore_recovers_exact_creation_state_without_appending_event(store: TaskStore, tmp_path: Path):
     root = tmp_path / "recoverable"
     root.mkdir()
+    bootstrap_shared_task_project(root)
     task = store.create(
         GoalContract(goal="Publish the quarterly forecast", acceptance_criteria=("forecast reviewed",)),
         ScopeContext(repository_id="recovery-project", task_id="task-recovery-created-only"),
@@ -2252,8 +2270,9 @@ def test_projection_restore_recovers_exact_creation_state_without_appending_even
 def test_projection_restore_skips_stream_with_mutation_after_creation(store: TaskStore, tmp_path: Path):
     root = tmp_path / "mutated"
     root.mkdir()
+    bootstrap_shared_task_project(root)
     task = store.create(
-        GoalContract(goal="Ship the approved onboarding flow"),
+        GoalContract(goal="Ship the approved onboarding flow", acceptance_criteria=("review passes",)),
         ScopeContext(repository_id="recovery-project", task_id="task-recovery-mutated"),
         task_id="task-recovery-mutated",
         repo_root=str(root),
@@ -2279,8 +2298,10 @@ def test_projection_restore_rejects_wrong_root_and_stale_preview(store: TaskStor
     other_root = tmp_path / "other"
     root.mkdir()
     other_root.mkdir()
+    bootstrap_shared_task_project(root)
+    bootstrap_shared_task_project(other_root)
     task = store.create(
-        GoalContract(goal="Reconcile customer billing records"),
+        GoalContract(goal="Reconcile customer billing records", acceptance_criteria=("records reconcile",)),
         ScopeContext(repository_id="recovery-project", task_id="task-recovery-owner"),
         task_id="task-recovery-owner",
         repo_root=str(root),
@@ -2308,13 +2329,15 @@ def test_batched_projection_recovery_is_root_scoped_and_per_record(store: TaskSt
     foreign_root = tmp_path / "batch-foreign"
     root.mkdir()
     foreign_root.mkdir()
+    bootstrap_shared_task_project(root)
+    bootstrap_shared_task_project(foreign_root)
     owned = store.create(
-        GoalContract(goal="Prepare the customer renewal plan"),
+        GoalContract(goal="Prepare the customer renewal plan", acceptance_criteria=("plan reviewed",)),
         ScopeContext(repository_id="batch-owner", task_id="task-batch-owned"),
         task_id="task-batch-owned", repo_root=str(root),
     )
     foreign = store.create(
-        GoalContract(goal="Prepare another customer's renewal plan"),
+        GoalContract(goal="Prepare another customer's renewal plan", acceptance_criteria=("plan reviewed",)),
         ScopeContext(repository_id="batch-foreign", task_id="task-batch-foreign"),
         task_id="task-batch-foreign", repo_root=str(foreign_root),
     )
