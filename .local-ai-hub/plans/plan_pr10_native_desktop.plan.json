@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Physical Windows desktop automation returns GetCursorPos failed: Access is denied. Exact-head cross-platform CI and signed release receipts remain pending final implementation/push.",
+      "blocker": "Native Windows smoke cannot verify foreground: SetForegroundWindow=False, foreground=0x0; CUA returns GetCursorPos access denied. Exact-head cross-platform CI and signed release receipts remain pending final implementation/push and credentials.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -79,7 +79,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Done: added a current dated parity/register snapshot with exact local HEAD, origin/master ancestry, targeted receipts and runtime/CI gaps; PR review discussion contains no comments. UI automation was retried via the host surface and failed with GetCursorPos access denied. Next: continue source audit and close implementable parity gaps; run only targeted tests. Defer full suites until implementation completes. Blocked: physical Windows UI acceptance, exact-head cross-platform CI and signed release receipts remain unavailable until host permissions/credentials and final push.",
+      "next_action": "Done: added packaging-assets and endpoint-statistics sources/tests to desktop CI path triggers and its focused command. Contract regression: red before trigger fix, green 1/1 after; YAML and diff checks pass. Built release binary launches, but tools/desktop_smoke.py cannot verify foreground (SetForegroundWindow=False, foreground=0x0), so no F5 or resource sample; CUA input also denied. No process remains. Next: continue code-addressable parity/security audit; targeted tests only, full suites after implementation. Blocked: actual interactive Windows UI and resource acceptance need host foreground/input access; exact-head CI and signing receipts need final push/credentials.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

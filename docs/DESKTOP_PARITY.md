@@ -5,11 +5,11 @@ requested feature/verification matrix, not a second project plan. The authoritat
 work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
 maintained through the Local AI Hub planner API.
 
-## Current implementation snapshot — 2026-11-29
+## Current implementation snapshot — 2026-11-29 (code at `ef9c4b8b`)
 
-- Local `HEAD` is `7dcdf39dc900673849a243655a48248c2c453e28`, contains
-  `origin/master` at `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc`, and is 80
-  commits ahead of the fetched PR branch. No new code has been pushed; exact-head
+- Local `HEAD` is `ef9c4b8b8fed3ebb45c9037cddb6f4af72c2c033`, contains
+  `origin/master` at `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc`, and is
+  82 commits ahead of the fetched PR branch. No new code has been pushed; exact-head
   CI and cross-platform receipts are therefore not available for this snapshot.
 - Targeted receipts on this worktree: desktop release/CI contracts 15 passed;
   CLI/operator/smoke 16 passed; update/uninstall 77 passed, 1 skipped because
@@ -17,12 +17,14 @@ maintained through the Local AI Hub planner API.
   installer 28 passed; focused Rust busy-state regression 1 passed. Rust format,
   Clippy, cutover guard, workflow YAML parse and diff checks passed in this work.
 - Full suites are deliberately deferred until implementation is complete. The
-  local Windows UI launch/automation is not verified: host input access failed
-  with `GetCursorPos failed: Access is denied. (0x80070005)`. Interactive UI,
-  runtime resource measurements, cross-platform runtime, and signed release
-  receipts remain open.
-- Latest workflow changes make CLI/dispatch, updater/transaction, and
-  uninstall contract tests trigger and run in the desktop bridge job. The PR
+  local Windows smoke launched the release binary, but `SetForegroundWindow`
+  returned false with no foreground window; the smoke stopped before F5 and
+  resource sampling. CUA also failed with `GetCursorPos failed: Access is denied.
+  (0x80070005)`. Interactive UI, runtime resource measurements, cross-platform
+  runtime, and signed release receipts remain open.
+- Latest workflow changes make CLI/dispatch, updater/transaction, uninstall,
+  packaging asset, and endpoint-statistics source/test changes trigger and run
+  in the desktop bridge job. Its focused workflow regression passed 1/1. The PR
   remains unpushed pending completion of implementation and final validation.
 
 ## Earlier CI and runtime snapshot at code commit 50b0752f
