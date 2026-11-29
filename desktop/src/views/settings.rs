@@ -260,7 +260,7 @@ impl Desktop {
         }
         if self.current() == "Settings" {
             ui.heading("Appearance");
-            ui.small("Choose Light, Dark, or follow the system theme. This preference is stored with eframe's window memory.");
+            ui.small("Choose Light, Dark, or follow the system theme. Your choice is remembered on this device.");
             let previous = self.appearance;
             egui::ComboBox::from_label("Theme")
                 .selected_text(self.appearance.label())

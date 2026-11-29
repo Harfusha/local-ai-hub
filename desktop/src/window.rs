@@ -155,12 +155,12 @@ impl Desktop {
                     }
 
                 });
-                let control_height = (ui.available_height() * 0.44).max(100.0);
+                let form_first = matches!(self.current(), "Projects" | "Endpoint analytics" | "Knowledge" | "Settings" | "Project config" | "Model configuration"
+                    | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode");
+                let control_height = (ui.available_height() * if form_first { 0.76 } else { 0.44 }).max(100.0);
                 let short_window = ctx.input(|i| i.content_rect().height() < 650.0);
                 theme::card(ui).inner_margin(if short_window { 8 } else { 16 }).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    let form_first = matches!(self.current(), "Projects" | "Endpoint analytics" | "Knowledge" | "Settings" | "Project config" | "Model configuration"
-                        | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode");
                     egui::CollapsingHeader::new("Actions & filters").id_salt(("actions", self.current()))
                         .default_open(form_first).open(self.shell.open_plan_editor.then_some(true)).show(ui, |ui| {
                             egui::ScrollArea::vertical().id_salt(("view_controls", self.page, self.view))
@@ -185,6 +185,10 @@ impl Desktop {
                     }
                 });
             });
+            if self.snapshot_view == "Operator catalog" && !self.raw_view {
+                ui.small("Actions are ready. Choose an action above to view its result.");
+                return;
+            }
             if self.snapshot.is_none() {
                 ui.add_space(16.0);
                 if self.operations.iter().any(|operation| operation.scope_id == self.scope_id) {
