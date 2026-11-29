@@ -1,5 +1,7 @@
 # Agent prompt evaluation results
 
+Historical evidence log; entries describe only the exact recorded revision and run. The web dashboard has since been removed. CASE108 dashboard results are historical and do not establish a supported current UI; the current negative CLI contract is covered by `tests/test_hubctl_dispatch_acceptance.py::test_hubctl_rejects_legacy_dashboard_command`.
+
 ### Current practical eval evidence — 2026-11-14
 
 - **CASE131:** Earlier two-call protocol PASS is not current endpoint acceptance. Existing eval plan says practical execution remains NOT RUN until two distinct authorized indexed project IDs and isolated Hub state exist; main and eval roots share `git_common_dir`, and their indexes are not ready. No project IDs inferred.

@@ -12,7 +12,10 @@ from typing import Any
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
-REPO_PHASES = ("", "plan", "edit", "review", "test", "handoff")
+from .context_phases import CONTEXT_PHASES
+
+REPO_PHASES = ("", *CONTEXT_PHASES)
+SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
@@ -413,7 +416,9 @@ _ACTION_SCOPED_FIELDS = {
         "match_offset": frozenset({"structural_search"}),
         "file_offset": frozenset({"structural_search"}),
         "expected_revision": frozenset({"structural_search", "split_changes"}),
+        "current_observed_change_set_id": frozenset({"split_changes"}),
         "continuation_revision": frozenset({"split_changes"}),
+        "continuation_token": frozenset({"split_changes"}),
         "directory_hints": frozenset({"context"}),
         "exclude_paths": frozenset({"context"}),
         "force_include_paths": frozenset({"context"}),
@@ -608,7 +613,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "git_log": ("root", "query", "max_commits", "author", "since", "until", "path", "limit"),
             "mutation_test": ("root", "path", "diff"),
             "type_stubs": ("root", "path"),
-            "split_changes": ("root", "path", "mode", "limit", "offset", "base", "head", "task_id", "expected_revision", "continuation_revision", "changed_paths"),
+            "split_changes": ("root", "mode", "limit", "offset", "base", "head", "task_id", "expected_revision", "current_observed_change_set_id", "continuation_revision", "continuation_token", "changed_paths"),
             "generate_tests_for_diff": ("root", "diff", "path"),
             "cross_repo_contract": ("root", "path"),
             "circular_dependencies": ("root", "language"),
@@ -660,8 +665,12 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "file_offset": {"type": ["integer", "null"], "minimum": 0, "maximum": 100_000, "default": None},
             "expected_revision": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
                                   "pattern": "^[0-9a-f]{64}$", "default": None},
+            "current_observed_change_set_id": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
+                                                "pattern": "^[0-9a-f]{64}$", "default": None},
             "continuation_revision": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
                                        "pattern": "^[0-9a-f]{64}$", "default": None},
+            "continuation_token": {"type": ["string", "null"], "minLength": 32, "maxLength": 128,
+                                   "default": None},
             "include_diagnostics": {"type": "boolean", "default": False},
             **{name: {"type": "string", "default": ""} for name in (
                 "clone_id", "worktree_id", "branch", "repository_id", "session_id", "repository_revision",
@@ -706,7 +715,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "approval": {"type": ["boolean", "string"], "default": ""},
             "override_reason": {"type": "string", "default": ""},
             "staged": {"type": "boolean", "default": False},
-            "mode": {"type": "string", "default": "adaptive"},
+            "mode": {"type": "string", "enum": ["adaptive", "fast", *SPLIT_CHANGE_MODES]},
             "language": {"type": "string", "default": "auto"},
             "relation": {"type": "string", "default": ""},
             "profile": {"type": "string", "default": ""},
@@ -1134,7 +1143,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "output_path": {"type": "string", "default": "training_dataset.jsonl"},
             "min_receipts": {"type": "integer", "default": 1},
             "laya_operation": {"type": ["object", "null"], "default": None,
-                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task."},
+                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. Capture binds canonical task/session identity and authorized evidence provenance; per-example consent receipts are not required. Candidate dataset output uses an atomic write. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task."},
             "session_id": {"type": "string", "default": "", "maxLength": 256},
             "question_id": {"type": "string", "default": "", "maxLength": 80},
             "question": {"type": "string", "default": "", "maxLength": 16_384},
@@ -1449,6 +1458,14 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
     if tool == "local_ai_repo" and action == "reachability_dead_code":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+        }
+    if tool == "local_ai_repo" and action == "context":
+        schema["properties"]["mode"] = {
+            "type": "string", "enum": ["adaptive", "fast"], "default": "adaptive",
+        }
+    if tool == "local_ai_repo" and action == "split_changes":
+        schema["properties"]["mode"] = {
+            "type": "string", "enum": list(SPLIT_CHANGE_MODES), "default": "summary",
         }
     action_contract = contract["actions"][action]
     required = [
@@ -2209,6 +2226,17 @@ def _cached_operation_parameters_schema(
                 },
             },
         })
+    if tool == "local_ai_repo":
+        parameters.setdefault("allOf", []).extend((
+            {
+                "if": {"properties": {selector_field: {"const": "context"}}, "required": [selector_field]},
+                "then": {"properties": {"mode": {"enum": ["adaptive", "fast"], "default": "adaptive"}}},
+            },
+            {
+                "if": {"properties": {selector_field: {"const": "split_changes"}}, "required": [selector_field]},
+                "then": {"properties": {"mode": {"enum": list(SPLIT_CHANGE_MODES), "default": "summary"}}},
+            },
+        ))
     if tool == "local_ai_artifact":
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -2437,9 +2465,11 @@ def validate_operation_arguments(
         return "local_ai_work submit requires mode='bounded'"
 
     scoped_fields = _ACTION_SCOPED_FIELDS.get(tool, {})
-    properties = _cached_operation_parameters_schema(
+    properties = deepcopy(_cached_operation_parameters_schema(
         tool, available_actions, enabled_requirements,
-    ).get("properties", {})
+    ).get("properties", {}))
+    if tool == "local_ai_repo" and action == "split_changes":
+        properties["mode"] = {"type": "string", "enum": list(SPLIT_CHANGE_MODES), "default": "summary"}
 
     def is_empty_noncanonical_scoped_default(field: str) -> bool:
         scoped_actions = scoped_fields.get(field, ())
@@ -2519,6 +2549,15 @@ def validate_operation_arguments(
             return "knowledge_query requires nonempty query of at most 2000 characters"
         if type(limit) is not int or not 1 <= limit <= 8:
             return "knowledge_query limit must be between 1 and 8"
+    if tool == "local_ai_repo" and action == "split_changes" and arguments.get("mode") == "delta":
+        if not isinstance(arguments.get("expected_revision"), str):
+            return "delta requires expected_revision from a prior summary"
+        if not isinstance(arguments.get("current_observed_change_set_id"), str):
+            return "delta requires current_observed_change_set_id from a completed summary"
+    if tool == "local_ai_repo" and action == "split_changes":
+        mode = arguments.get("mode", "summary")
+        if mode not in SPLIT_CHANGE_MODES:
+            return f"mode must be one of {', '.join(SPLIT_CHANGE_MODES)} for action='split_changes'"
     if tool == "local_ai_repo" and action == "structural_search":
         revision = arguments.get("expected_revision")
         if revision is not None and (
@@ -2528,6 +2567,8 @@ def validate_operation_arguments(
             return "expected_revision must be a lowercase 64-character SHA-256 digest"
     if tool == "local_ai_repo" and action == "context":
         mode = arguments.get("mode", properties.get("mode", {}).get("default", "adaptive"))
+        if mode not in ("adaptive", "fast"):
+            return "context mode must be adaptive or fast"
         if mode != "adaptive":
             for field in ("path_hints", "directory_hints", "exclude_paths", "force_include_paths"):
                 if field in arguments:

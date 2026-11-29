@@ -383,7 +383,7 @@ def test_opt_in_diagnostic_timeout_is_visible(tmp_path, monkeypatch):
     import json
     import threading
     from types import SimpleNamespace
-    from local_ai_hub import services as services_module
+    from local_ai_hub import command_run, services as services_module
     from local_ai_hub.app import LocalAIApp
     from test_work_orchestrator import init_repo
 
@@ -399,6 +399,13 @@ def test_opt_in_diagnostic_timeout_is_visible(tmp_path, monkeypatch):
     )
     app = LocalAIApp(str(config))
     try:
+        timed_out = [False]
+        real_monotonic = command_run.time.monotonic
+        monkeypatch.setattr(
+            command_run.time, "monotonic",
+            lambda: real_monotonic() + (10.0 if timed_out[0] else 0.0),
+        )
+
         class ExpiredTimer:
             def __init__(self, interval, callback):
                 assert interval == 10.0
@@ -406,6 +413,7 @@ def test_opt_in_diagnostic_timeout_is_visible(tmp_path, monkeypatch):
 
             def start(self):
                 self.callback()
+                timed_out[0] = True
 
             def cancel(self):
                 pass

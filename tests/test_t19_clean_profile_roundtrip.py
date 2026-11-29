@@ -36,7 +36,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
     codex = home / ".codex"
     bootstrap = scratch / "bootstrap.toml"
     bootstrap.write_text(
-        '[hardware]\nprofile = "balanced"\nauto_tune = false\n'
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ('[hardware]\nprofile = "balanced"\nauto_tune = false\n'
         '[server]\nport = 11439\nauto_start_ollama = true\nstate_dir = "~/.local-ai-hub/state"\n'
         '[models]\ngeneral = "qwen2.5-coder:3b"\n'
         '[llama_cpp]\nmode = "off"\n'
@@ -45,7 +45,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         '[agents]\nagent_skills_standard = true\n'
         'codex = true\nclaude = true\ngemini = true\ncursor = true\n'
         'windsurf = true\ncopilot = true\nextra_mcp_json_paths = []\nextra_vscode_mcp_paths = []\n'
-        '[tool_policy]\ninstall_global_instructions = true\n',
+        '[tool_policy]\ninstall_global_instructions = true\n'),
         encoding="utf-8",
     )
     forbidden = AssertionError("portable fixture must not start processes or connect sockets")

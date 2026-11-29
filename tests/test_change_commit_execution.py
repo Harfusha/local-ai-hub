@@ -29,14 +29,114 @@ def _fixture(root: Path):
     engine.split_changes.return_value = {
         "success": True, "observed_change_set_id": "a" * 64, "git_visible_observation_complete": True,
         "comparison": None, "git_snapshot_metadata": {"head": parent, "index_tree_oid": tree},
-        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": "M "}]},
-                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M"}]}],
+        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": "M ",
+                         "atoms": [{"atom_id": "c" * 64, "scope": "staged"}]}]},
+                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M",
+                         "atoms": [{"atom_id": "d" * 64, "scope": "unstaged"}]}]}],
     }
     leases = MagicMock()
     leases.claim.return_value = {"success": True, "lease_id": "lease"}
     leases.renew.return_value = {"success": True}
     leases.release.return_value = {"success": True}
     return engine, leases, parent, tree
+
+
+def _assert_current_sequence_receipts_in_process(root: str, state_dir: str, preview: dict, manifest: dict) -> None:
+    from local_ai_hub.change_commit_journal import CommitJournal
+    from local_ai_hub.change_tree_verification import sequence_receipt_status
+
+    journal = CommitJournal(Path(state_dir))
+    status = sequence_receipt_status(root, preview, manifest, journal)
+    assert status["all_receipts_current"] and status["current_step_count"] == 2
+    assert not status["commands_executed"] and not status["commit_ready"]
+
+
+def _crash_commit_at_publication_boundary(root: str, state_dir: str, boundary: str) -> None:
+    import os
+    from local_ai_hub import change_commit_execution
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    root_path = Path(root)
+    parent = _git(root_path, "rev-parse", "HEAD")
+    tree = _git(root_path, "write-tree")
+    engine = MagicMock()
+    engine.split_changes.return_value = {
+        "success": True, "observed_change_set_id": "a" * 64, "git_visible_observation_complete": True,
+        "comparison": None, "git_snapshot_metadata": {"head": parent, "index_tree_oid": tree},
+        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": "M ",
+                         "atoms": [{"atom_id": "c" * 64, "scope": "staged"}]}]},
+                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M",
+                         "atoms": [{"atom_id": "d" * 64, "scope": "unstaged"}]}]}],
+    }
+    leases = MagicMock()
+    leases.claim.return_value = {"success": True, "lease_id": "lease"}
+    leases.renew.return_value = {"success": True}
+    leases.release.return_value = {"success": True}
+    journal = CommitJournal(Path(state_dir))
+    if boundary == "after_prepare":
+        original_prepare = journal.prepare
+
+        def crash_after_prepare(*args, **kwargs):
+            original_prepare(*args, **kwargs)
+            os._exit(75)
+
+        journal.prepare = crash_after_prepare
+    elif boundary == "after_cas":
+        journal.published = lambda _operation_id: os._exit(73)
+    else:
+        original = change_commit_execution.run_hidden
+
+        def crash_before_cas(args, **kwargs):
+            if "update-ref" in args:
+                os._exit(74)
+            return original(args, **kwargs)
+
+        change_commit_execution.run_hidden = crash_before_cas
+    kwargs = _verified_publish_inputs(root_path, engine, leases, parent, tree, ["a"], journal=journal)
+    execute_staged_commit({}, engine, leases, **kwargs, approved=True)
+
+
+def _compete_for_commit_publication(root: str, parent: str, tree: str, preview_digest: str,
+                                   manifest: dict, ready, start, hold_ready, release,
+                                   result_queue) -> None:
+    from local_ai_hub import change_commit_execution
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    root_path = Path(root)
+    engine = MagicMock()
+    engine.split_changes.return_value = {
+        "success": True, "observed_change_set_id": "a" * 64, "git_visible_observation_complete": True,
+        "comparison": None, "git_snapshot_metadata": {"head": parent, "index_tree_oid": tree},
+        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": "M ",
+                         "atoms": [{"atom_id": "c" * 64, "scope": "staged"}]}]},
+                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M",
+                         "atoms": [{"atom_id": "d" * 64, "scope": "unstaged"}]}]}],
+    }
+    leases = MagicMock()
+    leases.claim.return_value = {"success": True, "lease_id": "lease"}
+    leases.renew.return_value = {"success": True}
+    leases.release.return_value = {"success": True}
+    journal = CommitJournal(root_path / ".git" / "hub-state")
+    ready.set()
+    if not start.wait(30):
+        raise TimeoutError("commit start gate timed out")
+    kwargs = dict(root=str(root_path.resolve()), paths=["a"], expected_revision="a" * 64,
+                  expected_tree=tree, sequence=[{"paths": ["a"], "message": "chore: reviewed"}],
+                  journal=journal, verification_manifest=manifest)
+    original = change_commit_execution.run_hidden
+
+    if hold_ready is not None:
+        def wait_before_cas(args, **kwargs):
+            if "update-ref" in args:
+                hold_ready.set()
+                if not release.wait(30):
+                    raise TimeoutError("publication gate timed out")
+            return original(args, **kwargs)
+
+        change_commit_execution.run_hidden = wait_before_cas
+    result = execute_staged_commit({}, engine, leases, **kwargs, approved=True,
+                                   preview_digest=preview_digest)
+    result_queue.put(result)
 
 
 def _verified_publish_inputs(root, engine, leases, parent, tree, paths, *, sequence=None, journal=None,
@@ -58,6 +158,38 @@ def _verified_publish_inputs(root, engine, leases, parent, tree, paths, *, seque
     return common | {"preview_digest": preview["preview_digest"], "verification_manifest": manifest}
 
 
+def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
+    import sys
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+    from local_ai_hub.change_tree_verification import verify_sequence
+
+    engine, leases, parent, tree = _fixture(tmp_path)
+    plan = engine.split_changes.return_value
+    plan["clusters"][0]["dependency_group_candidates"] = []
+    plan["clusters"].extend({
+        "group_key": f"unselected-{index}", "files": [f"unselected/{index}"],
+        "changes": [], "dependency_group_candidates": [],
+    } for index in range(300))
+    sequence = [{"paths": ["a"], "message": "chore: reviewed"}]
+    common = dict(root=str(tmp_path.resolve()), paths=["a"], expected_revision="a" * 64,
+                  expected_tree=tree, sequence=sequence, approved=False, preview_only=True)
+    first = execute_staged_commit({}, engine, leases, **common)
+
+    plan["clusters"][0]["dependency_group_candidates"] = ["a"]
+    second = execute_staged_commit({}, engine, leases, **common)
+
+    assert first["success"], first
+    assert second["success"], second
+    assert first["dependency_context_digest"] != second["dependency_context_digest"]
+    assert first["preview_digest"] != second["preview_digest"]
+    manifest = {"environment_id": "c" * 64,
+                "commands": [[sys.executable, "-c", "assert True"]]}
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
+    assert verify_sequence(str(tmp_path.resolve()), first, manifest, journal)["verified_steps"][0]["reused"] is False
+    assert verify_sequence(str(tmp_path.resolve()), second, manifest, journal)["verified_steps"][0]["reused"] is False
+
+
 def test_commit_staged_only_and_preserve_unrelated_worktree(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path)
     before = (tmp_path / ".git" / "index").read_bytes()
@@ -70,6 +202,18 @@ def test_commit_staged_only_and_preserve_unrelated_worktree(tmp_path):
     assert (tmp_path / "b").read_text() == "unrelated"
     assert _git(tmp_path, "show", "HEAD:b") == "old"
     assert not (tmp_path / ".git" / "index.lock").exists()
+
+
+def test_commit_sequence_is_the_only_publish_surface():
+    import inspect
+
+    from local_ai_hub.change_commit_execution import execute_staged_commit
+
+    assert "allow_unverified" not in inspect.signature(execute_staged_commit).parameters
+    for path in (Path("tools/hubctl.py"), Path("tools/desktop.py")):
+        source = path.read_text(encoding="utf-8")
+        assert "commit-staged" not in source
+        assert "commit_staged" not in source
 
 
 def test_publication_requires_a_previewed_commit_sequence(tmp_path):
@@ -111,6 +255,53 @@ def test_commit_refuses_hook_and_existing_index_lock(tmp_path):
     assert _git(tmp_path, "rev-parse", "HEAD") == parent
 
 
+def test_commit_refuses_configured_signing_without_moving_branch(tmp_path):
+    engine, leases, parent, tree = _fixture(tmp_path)
+    _git(tmp_path, "config", "commit.gpgsign", "true")
+
+    result = execute_staged_commit(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a"],
+        expected_revision="a" * 64, expected_tree=tree, sequence=[{"paths": ["a"], "message": "chore: reviewed"}],
+        approved=False, preview_only=True,
+    )
+
+    assert result["success"] is False
+    assert "signing" in result["error"].lower()
+    assert _git(tmp_path, "rev-parse", "HEAD") == parent
+
+
+def test_commit_preview_refuses_split_index(tmp_path):
+    engine, leases, _parent, tree = _fixture(tmp_path)
+    _git(tmp_path, "update-index", "--split-index")
+
+    result = execute_staged_commit(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a"],
+        expected_revision="a" * 64, expected_tree=tree,
+        sequence=[{"paths": ["a"], "message": "chore: reviewed"}],
+        approved=False, preview_only=True,
+    )
+
+    assert result["success"] is False
+    assert "split index" in result["error"].lower()
+    assert not (tmp_path / ".git" / "index.lock").exists()
+    leases.release.assert_called_once()
+
+
+def test_commit_preview_refuses_sparse_index_configuration(tmp_path):
+    engine, leases, _parent, tree = _fixture(tmp_path)
+    _git(tmp_path, "config", "index.sparse", "true")
+
+    result = execute_staged_commit(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a"],
+        expected_revision="a" * 64, expected_tree=tree,
+        sequence=[{"paths": ["a"], "message": "chore: reviewed"}],
+        approved=False, preview_only=True,
+    )
+
+    assert result["success"] is False
+    assert "sparse index" in result["error"].lower()
+
+
 def test_independent_tree_diff_rejects_misreported_selection(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path)
     plan = engine.split_changes.return_value
@@ -121,6 +312,125 @@ def test_independent_tree_diff_rejects_misreported_selection(tmp_path):
     assert not result["success"]
     assert "partition exact staged paths" in result["error"]
     assert _git(tmp_path, "rev-parse", "HEAD") == parent
+
+
+def test_commit_sequence_splits_one_file_by_exact_staged_hunks(tmp_path):
+    import hashlib
+
+    from local_ai_hub.change_atoms import _hunks, identity
+    from local_ai_hub.change_commit_sequence import plan_sequence
+    from local_ai_hub.change_hunk_selection import patch_blob_pair
+    from local_ai_hub.change_patch_batch import patch_arguments
+
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "user.email", "test@example.invalid")
+    _git(tmp_path, "config", "user.name", "Test")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    path = tmp_path / "a.txt"
+    original = [f"line {n}\n" for n in range(1, 16)]
+    path.write_text("".join(original))
+    _git(tmp_path, "add", "a.txt")
+    _git(tmp_path, "commit", "-m", "base")
+    updated = list(original)
+    updated[1] = "first change\n"
+    updated[11] = "second change\n"
+    path.write_text("".join(updated))
+    _git(tmp_path, "add", "a.txt")
+
+    root = str(tmp_path.resolve())
+    parent = _git(tmp_path, "rev-parse", "HEAD")
+    target_tree = _git(tmp_path, "write-tree")
+    patch = subprocess.check_output(
+        ["git", *patch_arguments(["a.txt"], staged=True)], cwd=tmp_path,
+    )
+    old_oid, _, _ = patch_blob_pair(patch)
+    before = subprocess.check_output(["git", "cat-file", "blob", old_oid], cwd=tmp_path)
+    ranges, count, _ = _hunks(patch, "test")
+    atom_id = identity("patch-v1", root, "a.txt", "staged", hashlib.sha256(patch).hexdigest())
+    hunk_ids = [identity("hunk-v1", root, "a.txt", "staged", row[4]) for row in ranges]
+    assert count == len(hunk_ids) == 2
+    groups = [{
+        "group_key": "a" * 64,
+        "files": ["a.txt"],
+        "changes": [{
+            "path": "a.txt", "status": "M ",
+            "atoms": [{
+                "atom_id": atom_id, "scope": "staged", "content_kind": "text",
+                "hunk_count": count, "hunks_truncated": False,
+                "hunks": [{"hunk_id": hunk_id} for hunk_id in hunk_ids],
+            }],
+        }],
+        "dependency_group_candidates": [],
+    }]
+    sequence = [
+        {"paths": [], "hunks": {"a.txt": [hunk_ids[0]]}, "message": "fix: first"},
+        {"paths": [], "hunks": {"a.txt": [hunk_ids[1]]}, "message": "fix: second"},
+    ]
+    plan = plan_sequence(
+        subprocess.check_output(["git", "ls-tree", "-r", "-z", parent], cwd=tmp_path),
+        subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=tmp_path),
+        parent, target_tree, sequence, groups, "d" * 64, root=root,
+        hunk_sources={"a.txt": {"before": before, "patch": patch, "atom_id": atom_id}},
+    )
+
+    assert [step["paths"] for step in plan["steps"]] == [["a.txt"], ["a.txt"]]
+    assert plan["steps"][0]["tree_oid"] != plan["steps"][1]["tree_oid"] == target_tree
+    import pytest
+    with pytest.raises(ValueError, match="every staged hunk exactly once"):
+        plan_sequence(
+            subprocess.check_output(["git", "ls-tree", "-r", "-z", parent], cwd=tmp_path),
+            subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=tmp_path),
+            parent, target_tree, sequence[:1], groups, "d" * 64, root=root,
+            hunk_sources={"a.txt": {"before": before, "patch": patch, "atom_id": atom_id}},
+        )
+    duplicated = [sequence[0], {**sequence[1], "hunks": {"a.txt": [hunk_ids[0]]}}]
+    with pytest.raises(ValueError, match="only one commit"):
+        plan_sequence(
+            subprocess.check_output(["git", "ls-tree", "-r", "-z", parent], cwd=tmp_path),
+            subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=tmp_path),
+            parent, target_tree, duplicated, groups, "d" * 64, root=root,
+            hunk_sources={"a.txt": {"before": before, "patch": patch, "atom_id": atom_id}},
+        )
+
+    from unittest.mock import MagicMock
+    import sys
+    from local_ai_hub.change_commit_execution import execute_staged_commit
+    from local_ai_hub.change_commit_journal import CommitJournal
+    from local_ai_hub.change_tree_verification import verify_sequence
+
+    observed = {
+        "success": True, "observed_change_set_id": "d" * 64, "git_visible_observation_complete": True,
+        "inventory_scope": "git_visible_changes", "comparison": None,
+        "git_snapshot_metadata": {"head": parent, "index_tree_oid": target_tree},
+        "clusters": groups,
+    }
+    engine = MagicMock()
+    engine.split_changes.return_value = observed
+    leases = MagicMock()
+    leases.claim.return_value = {"success": True, "lease_id": "lease"}
+    leases.renew.return_value = {"success": True}
+    leases.release.return_value = {"success": True}
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
+    common = {
+        "root": root, "paths": ["a.txt"], "expected_revision": "d" * 64, "expected_tree": target_tree,
+        "sequence": sequence, "journal": journal,
+    }
+    preview = execute_staged_commit({}, engine, leases, **common, approved=False, preview_only=True)
+    assert preview["success"], preview
+    manifest = {"environment_id": "c" * 64, "commands": [[sys.executable, "-c", "assert True"]]}
+    verified = verify_sequence(root, preview, manifest, journal)
+    assert verified["success"] and len(verified["verified_steps"]) == 2, verified
+    original_index = (tmp_path / ".git" / "index").read_bytes()
+    published = execute_staged_commit(
+        {}, engine, leases, **common, approved=True, preview_digest=preview["preview_digest"],
+        verification_manifest=manifest,
+    )
+    assert published["success"], published
+    assert len(published["commit_oids"]) == 2
+    first = subprocess.check_output(["git", "show", f"{published['commit_oids'][0]}:a.txt"], cwd=tmp_path).decode()
+    assert "first change" in first and "second change" not in first
+    assert subprocess.check_output(["git", "show", "HEAD:a.txt"], cwd=tmp_path).decode() == "".join(updated)
+    assert (tmp_path / ".git" / "index").read_bytes() == original_index
 
 
 def test_persistent_commit_journal_and_scope(tmp_path):
@@ -138,7 +448,172 @@ def test_persistent_commit_journal_and_scope(tmp_path):
     assert observed["state"] == "published"
     assert observed["recovery_status"] == "candidate_is_branch_tip"
     assert observed["retry_authorized"] is False
+    assert observed["index_lock_present"] is False
     assert not reopened.inspect(str(tmp_path), result["operation_id"])["success"]
+
+
+def test_commit_journal_inspects_linked_worktree_index_lock(tmp_path):
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    _, _, parent, _tree = _fixture(tmp_path)
+    linked = tmp_path / "linked"
+    _git(tmp_path, "worktree", "add", "--detach", str(linked), parent)
+    index_lock = Path(_git(linked, "rev-parse", "--git-path", "index.lock"))
+    if not index_lock.is_absolute():
+        index_lock = linked / index_lock
+    index_lock.write_bytes(b"pending-index")
+    operation_id = "f" * 32
+    journal = CommitJournal(tmp_path / "state")
+    journal.prepare(operation_id=operation_id, root=str(linked.resolve()),
+                    branch=_git(tmp_path, "symbolic-ref", "HEAD"),
+                    parent=parent, tree=parent, candidate=parent)
+
+    assert journal.inspect(str(linked.resolve()), operation_id)["index_lock_present"] is True
+
+
+def test_prepared_commit_can_reconcile_only_after_candidate_is_branch_tip(tmp_path):
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    _, _, parent, tree = _fixture(tmp_path)
+    candidate = _git(tmp_path, "commit-tree", tree, "-p", parent, "-m", "candidate")
+    branch = _git(tmp_path, "symbolic-ref", "HEAD")
+    journal = CommitJournal(tmp_path / "state")
+    operation_id = "a" * 32
+    journal.prepare(
+        operation_id=operation_id,
+        root=str(tmp_path.resolve()),
+        branch=branch,
+        parent=parent,
+        tree=tree,
+        candidate=candidate,
+    )
+
+    before_publish = journal.reconcile_published(str(tmp_path.resolve()), operation_id)
+    assert before_publish["success"] is True
+    assert before_publish["journal_reconciled"] is False
+    assert before_publish["recovery_status"] == "parent_is_branch_tip"
+    assert before_publish["retry_authorized"] is False
+
+    subprocess.run(["git", "update-ref", branch, candidate, parent], cwd=tmp_path, check=True)
+    reconciled = journal.reconcile_published(str(tmp_path.resolve()), operation_id)
+    assert reconciled["success"] is True
+    assert reconciled["journal_reconciled"] is True
+    assert reconciled["state"] == "published"
+    assert journal.inspect(str(tmp_path.resolve()), operation_id)["state"] == "published"
+
+
+def test_commit_publication_process_crash_requires_reconciliation(tmp_path):
+    import multiprocessing
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    for boundary, exit_code, recovery_status, reconciled in (
+        ("before_cas", 74, "parent_is_branch_tip", False),
+        ("after_prepare", 75, "parent_is_branch_tip", False),
+        ("after_cas", 73, "candidate_is_branch_tip", True),
+    ):
+        repo = tmp_path / boundary
+        repo.mkdir()
+        _fixture(repo)
+        state = tmp_path / f"state-{boundary}"
+        worker = multiprocessing.get_context("spawn").Process(
+            target=_crash_commit_at_publication_boundary,
+            args=(str(repo.resolve()), str(state), boundary),
+        )
+        worker.start()
+        worker.join(timeout=60)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join()
+        assert worker.exitcode == exit_code
+
+        journal = CommitJournal(state)
+        operations = journal.list_recent(str(repo.resolve()))["operations"]
+        assert len(operations) == 1
+        operation_id = operations[0]["id"]
+        inspected = journal.inspect(str(repo.resolve()), operation_id)
+        assert inspected["state"] == "prepared"
+        assert inspected["recovery_status"] == recovery_status
+        assert inspected["retry_authorized"] is False
+        assert inspected["index_lock_present"] is True
+        result = journal.reconcile_published(str(repo.resolve()), operation_id)
+        assert result["journal_reconciled"] is reconciled
+        assert result["retry_authorized"] is False
+        assert result["index_lock_present"] is True
+        assert _git(repo, "rev-parse", "HEAD") == (
+            inspected["candidate"] if reconciled else inspected["parent"]
+        )
+
+
+def test_cross_process_commit_writer_is_excluded_by_index_lock(tmp_path):
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    engine, leases, parent, tree = _fixture(repo)
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    common = _verified_publish_inputs(repo, engine, leases, parent, tree, ["a"],
+                                      journal=CommitJournal(repo / ".git" / "hub-state"))
+    preview_digest = common["preview_digest"]
+    manifest = common["verification_manifest"]
+    first_ready = context.Event()
+    first_start = context.Event()
+    second_ready = context.Event()
+    second_start = context.Event()
+    at_cas = context.Event()
+    release = context.Event()
+    results = context.Queue()
+    first = context.Process(target=_compete_for_commit_publication,
+                            args=(str(repo.resolve()), parent, tree, preview_digest, manifest,
+                                  first_ready, first_start, at_cas, release, results))
+    second = context.Process(target=_compete_for_commit_publication,
+                             args=(str(repo.resolve()), parent, tree, preview_digest, manifest,
+                                   second_ready, second_start, None, None, results))
+    first.start()
+    second.start()
+    if not first_ready.wait(60) or not second_ready.wait(60):
+        first_start.set()
+        second_start.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+        if first.is_alive():
+            first.terminate()
+            first.join()
+        if second.is_alive():
+            second.terminate()
+            second.join()
+        raise AssertionError(f"publishers did not initialize journals; exits={first.exitcode},{second.exitcode}")
+    first_start.set()
+    if not at_cas.wait(60):
+        first.join(timeout=1)
+        if first.is_alive():
+            release.set()
+            first.terminate()
+            first.join()
+        pytest_message = results.get(timeout=5) if not results.empty() else None
+        raise AssertionError(f"publisher did not reach CAS; exit={first.exitcode}; result={pytest_message!r}")
+    second_start.set()
+    second.join(timeout=60)
+    if second.is_alive():
+        second.terminate()
+        second.join()
+    blocked = results.get(timeout=5) if second.exitcode == 0 else None
+
+    release.set()
+    first.join(timeout=60)
+    if first.is_alive():
+        first.terminate()
+        first.join()
+    assert second.exitcode == 0
+    assert blocked is not None
+    assert blocked["success"] is False
+    assert "index.lock" in blocked["error"] or "File exists" in blocked["error"]
+    assert first.exitcode == 0
+    published = results.get(timeout=5)
+    assert published["success"] is True, published
+    assert _git(repo, "rev-parse", "HEAD") == published["commit_oid"]
 
 
 def test_journal_failure_before_cas_is_non_mutating(tmp_path):
@@ -152,6 +627,41 @@ def test_journal_failure_before_cas_is_non_mutating(tmp_path):
     assert not result["success"]
     assert not result["outcome_unknown"]
     assert _git(tmp_path, "rev-parse", "HEAD") == parent
+
+
+def test_external_git_ref_move_wins_compare_and_swap(tmp_path, monkeypatch):
+    import subprocess
+
+    from local_ai_hub import change_commit_execution
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    engine, leases, parent, tree = _fixture(tmp_path)
+    branch = _git(tmp_path, "symbolic-ref", "HEAD")
+    parent_tree = _git(tmp_path, "rev-parse", f"{parent}^{{tree}}")
+    external = _git(tmp_path, "commit-tree", parent_tree, "-p", parent, "-m", "external writer")
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
+    kwargs = _verified_publish_inputs(tmp_path, engine, leases, parent, tree, ["a"], journal=journal)
+    original = change_commit_execution.run_hidden
+    moved = False
+
+    def move_ref_before_cas(args, **run_kwargs):
+        nonlocal moved
+        if "update-ref" in args and not moved:
+            subprocess.run(["git", "update-ref", branch, external, parent], cwd=tmp_path, check=True)
+            moved = True
+        return original(args, **run_kwargs)
+
+    monkeypatch.setattr(change_commit_execution, "run_hidden", move_ref_before_cas)
+    result = execute_staged_commit({}, engine, leases, **kwargs, approved=True)
+
+    assert moved is True
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
+    assert _git(tmp_path, "rev-parse", branch) == external
+    recovery = journal.inspect(str(tmp_path.resolve()), result["operation_id"])
+    assert recovery["recovery_status"] == "branch_moved"
+    assert recovery["retry_authorized"] is False
 
 
 def test_explicit_mixed_scope_commit_preserves_unstaged_hunks(tmp_path):
@@ -233,6 +743,17 @@ def test_exact_tree_receipts_bind_sequence_and_environment(tmp_path):
     current_status = sequence_receipt_status(str(repo.resolve()), preview, manifest, journal)
     assert current_status["all_receipts_current"] and current_status["current_step_count"] == 2
     assert not current_status["commit_ready"]
+    import multiprocessing
+    worker = multiprocessing.get_context("spawn").Process(
+        target=_assert_current_sequence_receipts_in_process,
+        args=(str(repo.resolve()), str(tmp_path / "state"), preview, manifest),
+    )
+    worker.start()
+    worker.join(timeout=30)
+    if worker.is_alive():
+        worker.terminate()
+        worker.join()
+    assert worker.exitcode == 0
     reused = verify_sequence(str(repo.resolve()), preview, manifest, journal)
     assert reused["success"], reused
     assert reused["reused_step_count"] == 2
@@ -307,8 +828,17 @@ def test_shared_project_commit_policy_requires_exact_manifest_and_receipts(tmp_p
     assert template["verification_manifest"] == {"commands": [argv], "environment_id": ""}
     assert not template["commands_executed"] and not template["commit_ready"]
     with pytest.raises(ValueError, match="environment capsule"):
-        verification_identity(template["verification_manifest"])
+        verification_identity(template["verification_manifest"], config_digest=policy["config_digest"],
+                              dependency_digest="d" * 64)
     manifest = {"environment_id": "b" * 64, "commands": [argv]}
+    identity = verification_identity(manifest, config_digest=policy["config_digest"], dependency_digest="d" * 64)
+    changed_config_identity = verification_identity(manifest, config_digest="c" * 64,
+                                                    dependency_digest="d" * 64)
+    changed_dependency_identity = verification_identity(manifest, config_digest=policy["config_digest"],
+                                                        dependency_digest="e" * 64)
+    assert identity[0] != changed_config_identity[0]
+    assert identity[0] != changed_dependency_identity[0]
+    assert identity[1] == changed_config_identity[1]
     assert commit_policy(root, manifest, require_manifest=True) == policy
     with pytest.raises(ValueError, match="exactly match"):
         commit_policy(root, {**manifest, "commands": [[executable, "-V"]]}, require_manifest=True)
@@ -378,10 +908,22 @@ def test_sequence_suggestion_is_editable_and_requires_exact_preview(tmp_path):
     plan = engine.split_changes.return_value
     plan["inventory_scope"] = "git_visible_changes"
     plan["dependency_plan"] = {"candidate_commit_units": [["a"], ["b"]]}
+    plan["clusters"].append({"group_key": "c", "files": ["c"], "changes": [
+        {"path": "c", "status": " M", "atoms": []},
+    ]})
+    plan["unavailable_patch_scopes"] = [{"path": "d", "scope": "worktree", "reason": "unmerged"}]
     plan["clusters"][0]["suggested_commit_message"] = "fix: a"
     proposal = suggest_sequence(plan, "a" * 64)
     assert proposal["success"], proposal
     assert proposal["selected_paths"] == ["a"]
+    assert proposal["atom_accounting"] == [
+        {"path": "a", "scope": "staged", "atom_id": "c" * 64, "disposition": "included",
+         "step_numbers": [1], "hunk_ids": [], "whole_file": True},
+        {"path": "b", "scope": "unstaged", "atom_id": "d" * 64, "disposition": "excluded",
+         "reason": "not_in_approved_index"},
+        {"path": "c", "scope": "unstaged", "disposition": "unobserved", "reason": "observation_missing"},
+        {"path": "d", "scope": "worktree", "disposition": "blocked", "reason": "unmerged"},
+    ]
     assert proposal["sequence"] == [{"paths": ["a"], "message": "fix: a"}]
     assert proposal["tree_oid"] == tree
     assert proposal["requires_sequence_preview"] and not proposal["commit_ready"]
@@ -393,12 +935,25 @@ def test_sequence_suggestion_is_editable_and_requires_exact_preview(tmp_path):
                                     sequence=proposal["sequence"], preview_only=True)
     assert preview["success"], preview
     assert preview["preview_digest"]
+    assert preview["atom_accounting"] == proposal["atom_accounting"]
     assert _git(tmp_path, "rev-parse", "HEAD") == parent
     assert not suggest_sequence(plan, "b" * 64)["success"]
     plan["clusters"][0]["dependency_group_candidates"] = ["b"]
     blocked = suggest_sequence(plan)
     assert not blocked["success"]
     assert "unselected_dependency_candidates" in blocked["blockers"]
+
+
+def test_atom_accounting_budget_fails_closed():
+    import pytest
+    from local_ai_hub.change_commit_sequence import _atom_accounting
+
+    unavailable = [
+        {"path": f"path-{number}", "scope": "unstaged", "reason": "analysis_budget"}
+        for number in range(4097)
+    ]
+    with pytest.raises(ValueError, match="accounting exceeds"):
+        _atom_accounting([], unavailable, [])
 
 
 def test_tree_check_failures_are_fenced_and_never_authorize_publication(tmp_path):
@@ -421,6 +976,61 @@ def test_tree_check_failures_are_fenced_and_never_authorize_publication(tmp_path
     receipt = journal.record_tree_checks(**scope, checks=[{"exit_code": 0, "output_complete": True}],
                                          ttl=60, attempt=fresh)
     assert journal.tree_check_observation(**scope) == {"status": "current", "receipt_id": receipt}
+
+
+def test_tree_check_receipt_is_bound_to_persisted_attempt(tmp_path):
+    from contextlib import closing
+    import sqlite3
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    journal = CommitJournal(tmp_path)
+    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id="b" * 64, environment_id="c" * 64)
+    attempt = journal.begin_tree_checks(**scope)
+    receipt = journal.record_tree_checks(**scope, checks=[{"exit_code": 0, "output_complete": True}],
+                                         ttl=60, attempt=attempt)
+
+    with closing(sqlite3.connect(journal.path)) as db, db:
+        stored_attempt = db.execute("SELECT attempt FROM git_tree_checks_v1 WHERE id=?", (receipt,)).fetchone()[0]
+        db.execute("UPDATE git_tree_check_attempt_v1 SET attempt=? WHERE root=? AND tree=? AND command_id=? AND environment_id=?",
+                   ("f" * 32, scope["root"], scope["tree"], scope["command_id"], scope["environment_id"]))
+
+    assert stored_attempt == attempt
+    assert journal.current_tree_checks(**scope) is None
+
+
+def test_opening_old_journal_invalidates_unbound_receipts_once(tmp_path):
+    from contextlib import closing
+    import sqlite3
+    import time
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    state_dir = tmp_path
+    state_dir.mkdir(exist_ok=True)
+    path = state_dir / "git-commit-journal.sqlite"
+    now = time.time()
+    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id="b" * 64, environment_id="c" * 64)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TABLE git_tree_checks_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
+            command_id TEXT NOT NULL, environment_id TEXT NOT NULL,
+            checks TEXT NOT NULL, digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+        )""")
+        db.execute("INSERT INTO git_tree_checks_v1 VALUES (?,?,?,?,?,?,?,?,?)",
+                   ("old-receipt", scope["root"], scope["tree"], scope["command_id"], scope["environment_id"],
+                    "[]", "d" * 64, now, now + 60))
+
+    journal = CommitJournal(state_dir)
+    with closing(sqlite3.connect(path)) as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
+        assert "attempt" in columns
+        assert db.execute("SELECT 1 FROM git_tree_checks_v1 WHERE id='old-receipt'").fetchone() is None
+    assert journal.current_tree_checks(**scope) is None
+    attempt = journal.begin_tree_checks(**scope)
+    receipt = journal.record_tree_checks(**scope, checks=[{"exit_code": 0, "output_complete": True}],
+                                         ttl=60, attempt=attempt)
+    assert CommitJournal(state_dir).current_tree_checks(**scope) == receipt
 
 
 def test_publication_guard_excludes_receipt_revocation(tmp_path, monkeypatch):

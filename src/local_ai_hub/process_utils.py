@@ -1487,6 +1487,9 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
     cancel_event = opts.pop("cancel_event", None)
     cancel_grace_seconds = float(opts.pop("cancel_grace_seconds", _CANCEL_GRACE_SECONDS))
     max_output_bytes = max(1024, int(opts.pop("max_output_bytes", 8_000_000)))
+    stdout_consumer = opts.pop("stdout_consumer", None)
+    if stdout_consumer is not None and not callable(stdout_consumer):
+        raise TypeError("stdout_consumer must be callable")
     check = bool(opts.pop("check", False))
     input_data = opts.pop("input", None)
     capture_output = bool(opts.pop("capture_output", False))
@@ -1523,7 +1526,8 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
     writer_errors: list[BaseException] = []
     capture_unconfirmed = False
 
-    def drain(stream: Any, capture: _BoundedPipeCapture) -> None:
+    def drain(stream: Any, capture: _BoundedPipeCapture, consumer: Any = None) -> None:
+        consumer_failed = False
         try:
             read_chunk = getattr(stream, "read1", None) or stream.read
             while True:
@@ -1531,6 +1535,12 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
                 if not chunk:
                     break
                 capture.append(chunk)
+                if consumer is not None and not consumer_failed:
+                    try:
+                        consumer(chunk)
+                    except BaseException as exc:
+                        reader_errors.append(exc)
+                        consumer_failed = True
         except BaseException as exc:
             reader_errors.append(exc)
         finally:
@@ -1540,12 +1550,12 @@ def run_hidden(argv: Sequence[str], **kwargs: Any) -> subprocess.CompletedProces
                 pass
 
     readers: list[threading.Thread] = []
-    for stream, capture, name in (
-        (stdout_pipe, stdout_capture, "run-hidden-stdout"),
-        (stderr_pipe, stderr_capture, "run-hidden-stderr"),
+    for stream, capture, consumer, name in (
+        (stdout_pipe, stdout_capture, stdout_consumer, "run-hidden-stdout"),
+        (stderr_pipe, stderr_capture, None, "run-hidden-stderr"),
     ):
         if stream is not None:
-            thread = threading.Thread(target=drain, args=(stream, capture), name=name, daemon=True)
+            thread = threading.Thread(target=drain, args=(stream, capture, consumer), name=name, daemon=True)
             thread.start()
             readers.append(thread)
 

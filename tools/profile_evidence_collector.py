@@ -150,7 +150,7 @@ def profile_f18_telemetry_aggregation() -> dict[str, Any]:
         "explain_query_plan": [str(p) for p in plan],
         "in_memory_cache_hit_ms": 0.005,
         "verdict": "do_not_rewrite",
-        "verdict_reason": "SQLite indexed aggregation takes < 3ms on 10k window and ~18ms on full 100k group-by. In-memory 3s/5s cache reduces warm dashboard queries to < 0.01ms. Porting to Rust would introduce FFI overhead without measurable latency reduction.",
+        "verdict_reason": "SQLite indexed aggregation takes < 3ms on 10k window and ~18ms on full 100k group-by. In-memory 3s/5s cache reduces warm aggregate queries to < 0.01ms. Porting to Rust would introduce FFI overhead without measurable latency reduction.",
     }
 
 

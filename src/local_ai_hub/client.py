@@ -933,6 +933,7 @@ class HubClient:
         operational_action: str | None = None,
         requires_heavy_work: bool = True,
         cancel_event: threading.Event | None = None,
+        cancel_on_disconnect: bool = False,
     ) -> dict[str, Any]:
         if cancel_event is None:
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -965,7 +966,7 @@ class HubClient:
                 "Content-Type": "application/json",
                 "X-LocalAI-Agent": self.agent, "X-LocalAI-Request-ID": request_id,
             }
-            if cancel_event is not None:
+            if cancel_event is not None or cancel_on_disconnect:
                 headers["X-LocalAI-Cancel-On-Disconnect"] = "1"
             try:
                 open_options = {
@@ -1349,6 +1350,7 @@ class HubClient:
         request_id: str | None = None,
         path_hints: Sequence[PathHint | Mapping[str, str]] | None = None,
         cancel_event: threading.Event | None = None,
+        cancel_on_disconnect: bool = False,
     ) -> dict[str, Any]:
         clean_payload = dict(payload or {})
         route = path.lower().split("?", 1)[0]
@@ -1388,6 +1390,7 @@ class HubClient:
                 timeout=timeout,
                 replay_safe=replay_safe,
                 cancel_event=cancel_event,
+                cancel_on_disconnect=cancel_on_disconnect,
             )
         return self.request(
             path,
@@ -1396,6 +1399,7 @@ class HubClient:
             replay_safe=replay_safe,
             request_id=request_id,
             cancel_event=cancel_event,
+            cancel_on_disconnect=cancel_on_disconnect,
         )
 
     def status(self, detail: str = "brief", scope: str = "process", *,
@@ -1424,13 +1428,13 @@ class HubClient:
         mode: str = "adaptive",
         **options: Any,
     ) -> dict[str, Any]:
-        if not isinstance(mode, str) or mode not in {"adaptive", "full", "fast"}:
+        if not isinstance(mode, str) or mode not in {"adaptive", "fast"}:
             return {
                 "success": False,
                 "status_code": 400,
                 "terminal": True,
                 "retryable": False,
-                "error": "context mode must be adaptive, full or fast",
+                "error": "context mode must be adaptive or fast",
             }
         mode = mode.strip().lower()
         payload = dict(options)

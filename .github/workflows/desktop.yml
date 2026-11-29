@@ -7,7 +7,8 @@ on:
       - 'tools/desktop.py'
       - 'tools/desktop_smoke.py'
       - 'tests/test_desktop_control.py'
-      - 'tests/test_dashboard_operational_surfaces.py'
+      - 'tests/test_audit_dashboard_remediation.py'
+      - 'tests/test_hubctl_dispatch_acceptance.py'
       - 'src/local_ai_hub/http_*.py'
       - 'tools/hubctl.py'
       - 'tools/install_desktop.py'
@@ -42,11 +43,15 @@ jobs:
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check Rust formatting
+        run: cargo fmt --check
+      - name: Lint Rust targets
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Linux system libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb xauth x11-utils libgl1-mesa-dri libegl-mesa0
-      - run: cargo test
-      - run: cargo build --release
+      - run: cargo test --locked
+      - run: cargo build --release --locked
       - name: Package verified portable desktop
         shell: bash
         run: |

@@ -11,7 +11,7 @@ from local_ai_hub.operation_contracts import validate_operation_call
 
 @pytest.mark.parametrize(
     ("mode", "expected_mode"),
-    ((None, "adaptive"), ("adaptive", "adaptive"), ("fast", "fast"), ("full", "full")),
+    ((None, "adaptive"), ("adaptive", "adaptive"), ("fast", "fast")),
 )
 def test_context_routes_default_and_explicit_canonical_modes(
     monkeypatch: pytest.MonkeyPatch,
@@ -45,7 +45,7 @@ def test_context_routes_default_and_explicit_canonical_modes(
     assert captured["payload"]["mode"] == expected_mode  # type: ignore[index]
 
 
-@pytest.mark.parametrize("mode", ["legacy-fast", "Adaptive"])
+@pytest.mark.parametrize("mode", ["legacy-fast", "Adaptive", "full"])
 def test_context_rejects_retired_or_noncanonical_mode_before_request(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -72,14 +72,14 @@ def test_context_rejects_retired_or_noncanonical_mode_before_request(
     assert result["success"] is False
     assert result["terminal"] is True
     assert result["retryable"] is False
-    assert result["error"] == "context mode must be adaptive, full or fast"
+    assert result["error"] == "context mode must be adaptive or fast"
     assert calls == []
 
 
 @pytest.mark.parametrize(
     ("payload", "expected"),
     (({}, "adaptive"), ({"mode": "adaptive"}, "adaptive"),
-     ({"mode": "fast"}, "fast"), ({"mode": "full"}, "full"),
+     ({"mode": "fast"}, "fast"), ({"mode": "full"}, None),
      ({"mode": "legacy-fast"}, None), ({"mode": "Adaptive"}, None), ({"mode": None}, None)),
 )
 def test_http_context_mode_resolver_defaults_adaptive_and_rejects_invalid(
@@ -88,7 +88,7 @@ def test_http_context_mode_resolver_defaults_adaptive_and_rejects_invalid(
     assert http_server.Handler._context_retrieval_mode(payload) == expected
 
 
-@pytest.mark.parametrize("mode", ["legacy-fast", "Adaptive"])
+@pytest.mark.parametrize("mode", ["legacy-fast", "Adaptive", "full"])
 def test_service_context_mode_defaults_adaptive_and_rejects_before_context_work(
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
@@ -107,7 +107,7 @@ def test_service_context_mode_defaults_adaptive_and_rejects_before_context_work(
     assert result["success"] is False
     assert result["terminal"] is True
     assert result["retryable"] is False
-    assert result["error"] == "context mode must be adaptive, full or fast"
+    assert result["error"] == "context mode must be adaptive or fast"
 
 
 def test_client_context_pack_routes_canonical_modes_and_rejects_invalid_before_post(
@@ -123,25 +123,41 @@ def test_client_context_pack_routes_canonical_modes_and_rejects_invalid_before_p
 
     client.context_pack("C:/repo", "find symbols")
     client.context_pack("C:/repo", "find symbols", mode="fast")
-    client.context_pack("C:/repo", "find symbols", mode="full")
     invalid = client.context_pack("C:/repo", "find symbols", mode="legacy-fast")
+    full = client.context_pack("C:/repo", "find symbols", mode="full")
 
     assert calls == [
         ("/api/context/pack", {"root": "C:/repo", "query": "find symbols", "max_tokens": 4200, "mode": "adaptive"}),
         ("/api/context/pack", {"root": "C:/repo", "query": "find symbols", "max_tokens": 4200, "mode": "fast"}),
-        ("/api/context/pack", {"root": "C:/repo", "query": "find symbols", "max_tokens": 4200, "mode": "full"}),
     ]
     assert invalid["success"] is False
     assert invalid["terminal"] is True
     assert invalid["retryable"] is False
-    assert invalid["error"] == "context mode must be adaptive, full or fast"
+    assert invalid["error"] == "context mode must be adaptive or fast"
+    assert full["success"] is False
+    assert full["error"] == "context mode must be adaptive or fast"
 
 
-@pytest.mark.parametrize("mode", ["adaptive", "fast", "full"])
+@pytest.mark.parametrize("mode", ["adaptive", "fast"])
 def test_context_operation_contract_preserves_canonical_query(mode: str) -> None:
     assert validate_operation_call(
         "local_ai_repo", {"action": "context", "query": "grounded task", "mode": mode}
     ) is None
+
+
+def test_context_operation_schema_exposes_only_canonical_modes() -> None:
+    from local_ai_hub.operation_contracts import operation_input_schema
+
+    assert operation_input_schema("local_ai_repo", "context")["properties"]["mode"]["enum"] == [
+        "adaptive", "fast",
+    ]
+
+
+def test_context_operation_contract_rejects_legacy_full_mode() -> None:
+    error = validate_operation_call(
+        "local_ai_repo", {"action": "context", "query": "grounded task", "mode": "full"}
+    )
+    assert error is not None
 
 
 def test_context_operation_contract_rejects_query_alias_and_nonadaptive_path_controls() -> None:

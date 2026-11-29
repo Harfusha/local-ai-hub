@@ -12,6 +12,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
+from .change_git_coordination import git_worktree_paths
 from .process_utils import clean_git_env, run_hidden
 
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -33,7 +34,8 @@ class CommitJournal:
             db.execute("""CREATE TABLE IF NOT EXISTS git_tree_checks_v1 (
                 id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
                 command_id TEXT NOT NULL, environment_id TEXT NOT NULL,
-                checks TEXT NOT NULL, digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+                checks TEXT NOT NULL, digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL,
+                attempt TEXT NOT NULL
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS git_tree_checks_lookup ON git_tree_checks_v1(root,tree,command_id,environment_id,expires)")
             db.execute("""CREATE TABLE IF NOT EXISTS git_tree_check_attempt_v1 (
@@ -46,6 +48,12 @@ class CommitJournal:
                 environment_id TEXT NOT NULL, attempt TEXT NOT NULL, reason TEXT NOT NULL,
                 observed REAL NOT NULL, PRIMARY KEY(root,tree,command_id,environment_id)
             )""")
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
+            if "attempt" not in columns:
+                # Old receipts cannot prove which fenced attempt created them.
+                db.execute("ALTER TABLE git_tree_checks_v1 ADD COLUMN attempt TEXT NOT NULL DEFAULT ''")
+                db.execute("DELETE FROM git_tree_checks_v1")
             db.commit()
 
     def begin_tree_checks(self, *, root: str, tree: str, command_id: str, environment_id: str) -> str:
@@ -101,12 +109,14 @@ class CommitJournal:
                            checks: list[dict[str, Any]], ttl: int, attempt: str) -> str:
         if (not _OID.fullmatch(tree) or not re.fullmatch(r"[0-9a-f]{64}", command_id)
                 or not re.fullmatch(r"[0-9a-f]{64}", environment_id) or not 1 <= ttl <= 3600
+                or not _ID.fullmatch(attempt)
                 or not 1 <= len(checks) <= 4 or any(c.get("exit_code") != 0 or c.get("output_complete") is not True for c in checks)):
             raise ValueError("Invalid exact-tree check record")
         receipt = uuid.uuid4().hex
         now = time.time()
         serialized = json.dumps(checks, sort_keys=True, separators=(",", ":"))
-        digest = hashlib.sha256(json.dumps([receipt, root, tree, command_id, environment_id, serialized, now, now + ttl],
+        digest = hashlib.sha256(json.dumps([receipt, root, tree, command_id, environment_id, serialized,
+                                           attempt, now, now + ttl],
                                            ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
         with closing(self._connect()) as db, db:
             # Fence against concurrent verification attempts and refuse a stale
@@ -116,8 +126,10 @@ class CommitJournal:
                                  (root, tree, command_id, environment_id)).fetchone()
             if current is None or current["attempt"] != attempt:
                 raise ValueError("Verification attempt superseded")
-            db.execute("INSERT INTO git_tree_checks_v1 VALUES (?,?,?,?,?,?,?,?,?)",
-                       (receipt, root, tree, command_id, environment_id, serialized, digest, now, now + ttl))
+            db.execute("""INSERT INTO git_tree_checks_v1
+                       (id,root,tree,command_id,environment_id,checks,digest,observed,expires,attempt)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                       (receipt, root, tree, command_id, environment_id, serialized, digest, now, now + ttl, attempt))
             db.execute("DELETE FROM git_tree_check_failures_v1 WHERE root=? AND tree=? AND command_id=? AND environment_id=?",
                        (root, tree, command_id, environment_id))
             db.execute("DELETE FROM git_tree_checks_v1 WHERE expires < ?", (now - 86400,))
@@ -127,13 +139,21 @@ class CommitJournal:
     def current_tree_checks(self, *, root: str, tree: str, command_id: str, environment_id: str) -> str | None:
         now = time.time()
         with closing(self._connect()) as db:
-            row = db.execute("""SELECT * FROM git_tree_checks_v1 WHERE root=? AND tree=? AND command_id=?
-                              AND environment_id=? AND observed<=? AND expires>? ORDER BY observed DESC LIMIT 1""",
+            row = db.execute("""SELECT c.*, a.attempt AS current_attempt FROM git_tree_checks_v1 c
+                              LEFT JOIN git_tree_check_attempt_v1 a
+                              ON a.root=c.root AND a.tree=c.tree AND a.command_id=c.command_id
+                              AND a.environment_id=c.environment_id
+                              WHERE c.root=? AND c.tree=? AND c.command_id=?
+                              AND c.environment_id=? AND c.observed<=? AND c.expires>?
+                              ORDER BY c.observed DESC LIMIT 1""",
                              (root, tree, command_id, environment_id, now, now)).fetchone()
         if row is None:
             return None
+        if row["attempt"] != row["current_attempt"]:
+            return None
         digest = hashlib.sha256(json.dumps([row["id"], root, tree, command_id, environment_id, row["checks"],
-                                           row["observed"], row["expires"]], ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+                                           row["attempt"], row["observed"], row["expires"]],
+                                           ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
         if row["digest"] != digest or not 0 < row["expires"] - row["observed"] <= 3600:
             return None
         try:
@@ -195,6 +215,22 @@ class CommitJournal:
         branch = entry["branch"]
         if not isinstance(branch, str) or not branch.startswith("refs/heads/"):
             return {"success": False, "error": "Invalid stored branch"}
+
+        def git(*args: str) -> bytes:
+            cp = run_hidden(["git", "--no-pager", "-c", "core.fsmonitor=false", *args],
+                            cwd=root, capture_output=True, check=False, timeout=10,
+                            max_output_bytes=4096, env=clean_git_env(extra_env={
+                                "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
+                                "GIT_NO_LAZY_FETCH": "1"}))
+            if cp.returncode or getattr(cp, "stdout_truncated", False) or getattr(cp, "stderr_truncated", False):
+                raise ValueError("Git worktree metadata unavailable")
+            return cp.stdout
+
+        try:
+            index_lock = git_worktree_paths(root, git)["index"].with_name("index.lock")
+            index_lock_present = index_lock.exists() or index_lock.is_symlink()
+        except (OSError, RuntimeError, ValueError):
+            return {"success": False, "error": "Git worktree metadata unavailable"}
         cp = run_hidden(["git", "--no-pager", "rev-parse", "--verify", "--end-of-options", branch],
                         cwd=root, capture_output=True, check=False, timeout=10,
                         max_output_bytes=4096, env=clean_git_env(extra_env={"GIT_OPTIONAL_LOCKS":"0",
@@ -210,4 +246,21 @@ class CommitJournal:
             status = "branch_moved"
         return {"success": True, **entry, "observed_branch_tip": observed,
                 "recovery_status": status, "retry_authorized": False,
-                "index_lock_present": (Path(root) / ".git" / "index.lock").exists()}
+                "index_lock_present": index_lock_present}
+
+    def reconcile_published(self, root: str, operation_id: str) -> dict[str, Any]:
+        inspected = self.inspect(root, operation_id)
+        if inspected.get("success") is not True or inspected.get("state") != "prepared" or inspected.get("recovery_status") != "candidate_is_branch_tip":
+            return {**inspected, "journal_reconciled": False}
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.inspect(root, operation_id)
+            if current.get("success") is not True or current.get("state") != "prepared" or current.get("recovery_status") != "candidate_is_branch_tip":
+                return {**current, "journal_reconciled": False}
+            updated = db.execute(
+                "UPDATE git_commit_intents_v1 SET state='published', updated=? WHERE id=? AND root=? AND state='prepared' AND candidate=?",
+                (time.time(), operation_id, root, current["candidate"]),
+            )
+            if updated.rowcount != 1:
+                return {**self.inspect(root, operation_id), "journal_reconciled": False}
+        return {**current, "state": "published", "journal_reconciled": True, "retry_authorized": False}

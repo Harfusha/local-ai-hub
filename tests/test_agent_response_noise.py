@@ -68,7 +68,10 @@ def test_mcp_boundary_omits_infrastructure_noise_and_preserves_outcome(monkeypat
     def local_ai_task(action="review", response_profile="", extra_fields=None):
         return dict(payload)
 
-    result = local_ai_task(response_profile=profile)
+    internal = local_ai_task(response_profile=profile)
+    result = mcp_server._agent_output(
+        internal, "local_ai_task", {"action": "review", "response_profile": profile},
+    )
     assert all(result[key] == payload[key] for key in (
         "success", "error", "terminal", "retryable", "outcome_unknown", "request_id",
         "task_id", "evidence_ids", "context_id", "summary", "exit_code",
@@ -76,7 +79,7 @@ def test_mcp_boundary_omits_infrastructure_noise_and_preserves_outcome(monkeypat
     assert not set(result) & {
         "stdout", "stderr", "diagnostics", "phase_timings_ms", "token_efficiency", "telemetry", "retrieval",
     }
-    assert recorded[0]["response"] == result
+    assert recorded[0]["response"] == internal
     assert payload["stdout"] == "private output"
 
 

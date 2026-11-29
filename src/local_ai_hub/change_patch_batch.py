@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable
 
 MAX_PATCH_BYTES = 512 * 1024
-MAX_BATCH_PATHS = 8
+MAX_BATCH_PATHS = 32
 _MAX_BATCH_ARG_BYTES = 12 * 1024
 PATCH_FLAGS = (
     "diff", "--patch", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
@@ -66,7 +66,7 @@ def partition_patches(raw: bytes, paths: list[str]) -> dict[str, bytes]:
 
 
 class PatchBatchReader:
-    """Lazily retain at most one eight-path raw batch per scope."""
+    """Lazily retain at most one 32-path raw batch per scope."""
     def __init__(self, git: Callable[..., bytes], paths: list[str], *, staged: bool):
         self.git = git
         self.staged = staged

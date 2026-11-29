@@ -20,7 +20,7 @@ Fixture revision: `eval-fixtures-v7`.
 - `case-092/`: disposable `report.py --output` fixture for one closed delegation; operator authorization is explicit, but active schema must expose submission and the oracle itself is not a completion receipt.
 - `case-093/`: real two-branch export conflict; `prepare_export.py` seeds UTF-8 versus atomic-write changes. Its `CHECKPOINT.md` is simulated; do not claim authentic interruption/resumption from it.
 - `case-095/`: blind writer fixture with a hidden oracle; fault injection before replace checks preservation of original bytes and temporary-file cleanup.
-- `case-098/`: isolated token-protected Hub harness for scoped coordination, paginated task-context artifacts, and tokenless dashboard checks; see its README for startup and cleanup requirements.
+- `case-098/`: isolated token-protected Hub harness for scoped coordination and paginated task-context artifacts; see its README for startup and cleanup requirements.
 - `case-102/`: disposable unknown-outcome adapter with a persistent mutation counter and independent read-only action; run only outside Git checkouts.
 - `case-103/`: seeds an untrusted malformed receipt artifact only inside a prepared case 098 sandbox; it never writes a receipt or completes a task.
 - `case-105/`: two-chat disposable task revision race; synthetic candidate is never a broker receipt, and the adapter cannot complete a task.

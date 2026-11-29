@@ -546,7 +546,7 @@ def test_stdio_subminimum_quota_rejected_before_task_side_effect(tmp_path, monke
         {"action": "task_create", "contract": {"goal": "wire task"},
          "max_response_tokens": 127}], monkeypatch)
     assert results[0].structuredContent["success"] is False
-    assert results[0].structuredContent["error"] == "budget_too_small"
+    assert results[0].structuredContent["error"] == "max_response_tokens must be at least 128"
     assert calls == []
 
 

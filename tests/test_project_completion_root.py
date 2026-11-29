@@ -116,8 +116,8 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
     state_dir.mkdir()
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n"),
         encoding="utf-8",
     )
 
@@ -203,8 +203,8 @@ def test_direct_task_complete_cannot_use_checkpoint_root_to_drop_lint_rule(
     state_dir.mkdir()
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n"),
         encoding="utf-8",
     )
 

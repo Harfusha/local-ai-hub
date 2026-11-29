@@ -14,16 +14,35 @@ def test_http_json_bytes_are_compact_without_changing_value():
     assert json.loads(encoded) == value
 
 
+def test_gci_production_json_dumps_are_compact():
+    source_root = Path(__file__).parents[1] / "src" / "local_ai_hub"
+    violations = []
+
+    for path in sorted(source_root.glob("change_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if (isinstance(node.func.value, ast.Name) and node.func.value.id == "json"
+                    and node.func.attr == "dumps"
+                    and not any(keyword.arg == "separators" for keyword in node.keywords)):
+                violations.append(f"{path.name}:{node.lineno}")
+
+    assert violations == [], "noncompact GCI JSON: " + ", ".join(violations)
+
+
 def test_production_json_dumps_are_compact_or_explicitly_human_readable():
     source_root = Path(__file__).parents[1] / "src" / "local_ai_hub"
     human_readable_files = {
         "agent_tasks.py",
         "artifacts.py",
+        "agent_dispatcher.py",  # Direct CLI result is formatted for terminal operators.
         "benchmark.py",
         "command_broker.py",
         "deterministic.py",
         "diagnostics_export.py",  # Redacted config and archive manifest are operator-readable.
         "generator.py",
+        "repo_knowledge.py",  # Git-first knowledge records are intentionally operator-editable.
         "token_economy.py",
         "work_orchestrator.py",
     }

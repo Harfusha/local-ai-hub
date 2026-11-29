@@ -6,10 +6,12 @@ import re
 from typing import Any
 
 from .change_atoms import identity
+from .change_dependencies import _dependency_units
 from .change_plan_projection import project_change_plan
 
 _HEX = re.compile(r"[0-9a-f]{64}")
-_MAX_GROUPS = 256
+MAX_DELTA_GROUPS = 2048
+_MAX_GROUPS = MAX_DELTA_GROUPS
 
 
 def _snapshot(result: dict[str, Any]) -> dict[str, dict[str, str]] | None:
@@ -43,25 +45,40 @@ def _snapshot(result: dict[str, Any]) -> dict[str, dict[str, str]] | None:
         ):
             return None
         edges[key] = sorted(set(deps))
-    # Precompute each node digest once; hashing every outgoing edge again
-    # for every transitive consumer was cubic in dense candidate graphs.
     node_digests = {
         node: identity("dependency-node-v1", node, output.get(node, "unresolved"), *edges.get(node, []))
         for node in set(output) | {dep for deps in edges.values() for dep in deps}
     }
+    nodes = sorted(node_digests)
+    graph = {node: set(edges.get(node, [])) for node in nodes}
+    units = _dependency_units(graph)
+    unit_by_node = {node: index for index, unit in enumerate(units) for node in unit}
+    unit_reach: list[int] = []
+    node_indexes = {node: index for index, node in enumerate(nodes)}
+    for index, unit in enumerate(units):
+        reached = 0
+        dependencies = set()
+        for node in unit:
+            reached |= 1 << node_indexes[node]
+            dependencies.update(unit_by_node[dep] for dep in graph[node] if unit_by_node[dep] != index)
+        for dependency in dependencies:
+            if dependency >= index:
+                return None
+            reached |= unit_reach[dependency]
+        unit_reach.append(reached)
     snapshot = {}
+    groups_by_key = {group["group_key"]: group for group in groups}
     for key, digest in output.items():
-        reached: set[str] = set()
-        pending = [key]
-        while pending:
-            candidate = pending.pop()
-            if candidate in reached:
-                continue
-            reached.add(candidate)
-            pending.extend(edges.get(candidate, []))
+        group = groups_by_key[key]
+        reached = unit_reach[unit_by_node[key]]
+        reached_digests = []
+        while reached:
+            bit = reached & -reached
+            reached_digests.append(node_digests[nodes[bit.bit_length() - 1]])
+            reached ^= bit
         dependency_digest = identity(
             "group-dependency-context-v2",
-            *[node_digests[node] for node in sorted(reached)],
+            *reached_digests,
         )
         try:
             evidence_digest = _review_verification_digest(group)

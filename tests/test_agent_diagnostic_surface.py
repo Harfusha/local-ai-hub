@@ -25,10 +25,34 @@ def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics()
     projected = project_agent_response(result, enabled=False)
     assert projected == {
         key: value for key, value in result.items()
-        if key not in {"_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
+        if key not in {"response_budget", "_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
     } | {"results": [{"path": "a.py", "line": 7}]}
     assert projected["duration_ms"] == 12.5
     assert result["results"][0]["model_debug"] == "hidden"
+
+
+def test_budget_rejection_keeps_only_safe_required_token_counts():
+    result = {
+        "success": False,
+        "error_code": "response_budget_too_small",
+        "response_budget": {
+            "requested_tokens": 1,
+            "required_tokens": 24,
+            "unit": "estimated_tokens",
+            "baseline_evidence_id": "private-baseline",
+            "returned_tokens": 0,
+        },
+    }
+
+    assert project_agent_response(result, enabled=False) == {
+        "success": False,
+        "error_code": "response_budget_too_small",
+        "response_budget": {
+            "requested_tokens": 1,
+            "required_tokens": 24,
+            "unit": "estimated_tokens",
+        },
+    }
 
 
 def test_request_history_keeps_latency_when_detailed_diagnostics_are_disabled():
@@ -191,7 +215,10 @@ def test_http_filters_wire_only_and_keeps_full_local_trace(monkeypatch, enabled)
     import json
     from local_ai_hub import http_server
 
-    app = SimpleNamespace(config={}, debug_traces=SimpleNamespace(enabled=enabled))
+    app = SimpleNamespace(
+        config={"agent_output": {"detailed_diagnostics": enabled}},
+        debug_traces=SimpleNamespace(enabled=enabled),
+    )
     monkeypatch.setattr(http_server, "APP", app)
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/repo/context"
@@ -215,7 +242,10 @@ def test_http_filters_wire_only_and_keeps_full_local_trace(monkeypatch, enabled)
     assert ("phase_timings_ms" in wire) is enabled
     assert wire["text"] == "answer"
     from local_ai_hub.token_accounting import json_tokens
-    assert wire["response_budget"]["returned_tokens"] == json_tokens(wire)
+    if enabled:
+        assert wire["response_budget"]["returned_tokens"] == json_tokens(wire)
+    else:
+        assert "response_budget" not in wire
     assert recorded == [original]
 
 

@@ -277,7 +277,7 @@ class HTTPPostRoutesMixin:
             "/api/symbol_callgraph",
             "/api/repo/call_graph_diff", "/api/bundle/export",
             "/api/reachability_dead_code", "/api/mutation_test",
-            "/api/type_stubs", "/api/split_changes", "/api/synthesize_rules",
+            "/api/type_stubs", "/api/synthesize_rules",
             "/api/code_invariants", "/api/generate_dataset", "/api/callers",
             "/api/secret_scan", "/api/schema_inspect", "/api/explain_query",
             "/api/env_compat", "/api/worktree_lease", "/api/worktree_release",
@@ -804,13 +804,13 @@ class HTTPPostRoutesMixin:
             if 'post_repo_knowledge_manage_1' in post_route_ids:
                 from .repo_knowledge_management import manage_repository_knowledge
                 def knowledge_operator_write() -> bool:
-                    # Local-owner trust is established by normal Host/Origin and
-                    # loopback checks above; the desktop marker is not identity.
+                    # Native desktop mutations must not arrive with browser-origin headers.
                     return (
                         getattr(self, "_authorization_actor", "") == "local"
                         and self.headers.get("X-LocalAI-Client", "") == "desktop"
-                        and self.headers.get("Sec-Fetch-Site", "").lower() == "same-origin"
-                        and bool(self.headers.get("Origin", "").strip())
+                        and not any(self.headers.get(name, "") for name in (
+                            "Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
+                        ))
                     )
                 result = manage_repository_knowledge(
                     services_module.APP.config, payload, authorize_operator_write=knowledge_operator_write,
@@ -1091,13 +1091,28 @@ class HTTPPostRoutesMixin:
                 except ValueError as exc:
                     self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
                     return
-                result = services_module.APP.services.split_changes(
-                    root, paths, mode=payload.get("mode", "summary"),
-                    limit=payload.get("limit", 8), offset=payload.get("offset", 0),
-                    base=payload.get("base"), head=payload.get("head", "HEAD"), task_id=payload.get("task_id", ""),
-                    expected_revision=payload.get("expected_revision"),
-                    continuation_revision=payload.get("continuation_revision"),
+                def observe_changes(_payload, *, cancel_event=None):
+                    cancel_options = {"cancel_event": cancel_event} if cancel_event is not None else {}
+                    return services_module.APP.services.split_changes(
+                        root, paths, mode=payload.get("mode", "summary"),
+                        limit=payload.get("limit", 8), offset=payload.get("offset", 0),
+                        base=payload.get("base"), head=payload.get("head", "HEAD"), task_id=payload.get("task_id", ""),
+                        expected_revision=payload.get("expected_revision"),
+                        current_observed_change_set_id=payload.get("current_observed_change_set_id"),
+                        continuation_revision=payload.get("continuation_revision"),
+                        continuation_token=payload.get("continuation_token"), **cancel_options,
+                    )
+                connection = (
+                    getattr(self, "connection", None)
+                    if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1"
+                    else None
                 )
+                if connection is not None:
+                    result = services_module._invoke_cancellable_request(
+                        services_module._ACTIVE_DELEGATES, observe_changes, payload, connection=connection,
+                    )
+                else:
+                    result = observe_changes(payload)
                 self._send(200, result); return
             if 'post_repo_synthesize_rules_1' in post_route_ids:
                 root = str(payload.get("root", "."))

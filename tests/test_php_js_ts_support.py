@@ -10,6 +10,74 @@ from local_ai_hub.token_economy import DEFAULT_EXTS, _OUTLINE_PATTERN, generate_
 from local_ai_hub.app import LocalAIApp
 
 
+def test_source_fact_delta_includes_api_security_and_test_facts():
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    def extract(_path, text):
+        method, guard, assertion = text.split("|")
+        return [
+            {"kind": "route", "name": "/api/pay/{id}", "value": method},
+            {"kind": "security", "name": "authorization", "value": guard},
+            {"kind": "tests_symbol", "name": "test_pay", "value": assertion},
+        ]
+
+    result = summarize_facts("src/pay.ts", "GET|required|old", "POST|optional|new", extract)
+
+    assert result["method"] == "source_fact_delta_v5"
+    assert result["change_counts"] == {"modified": 3}
+    assert {symbol["fact_kind"] for symbol in result["symbols"]} == {"route", "security", "tests_symbol"}
+
+
+def test_source_fact_syntax_errors_mark_coverage_partial():
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    def extract(_path, text):
+        return [] if text == "" else [{"kind": "syntax_error", "name": "typescript", "value": "parse failed"}]
+
+    result = summarize_facts("src/pay.ts", "", "broken", extract)
+
+    assert result["syntax_error_count"] == 1
+    assert result["fact_coverage_partial"] is True
+
+
+def test_source_fact_delta_marks_removed_or_changed_routes_as_breaking_candidates():
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    def extract(_path, text):
+        return [{"kind": "route", "name": route, "value": method} for method, route in
+                (line.split(" ", 1) for line in text.splitlines() if line)]
+
+    result = summarize_facts(
+        "src/routes.ts", "GET /api/removed\nGET /api/changed\n", "POST /api/changed\nGET /api/added\n", extract,
+    )
+
+    assert result["breaking_change_candidates"] == [
+        {"fact_kind": "route", "route": "/api/changed", "change": "modified",
+         "assessment": "potentially_breaking", "reason": "route_contract_changed"},
+        {"fact_kind": "route", "route": "/api/removed", "change": "removed",
+         "assessment": "potentially_breaking", "reason": "route_removed"},
+    ]
+
+
+def test_source_fact_breaking_candidates_are_bounded_and_cache_validated():
+    from copy import deepcopy
+    from local_ai_hub.change_source_facts import _valid_summary_cache, summarize_facts
+
+    def extract(_path, text):
+        return [{"kind": "route", "name": f"/api/route{index}", "value": "GET"}
+                for index, _line in enumerate(text.splitlines())]
+
+    result = summarize_facts("routes.ts", "\n".join("old" for _ in range(25)), "", extract)
+
+    assert len(result["breaking_change_candidates"]) == 24
+    assert result["breaking_change_candidates_truncated"] is True
+    assert result["fact_coverage_partial"] is True
+    assert _valid_summary_cache(result) is True
+    malformed = deepcopy(result)
+    malformed["breaking_change_candidates"][0]["change"] = []
+    assert _valid_summary_cache(malformed) is False
+
+
 def _make_config(tmp_path: Path) -> dict:
     cfg = load_config()
     cfg["server"]["state_dir"] = str(tmp_path / "state")
@@ -23,6 +91,67 @@ def _write_config(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return cfg_file
+
+
+def test_js_ts_import_summary_uses_complete_tree_sitter_facts(monkeypatch):
+    from local_ai_hub import treesitter_parser
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    parsed_imports = {"before": "./old", "after": "./provider"}
+
+    def parse(text, language, *, source_key=None):
+        return {
+            "status": "ok",
+            "result": ([], [], [{"src": "<module>", "dst": parsed_imports[text], "kind": "imports", "line": 1}]),
+            "syntax_error_count": 0,
+        }
+
+    monkeypatch.setattr(treesitter_parser, "parse_treesitter_with_status", parse)
+    summary = summarize_facts(
+        "src/consumer.ts", "before", "after", lambda _path, _text: [],
+    )
+
+    assert summary["imports_before"] == ["./old"]
+    assert summary["imports_after"] == ["./provider"]
+    assert summary["imports_ast_complete"] is True
+
+
+def test_js_ts_syntax_error_cannot_claim_complete_ast_imports(monkeypatch):
+    from local_ai_hub import treesitter_parser
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    monkeypatch.setattr(treesitter_parser, "parse_treesitter_with_status", lambda *args, **kwargs: {
+        "status": "syntax_error", "result": ([], [], []), "syntax_error_count": 1,
+    })
+    summary = summarize_facts(
+        "src/consumer.ts", "import './old';", "import './provider';", lambda _path, _text: [],
+    )
+
+    assert summary["imports_ast_complete"] is False
+
+
+def test_js_ts_added_file_uses_empty_ast_as_complete_before_state(monkeypatch):
+    from local_ai_hub import treesitter_parser
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    def parse(text, language, *, source_key=None):
+        if not text:
+            return {"status": "empty", "result": ([], [], []), "syntax_error_count": 0}
+        return {
+            "status": "ok",
+            "result": ([], [], [{"src": "<module>", "dst": "./provider", "kind": "imports", "line": 1}]),
+            "syntax_error_count": 0,
+        }
+
+    monkeypatch.setattr(treesitter_parser, "parse_treesitter_with_status", parse)
+    summary = summarize_facts(
+        "src/consumer.ts", "", 'import "./provider";', lambda _path, _text: [],
+    )
+
+    assert summary["imports_before"] == []
+    assert summary["imports_after"] == ["./provider"]
+    assert summary["imports_ast_complete"] is True
+
 
 
 def test_token_economy_extensions_and_outline():
@@ -87,6 +216,112 @@ final class OrderService
     assert "wordpress_hook" in kinds
     wp_facts = [f for f in facts if f["kind"] == "wordpress_hook"]
     assert any(f["name"] == "order_processed" for f in wp_facts)
+
+
+def test_source_fact_delta_uses_real_php_api_and_security_facts(tmp_path: Path):
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    engine = DeterministicEngine(_make_config(tmp_path), repo_tools=None)
+    before = """<?php
+#[Route('/api/pay/{id}', methods: ['GET'])]
+function pay() { /* authorization required */ }
+"""
+    after = """<?php
+#[Route('/api/pay/{id}', methods: ['POST'])]
+function pay() { /* authorization optional */ }
+"""
+
+    result = summarize_facts("src/Pay.php", before, after, engine._extract_source_facts)
+
+    assert result["fact_coverage_partial"] is False
+    assert {symbol["fact_kind"] for symbol in result["symbols"]} >= {"route", "security"}
+    assert result["behavior_equivalence_proven"] is False
+
+
+def test_source_fact_delta_uses_existing_dependency_and_build_facts(tmp_path: Path):
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    engine = DeterministicEngine(_make_config(tmp_path), repo_tools=None)
+    before = json.dumps({
+        "name": "@acme/pay",
+        "dependencies": {"@vendor/sdk": "^1.2.0"},
+        "scripts": {"build": "tsc"},
+    })
+    after = json.dumps({
+        "name": "@acme/pay",
+        "dependencies": {"@vendor/sdk": "^2.0.0"},
+        "scripts": {"build": "tsc --build"},
+    })
+
+    result = summarize_facts("package.json", before, after, engine._extract_source_facts)
+
+    kinds = {item["fact_kind"] for item in result["symbols"]}
+    assert {"dependency", "npm_script"} <= kinds
+    assert "^1.2.0" not in repr(result) and "^2.0.0" not in repr(result)
+    assert "tsc" not in repr(result)
+
+
+def test_source_fact_delta_reads_existing_npm_and_composer_lock_facts(tmp_path: Path):
+    from local_ai_hub.change_source_facts import summarize_facts, supports_facts
+
+    engine = DeterministicEngine(_make_config(tmp_path), repo_tools=None)
+    fixtures = (
+        (
+            "composer.lock",
+            '{"packages":[{"name":"guzzlehttp/guzzle","version":"7.4.0"}]}',
+            '{"packages":[{"name":"guzzlehttp/guzzle","version":"7.5.0"}]}',
+            "guzzlehttp/guzzle",
+        ),
+        (
+            "package-lock.json",
+            '{"packages":{"node_modules/@vendor/sdk":{"version":"1.0.0"}}}',
+            '{"packages":{"node_modules/@vendor/sdk":{"version":"2.0.0"}}}',
+            "@vendor/sdk",
+        ),
+        (
+            "package-lock.json",
+            '{"dependencies":{"outer":{"version":"1","dependencies":{"inner":{"version":"1"}}}}}',
+            '{"dependencies":{"outer":{"version":"1","dependencies":{"inner":{"version":"2"}}}}}',
+            "inner",
+        ),
+    )
+
+    for path, before, after, package in fixtures:
+        assert supports_facts(path)
+        result = summarize_facts(path, before, after, engine._extract_source_facts)
+        assert {"dependency", package} <= {
+            value for item in result["symbols"] for value in (item["fact_kind"], item["symbol"])
+        }
+        assert "7.4.0" not in repr(result) and "2.0.0" not in repr(result)
+
+    malformed = summarize_facts("composer.lock", "{", "{}", engine._extract_source_facts)
+    assert malformed["fact_coverage_partial"] is True
+
+    bulk_lock = json.dumps({"packages": [
+        {"name": f"vendor/package-{index}", "version": "1.0.0"} for index in range(2001)
+    ]})
+    bulk = summarize_facts("composer.lock", bulk_lock, bulk_lock, engine._extract_source_facts)
+    assert bulk["fact_coverage_partial"] is True
+
+
+def test_config_definition_and_code_reference_facts_are_distinct(tmp_path: Path):
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    engine = DeterministicEngine(_make_config(tmp_path), repo_tools=None)
+    definitions = engine._extract_source_facts("config/settings.json", '{"SERVICE_URL":"https://example.test"}')
+    references = summarize_facts(
+        "src/client.ts",
+        "const endpoint = process.env.OLD_URL;",
+        "const endpoint = process.env.SERVICE_URL;",
+        engine._extract_source_facts,
+    )
+
+    assert any(fact["kind"] == "config_key_definition" and fact["name"] == "SERVICE_URL" for fact in definitions)
+    assert any(
+        fact["fact_kind"] == "config_key_reference" and fact["symbol"] == "SERVICE_URL"
+        for fact in references["symbols"]
+    )
+    assert references["method"] == "source_fact_delta_v5"
 
 
 def test_js_ts_source_facts_extraction(tmp_path: Path):

@@ -1091,7 +1091,7 @@ class TelemetryAggregateMixin:
             ).fetchall()
             # Tail diagnostics are a recent distribution, not an accounting total.
             # Read one bounded sample once instead of scanning the same raw HTTP
-            # population three times on every dashboard refresh.
+            # population three times on every status refresh.
             http_tail_sample = con.execute(
                 """SELECT action, CASE WHEN cache_layer='' THEN 'uncategorized' ELSE cache_layer END,
                           CASE WHEN agent='' THEN 'unknown' ELSE agent END,

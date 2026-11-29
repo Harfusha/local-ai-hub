@@ -1047,6 +1047,7 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
 def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypatch):
     import json
     import threading
+    import urllib.error
     import urllib.request
 
     from local_ai_hub import http_server
@@ -1097,6 +1098,26 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        retired_mode_payload = json.dumps({
+            "action": "compile",
+            "task_id": "transport-task",
+            "root": str(repo_root),
+            "mode": "full",
+        }).encode("utf-8")
+        retired_mode_request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/context",
+            data=retired_mode_payload,
+            headers={"Content-Type": "application/json", "Connection": "close"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as rejected_mode:
+            urllib.request.urlopen(retired_mode_request)
+        assert rejected_mode.value.code == 400
+        assert json.loads(rejected_mode.value.read().decode("utf-8"))["error"] == (
+            "context mode must be adaptive or fast"
+        )
+        assert seen == {}
+
         payload = json.dumps({
             "action": "compile",
             "task_id": "transport-task",
@@ -1354,7 +1375,7 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
                 "success": False,
                 "status_code": 409,
                 "error_code": "detailed_diagnostics_disabled",
-                "error": "Enable detailed diagnostics in the dashboard to use this operator diagnostic.",
+                "error": "Enable detailed diagnostics in the desktop app settings to use this operator diagnostic.",
             }
 
     monkeypatch.setattr(hubctl, "client", lambda: DisabledLogsClient())

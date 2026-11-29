@@ -18,11 +18,29 @@ from local_ai_hub.client import HubClient
 def _client(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text(
+        "[local_ai_hub]\nconfig_schema_version=1\n"
         "[server]\nport=39123\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
     )
     return HubClient(config_path=str(config), auto_start=False)
+
+
+def test_post_can_request_disconnect_cancellation_without_local_event(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    captured = {}
+    monkeypatch.setattr(client, "_online", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        client, "_pooled_open",
+        lambda _method, _path, _body, headers, _timeout: captured.update(headers) or b'{"success":true}',
+    )
+
+    result = client.post(
+        "/api/repo/split_changes", {"root": str(tmp_path)}, cancel_on_disconnect=True,
+    )
+
+    assert result["success"] is True
+    assert captured["X-LocalAI-Cancel-On-Disconnect"] == "1"
 
 
 def test_auto_start_timeout_terminates_and_reaps_only_its_child(tmp_path, monkeypatch):
@@ -1305,6 +1323,7 @@ def test_continue_conversation_sends_task_over_real_http_and_keeps_transcript(tm
     thread.start()
     config = tmp_path / "conversation-client.toml"
     config.write_text(
+        f"[local_ai_hub]\nconfig_schema_version=1\n\n"
         f"[server]\nport={server.server_port}\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",

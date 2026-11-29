@@ -46,6 +46,7 @@ _RETIRED_INPUTS = [
     ("mutation_test", {"path": "src/a.py", "query": "retired"}),
     ("type_stubs", {"path": "src/a.py", "query": "retired"}),
     ("split_changes", {"path": "src/a.py", "query": "retired"}),
+    ("split_changes", {"path": "src/a.py"}),
     ("skeletonize", {"query": "source", "task": "retired"}),
 ]
 

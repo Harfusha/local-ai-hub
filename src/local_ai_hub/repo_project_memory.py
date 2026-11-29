@@ -53,7 +53,7 @@ def validate_project_memory_payload(record: Mapping[str, Any]) -> None:
         raise _reject("Project memory payload contains private session, receipt, or credential data")
 
     value = payload["value"]
-    if not (isinstance(value, (str, dict, list)) and len(json.dumps(value)) <= 65536):
+    if not (isinstance(value, (str, dict, list)) and len(json.dumps(value, separators=(",", ":"))) <= 65536):
         raise _reject("Memory value exceeds size or type constraints")
 
     confidence = payload.get("confidence", 1.0)

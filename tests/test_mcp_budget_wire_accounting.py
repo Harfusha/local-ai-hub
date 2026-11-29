@@ -117,6 +117,23 @@ def test_live_mcp_budget_measures_final_envelope_and_accounting(monkeypatch) -> 
     )
 
 
+def test_live_mcp_minimum_budget_measures_structured_content(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "CLIENT", mcp_server.HubClient(auto_start=False))
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda path, timeout=None: {
+        "hub_online": True, "scheduler": {}, "observability": {},
+    })
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
+    result = asyncio.run(mcp_server.mcp.call_tool(
+        "local_ai_status", {"detail": "brief", "max_response_tokens": 128},
+    ))
+
+    wire_tokens, parsed, structured = _wire_measure(result)
+    assert wire_tokens <= 128
+    assert structured is not None and parsed == structured
+    assert parsed["response_budget"]["requested_tokens"] == 128
+    assert parsed["response_budget"]["returned_tokens"] == wire_tokens
+
+
 def test_wire_budget_preserves_error_and_evidence(monkeypatch) -> None:
     monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
     monkeypatch.setattr(mcp_server, "_REUSE_VALUES", mcp_server.OrderedDict())

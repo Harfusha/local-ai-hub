@@ -165,12 +165,9 @@ def _compact(
         compacted.update({
             key: raw_value[key] for key in ("request_id", "context_id") if key in raw_value
         })
-    if task_kind == "status" and isinstance(raw_value, dict) and "guide_cards" in raw_value:
-        # Empty required-field arrays are meaningful in authored guide cards.
-        # Generic empty-value pruning must not invalidate their wire schema.
-        compacted.update({key: raw_value[key] for key in (
-            "guide_cards", "guide_scope", "guide_tips", "schema_token_reduction_verified",
-        ) if key in raw_value})
+    if task_kind == "status" and isinstance(projected, dict) and isinstance(compacted, dict):
+        # Status contract fields are already sanitized; generic compaction must not drop them.
+        compacted.update({key: projected[key] for key in services_module._STATUS_PROTECTED_KEYS if key in projected})
     if task_kind == "command" and isinstance(raw_value, dict) and isinstance(compacted, dict):
         if isinstance(raw_value.get("test_summary"), dict):
             compacted["test_summary"] = raw_value["test_summary"]

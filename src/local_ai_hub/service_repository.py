@@ -1,6 +1,201 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from typing import Iterator
+
+
+def _snapshot_unobserved_paths(result: dict[str, Any]) -> list[str]:
+    return sorted({
+        item.get("path") for item in result.get("unavailable_patch_scopes", [])
+        if isinstance(item, dict) and item.get("reason") in {"analysis_budget", "recheck_budget"}
+        and isinstance(item.get("path"), str)
+    })
+
+
+def _snapshot_path_records(result: dict[str, Any], pending_paths: set[str]) -> Iterator[dict[str, Any]]:
+    scopes: dict[str, list[dict[str, Any]]] = {}
+    for item in result.get("unavailable_patch_scopes", []):
+        if isinstance(item, dict) and isinstance(item.get("path"), str):
+            scopes.setdefault(item["path"], []).append(item)
+    count = 0
+    for cluster in result.get("clusters", []):
+        files = cluster.get("files", [])
+        if not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], str):
+            raise ValueError("Git snapshot path group is not independently addressable")
+        path = files[0]
+        has_atoms = bool(cluster.get("observed_atom_ids")) or bool(_snapshot_atoms_by_path({"clusters": [cluster]}).get(path))
+        count += 1
+        yield {
+            "path": path, "cluster": cluster, "unavailable_patch_scopes": scopes.get(path, []),
+            "capture_pending": path in pending_paths,
+            "revalidation_pending": has_atoms,
+            "capture_attempts": 0, "revalidation_attempts": 0,
+        }
+    if count != int(result.get("inventory_file_count", count)):
+        raise ValueError("Git snapshot path inventory is incomplete")
+
+
+def _snapshot_records_result(result: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]:
+    result["clusters"] = [record["cluster"] for record in records if isinstance(record.get("cluster"), dict)]
+    result["unavailable_patch_scopes"] = [
+        item for record in records for item in record.get("unavailable_patch_scopes", [])
+    ]
+    return result
+
+
+def _snapshot_record_atoms(record: dict[str, Any]) -> set[str]:
+    path = record.get("path")
+    return set(_snapshot_atoms_by_path({"clusters": [record.get("cluster", {})]}).get(path, ()))
+
+
+def _snapshot_atoms_by_path(result: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    found: dict[str, list[str]] = {}
+    for cluster in result.get("clusters", []):
+        for change in cluster.get("changes", []):
+            path = change.get("path")
+            if not isinstance(path, str):
+                continue
+            atom_ids = sorted(
+                f"{atom.get('scope', '')}:{atom.get('atom_id')}" for atom in change.get("atoms", [])
+                if isinstance(atom, dict) and isinstance(atom.get("atom_id"), str)
+            )
+            if atom_ids:
+                found[path] = atom_ids
+    return {path: tuple(ids) for path, ids in found.items()}
+
+
+def _merge_snapshot_page(target: dict[str, Any], page: dict[str, Any], paths: list[str]) -> None:
+    old = {cluster["files"][0]: cluster for cluster in target.get("clusters", []) if cluster.get("files")}
+    current = {cluster["files"][0]: cluster for cluster in page.get("clusters", []) if cluster.get("files")}
+    for path in paths:
+        if path in current and path in old:
+            cluster_id = old[path].get("cluster_id")
+            old[path].clear()
+            old[path].update(current[path])
+            old[path]["cluster_id"] = cluster_id
+    target["clusters"] = sorted(old.values(), key=lambda item: item.get("files", [""])[0])
+    replaced = set(paths)
+    unavailable = [
+        item for item in target.get("unavailable_patch_scopes", [])
+        if item.get("path") not in replaced
+    ]
+    unavailable.extend(page.get("unavailable_patch_scopes", []))
+    target["unavailable_patch_scopes"] = unavailable
+    target["total_files"] = len(target["clusters"])
+    target["cluster_count"] = len(target["clusters"])
+    target["summary"] = f"{target['total_files']} changed file(s), {target['cluster_count']} proposed component group(s)"
+
+
+def _snapshot_dependency_group(cluster: dict[str, Any]) -> dict[str, Any]:
+    semantic_fields = (
+        "status", "method", "symbols", "imports_after", "imports_before", "imports_truncated",
+        "imports_before_truncated", "declarations_after", "declarations_before",
+        "declarations_truncated", "declarations_before_truncated",
+    )
+    changes = []
+    for change in cluster.get("changes", []):
+        atoms = []
+        for atom in change.get("atoms", []):
+            semantic = atom.get("semantic", {})
+            atoms.append({
+                "scope": atom.get("scope"), "atom_id": atom.get("atom_id"),
+                "semantic": {key: semantic[key] for key in semantic_fields if key in semantic},
+                "hunks": [{key: hunk[key] for key in ("old_start", "old_count", "new_start", "new_count")}
+                          for hunk in atom.get("hunks", [])],
+            })
+        changes.append({"path": change.get("path"), "status": change.get("status"), "atoms": atoms})
+    return {
+        "group_key": cluster["group_key"], "files": list(cluster["files"]),
+        "changes": changes, "risks": list(cluster.get("risks", [])),
+    }
+
+
+def _apply_snapshot_dependency_group(cluster: dict[str, Any], graph_group: dict[str, Any]) -> None:
+    for key in ("dependency_component_keys", "dependency_group_candidates", "dependency_evidence",
+                "dependency_evidence_omitted"):
+        if key in graph_group:
+            cluster[key] = graph_group[key]
+    cluster["risks"] = graph_group["risks"]
+    for change, graph_change in zip(cluster.get("changes", []), graph_group["changes"], strict=True):
+        for atom, graph_atom in zip(change.get("atoms", []), graph_change["atoms"], strict=True):
+            if (atom.get("scope"), atom.get("atom_id")) != (graph_atom.get("scope"), graph_atom.get("atom_id")):
+                raise RuntimeError("Git snapshot dependency projection no longer matches its stored atom")
+            for hunk, graph_hunk in zip(atom.get("hunks", []), graph_atom["hunks"], strict=True):
+                hunk.update({key: graph_hunk[key] for key in
+                             ("symbol_candidates", "symbol_candidates_omitted", "association") if key in graph_hunk})
+
+
+def _finalize_snapshot_result(
+    result: dict[str, Any], *, projection_state: dict[str, Any],
+) -> dict[str, Any]:
+    plan = dict(projection_state["dependency_plan"])
+    if plan.get("group_details_available") is not True:
+        raise ValueError("Git snapshot dependency annotations are incomplete")
+    plan["group_details_available"] = True
+    plan["group_details_mode"] = "details"
+    result["dependency_plan"] = plan
+
+    path_count = int(projection_state["path_count"])
+    if path_count != int(result.get("inventory_file_count", -1)):
+        raise RuntimeError("Git snapshot path inventory is incomplete")
+    unavailable_count = int(projection_state["unavailable_count"])
+    complete = unavailable_count == 0 and path_count == result.get("total_files", 0)
+    result["patch_coverage_complete"] = unavailable_count == 0
+    result["git_visible_observation_complete"] = bool(complete)
+    result["commit_ready"] = False
+    result["verification_status"] = "unknown"
+    result["summary"] = f"{path_count} changed file(s), {path_count} proposed component group(s)"
+
+    result["observed_change_set_id"] = projection_state["identity_digest"]
+    return result
+
+
+def _advance_snapshot_projection(database, session_id: str, state: dict[str, Any]) -> bool:
+    import hashlib
+    import json
+
+    from .change_atoms import identity
+    from .change_snapshot_sessions import MAX_REVALIDATION_PAGE_PATHS, read_path_page
+
+    cursor = state["cursor"]
+    page = read_path_page(database, session_id=session_id, after_path=cursor,
+                          limit=MAX_REVALIDATION_PAGE_PATHS)
+    if not page:
+        return True
+    digest = bytes.fromhex(state["identity_digest"])
+    for record in page:
+        cluster = record.get("cluster")
+        if not isinstance(cluster, dict):
+            raise RuntimeError("Git snapshot path record has no finalized group")
+        state["path_count"] += 1
+        state["unavailable_count"] += len(record.get("unavailable_patch_scopes", []))
+        for change in cluster.get("changes", []):
+            path = change.get("path")
+            atoms = sorted(
+                f"{atom.get('scope', '')}:{atom.get('atom_id')}" for atom in change.get("atoms", [])
+                if isinstance(atom, dict) and isinstance(atom.get("atom_id"), str)
+            )
+            if isinstance(path, str) and atoms:
+                encoded = json.dumps(identity(path, *atoms), ensure_ascii=True, separators=(",", ":")).encode("ascii")
+                digest = hashlib.sha256(digest + len(encoded).to_bytes(8, "big") + encoded).digest()
+        state["cursor"] = record["path"]
+    state["identity_digest"] = digest.hex()
+    return False
+
+
+def _new_snapshot_projection(result: dict[str, Any], dependency_plan: dict[str, Any]) -> dict[str, Any]:
+    import hashlib
+    import json
+
+    identity_header = json.dumps(
+        ["observed-change-set-v4", result.get("root", ""), result.get("snapshot_fingerprint", "")],
+        ensure_ascii=True, separators=(",", ":"),
+    ).encode("ascii")
+    return {
+        "cursor": "", "dependency_plan": dependency_plan,
+        "identity_digest": hashlib.sha256(identity_header).hexdigest(),
+        "path_count": 0, "unavailable_count": 0,
+    }
 
 from .services import (
     Any as Any,
@@ -877,11 +1072,480 @@ class ServiceRepositoryMixin:
     def generate_mocks(self, root: str, file_path: str, symbol: str) -> dict[str, Any]:
         return self.deterministic.generate_mocks(root, file_path, symbol)
 
+    def _continue_change_snapshot(
+        self, root: str, cursor: str, *, cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        from .change_snapshot_sessions import (
+            DATABASE_NAME, MAX_DEPENDENCY_GRAPH_PAGE_RECORDS, MAX_GRAPH_INDEX_PAGE_PATHS, MAX_PAGE_PATHS,
+            MAX_REVALIDATION_PAGE_PATHS, MAX_SNAPSHOT_WORK_PAGE_PATHS,
+            advance_session, count_pending_path_records, mark_stale,
+            read_finalization_state, read_path_page, read_session, store_path_records,
+        )
+        from .change_dependencies import advance_snapshot_dependency_graph
+        from .state_paths import configured_state_dir
+        from .split_changes import _cancelled_observation
+        cancel_options = {"cancel_event": cancel_event} if cancel_event is not None else {}
+
+        if cancel_event is not None and cancel_event.is_set():
+            return _cancelled_observation()
+
+        canonical = str(Path(root).resolve())
+        database = configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME
+        try:
+            session = read_session(database, cursor=cursor, canonical_root=canonical)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            return {"success": False, "error": str(exc), "terminal": True,
+                    "retryable": False, "restart_required": True, "commit_ready": False,
+                    "git_visible_observation_complete": False}
+        payload = session["payload"]
+        aggregate = payload.get("result")
+        if not isinstance(aggregate, dict) or aggregate.get("success") is not True:
+            return {"success": False, "error": "Git snapshot session payload is invalid",
+                    "terminal": True, "retryable": False, "restart_required": True, "commit_ready": False}
+
+        def recovered_response(recovered: dict[str, Any]) -> dict[str, Any]:
+            output = dict(recovered["payload"]["result"])
+            output["clusters"] = []
+            output["unavailable_patch_scopes"] = []
+            output["continuation_recovered"] = True
+            output["continuation_sequence"] = recovered["sequence"]
+            recovery_cursor = recovered["recovery_cursor"]
+            if recovery_cursor:
+                output["continuation_token"] = recovery_cursor
+                output["continuation_state"] = recovered["state"]
+                output["git_visible_observation_complete"] = False
+                output["commit_ready"] = False
+            else:
+                output["continuation_state"] = "finalized"
+                output["git_visible_observation_complete"] = recovered["state"] == "finalized"
+                if recovered["state"] == "finalized":
+                    records = read_path_page(database, session_id=recovered["session_id"], limit=MAX_PAGE_PATHS)
+                    output["clusters"] = [record["cluster"] for record in records
+                                          if isinstance(record.get("cluster"), dict)]
+                    output["unavailable_patch_scopes"] = [
+                        item for record in records for item in record.get("unavailable_patch_scopes", [])
+                    ]
+                else:
+                    output["commit_ready"] = False
+            return output
+
+        if session.get("replayed"):
+            return recovered_response(session)
+
+        state = session["state"]
+        session_id = session["session_id"]
+        try:
+            finalization_state = read_finalization_state(database, session_id=session_id)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            return {"success": False, "error": str(exc), "terminal": True,
+                    "retryable": False, "restart_required": True, "commit_ready": False}
+        final_result: dict[str, Any] | None = None
+        key = "capture_after_path" if state == "capturing" else "revalidation_after_path"
+        page_limit = MAX_SNAPSHOT_WORK_PAGE_PATHS
+        pending_kind = "capture" if state == "capturing" else "revalidation"
+        selected_records = read_path_page(
+            database, session_id=session_id, after_path=str(payload.get(key, "")),
+            limit=page_limit, pending=pending_kind,
+        )
+        if not selected_records and count_pending_path_records(database, session_id=session_id, pending=pending_kind):
+            payload[key] = ""
+            selected_records = read_path_page(database, session_id=session_id, limit=page_limit, pending=pending_kind)
+        current_page_records: list[dict[str, Any]] = []
+        graph_records: list[tuple[str, str, dict[str, Any]]] = []
+        if selected_records:
+            selected = [record["path"] for record in selected_records]
+            while True:
+                current = self.deterministic.split_changes(root, selected, **cancel_options)
+                if current.get("cancelled") is True:
+                    return _cancelled_observation()
+                if current.get("success") is not True:
+                    return current
+                meta = current.get("git_snapshot_metadata") or {}
+                worktree_id = str(meta.get("git_dir", ""))
+                if (current.get("snapshot_fingerprint") != session["snapshot_fingerprint"]
+                        or worktree_id != session["worktree_id"]):
+                    mark_stale(database, session_id=session_id, canonical_root=canonical)
+                    reason = "worktree_identity_changed" if worktree_id != session["worktree_id"] else "snapshot_fingerprint_changed"
+                    return self._stale_snapshot_response(reason)
+                for counter in ("summary_cache_hits", "persistent_summary_cache_hits", "patch_batch_reads"):
+                    aggregate[counter] = int(aggregate.get(counter, 0)) + int(current.get(counter, 0))
+                current_by_path = {cluster["files"][0]: cluster for cluster in current.get("clusters", []) if cluster.get("files")}
+                scopes_by_path: dict[str, list[dict[str, Any]]] = {}
+                for item in current.get("unavailable_patch_scopes", []):
+                    scopes_by_path.setdefault(item["path"], []).append(item)
+                transient_scopes = {
+                    (item.get("path"), item.get("scope"))
+                    for item in current.get("unavailable_patch_scopes", [])
+                    if item.get("reason") in {"analysis_budget", "recheck_budget"}
+                }
+                if state == "capturing":
+                    transient_page = bool(transient_scopes) or any(
+                        item.get("reason") == "capture_budget_exhausted"
+                        for item in current.get("unavailable_patch_scopes", [])
+                    )
+                else:
+                    observed_atoms = _snapshot_atoms_by_path(current)
+                    transient_page = any(
+                        (missing := _snapshot_record_atoms(record) - set(observed_atoms.get(record["path"], ())))
+                        and all((record["path"], atom.partition(":")[0]) in transient_scopes for atom in missing)
+                        and not (set(observed_atoms.get(record["path"], ())) - _snapshot_record_atoms(record))
+                        for record in selected_records
+                    )
+                if len(selected_records) == 1 or not transient_page:
+                    break
+                selected_records = selected_records[:max(1, len(selected_records) // 2)]
+                selected = [record["path"] for record in selected_records]
+            updated = []
+            transient = {"analysis_budget", "recheck_budget"}
+            if state == "capturing":
+                transient.add("capture_budget_exhausted")
+            for record in selected_records:
+                path = record["path"]
+                fresh = current_by_path.get(path)
+                if fresh is None:
+                    mark_stale(database, session_id=session_id, canonical_root=canonical)
+                    return self._stale_snapshot_response("path_inventory_changed")
+                fresh["cluster_id"] = record["cluster"].get("cluster_id", fresh.get("cluster_id"))
+                prior_changes = record["cluster"].get("changes", [])
+                fresh_changes = fresh.get("changes", [])
+                if prior_changes and fresh_changes and prior_changes[0].get("file_relations"):
+                    fresh_changes[0]["file_relations"] = prior_changes[0]["file_relations"]
+                fresh_scopes = scopes_by_path.get(path, [])
+                if state == "capturing":
+                    attempts = record["capture_attempts"] + (1 if any(item.get("reason") in transient for item in fresh_scopes) else 0)
+                    capture_pending = any(item.get("reason") in transient for item in fresh_scopes) and attempts < 3
+                    if any(item.get("reason") in transient for item in fresh_scopes) and not capture_pending:
+                        for item in fresh_scopes:
+                            if item.get("reason") in transient:
+                                item["reason"] = "capture_budget_exhausted"
+                    record.update(cluster=fresh, unavailable_patch_scopes=fresh_scopes,
+                                  capture_pending=capture_pending, capture_attempts=attempts,
+                                  revalidation_pending=not capture_pending and bool(_snapshot_record_atoms({"path": path, "cluster": fresh})))
+                else:
+                    prior, observed = _snapshot_record_atoms(record), set(_snapshot_atoms_by_path({"clusters": [fresh]}).get(path, ()))
+                    missing = prior - observed
+                    is_transient = bool(missing) and all(
+                        (path, atom.partition(":")[0]) in {
+                            (item.get("path"), item.get("scope")) for item in fresh_scopes if item.get("reason") in transient
+                        } for atom in missing
+                    )
+                    if prior != observed and not is_transient:
+                        mark_stale(database, session_id=session_id, canonical_root=canonical)
+                        return self._stale_snapshot_response("patch_identity_changed")
+                    attempts = record["revalidation_attempts"] + (1 if is_transient else 0)
+                    retry = is_transient and attempts < 3
+                    if is_transient and not retry:
+                        for atom in missing:
+                            scope = atom.partition(":")[0]
+                            if not any(item.get("scope") == scope for item in fresh_scopes):
+                                fresh_scopes.append({"path": path, "scope": scope, "reason": "revalidation_budget"})
+                    record.update(cluster=fresh, unavailable_patch_scopes=fresh_scopes,
+                                  revalidation_pending=retry, revalidation_attempts=attempts)
+                updated.append(record)
+            store_path_records(database, session_id=session_id, records=updated)
+            current_page_records = updated[:MAX_PAGE_PATHS]
+            payload[key] = selected[-1]
+
+        if state == "capturing" and count_pending_path_records(database, session_id=session_id, pending="capture") == 0:
+            state = "revalidating"
+            payload["revalidation_after_path"] = ""
+        if state == "revalidating" and count_pending_path_records(database, session_id=session_id, pending="revalidation") == 0:
+            if finalization_state is None or finalization_state.get("phase") not in {
+                "snapshot_projection", "post_graph_revalidation",
+            }:
+                graph_phase = finalization_state.get("phase") if isinstance(finalization_state, dict) else None
+                graph_limit = (
+                    MAX_GRAPH_INDEX_PAGE_PATHS
+                    if graph_phase in {None, "graph_index", "graph_edges"}
+                    else min(MAX_DEPENDENCY_GRAPH_PAGE_RECORDS, MAX_REVALIDATION_PAGE_PATHS)
+                )
+                try:
+                    graph_step = advance_snapshot_dependency_graph(
+                        database, session_id=session_id, finalization_state=finalization_state,
+                        input_scope="git_visible_changes", max_records=graph_limit,
+                    )
+                except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                    return {
+                        "success": False, "error": str(exc), "terminal": True, "retryable": False,
+                        "commit_ready": False, "git_visible_observation_complete": False,
+                        "restart_required": False, "continuation_token": cursor,
+                        "continuation_state": state, "continuation_sequence": session["sequence"],
+                    }
+                graph_records = graph_step.get("graph_records", [])
+                finalization_state = graph_step.get("finalization_state")
+                if graph_step.get("complete") is True:
+                    finalization_state = {
+                        "phase": "snapshot_projection", "cursor": "",
+                        "state": {"projection": _new_snapshot_projection(dict(aggregate), graph_step["dependency_plan"])},
+                    }
+
+        if state == "revalidating" and finalization_state is not None and finalization_state.get("phase") == "snapshot_projection":
+            projection = finalization_state.get("state", {}).get("projection")
+            if not isinstance(projection, dict):
+                return {"success": False, "error": "Git snapshot projection state is invalid",
+                        "terminal": True, "retryable": False, "restart_required": True,
+                        "commit_ready": False}
+            try:
+                projection_complete = _advance_snapshot_projection(database, session_id, projection)
+                if projection_complete:
+                    computed = _finalize_snapshot_result(dict(aggregate), projection_state=projection)
+                    current_snapshot = self.deterministic.split_changes(root, [], **cancel_options)
+                    if current_snapshot.get("cancelled") is True:
+                        return _cancelled_observation()
+                    current_metadata = current_snapshot.get("git_snapshot_metadata") or {}
+                    if (current_snapshot.get("success") is not True
+                            or current_snapshot.get("snapshot_fingerprint") != session["snapshot_fingerprint"]
+                            or current_metadata.get("git_dir") != session["worktree_id"]):
+                        mark_stale(database, session_id=session_id, canonical_root=canonical)
+                        return self._stale_snapshot_response("post_finalization_snapshot_changed")
+                    finalization_state = {
+                        "phase": "post_graph_revalidation", "cursor": "",
+                        "state": {"result": {
+                            key: value for key, value in computed.items()
+                            if key not in {"clusters", "unavailable_patch_scopes"}
+                        }},
+                    }
+                else:
+                    finalization_state["cursor"] = projection["cursor"]
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                return {
+                    "success": False, "error": str(exc), "terminal": True, "retryable": False,
+                    "commit_ready": False, "git_visible_observation_complete": False,
+                    "restart_required": False, "continuation_token": cursor,
+                    "continuation_state": state, "continuation_sequence": session["sequence"],
+                }
+
+        if state == "revalidating" and finalization_state is not None and finalization_state.get("phase") == "post_graph_revalidation":
+            finalization_result = finalization_state.get("state", {}).get("result")
+            if not isinstance(finalization_result, dict):
+                return {"success": False, "error": "Git snapshot finalization state is invalid",
+                        "terminal": True, "retryable": False, "restart_required": True,
+                        "commit_ready": False}
+            page_state = finalization_state["state"]
+            page_limit = page_state.get("page_limit", min(MAX_SNAPSHOT_WORK_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS))
+            if type(page_limit) is not int or not 1 <= page_limit <= min(MAX_SNAPSHOT_WORK_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS):
+                return {"success": False, "error": "Git snapshot revalidation page limit is invalid",
+                        "terminal": True, "retryable": False, "restart_required": True,
+                        "commit_ready": False}
+            page = read_path_page(
+                database, session_id=session_id, after_path=finalization_state["cursor"],
+                limit=page_limit,
+            )
+            if page:
+                paths = [record["path"] for record in page]
+                try:
+                    current_page = self.deterministic.split_changes(root, paths, **cancel_options)
+                except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                    current_page = {"success": False}
+                if current_page.get("cancelled") is True:
+                    return _cancelled_observation()
+                page_metadata = current_page.get("git_snapshot_metadata") or {}
+                if (current_page.get("success") is not True
+                        or current_page.get("snapshot_fingerprint") != session["snapshot_fingerprint"]
+                        or page_metadata.get("git_dir") != session["worktree_id"]):
+                    mark_stale(database, session_id=session_id, canonical_root=canonical)
+                    return self._stale_snapshot_response("post_finalization_snapshot_changed")
+                observed_atoms = _snapshot_atoms_by_path(current_page)
+                transient = {
+                    (item.get("path"), item.get("scope"))
+                    for item in current_page.get("unavailable_patch_scopes", [])
+                    if item.get("reason") in {"analysis_budget", "recheck_budget"}
+                }
+                retry_with_smaller_page = False
+                for record in page:
+                    prior_atoms = _snapshot_record_atoms(record)
+                    observed = set(observed_atoms.get(record["path"], ()))
+                    missing = prior_atoms - observed
+                    only_transient_missing = bool(missing) and all(
+                        (record["path"], atom.partition(":")[0]) in transient for atom in missing
+                    ) and not (observed - prior_atoms)
+                    if prior_atoms != observed and only_transient_missing:
+                        smaller = max(1, page_limit // 2)
+                        if smaller == page_limit:
+                            return {
+                                "success": False,
+                                "error": "Git snapshot patch revalidation exceeded its per-page analysis budget",
+                                "terminal": False, "retryable": True, "commit_ready": False,
+                                "git_visible_observation_complete": False,
+                                "continuation_token": cursor, "continuation_state": state,
+                                "continuation_sequence": session["sequence"],
+                            }
+                        page_state["page_limit"] = smaller
+                        current_page_records = page[:MAX_PAGE_PATHS]
+                        retry_with_smaller_page = True
+                        break
+                    if prior_atoms != observed:
+                        mark_stale(database, session_id=session_id, canonical_root=canonical)
+                        return self._stale_snapshot_response("post_finalization_patch_changed")
+                if not retry_with_smaller_page:
+                    current_page_records = page[:MAX_PAGE_PATHS]
+                    finalization_state["cursor"] = page[-1]["path"]
+            else:
+                payload["result"] = finalization_result
+                finalization_state = None
+                final_result = finalization_result
+                state = "finalized"
+        if cancel_event is not None and cancel_event.is_set():
+            return _cancelled_observation()
+        try:
+            advanced, next_cursor = advance_session(
+                database, cursor=cursor, canonical_root=canonical,
+                worktree_id=session["worktree_id"], snapshot_fingerprint=session["snapshot_fingerprint"],
+                payload=payload, state=state, finalization_state=finalization_state,
+                graph_records=graph_records,
+            )
+            if advanced.get("replayed"):
+                return recovered_response(advanced)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            return {"success": False, "error": str(exc), "terminal": True,
+                    "retryable": False, "restart_required": True, "commit_ready": False,
+                    "git_visible_observation_complete": False, "continuation_token": cursor,
+                    "continuation_state": state, "continuation_sequence": session["sequence"]}
+        output = final_result or dict(advanced["payload"]["result"])
+        if final_result is not None:
+            current_page_records = read_path_page(
+                database, session_id=session_id, limit=MAX_PAGE_PATHS,
+            )
+        output["clusters"] = [record["cluster"] for record in current_page_records
+                               if isinstance(record.get("cluster"), dict)]
+        output["unavailable_patch_scopes"] = [
+            item for record in current_page_records for item in record.get("unavailable_patch_scopes", [])
+        ]
+        if next_cursor is not None:
+            output["continuation_token"] = next_cursor
+            output["continuation_state"] = state
+            output["continuation_sequence"] = advanced["sequence"]
+            output["git_visible_observation_complete"] = False
+            output["commit_ready"] = False
+        else:
+            output.pop("continuation_token", None)
+            output["continuation_state"] = "finalized"
+            output["continuation_sequence"] = advanced["sequence"]
+            output["git_visible_observation_complete"] = bool(
+                output.get("patch_coverage_complete") is True
+                and output.get("inventory_file_count") == output.get("total_files")
+            )
+        return output
+
+    @staticmethod
+    def _stale_snapshot_response(reason: str) -> dict[str, Any]:
+        return {"success": False, "error": "Git snapshot changed during continuation; start a fresh observation",
+                "terminal": True, "retryable": False, "restart_required": True,
+                "stale_reason": reason, "git_visible_observation_complete": False, "commit_ready": False}
+
+    def _complete_snapshot_delta_baseline(
+        self, result: dict[str, Any], root: str, *, tasks: list[Any],
+        revision_before: str, truncated: bool, validate_current: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any] | None:
+        from .change_plan_delta import MAX_DELTA_GROUPS
+        from .change_snapshot_sessions import (
+            DATABASE_NAME, MAX_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS,
+            read_finalized_observation,
+        )
+        from .state_paths import configured_state_dir
+
+        total = result.get("cluster_count")
+        revision = result.get("observed_change_set_id")
+        if result.get("continuation_state") != "finalized" or type(total) is not int:
+            return result
+        if not 0 <= total <= MAX_DELTA_GROUPS or not isinstance(revision, str):
+            return None
+        if validate_current and total == 0:
+            live = self.deterministic.split_changes(
+                root, [], **({"cancel_event": cancel_event} if cancel_event is not None else {}),
+            )
+            if live.get("cancelled") is True:
+                from .split_changes import _cancelled_observation
+                return _cancelled_observation()
+            metadata = live.get("git_snapshot_metadata") or {}
+            stored_metadata = result.get("git_snapshot_metadata") or {}
+            if (live.get("success") is not True
+                    or live.get("snapshot_fingerprint") != result.get("snapshot_fingerprint")
+                    or metadata.get("git_dir") != stored_metadata.get("git_dir")):
+                return None
+        database = configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME
+        clusters: list[dict[str, Any]] = []
+        revalidation_clusters: list[dict[str, Any]] = []
+        revalidation_paths: set[str] = set()
+        try:
+            for offset in range(0, total, MAX_PAGE_PATHS):
+                page = read_finalized_observation(
+                    database, observation_id=revision, canonical_root=str(Path(root).resolve()),
+                    offset=offset, limit=MAX_PAGE_PATHS,
+                )
+                if page is None:
+                    return None
+                page_clusters = page.get("clusters", [])
+                if validate_current:
+                    revalidation_clusters.extend(page_clusters)
+                    revalidation_paths.update(
+                        path for group in page_clusters for path in group.get("files", [])
+                        if isinstance(path, str)
+                    )
+                clusters.extend(page_clusters)
+                if (validate_current and revalidation_paths
+                        and (len(revalidation_paths) >= MAX_REVALIDATION_PAGE_PATHS
+                             or offset + MAX_PAGE_PATHS >= total)):
+                    expected_atoms = _snapshot_atoms_by_path({"clusters": revalidation_clusters})
+                    paths = sorted(revalidation_paths)
+                    for start in range(0, len(paths), MAX_REVALIDATION_PAGE_PATHS):
+                        path_batch = paths[start:start + MAX_REVALIDATION_PAGE_PATHS]
+                        current = self.deterministic.split_changes(
+                            root, path_batch,
+                            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
+                        )
+                        if current.get("cancelled") is True:
+                            from .split_changes import _cancelled_observation
+                            return _cancelled_observation()
+                        if current.get("success") is not True:
+                            return None
+                        metadata = current.get("git_snapshot_metadata") or {}
+                        stored_metadata = result.get("git_snapshot_metadata") or {}
+                        current_atoms = _snapshot_atoms_by_path({"clusters": current.get("clusters", [])})
+                        expected_batch = {path: expected_atoms[path] for path in path_batch if path in expected_atoms}
+                        if (current.get("snapshot_fingerprint") != result.get("snapshot_fingerprint")
+                                or metadata.get("git_dir") != stored_metadata.get("git_dir")
+                                or current_atoms != expected_batch):
+                            return None
+                    revalidation_clusters.clear()
+                    revalidation_paths.clear()
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            return None
+        if len(clusters) != total or any(not isinstance(group, dict) for group in clusters):
+            return None
+        if len({group.get("group_key") for group in clusters}) != total:
+            return None
+        complete = dict(result)
+        complete["clusters"] = clusters
+        complete["cluster_count"] = total
+        from .change_task_context import attach_task_context
+        attach_task_context(self, complete, tasks, root, revision_before=revision_before, truncated=truncated)
+        from .change_ledger import ChangeLedger, attach_watcher_candidates
+        try:
+            ledger = ChangeLedger(configured_state_dir(getattr(self, "config", {})))
+            ledger.observe(complete)
+            ledger.attach(complete)
+            ledger.attach_broker_transitions(complete)
+        except (OSError, ValueError, sqlite3.Error):
+            complete["local_ledger"] = {"status": "unavailable", "authoritative_ownership_proven": False}
+        try:
+            attach_watcher_candidates(complete, getattr(self, "preprocessor", None))
+        except (OSError, ValueError, AttributeError, sqlite3.Error):
+            complete["watcher_context"] = {
+                "status": "unavailable", "coverage_complete": False,
+                "authorship_proven": False, "verification_reuse_authorized": False,
+            }
+        return complete
+
     def split_changes(
-        self, root: str, changed_files: list[str] | None = None, *,
+        self, root: str, changed_paths: list[str] | None = None, *,
         mode: str = "summary", limit: int = 8, offset: int = 0,
         base: str | None = None, head: str = "HEAD", task_id: str = "",
         expected_revision: str | None = None, continuation_revision: str | None = None,
+        current_observed_change_set_id: str | None = None,
+        continuation_token: str | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         from .change_commit_preflight import commit_preflight, revision_error
         from .change_plan_projection import project_change_plan
@@ -890,23 +1554,57 @@ class ServiceRepositoryMixin:
             return {"success": False, "error": "invalid change plan mode"}
         if type(limit) is not int or not 1 <= limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
             return {"success": False, "error": "invalid change plan page"}
+        if current_observed_change_set_id is not None and (
+            mode != "delta" or not isinstance(current_observed_change_set_id, str)
+            or re.fullmatch(r"[0-9a-f]{64}", current_observed_change_set_id) is None
+        ):
+            return {"success": False, "error": "current_observed_change_set_id requires a 64-character delta observation ID"}
+        if mode == "delta" and current_observed_change_set_id is None:
+            return {"success": False, "error": "Delta requires current_observed_change_set_id from a completed summary"}
         from .repository_scope import authorized_repository_root
         from .change_task_context import attach_task_context, current_task_revision, scoped_tasks
+        cancel_options = {"cancel_event": cancel_event} if cancel_event is not None else {}
 
         root = authorized_repository_root(getattr(self, "config", {}), root)
-        if mode == "delta" and (base is not None or changed_files is not None):
+        session_observation = False
+        finalized: dict[str, Any] | None = None
+        if expected_revision is not None and base is None and changed_paths is None and mode != "delta":
+            from .change_snapshot_sessions import DATABASE_NAME, read_finalized_observation
+            from .state_paths import configured_state_dir
+
+            try:
+                finalized = read_finalized_observation(
+                    configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME,
+                    observation_id=expected_revision, canonical_root=str(Path(root).resolve()),
+                    offset=offset, limit=limit,
+                )
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                finalized = None
+            session_observation = finalized is not None and mode in {"summary", "details", "semantic", "artifact"}
+        if mode == "delta" and (base is not None or changed_paths is not None):
             return {"success": False, "error": "Delta requires the complete worktree scope"}
         if mode in {"preflight", "artifact"} and (limit != 8 or offset != 0):
             return {"success": False, "error": f"{mode} mode does not accept change-plan pagination"}
         if continuation_revision is not None and mode != "delta":
             return {"success": False, "error": "continuation_revision is only valid for delta mode"}
+        if continuation_token is not None and (mode != "summary" or base is not None or changed_paths is not None or offset != 0):
+            return {"success": False, "error": "continuation_token requires an unscoped summary request"}
+        if continuation_token is not None and (
+            not isinstance(continuation_token, str) or not 32 <= len(continuation_token) <= 128
+            or re.fullmatch(r"[A-Za-z0-9_-]+", continuation_token) is None
+        ):
+            return {"success": False, "error": "continuation_token must be an opaque URL-safe cursor",
+                    "terminal": True, "retryable": False, "commit_ready": False}
         if offset > 0 and mode != "delta" and expected_revision is None:
             return {"success": False, "error": "Continuation requires expected_revision from the prior page",
                     "restart_required": True, "commit_ready": False}
         if mode == "preflight":
             if base is not None:
                 return {"success": False, "error": "Preflight requires a working tree"}
-            return commit_preflight(self.deterministic.split_changes(root, None), changed_files, expected_revision)
+            return commit_preflight(
+                self.deterministic.split_changes(root, None, **cancel_options),
+                changed_paths, expected_revision,
+            )
         if mode in {"pr", "release"} and base is None:
             return {"success": False, "error": "PR and release summaries require an explicit base revision"}
         tasks: list[Any] = []
@@ -921,25 +1619,162 @@ class ServiceRepositoryMixin:
                 revision_before = current_task_revision(self, root)
         elif task_id:
             return {"success": False, "error": "task_id is only supported for worktree changes"}
-        result = (self.deterministic.split_changes(root, changed_files, base=base, head=head)
-                  if base is not None else self.deterministic.split_changes(root, changed_files))
-        if result.get("success") is True and mode != "delta":
+        snapshot_started_in_request = False
+        if cancel_event is not None and cancel_event.is_set():
+            from .split_changes import _cancelled_observation
+            return _cancelled_observation()
+        if session_observation:
+            result = finalized
+        elif mode == "delta" and current_observed_change_set_id is not None:
+            from .change_snapshot_sessions import DATABASE_NAME, read_finalized_observation
+            from .state_paths import configured_state_dir
+
+            database = configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME
+            try:
+                result = read_finalized_observation(
+                    database, observation_id=current_observed_change_set_id,
+                    canonical_root=str(Path(root).resolve()), offset=0,
+                )
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                result = None
+            if result is not None:
+                result["continuation_state"] = "finalized"
+                result = self._complete_snapshot_delta_baseline(
+                    result, root, tasks=tasks, revision_before=revision_before, truncated=truncated,
+                    validate_current=offset == 0, cancel_event=cancel_event,
+                )
+                if result is not None and result.get("cancelled") is True:
+                    return result
+                if result is None:
+                    return self._stale_snapshot_response("current_delta_snapshot_changed")
+            else:
+                if offset != 0:
+                    return self._stale_snapshot_response("current_delta_observation_unavailable")
+                from .change_snapshot_sessions import MAX_PAGE_PATHS
+
+                inventory = self.deterministic.split_changes(root, [], **cancel_options)
+                if inventory.get("cancelled") is True:
+                    return inventory
+                if (inventory.get("success") is not True
+                        or type(inventory.get("inventory_file_count")) is not int
+                        or inventory["inventory_file_count"] > MAX_PAGE_PATHS):
+                    return self._stale_snapshot_response("current_delta_observation_unavailable")
+                result = self.deterministic.split_changes(root, None, **cancel_options)
+                if result.get("cancelled") is True:
+                    return result
+                if result.get("success") is not True or result.get("observed_change_set_id") != current_observed_change_set_id:
+                    return self._stale_snapshot_response("current_delta_observation_unavailable")
+        elif continuation_token is not None:
+            result = self._continue_change_snapshot(root, continuation_token, cancel_event=cancel_event)
+        elif base is not None:
+            result = self.deterministic.split_changes(
+                root, changed_paths, base=base, head=head, **cancel_options,
+            )
+        else:
+            start_session = None
+            session_path_limit = None
+            if mode == "summary" and changed_paths is None:
+                from .change_snapshot_sessions import DATABASE_NAME, MAX_PAGE_PATHS, create_session
+                from .state_paths import configured_state_dir
+
+                database = configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME
+
+                def begin_snapshot_session(seed: dict[str, Any], path_records):
+                    metadata = seed.get("git_snapshot_metadata") or {}
+                    snapshot_fingerprint = seed.get("snapshot_fingerprint")
+                    worktree_id = metadata.get("git_dir")
+                    if (not isinstance(snapshot_fingerprint, str) or not snapshot_fingerprint
+                            or not isinstance(worktree_id, str) or not worktree_id):
+                        return {"success": False, "error": "Git snapshot identity is unavailable; cannot safely continue",
+                                "terminal": True, "retryable": False, "commit_ready": False}
+                    try:
+                        session, cursor = create_session(
+                            database, canonical_root=str(Path(root).resolve()), worktree_id=worktree_id,
+                            snapshot_fingerprint=snapshot_fingerprint,
+                            payload={"result": {key: value for key, value in seed.items()
+                                                 if key not in {"clusters", "unavailable_patch_scopes"}}},
+                            path_records=path_records,
+                        )
+                    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                        return {"success": False, "error": str(exc), "terminal": True,
+                                "retryable": False, "commit_ready": False}
+                    return {"success": True, "session_id": session["session_id"], "continuation_token": cursor,
+                            "continuation_state": session["state"], "continuation_sequence": 0}
+
+                session_path_limit = MAX_PAGE_PATHS
+                start_session = begin_snapshot_session
+            result = self.deterministic.split_changes(
+                root, changed_paths, snapshot_session_start=start_session,
+                snapshot_session_path_limit=session_path_limit,
+                **cancel_options,
+            )
+            if result.get("cancelled") is True:
+                return result
+            if result.pop("snapshot_session_started", False):
+                snapshot_started_in_request = True
+                result = self._continue_change_snapshot(
+                    root, str(result["continuation_token"]), cancel_event=cancel_event,
+                )
+        if result.get("cancelled") is True:
+            return result
+        if (result.get("success") is True and continuation_token is None and mode == "summary"
+                and base is None and changed_paths is None and not snapshot_started_in_request
+                and _snapshot_unobserved_paths(result)):
+            from .change_snapshot_sessions import (
+                DATABASE_NAME, MAX_PAGE_PATHS, create_session as create_path_session, read_path_page,
+            )
+            from .state_paths import configured_state_dir
+
+            metadata = result.get("git_snapshot_metadata") or {}
+            snapshot_fingerprint = result.get("snapshot_fingerprint")
+            worktree_id = metadata.get("git_dir")
+            if not isinstance(snapshot_fingerprint, str) or not snapshot_fingerprint or not isinstance(worktree_id, str) or not worktree_id:
+                return {"success": False, "error": "Git snapshot identity is unavailable; cannot safely continue",
+                        "terminal": True, "retryable": False, "commit_ready": False}
+            pending = set(_snapshot_unobserved_paths(result))
+            try:
+                path_records = _snapshot_path_records(result, pending)
+                session_result = {
+                    key: value for key, value in result.items()
+                    if key not in {"clusters", "unavailable_patch_scopes"}
+                }
+                session, cursor = create_path_session(
+                    configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME,
+                    canonical_root=str(Path(root).resolve()), worktree_id=worktree_id,
+                    snapshot_fingerprint=snapshot_fingerprint,
+                    payload={"result": session_result}, path_records=path_records,
+                )
+                first_page = read_path_page(
+                    configured_state_dir(getattr(self, "config", {})) / DATABASE_NAME,
+                    session_id=session["session_id"], limit=MAX_PAGE_PATHS,
+                )
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                return {"success": False, "error": str(exc), "terminal": True,
+                        "retryable": False, "commit_ready": False}
+            _snapshot_records_result(result, first_page)
+            result["continuation_token"] = cursor
+            result["continuation_state"] = session["state"]
+            result["continuation_sequence"] = 0
+            result["git_visible_observation_complete"] = False
+            result["commit_ready"] = False
+        if (result.get("success") is True and mode != "delta" and continuation_token is None
+                and not session_observation):
             error = revision_error(result, expected_revision)
             if error:
                 return {"success": False, "error": error, "commit_ready": False}
         if base is None:
             attach_task_context(self, result, tasks, root, revision_before=revision_before, truncated=truncated)
-        if base is None and mode != "artifact" and result.get("git_visible_observation_complete") is True:
+        if (not session_observation and base is None and mode != "artifact"
+                and result.get("git_visible_observation_complete") is True):
             from .change_ledger import ChangeLedger, attach_watcher_candidates
             from .state_paths import configured_state_dir
-            import sqlite3
 
             try:
                 ledger = ChangeLedger(configured_state_dir(getattr(self, "config", {})))
                 if mode in {"summary", "delta"}:
                     ledger.observe(result)
                 ledger.attach(result)
-                ledger.attach_broker_postimages(result)
+                ledger.attach_broker_transitions(result)
             except (OSError, ValueError, sqlite3.Error):
                 result["local_ledger"] = {"status": "unavailable", "authoritative_ownership_proven": False}
             try:
@@ -957,16 +1792,31 @@ class ServiceRepositoryMixin:
             from .change_plan_artifact import publish_change_plan
 
             return publish_change_plan(result, getattr(self, "artifacts", None))
-        if mode == "details" and base is None:
+        if mode == "details" and base is None and not session_observation:
             from .change_task_context import attach_index_impact
 
             attach_index_impact(self, result, root)
         projected = project_change_plan(
-            result, mode=mode, limit=limit, offset=offset,
+            result, mode=mode, limit=limit, offset=0 if session_observation else offset,
             delegate=self.delegate if mode == "semantic" else None, root=root,
         )
-        if mode == "summary" and projected.get("success") is True:
-            projected["baseline_stored"] = remember_baseline(result, cache)
+        if session_observation and projected.get("success") is True:
+            projected["historical_session_observation"] = True
+            projected["offset"] = offset
+            projected["has_more"] = offset + len(result.get("clusters", [])) < int(result.get("cluster_count", 0))
+            projected["next_offset"] = offset + len(result.get("clusters", [])) if projected["has_more"] else None
+            if mode == "details":
+                from .change_plan_artifact import publish_change_plan
+
+                artifact = publish_change_plan(dict(result), getattr(self, "artifacts", None))
+                for name in ("artifact_id", "artifact_kind", "artifact_status", "artifact_bytes"):
+                    if name in artifact:
+                        projected[name] = artifact[name]
+        if mode == "summary" and projected.get("success") is True and not projected.get("continuation_token") and not session_observation:
+            baseline = self._complete_snapshot_delta_baseline(
+                result, root, tasks=tasks, revision_before=revision_before, truncated=truncated,
+            )
+            projected["baseline_stored"] = remember_baseline(baseline, cache) if baseline is not None else False
         return projected
 
     def synthesize_rules(self, root: str, limit: int = 10) -> dict[str, Any]:

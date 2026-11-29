@@ -9,7 +9,9 @@ def test_only_canonical_action_names_are_published_and_accepted():
         schema = operation_tool_input_schema(tool)
         assert schema["properties"]["action"]["enum"] == list(operation_actions(tool))
     aliases = {
-        "local_ai_repo": ("sec", "idx", "review", "ctx"),
+        "local_ai_repo": (
+            "sec", "idx", "review", "ctx", "definition", "references", "find_references", "find_symbol",
+        ),
         "local_ai_task": ("gen", "rev", "del"),
         "local_ai_coord": ("ctx", "compile_ctx", "neg_rec", "mem_put", "task_new"),
     }
@@ -19,14 +21,16 @@ def test_only_canonical_action_names_are_published_and_accepted():
             assert rejection is not None
 
 
-def test_laya_candidate_schema_requires_scoped_capture_contract():
+def test_laya_candidate_schema_separates_request_advice_from_task_capture():
     schema = operation_tool_input_schema("local_ai_coord")
     description = schema["properties"]["laya_operation"]["description"]
 
-    assert "canonical task/session identity" in description
-    assert "authorized evidence provenance" in description
+    assert "taskless request advisory operations" in description
+    assert "repository-scoped verified evidence" in description
+    assert "server-derived baseline" in description
     assert "per-example consent receipts are not required" in description
     assert "atomic write" in description
+    assert "task_id is required only where that workflow needs a real Agent OS task" in description
 
 
 def test_normalize_deterministic_keys_and_timestamps():

@@ -27,14 +27,14 @@ def project_change_plan(
             "cluster_id", "group_key", "name", "category", "summary", "suggested_commit_message",
             "verification_status", "risks", "line_totals", "semantic_change_counts",
             "semantic_observed_scopes", "observed_hunk_count", "task_candidates", "task_candidates_omitted", "local_ledger",
-            "watcher_candidate_paths", "broker_postimage_candidate_paths",
+            "watcher_candidate_paths", "broker_transition_candidate_paths",
         ) if k in group}
         dependencies = group.get("dependency_group_candidates", [])
         item["dependency_group_candidates"] = dependencies[:8]
-        item["dependency_groups_omitted"] = max(0, len(dependencies) - 8)
+        item["dependency_groups_omitted"] = int(group.get("dependency_group_candidates_omitted", 0)) + max(0, len(dependencies) - 8)
         component = group.get("dependency_component_keys", [])
         item["dependency_component_keys"] = component[:8]
-        item["dependency_component_keys_omitted"] = max(0, len(component) - 8)
+        item["dependency_component_keys_omitted"] = int(group.get("dependency_component_keys_omitted", 0)) + max(0, len(component) - 8)
         item["file_count"] = len(files)
         item["files"] = files[:6]
         item["files_omitted"] = max(0, len(files) - 6)
@@ -105,6 +105,40 @@ def project_change_plan(
         output["semantic_group_proposals"] = proposals
         output["semantic_group_scope"] = "current_page_only"
         output["semantic_group_proposals_authoritative"] = False
+        pairs: set[tuple[str, str]] = set()
+        for proposal in proposals:
+            group_keys = proposal.get("group_keys", [])
+            ordered = sorted({key for key in group_keys if isinstance(key, str) and key})
+            for index, source in enumerate(ordered):
+                pairs.update((source, target) for target in ordered[index + 1:])
+        ordered_pairs = sorted(pairs)
+        semantic_candidates = [{
+            "source_group_key": source,
+            "target_group_key": target,
+            "kind": "semantic_group_candidate",
+            "certainty": "uncertain_candidate",
+            "scope": "current_page_only",
+            "ordering_applied": False,
+        } for source, target in ordered_pairs[:16]]
+        output["semantic_similarity_candidates"] = {
+            "status": "advisory_semantic_partition" if output["model_advice_status"] == "available" else output["model_advice_status"],
+            "complete": False,
+            "candidates": semantic_candidates,
+            "omitted": max(0, len(ordered_pairs) - len(semantic_candidates)),
+        }
+        dependency_plan = output.get("dependency_plan")
+        coverage = dependency_plan.get("coverage") if isinstance(dependency_plan, dict) else None
+        if semantic_candidates and isinstance(coverage, dict):
+            coverage = dict(coverage)
+            dependency_plan["coverage"] = coverage
+            candidate_only = coverage.get("candidate_only_edge_classes", [])
+            candidate_only = candidate_only if isinstance(candidate_only, list) else []
+            if "semantic_similarity" not in candidate_only:
+                candidate_only.append("semantic_similarity")
+            coverage["candidate_only_edge_classes"] = sorted(candidate_only)
+            unmodeled = coverage.get("unmodeled_edge_classes")
+            if isinstance(unmodeled, list):
+                coverage["unmodeled_edge_classes"] = [edge for edge in unmodeled if edge != "semantic_similarity"]
     return output
 
 
@@ -137,7 +171,7 @@ def _advise(page: list[dict[str, Any]], delegate: Callable[..., Any] | None, roo
                 "Prefer separate groups when uncertain. Use chore when intent is unknown. "
                 "Do not claim the commits are ready."
             ),
-            "context": json.dumps(candidates, ensure_ascii=True),
+            "context": json.dumps(candidates, ensure_ascii=True, separators=(",", ":")),
         })
         if not isinstance(response, dict) or response.get("success") is not True or response.get("output_truncated"):
             return "unavailable", []

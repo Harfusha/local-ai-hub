@@ -19,9 +19,11 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from .change_commit_sequence import _entries, parent_raw_to_index
+from .change_commit_sequence import _blob_oid, _entries, parent_raw_to_index
 from .change_index_tree import index_tree_oid
+from .change_hunk_selection import patch_blob_pair, select_hunks
 from .change_semantics import _blob_matches
+from .change_patch_batch import MAX_PATCH_BYTES, patch_arguments
 from .process_utils import clean_git_env, run_hidden
 
 _HEX = re.compile(r"[0-9a-f]{64}")
@@ -95,9 +97,15 @@ def verification_manifest_template(root: str) -> dict[str, Any]:
         return {"success": False, "error": str(exc), "commands_executed": False, "commit_ready": False}
 
 
-def verification_identity(manifest: Any) -> tuple[str, str, list[list[str]], dict[str, str]]:
+def verification_identity(
+    manifest: Any, *, config_digest: str, dependency_digest: str,
+) -> tuple[str, str, list[list[str]], dict[str, str]]:
     if not isinstance(manifest, dict) or set(manifest) != {"environment_id", "commands"}:
         raise ValueError("Verification manifest requires environment_id and commands")
+    if not isinstance(config_digest, str) or not _HEX.fullmatch(config_digest):
+        raise ValueError("Verification identity requires the current project configuration digest")
+    if not isinstance(dependency_digest, str) or not _HEX.fullmatch(dependency_digest):
+        raise ValueError("Verification identity requires the current dependency context digest")
     external_id, commands = manifest["environment_id"], manifest["commands"]
     if not isinstance(external_id, str) or not _HEX.fullmatch(external_id):
         raise ValueError("Supply an explicit environment capsule SHA-256")
@@ -126,7 +134,8 @@ def verification_identity(manifest: Any) -> tuple[str, str, list[list[str]], dic
     env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL"}}
     if "PATH" in env:
         env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if Path(p).is_absolute())
-    commands_id = _digest(canonical)
+    commands_id = _digest({"commands": canonical, "project_config_digest": config_digest,
+                           "dependency_context_digest": dependency_digest})
     environment_id = _digest({"operator_capsule": external_id, "executables": executable_digests,
                               "environment": env, "platform": platform.platform(), "machine": platform.machine()})
     return commands_id, environment_id, canonical, env
@@ -142,7 +151,8 @@ def _git(root: str, *args: str, maximum: int = 4 * 1024 * 1024) -> bytes:
     return cp.stdout
 
 
-def _materialize(root: str, entries: dict[bytes, tuple[bytes, bytes]], directory: Path, deadline: float) -> None:
+def _materialize(root: str, entries: dict[bytes, tuple[bytes, bytes]], directory: Path, deadline: float,
+                 blob_contents: dict[str, bytes] | None = None) -> None:
     if len(entries) > _MAX_ENTRIES:
         raise ValueError("Tree exceeds verification entry budget")
     total = 0
@@ -169,10 +179,12 @@ def _materialize(root: str, entries: dict[bytes, tuple[bytes, bytes]], directory
         if not target.resolve().is_relative_to(directory.resolve()):
             raise ValueError("Materialization path escaped")
         oid = raw_oid.decode("ascii")
-        size = int(_git(root, "cat-file", "-s", oid, maximum=4096).strip())
+        content = (blob_contents or {}).get(oid)
+        size = len(content) if content is not None else int(_git(root, "cat-file", "-s", oid, maximum=4096).strip())
         if not 0 <= size <= _MAX_FILE or total + size > _MAX_TOTAL:
             raise ValueError("Tree exceeds verification byte budget")
-        content = _git(root, "cat-file", "blob", oid, maximum=max(1024, size + 1))
+        if content is None:
+            content = _git(root, "cat-file", "blob", oid, maximum=max(1024, size + 1))
         if len(content) != size or not _blob_matches(content, oid):
             raise ValueError("Materialized blob identity mismatch")
         total += size
@@ -191,24 +203,84 @@ def verify_sequence(root: str, preview: dict[str, Any], manifest: Any, journal: 
         policy = commit_policy(root, manifest, require_manifest=True)
         if preview.get("project_commit_policy", policy) != policy:
             raise ValueError("Project commit policy changed after preview")
-        command_id, environment_id, commands, base_env = verification_identity(manifest)
+        dependency_digest = preview.get("dependency_context_digest")
+        command_id, environment_id, commands, base_env = verification_identity(
+            manifest, config_digest=policy["config_digest"], dependency_digest=dependency_digest,
+        )
         parent = preview["parent_oid"]
         entries = _entries(_git(root, "ls-tree", "-r", "-z", parent), staged=False)
+        parent_entries = dict(entries)
         target = _entries(_git(root, "ls-files", "--stage", "-z"), staged=True)
         if index_tree_oid(parent_raw_to_index(target), parent) != preview["tree_oid"]:
             raise ValueError("Index changed after sequence preview")
+        metadata = preview.get("hunk_metadata", {})
+        if not isinstance(metadata, dict):
+            raise ValueError("Invalid hunk metadata in sequence preview")
+        hunk_sources: dict[str, dict[str, Any]] = {}
+        for path, item in metadata.items():
+            if (not isinstance(path, str) or not isinstance(item, dict)
+                    or not isinstance(item.get("atom_id"), str)
+                    or not _HEX.fullmatch(item["atom_id"])
+                    or not isinstance(item.get("hunk_ids"), list)
+                    or not item["hunk_ids"] or len(item["hunk_ids"]) > 64
+                    or any(not isinstance(value, str) or not _HEX.fullmatch(value) for value in item["hunk_ids"])
+                    or len(set(item["hunk_ids"])) != len(item["hunk_ids"])):
+                raise ValueError("Invalid hunk metadata in sequence preview")
+            raw_path = os.fsencode(path)
+            old_entry, new_entry = parent_entries.get(raw_path), target.get(raw_path)
+            if old_entry is None or new_entry is None:
+                raise ValueError("Hunk sequence requires a tracked modified file")
+            patch = _git(root, *patch_arguments([path], staged=True), maximum=MAX_PATCH_BYTES)
+            old_oid, new_oid, mode = patch_blob_pair(patch)
+            if (old_entry[0] != new_entry[0] or old_entry[1].decode("ascii") != old_oid
+                    or new_entry[1].decode("ascii") != new_oid
+                    or new_entry[0].decode("ascii") != mode):
+                raise ValueError("Staged hunk patch differs from previewed parent or index")
+            before = _git(root, "cat-file", "blob", old_oid, maximum=MAX_PATCH_BYTES)
+            final, final_mode = select_hunks(before, patch, root, path, "staged", item["atom_id"], item["hunk_ids"])
+            if (final_mode.encode("ascii"), _blob_oid(final, parent)) != new_entry:
+                raise ValueError("Observed hunk IDs do not reconstruct the staged blob")
+            hunk_sources[path] = {"before": before, "patch": patch, "atom_id": item["atom_id"]}
         deadline = time.monotonic() + 600
         results = []
+        cumulative_hunks: dict[str, set[str]] = {}
+        assigned_hunks: dict[str, set[str]] = {}
+        blob_contents: dict[str, bytes] = {}
+        previous_tree = index_tree_oid(parent_raw_to_index(parent_entries), parent)
         for step in preview["steps"]:
-            for path in step["paths"]:
+            whole_paths = step.get("whole_paths")
+            step_hunks = step.get("hunks")
+            if (not isinstance(whole_paths, list) or not isinstance(step_hunks, dict)
+                    or any(not isinstance(path, str) or not path for path in whole_paths)
+                    or any(not isinstance(path, str) or not path for path in step_hunks)
+                    or set(whole_paths).intersection(step_hunks)):
+                raise ValueError("Invalid sequence step selections")
+            for path in whole_paths:
                 raw = os.fsencode(path)
                 if raw in target:
                     entries[raw] = target[raw]
                 else:
                     entries.pop(raw, None)
+            for path, ids in step_hunks.items():
+                source = hunk_sources.get(path)
+                if (source is None or not isinstance(ids, list) or not ids
+                        or any(not isinstance(value, str) or not _HEX.fullmatch(value) for value in ids)
+                        or len(set(ids)) != len(ids)):
+                    raise ValueError("Invalid or unobserved hunk selection")
+                selected = assigned_hunks.setdefault(path, set())
+                if selected.intersection(ids):
+                    raise ValueError("A staged hunk may belong to only one commit")
+                selected.update(ids)
+                cumulative_hunks.setdefault(path, set()).update(ids)
+                content, mode = select_hunks(source["before"], source["patch"], root, path, "staged",
+                                             source["atom_id"], sorted(cumulative_hunks[path]))
+                blob_oid = _blob_oid(content, parent)
+                entries[os.fsencode(path)] = (mode.encode("ascii"), blob_oid)
+                blob_contents[blob_oid.decode("ascii")] = content
             tree = index_tree_oid(parent_raw_to_index(entries), parent)
-            if tree != step["tree_oid"]:
+            if tree != step["tree_oid"] or tree == previous_tree:
                 raise ValueError("Intermediate tree changed after preview")
+            previous_tree = tree
             existing = None if rerun else journal.current_tree_checks(
                 root=root, tree=tree, command_id=command_id, environment_id=environment_id,
             )
@@ -233,7 +305,7 @@ def verify_sequence(root: str, preview: dict[str, Any], manifest: Any, journal: 
                     scratch = base / "tmp"
                     for directory in (work, home, scratch):
                         directory.mkdir()
-                    _materialize(root, entries, work, deadline)
+                    _materialize(root, entries, work, deadline, blob_contents)
                     env = {**base_env, "HOME": str(home), "USERPROFILE": str(home),
                            "TMP": str(scratch), "TEMP": str(scratch), "TMPDIR": str(scratch),
                            "GIT_CEILING_DIRECTORIES": str(base)}
@@ -256,12 +328,15 @@ def verify_sequence(root: str, preview: dict[str, Any], manifest: Any, journal: 
                                 "tree_oid": tree, "checks": checks, "verified_steps": results}
             if commit_policy(root, manifest, require_manifest=True) != policy:
                 raise ValueError("Project commit policy changed during verification")
-            if verification_identity(manifest)[:2] != (command_id, environment_id):
+            if verification_identity(manifest, config_digest=policy["config_digest"],
+                                     dependency_digest=dependency_digest)[:2] != (command_id, environment_id):
                 raise ValueError("Observed verification environment changed")
             receipt = journal.record_tree_checks(root=root, tree=tree, command_id=command_id,
                                                  environment_id=environment_id, checks=checks, ttl=_TTL, attempt=attempt)
             active_attempt = None
             results.append({"tree_oid": tree, "receipt_id": receipt, "checks": checks, "reused": False})
+        if entries != target or index_tree_oid(parent_raw_to_index(entries), parent) != preview["tree_oid"]:
+            raise ValueError("Sequence does not finish at the exact staged index")
         current = require_sequence_receipts(root, preview, manifest, journal)
         if current != [step["receipt_id"] for step in results]:
             raise ValueError("Verification receipts changed during the sequence; refresh verification")
@@ -284,7 +359,10 @@ def require_sequence_receipts(root: str, preview: dict[str, Any], manifest: Any,
     policy = commit_policy(root, manifest, require_manifest=True)
     if preview.get("project_commit_policy", policy) != policy:
         raise ValueError("Project commit policy changed after preview")
-    command_id, environment_id, _, _ = verification_identity(manifest)
+    command_id, environment_id, _, _ = verification_identity(
+        manifest, config_digest=policy["config_digest"],
+        dependency_digest=preview.get("dependency_context_digest"),
+    )
     receipts = []
     for step in preview["steps"]:
         receipt = journal.current_tree_checks(root=root, tree=step["tree_oid"], command_id=command_id,
@@ -303,13 +381,18 @@ def sequence_receipt_status(root: str, preview: dict[str, Any], manifest: Any, j
         policy = commit_policy(root, manifest, require_manifest=True)
         if preview.get("project_commit_policy", policy) != policy:
             raise ValueError("Project commit policy changed after preview")
-        command_id, environment_id, _, _ = verification_identity(manifest)
+        dependency_digest = preview.get("dependency_context_digest")
+        command_id, environment_id, _, _ = verification_identity(
+            manifest, config_digest=policy["config_digest"], dependency_digest=dependency_digest,
+        )
         statuses = []
         for step in preview["steps"]:
             observation = journal.tree_check_observation(root=root, tree=step["tree_oid"],
                                                           command_id=command_id, environment_id=environment_id)
             statuses.append({"tree_oid": step["tree_oid"], **observation})
-        if commit_policy(root, manifest, require_manifest=True) != policy or verification_identity(manifest)[:2] != (command_id, environment_id):
+        if commit_policy(root, manifest, require_manifest=True) != policy or verification_identity(
+            manifest, config_digest=policy["config_digest"], dependency_digest=dependency_digest,
+        )[:2] != (command_id, environment_id):
             raise ValueError("Policy or environment changed during inspection")
         missing = sum(step["status"] != "current" for step in statuses)
         return {"success": True, "preview_digest": preview["preview_digest"], "steps": statuses,

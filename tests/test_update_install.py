@@ -22,6 +22,20 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "6.1.1")
     layout(source, "6.1.2")
+    if failure is None:
+        (install / "package.json").write_text(json.dumps({
+            "name": "local-ai-hub-frontend",
+            "description": "Local AI Hub frontend TypeScript dashboard",
+            "scripts": {"build": "node tools/build_dashboard.mjs"},
+        }), encoding="utf-8")
+        (install / "package-lock.json").write_text(json.dumps({
+            "name": "local-ai-hub-frontend",
+            "packages": {"": {"name": "local-ai-hub-frontend", "devDependencies": {"typescript": "5.7.2"}}},
+        }), encoding="utf-8")
+        (install / "tsconfig.json").write_text(json.dumps({
+            "compilerOptions": {"rootDir": "src/local_ai_hub/ui_static"},
+            "include": ["src/local_ai_hub/ui_static/**/*.ts"],
+        }), encoding="utf-8")
     config = install / "config.toml"
     config.write_bytes(b"# preserve user configuration\r\n")
     venv = install / ".venv"
@@ -100,6 +114,8 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
 
     result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "6.1.2", "6.1.1")
     assert result["success"] is (failure is None)
+    if failure is None:
+        assert not any((install / name).exists() for name in ("package.json", "package-lock.json", "tsconfig.json"))
     assert config.read_bytes() == b"# preserve user configuration\r\n"
     restored = failure in {"activation", "migration", "backup"}
     assert read_state_version(state) == (1 if restored else 3)
@@ -250,3 +266,40 @@ def test_update_lock_blocks_other_operations(tmp_path):
         thread.start()
         thread.join(timeout=2)
     assert attempted == [True]
+
+
+def test_dashboard_update_migration_selects_only_identified_legacy_manifests(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({
+        "name": "local-ai-hub-frontend",
+        "description": "Local AI Hub frontend TypeScript dashboard",
+        "scripts": {"build": "node tools/build_dashboard.mjs"},
+    }), encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text(json.dumps({
+        "name": "local-ai-hub-frontend",
+        "packages": {"": {
+            "name": "local-ai-hub-frontend",
+            "devDependencies": {"typescript": "5.7.2"},
+        }},
+    }), encoding="utf-8")
+    (tmp_path / "tsconfig.json").write_text(json.dumps({
+        "compilerOptions": {"rootDir": "src/local_ai_hub/ui_static"},
+        "include": ["src/local_ai_hub/ui_static/**/*.ts"],
+    }), encoding="utf-8")
+    (tmp_path / "user-data.json").write_text('{"keep":true}', encoding="utf-8")
+
+    retired, digests = update_install.legacy_dashboard_manifests(tmp_path)
+
+    assert retired == ("package.json", "package-lock.json", "tsconfig.json")
+    assert set(digests) == set(retired)
+    assert (tmp_path / "user-data.json").exists()
+
+
+def test_dashboard_update_migration_preserves_unrelated_package_manifest(tmp_path):
+    package = tmp_path / "package.json"
+    package.write_text(json.dumps({"name": "user-project", "scripts": {"build": "vite build"}}), encoding="utf-8")
+
+    retired, digests = update_install.legacy_dashboard_manifests(tmp_path)
+
+    assert retired == ()
+    assert digests == {}
+    assert package.exists()

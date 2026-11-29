@@ -73,7 +73,7 @@ class ActiveLearningInbox:
         try:
             self.inbox_path.parent.mkdir(parents=True, exist_ok=True)
             with self._lock, open(self.inbox_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(sample.to_dict()) + "\n")
+                f.write(json.dumps(sample.to_dict(), separators=(",", ":")) + "\n")
         except Exception as exc:
             logger.warning("Failed to record active learning sample: %s", exc)
 
@@ -104,7 +104,7 @@ class ActiveLearningInbox:
                         "messages": [
                             {"role": "system", "content": "Complete the file card using CURRENT SOURCE as authority and DETERMINISTIC BASELINE as starting facts."},
                             {"role": "user", "content": s["prompt_context"]},
-                            {"role": "assistant", "content": json.dumps(s["target_card"], ensure_ascii=False)},
+                            {"role": "assistant", "content": json.dumps(s["target_card"], ensure_ascii=False, separators=(",", ":"))},
                         ],
                     })
                 except Exception:

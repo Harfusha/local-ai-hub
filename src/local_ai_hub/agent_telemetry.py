@@ -180,7 +180,7 @@ class AgentTelemetryRecorder:
             # Disk write for compact / full modes
             try:
                 with open(self.log_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(event, ensure_ascii=False) + "\n")
+                    f.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
             except Exception as exc:
                 logger.debug("Failed appending to agent telemetry log: %s", exc)
 

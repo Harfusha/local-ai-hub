@@ -8,9 +8,31 @@ from types import SimpleNamespace
 
 import pytest
 
+from local_ai_hub.agent_consistency import normalize_context_phase
 from local_ai_hub.agent_context import CompiledContext, ContextCompiler, ContextElement, ContextRequest
 from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.operation_contracts import validate_operation_arguments
 from local_ai_hub.task_context import build_context_request
+
+
+@pytest.mark.parametrize("phase", (
+    "start", "plan", "discover", "scope", "edit", "implementation", "review", "test",
+    "checkpoint", "handoff", "resume", "acceptance", "commit", "complete",
+))
+def test_context_phase_contract_covers_git_change_task_lifecycle(phase: str) -> None:
+    assert normalize_context_phase(phase) == phase
+    assert validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "bounded context", "phase": phase},
+    ) is None
+
+
+@pytest.mark.parametrize("phase", ("planning", "discovery", "testing"))
+def test_context_phase_contract_rejects_legacy_phase_aliases(phase: str) -> None:
+    with pytest.raises(ValueError):
+        normalize_context_phase(phase)
+    assert validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "bounded context", "phase": phase},
+    ) is not None
 
 
 def test_context_etag_changes_when_freshness_or_provenance_changes() -> None:

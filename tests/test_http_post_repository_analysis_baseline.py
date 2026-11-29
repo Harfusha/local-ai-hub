@@ -38,14 +38,14 @@ def public_http_hub(tmp_path):
     config_path = tmp_path / "config.toml"
     state_dir = tmp_path / "state"
     config_path.write_text(
-        "\n".join((
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join((
             "[server]",
             'bind = "127.0.0.1"',
             "port = 11435",
             f'state_dir = "{state_dir.as_posix()}"',
             "[security]",
             f'allowed_roots = ["{tmp_path.as_posix()}"]',
-        )),
+        ))),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

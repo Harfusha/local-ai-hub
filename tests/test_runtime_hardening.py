@@ -101,8 +101,8 @@ def test_background_cpu_fallback_uses_its_own_serial_cpu_profile(tmp_path):
 def test_client_does_not_spawn_when_hub_port_is_already_owned(tmp_path, monkeypatch):
     config = tmp_path / "config.toml"
     config.write_text(
-        "[server]\nport=11435\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
-        "[headless]\nrespect_disabled_marker=true\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nport=11435\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
+        "[headless]\nrespect_disabled_marker=true\n"),
         encoding="utf-8",
     )
     client = HubClient( config_path=str(config))
@@ -116,8 +116,8 @@ def test_client_failed_start_lock_write_leaves_reusable_lock_file(tmp_path, monk
     config = tmp_path / "config.toml"
     state = tmp_path / "state"
     config.write_text(
-        "[server]\nport=11435\nstate_dir='" + state.as_posix() + "'\n"
-        "[headless]\nrespect_disabled_marker=true\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nport=11435\nstate_dir='" + state.as_posix() + "'\n"
+        "[headless]\nrespect_disabled_marker=true\n"),
         encoding="utf-8",
     )
     client = HubClient( config_path=str(config))
@@ -145,8 +145,8 @@ def test_client_does_not_bypass_live_managed_supervisor(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
     config.write_text(
-        "[server]\nport=11435\nstate_dir='" + state.as_posix() + "'\n"
-        "[headless]\nrespect_disabled_marker=true\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nport=11435\nstate_dir='" + state.as_posix() + "'\n"
+        "[headless]\nrespect_disabled_marker=true\n"),
         encoding="utf-8",
     )
     (state / "supervisor.pid").write_text(str(os.getpid()), encoding="utf-8")
@@ -161,8 +161,8 @@ def test_client_does_not_direct_spawn_during_managed_restart(tmp_path, monkeypat
     state = tmp_path / "state"
     state.mkdir()
     config.write_text(
-        "[server]\nport=11435\nstate_dir='" + state.as_posix() + "'\n"
-        "[headless]\nrespect_disabled_marker=true\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nport=11435\nstate_dir='" + state.as_posix() + "'\n"
+        "[headless]\nrespect_disabled_marker=true\n"),
         encoding="utf-8",
     )
     (state / "service.managed").write_text("managed", encoding="utf-8")

@@ -1412,7 +1412,7 @@ def test_invalid_task_action_excludes_orchestration() -> None:
     assert "peer subagents" in result["error"]
 
 
-def test_eval_suite_requires_dashboard_diagnostics_gate(monkeypatch) -> None:
+def test_eval_suite_requires_operator_diagnostics_gate(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
     def post(path, payload, **kwargs):

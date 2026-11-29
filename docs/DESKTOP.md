@@ -27,7 +27,7 @@ Select a repository root and open **Changes & commits** for summary, details, lo
 
 ## Release status
 
-The current PR is a draft. See [parity and evidence](DESKTOP_PARITY.md) for gaps and verification requirements. Passing builds do not establish complete behavioral parity.
+The current PR is a draft. See [acceptance evidence](DESKTOP_PARITY.md) for open gates. Passing builds do not establish complete runtime acceptance.
 
 ### Reviewed Git transactions
 

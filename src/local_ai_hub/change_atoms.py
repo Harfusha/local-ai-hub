@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from .change_semantics import summarize_source_patch, summarize_source_bytes
 from .change_patch_batch import MAX_PATCH_BYTES, PatchBatchReader, patch_arguments
@@ -29,10 +31,74 @@ _CacheValue = tuple[tuple[_HunkRow, ...], int]
 _CACHE: OrderedDict[str, _CacheValue] = OrderedDict()
 _LOCK = threading.Lock()
 _HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |$)")
+_PATCH_BLOB_ENDPOINTS = re.compile(rb"^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]{6})?$", re.MULTILINE)
+_PATCH_MODE_CHANGE = re.compile(rb"^(?:old mode|new mode|new file mode|deleted file mode) ", re.MULTILINE)
+_PATCH_MODE_LINE = re.compile(rb"^(old mode|new mode|new file mode|deleted file mode) ([0-7]{6})$", re.MULTILINE)
+_PATCH_INDEX_MODE = re.compile(rb"^index [0-9a-f]+\.\.[0-9a-f]+ ([0-7]{6})$", re.MULTILINE)
+# shortcut: only inline Markdown links are observed; upgrade when other document link forms are indexed.
+_DOC_LINK = re.compile(r"!?\[[^\]\r\n]{0,512}\]\((?:<([^>\r\n]+)>|([^\s)]+))")
+_DOC_SUFFIXES = {".md", ".markdown", ".mdx"}
+_MAX_DOC_REFS = 16
 
 
 class PatchBudgetExceeded(ValueError):
     """A single patch could not be captured within the transport budget."""
+
+
+def _patch_blob_endpoints(patch: bytes) -> tuple[str, str] | None:
+    if _PATCH_MODE_CHANGE.search(patch):
+        return None
+    matches = _PATCH_BLOB_ENDPOINTS.findall(patch)
+    if (len(matches) != 1 or len(matches[0][0]) != len(matches[0][1])
+            or len(matches[0][0]) not in {40, 64}):
+        return None
+    return matches[0][0].decode("ascii"), matches[0][1].decode("ascii")
+
+
+def _patch_file_modes(patch: bytes) -> tuple[str | None, str | None]:
+    modes: dict[bytes, str] = {}
+    for field, value in _PATCH_MODE_LINE.findall(patch):
+        modes[field] = value.decode("ascii")
+    before = modes.get(b"old mode", modes.get(b"deleted file mode"))
+    after = modes.get(b"new mode", modes.get(b"new file mode"))
+    if before is None and after is None and not _PATCH_MODE_CHANGE.search(patch):
+        index_modes = _PATCH_INDEX_MODE.findall(patch)
+        if len(index_modes) == 1:
+            before = after = index_modes[0].decode("ascii")
+    return before, after
+
+
+def _documentation_reference_changes(patch: bytes, path: str, *, untracked: bool = False) -> dict[str, Any] | None:
+    if posixpath.splitext(path)[1].lower() not in _DOC_SUFFIXES:
+        return None
+    refs = {"added": set(), "removed": set()}
+    for line in patch.splitlines():
+        if untracked:
+            state, text = "added", line.decode("utf-8", errors="replace")
+        else:
+            if line.startswith((b"+++ ", b"--- ")) or not line or line[:1] not in {b"+", b"-"}:
+                continue
+            state = "added" if line.startswith(b"+") else "removed"
+            text = line[1:].decode("utf-8", errors="replace")
+        for match in _DOC_LINK.finditer(text):
+            target = (match.group(1) or match.group(2) or "").strip()
+            parsed = urlsplit(target)
+            if parsed.scheme or parsed.netloc or not parsed.path:
+                continue
+            relative = unquote(parsed.path)
+            if "\\" in relative or ":" in relative or any(ord(char) < 32 for char in relative):
+                continue
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), relative))
+            if (resolved in {"", ".", ".."} or resolved.startswith("../")
+                    or resolved.startswith("/") or len(resolved) > 512):
+                continue
+            refs[state].add(resolved)
+    return {
+        "added": sorted(refs["added"])[:_MAX_DOC_REFS],
+        "removed": sorted(refs["removed"])[:_MAX_DOC_REFS],
+        "added_omitted": max(0, len(refs["added"]) - _MAX_DOC_REFS),
+        "removed_omitted": max(0, len(refs["removed"]) - _MAX_DOC_REFS),
+    }
 
 
 def identity(*parts: str) -> str:
@@ -141,7 +207,6 @@ def inspect_change_atoms(
     pending_untracked: list[tuple[str, dict[str, Any]]] = []
     cache_hits = 0
     persistent_hits = 0
-    semantic_attempts = 0
     deadline = time.monotonic() + 10
     max_patches = _MAX_PATCHES if batch_patches else 64
     readers: dict[str, PatchBatchReader] = {}
@@ -162,23 +227,26 @@ def inspect_change_atoms(
             except (OSError, ValueError):
                 unavailable.append({"path": path, "scope": "untracked", "reason": "untracked_unavailable"})
                 continue
-            atom_id = identity("untracked-v1", root, path, json.dumps(metadata, sort_keys=True))
+            atom_id = identity("untracked-v1", root, path, json.dumps(metadata, sort_keys=True, separators=(",", ":")))
             semantic = {"status": "unavailable", "reason": "unsupported_language_or_type"}
             if content is not None and (path.lower().endswith(".py") or (fact_extractor is not None and supports_facts(path))):
-                if semantic_attempts < 8 and time.monotonic() < deadline:
-                    semantic_attempts += 1
+                if time.monotonic() < deadline:
                     semantic = summarize_source_bytes(
                         b"", content, path=path, cache=persistent_cache,
-                        key=identity("source-summary-v2", atom_id), fact_extractor=fact_extractor,
+                        key=identity("source-summary-v4", atom_id), fact_extractor=fact_extractor,
                     )
                 else:
                     semantic = {"status": "unavailable", "reason": "analysis_budget"}
-            observations.setdefault(path, []).append({
+            atom = {
                 "atom_id": atom_id, "scope": "untracked", "hunk_count": 0, "hunks": [],
                 "hunks_truncated": False, "semantic": semantic,
                 "content_kind": metadata["content_kind"], "content_size": metadata["content_size"],
-                "observed_mode": metadata["observed_mode"],
-            })
+                "content_digest": metadata["content_digest"], "observed_mode": metadata["observed_mode"],
+            }
+            documentation_references = _documentation_reference_changes(content, path, untracked=True) if content is not None else None
+            if documentation_references is not None:
+                atom["documentation_references"] = documentation_references
+            observations.setdefault(path, []).append(atom)
             pending_untracked.append((path, metadata))
             continue
         if xy in {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}:
@@ -192,7 +260,11 @@ def inspect_change_atoms(
                 unavailable.append({"path": path, "scope": scope, "reason": "missing_numstat"})
                 continue
             binary = any(n is None for n in counts)
-            if sum(n for n in counts if n is not None) > _MAX_LINES or len(pending) + len(pending_untracked) >= max_patches or time.monotonic() >= deadline:
+            line_total = sum(n for n in counts if n is not None)
+            if line_total > _MAX_LINES:
+                unavailable.append({"path": path, "scope": scope, "reason": "line_budget"})
+                continue
+            if len(pending) + len(pending_untracked) >= max_patches or time.monotonic() >= deadline:
                 unavailable.append({"path": path, "scope": scope, "reason": "analysis_budget"})
                 continue
             args = patch_arguments([path], staged=scope == staged_scope)
@@ -214,15 +286,14 @@ def inspect_change_atoms(
             persistent_hits += int(source == "persistent")
             semantic = {"status": "unavailable", "reason": "unsupported_language"}
             if not binary and not any(line.endswith(b"120000") for line in patch.split(b"\n", 5)[1:5]) and (path.lower().endswith(".py") or (fact_extractor is not None and supports_facts(path))):
-                if semantic_attempts < 8 and time.monotonic() < deadline:
-                    semantic_attempts += 1
+                if time.monotonic() < deadline:
                     semantic = summarize_source_patch(
                         patch, git, path=path, cache=persistent_cache,
-                        key=identity("source-summary-v2", atom_id), fact_extractor=fact_extractor,
+                        key=identity("source-summary-v4", atom_id), fact_extractor=fact_extractor,
                     )
                 else:
                     semantic = {"status": "unavailable", "reason": "analysis_budget"}
-            observations.setdefault(path, []).append({
+            atom = {
                 "semantic": semantic,
                 "content_kind": "binary" if binary else "text",
                 "atom_id": atom_id,
@@ -236,7 +307,21 @@ def inspect_change_atoms(
                     for a, b, c, d, digest in ranges
                 ],
                 "hunks_truncated": count > len(ranges),
-            })
+            }
+            preimage_mode, postimage_mode = _patch_file_modes(patch)
+            if preimage_mode is not None or postimage_mode is not None:
+                atom["preimage_mode"] = preimage_mode
+                atom["postimage_mode"] = postimage_mode
+                if preimage_mode is not None and postimage_mode is not None and preimage_mode != postimage_mode:
+                    atom["file_mode_changed"] = True
+            documentation_references = _documentation_reference_changes(patch, path)
+            if documentation_references is not None:
+                atom["documentation_references"] = documentation_references
+            endpoints = _patch_blob_endpoints(patch)
+            if endpoints is not None:
+                atom.update({"preimage_blob_oid": endpoints[0], "postimage_blob_oid": endpoints[1],
+                             "endpoint_matchable": True})
+            observations.setdefault(path, []).append(atom)
             pending.append((path, scope, args, digest))
 
     # Re-read selected patches to detect content edits that preserve status and

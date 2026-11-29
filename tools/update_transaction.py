@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import fnmatch
+import json
 import os
 import shutil
 import stat
@@ -23,6 +24,57 @@ PAYLOAD_FILES = (
 # Reports written by the retired web-dashboard updater contain no operator settings.
 # Move them into the update backup atomically, then discard them after activation.
 RETIRED_INSTALL_FILES = ("auto-update-dashboard.json",)
+
+
+def legacy_dashboard_manifests(install_dir: Path) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Select only manifests whose contents identify the retired Hub dashboard."""
+    retired: list[str] = []
+    digests: dict[str, str] = {}
+    for name in ("package.json", "package-lock.json", "tsconfig.json"):
+        path = install_dir / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            content = path.read_bytes()
+            manifest = json.loads(content)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if name in {"package.json", "package-lock.json"}:
+            package = manifest
+            if name == "package-lock.json":
+                package = manifest.get("packages", {}).get("", {}) if isinstance(manifest, dict) else {}
+            if name == "package.json":
+                scripts = manifest.get("scripts", {}) if isinstance(manifest, dict) else {}
+                matches = (
+                    isinstance(package, dict)
+                    and package.get("name") == "local-ai-hub-frontend"
+                    and "dashboard" in str(package.get("description", "")).lower()
+                    and isinstance(scripts, dict)
+                    and "tools/build_dashboard.mjs" in str(scripts.get("build", ""))
+                )
+            else:
+                dependencies = package.get("devDependencies", {}) if isinstance(package, dict) else {}
+                matches = (
+                    isinstance(manifest, dict)
+                    and manifest.get("name") == "local-ai-hub-frontend"
+                    and isinstance(package, dict)
+                    and package.get("name") == "local-ai-hub-frontend"
+                    and isinstance(dependencies, dict)
+                    and dependencies.get("typescript") == "5.7.2"
+                )
+        else:
+            options = manifest.get("compilerOptions", {}) if isinstance(manifest, dict) else {}
+            includes = manifest.get("include", []) if isinstance(manifest, dict) else []
+            matches = (
+                isinstance(options, dict)
+                and isinstance(includes, list)
+                and options.get("rootDir") == "src/local_ai_hub/ui_static"
+                and "src/local_ai_hub/ui_static/**/*.ts" in includes
+            )
+        if matches:
+            retired.append(name)
+            digests[name] = hashlib.sha256(content).hexdigest()
+    return tuple(retired), digests
 
 
 def _is_link(path: Path) -> bool:
@@ -155,6 +207,7 @@ def replace_install_payload(
     file_names: tuple[str, ...],
     *,
     retired_files: tuple[str, ...] = (),
+    retired_file_digests: dict[str, str] | None = None,
     ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache"),
     before_commit: Callable[[], tuple[bool, str]] | None = None,
     after_swap: Callable[[], tuple[bool, str]] | None = None,
@@ -201,6 +254,12 @@ def replace_install_payload(
             return False, f"update source is not a file: {source}"
     if any(Path(name).name != name or name in {".", ".."} for name in retired_files):
         return False, "unsafe retired install filename rejected"
+    retired_file_digests = retired_file_digests or {}
+    if (not set(retired_file_digests).issubset(retired_files)
+            or any(not isinstance(digest, str) or len(digest) != 64
+                   or any(char not in "0123456789abcdef" for char in digest)
+                   for digest in retired_file_digests.values())):
+        return False, "invalid retired install digest contract"
     retired_targets = [install_dir / name for name in retired_files]
     if any(_is_link(target) for target in retired_targets):
         return False, "retired install target is a link; update refused"
@@ -270,6 +329,9 @@ def replace_install_payload(
             if target.exists():
                 if not stat.S_ISREG(target.lstat().st_mode):
                     raise OSError(f"retired install target became non-regular during swap: {target}")
+                expected_digest = retired_file_digests.get(target.name)
+                if expected_digest is not None and _file_digest(target) != expected_digest:
+                    raise OSError(f"retired install target changed after migration inspection: {target}")
                 backup = backup_root / target.name
                 os.replace(target, backup)
                 moved_old.append((backup, target))

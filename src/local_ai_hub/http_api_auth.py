@@ -108,6 +108,12 @@ class HttpAuthorizationMixin:
         if not hasattr(request_headers, "get"):
             request_headers = {}
         header = lambda name, default="": request_headers.get(name, default)
+        fetch_site = str(header("Sec-Fetch-Site", "") or "").strip().lower()
+        origin_header = str(header("Origin", "") or "").strip()
+        is_mutation = str(getattr(self, "command", "GET")).upper() not in {"GET", "HEAD", "OPTIONS"}
+        if (fetch_site == "cross-site" and not origin_header) or (is_mutation and fetch_site and not origin_header):
+            self._send(403, {"success": False, "error": "forbidden: browser request requires a valid Origin"})
+            return False
         if header("X-LocalAI-Client", "") == "desktop" and (
             header("Origin", "") or any(header(name, "") for name in (
                 "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"
@@ -145,7 +151,6 @@ class HttpAuthorizationMixin:
                 self._send(403, {"success": False, "error": "forbidden: invalid Host header"})
                 return False
 
-        origin_header = str(header("Origin", "") or "").strip()
         if origin_header:
             try:
                 parsed_origin = services_module.urlparse(origin_header)

@@ -93,6 +93,226 @@ def test_context_request_accepts_phase_focus_and_preload_profile():
         ContextRequest(task_id="task-1", tenant="retired-label")
 
 
+def test_repository_lifecycle_context_includes_bounded_git_change_snapshot(
+    compiler: ContextCompiler, monkeypatch: pytest.MonkeyPatch,
+):
+    from local_ai_hub import repo_knowledge
+
+    monkeypatch.setattr(
+        repo_knowledge,
+        "build_knowledge_context",
+        lambda *_args, **_kwargs: pytest.fail("filtered repository knowledge must not be retrieved"),
+    )
+    calls = []
+
+    class GitChangeService:
+        def split_changes(self, root, *, mode, changed_paths=None):
+            calls.append((root, mode, changed_paths))
+            return {
+                "success": True,
+                "observed_change_set_id": "a" * 64,
+                "inventory_file_count": 12,
+                "git_visible_observation_complete": False,
+                "commit_ready": True,
+                "continuation_token": "opaque_cursor_0123456789abcdefghijklmno",
+                "continuation_state": "capturing",
+                "continuation_sequence": 2,
+                "clusters": [
+                    {
+                        "cluster_id": 7,
+                        "group_key": "group-7",
+                        "summary": "Update parser",
+                        "files": [f"src/{index}.py" for index in range(7)],
+                    },
+                    {"raw_diff": "must not enter context"},
+                ],
+            }
+
+    compiler.set_git_change_service(GitChangeService())
+    request = ContextRequest(
+        task_id="task-1", root="C:/repo", phase="plan", token_budget=200,
+        changed_paths=("src/a.py",), include_kinds=("git_change_snapshot",),
+    )
+
+    result = compiler.compile(request)
+
+    assert calls == [("C:/repo", "summary", None)]
+    assert len(result.elements) == 1
+    snapshot = result.elements[0]
+    assert snapshot.source_kind == "git_change_snapshot"
+    assert "UNTRUSTED REPOSITORY DATA" in snapshot.content
+    assert "opaque_cursor_0123456789abcdefghijklmno" in snapshot.content
+    assert '"changed_groups":[{"cluster_id":7,"group_key":"group-7","summary":"Update parser","file_count":7,"files":["src/0.py","src/1.py","src/2.py","src/3.py","src/4.py","src/5.py"],"files_omitted":1}]' in snapshot.content
+    assert '"changed_paths_complete":false' in snapshot.content
+    assert "must not enter context" not in snapshot.content
+    assert snapshot.provenance == {
+        "evidence_ids": ("a" * 64,),
+        "snapshot_fingerprint": "",
+        "complete": False,
+        "changed_paths_complete": False,
+        "changed_paths": ("src/0.py", "src/1.py", "src/2.py", "src/3.py", "src/4.py", "src/5.py"),
+        "continuation_state": "capturing",
+        "continuation_sequence": 2,
+    }
+
+
+def test_repository_lifecycle_context_calls_git_intelligence_for_review_and_handoff(compiler: ContextCompiler):
+    calls = []
+
+    class GitChangeService:
+        def split_changes(self, root, *, mode, changed_paths=None):
+            calls.append(root)
+            return {"success": False, "error": "repository unavailable"}
+
+    compiler.set_git_change_service(GitChangeService())
+    result = compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="edit"))
+    assert calls == []
+    assert not any(item.source_kind == "git_change_snapshot" for item in result.elements)
+
+    result = compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="review"))
+    assert calls == ["C:/repo"]
+    assert any(warning["code"] == "git_change_context_unavailable" for warning in result.warnings)
+
+    compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="handoff"))
+    assert calls == ["C:/repo", "C:/repo"]
+
+
+def test_repository_lifecycle_resume_context_uses_fresh_git_snapshot(compiler: ContextCompiler):
+    observed_ids = iter(("a" * 64, "b" * 64, "c" * 64, "d" * 64))
+    calls = []
+
+    class GitChangeService:
+        def split_changes(self, root, *, mode, changed_paths=None):
+            calls.append((root, mode))
+            return {
+                "success": True,
+                "observed_change_set_id": next(observed_ids),
+                "inventory_file_count": 1,
+                "git_visible_observation_complete": True,
+                "clusters": [],
+            }
+
+    compiler.set_git_change_service(GitChangeService())
+    handoff = compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="handoff"))
+    resumed = compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="resume"))
+    started = compiler.compile(ContextRequest(task_id="task-new", root="C:/repo", phase="start"))
+    checkpoint = compiler.compile(ContextRequest(task_id="task-new", root="C:/repo", phase="checkpoint"))
+
+    assert calls == [("C:/repo", "summary")] * 4
+    handoff_snapshot = next(element for element in handoff.elements if element.source_kind == "git_change_snapshot")
+    resumed_snapshot = next(element for element in resumed.elements if element.source_kind == "git_change_snapshot")
+    started_snapshot = next(element for element in started.elements if element.source_kind == "git_change_snapshot")
+    checkpoint_snapshot = next(element for element in checkpoint.elements if element.source_kind == "git_change_snapshot")
+    assert handoff_snapshot.provenance["evidence_ids"] == ("a" * 64,)
+    assert resumed_snapshot.provenance["evidence_ids"] == ("b" * 64,)
+    assert started_snapshot.provenance["evidence_ids"] == ("c" * 64,)
+    assert checkpoint_snapshot.provenance["evidence_ids"] == ("d" * 64,)
+
+
+def test_agent_task_handoff_resumes_after_restart_with_fresh_git_snapshot(tmp_path: Path):
+    import subprocess
+    from types import SimpleNamespace
+
+    from local_ai_hub.split_changes import run_split_changes
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    state_path = tmp_path / "agent_state.sqlite3"
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    git("init")
+    changed = repo / "src" / "parser.py"
+    changed.parent.mkdir()
+    changed.write_text("value = 1\n", encoding="utf-8")
+    git("add", "--", ".")
+    git("commit", "-m", "fixture")
+    changed.write_text("value = 2\n", encoding="utf-8")
+
+    state_store = AgentStateStore(state_path)
+    task_store = TaskStore(state_store)
+    task_id = "gci-restart-task"
+    task_store.create(
+        GoalContract(goal="Review Git changes", acceptance_criteria=("review changed paths",)),
+        ScopeContext(task_id=task_id), task_id=task_id,
+    )
+
+    engine = SimpleNamespace(_root=lambda value: value, git_status_timeout=10, _change_summary_cache=None)
+
+    class GitChangeService:
+        def split_changes(self, root, *, mode, changed_paths=None):
+            return run_split_changes(
+                engine, root, changed_paths, path_type=Path, subprocess_module=subprocess,
+                hidden_run_kwargs_fn=lambda: {},
+            )
+
+    first_compiler = ContextCompiler(state_store=state_store, task_store=task_store)
+    first_compiler.set_git_change_service(GitChangeService())
+    handoff = first_compiler.compile(ContextRequest(task_id=task_id, root=str(repo), phase="handoff"))
+    handoff_snapshot = next(element for element in handoff.elements if element.source_kind == "git_change_snapshot")
+
+    changed.write_text("value = 3\n", encoding="utf-8")
+    restarted_store = AgentStateStore(state_path)
+    restarted_tasks = TaskStore(restarted_store)
+    assert restarted_tasks.get(task_id) is not None
+    resumed_compiler = ContextCompiler(state_store=restarted_store, task_store=restarted_tasks)
+    resumed_compiler.set_git_change_service(GitChangeService())
+    resumed = resumed_compiler.compile(ContextRequest(task_id=task_id, root=str(repo), phase="resume"))
+    resumed_snapshot = next(element for element in resumed.elements if element.source_kind == "git_change_snapshot")
+
+    assert handoff_snapshot.provenance["changed_paths"] == ("src/parser.py",)
+    assert resumed_snapshot.provenance["changed_paths"] == ("src/parser.py",)
+    assert resumed_snapshot.provenance["evidence_ids"] != handoff_snapshot.provenance["evidence_ids"]
+
+
+@pytest.mark.parametrize("phase", (
+    "start", "plan", "discover", "scope", "edit", "implementation", "review", "test",
+    "checkpoint", "handoff", "resume", "acceptance", "commit", "complete",
+))
+def test_git_snapshot_paths_prioritize_git_first_repository_knowledge(
+    compiler: ContextCompiler, monkeypatch: pytest.MonkeyPatch, phase: str,
+):
+    from local_ai_hub import repo_knowledge
+
+    calls = []
+
+    def build_knowledge_context(root, query, *, token_budget, changed_paths):
+        calls.append((root, query, token_budget, changed_paths))
+        return {"status": "partial", "text": "Repository declarations; revalidation required", "needs_revalidation": True}
+
+    monkeypatch.setattr(repo_knowledge, "build_knowledge_context", build_knowledge_context)
+    class GitChangeService:
+        def split_changes(self, root, *, mode, changed_paths=None):
+            return {
+                "success": True,
+                "observed_change_set_id": "a" * 64,
+                "snapshot_fingerprint": "b" * 64,
+                "inventory_file_count": 2,
+                "git_visible_observation_complete": True,
+                "clusters": [{
+                    "cluster_id": 1,
+                    "group_key": "api",
+                    "summary": "API change",
+                    "files": ["src/changed.py", "tests/test_changed.py"],
+                }],
+            }
+
+    compiler.set_git_change_service(GitChangeService())
+    result = compiler.compile(ContextRequest(
+        task_id="task-1", root="C:/repo", phase=phase, focus=("changed API", "tests"),
+    ))
+
+    assert calls == [("C:/repo", "changed API tests", 512, ("src/changed.py", "tests/test_changed.py"))]
+    element = next(item for item in result.elements if item.source_kind == "repository_knowledge")
+    assert element.provenance["changed_paths_complete"] is True
+    assert element.provenance["needs_revalidation"] is True
+
+
 def test_preloads_are_bounded_and_deduplicated(tmp_path: Path):
     state_store = AgentStateStore(tmp_path / "state.sqlite3")
     first = tmp_path / "README.md"

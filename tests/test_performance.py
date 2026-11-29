@@ -24,7 +24,7 @@ from local_ai_hub.tool_agent import ToolAwareLocalAgent
 def cfg(tmp_path: Path):
     f = tmp_path / "config.toml"
     f.write_text(
-        f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nmax_preprocessing_projects=2\nauto_recheck_seconds=1800\n[local_tools]\nenabled=true\nbootstrap_deterministic_tools=true\ndirect_synthesis_confidence=0.90\n''',
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nmax_preprocessing_projects=2\nauto_recheck_seconds=1800\n[local_tools]\nenabled=true\nbootstrap_deterministic_tools=true\ndirect_synthesis_confidence=0.90\n'''),
         encoding="utf-8",
     )
     return load_config(str(f))

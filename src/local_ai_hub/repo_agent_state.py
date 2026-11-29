@@ -77,7 +77,7 @@ def rebuild_agent_state_projection(
             task_id = payload.get("task_id")
             if not task_id:
                 continue
-            contract_json = json.dumps(payload.get("contract", {}), ensure_ascii=False)
+            contract_json = json.dumps(payload.get("contract", {}), ensure_ascii=False, separators=(",", ":"))
             checkpoint = dict(payload.get("checkpoint", {}))
             checkpoint["state_data"] = {
                 "_agent_task_scope": {
@@ -85,7 +85,7 @@ def rebuild_agent_state_projection(
                     "repo_root": str(root),
                 }
             }
-            checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
+            checkpoint_json = json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"))
             status = payload.get("status", "planned")
             # Canonical project records accept the plan-facing spelling, while
             # the runtime TaskStore uses TaskStatus.ACTIVE.
@@ -152,12 +152,12 @@ def rebuild_agent_state_projection(
                 con.rollback()
                 return {"success": False, "error": f"Unsupported canonical memory kind: {record_id}"}
             value_val = payload.get("value")
-            value_str = json.dumps(value_val, ensure_ascii=False)
+            value_str = json.dumps(value_val, ensure_ascii=False, separators=(",", ":"))
             runtime_sensitivity = "normal"
             provenance = json.dumps({
                 "repository_id": project_id,
                 "_agent_project_scope": {"repo_root": str(root), "project_id": project_id},
-            })
+            }, separators=(",", ":"))
             existing = con.execute(
                 """SELECT kind, scope, scope_id, key, value, provenance
                    FROM agent_memory_records WHERE record_id=?""",
@@ -291,7 +291,7 @@ def rebuild_agent_state_projection(
                     1 if payload.get("resolved") else 0,
                     payload.get("redacted_message", ""), payload.get("root_cause", ""),
                     payload.get("verified_fix", ""), payload.get("confidence", 1.0),
-                    json.dumps(payload.get("affected_paths", []), ensure_ascii=False),
+                    json.dumps(payload.get("affected_paths", []), ensure_ascii=False, separators=(",", ":")),
                     payload.get("created_at", now),
                     payload.get("updated_at", now),
                     repository_key,

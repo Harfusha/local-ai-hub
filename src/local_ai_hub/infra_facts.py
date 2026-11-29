@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -210,6 +211,43 @@ def _extract_yaml_facts(rel: str, name: str, text: str, lines: list[str], fact: 
 
 def _extract_package_facts(name: str, text: str, fact: Any, json_dumps: Any, logger: Any) -> list[dict[str, Any]]:
     facts: list[dict[str, Any]] = []
+    if name in {"composer.lock", "package-lock.json", "npm-shrinkwrap.json"}:
+        manager = "composer" if name == "composer.lock" else "npm"
+        try:
+            lock = json.loads(text)
+            packages = lock.get("packages", [])
+            if manager == "composer":
+                entries = chain(packages if isinstance(packages, list) else (),
+                                lock.get("packages-dev") if isinstance(lock.get("packages-dev"), list) else ())
+                for item in islice(entries, 2001):
+                    if isinstance(item, dict) and isinstance(item.get("name"), str):
+                        facts.append(fact("dependency", item["name"], str(item.get("version", "")), 1,
+                                           manager=manager, dep_kind="locked"))
+            elif isinstance(packages, dict):
+                for package_path, item in islice(packages.items(), 2001):
+                    if not isinstance(package_path, str) or not isinstance(item, dict):
+                        continue
+                    if "/node_modules/" in package_path or package_path.startswith("node_modules/"):
+                        package_name = package_path.rsplit("node_modules/", 1)[-1]
+                        if package_name:
+                            facts.append(fact("dependency", package_name, str(item.get("version", "")), 1,
+                                           manager=manager, dep_kind="locked"))
+            elif isinstance(lock.get("dependencies"), dict):
+                pending = list(islice(lock["dependencies"].items(), 2001))
+                seen = 0
+                while pending and seen < 2001:
+                    package, item = pending.pop()
+                    if not isinstance(package, str) or not isinstance(item, dict):
+                        continue
+                    seen += 1
+                    facts.append(fact("dependency", package, str(item.get("version", "")), 1,
+                                       manager=manager, dep_kind="locked"))
+                    nested = item.get("dependencies")
+                    if isinstance(nested, dict):
+                        pending.extend(islice(nested.items(), 2001))
+        except (json.JSONDecodeError, AttributeError, TypeError, ValueError) as parse_exc:
+            facts.append(fact("syntax_error", manager, type(parse_exc).__name__, 1))
+
     if name == "package.json":
         try:
             pkg_data = json.loads(text)

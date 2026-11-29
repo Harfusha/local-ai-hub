@@ -71,8 +71,8 @@ def test_30_concurrent_root_clients_share_one_start_lock(tmp_path, monkeypatch) 
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f"[server]\nport=39201\nstate_dir='{state_dir.as_posix()}'\n"
-        "[client]\nstartup_wait_seconds=2\nstartup_poll_seconds=0.01\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport=39201\nstate_dir='{state_dir.as_posix()}'\n"
+        "[client]\nstartup_wait_seconds=2\nstartup_poll_seconds=0.01\n"),
         encoding="utf-8",
     )
     operational_mode = types.ModuleType("local_ai_hub.operational_mode")

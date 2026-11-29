@@ -526,7 +526,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
         1.0,
     )
 
-    with pytest.raises(ValueError, match="contract must be an object"):
+    with pytest.raises(ValueError, match="task contract requires goal"):
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -763,7 +763,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
-            "task": "wire task",
+                "contract": {"goal": "wire task"},
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -773,6 +773,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         return visible, structured
 
     rejected, rejected_structured = invoke(128)
+    assert client.requests, rejected
     assert client.requests[-1]["response_budget_tokens"] == 128
     assert rejected_structured.get("mutation_applied") is False, {
         key: rejected_structured.get(key)
@@ -1243,7 +1244,7 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store, recovery=None, debug_traces=None))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_agent_state_tasks_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
+    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_agent_state_tasks")
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/tasks"
     handler.headers = {"Content-Type": "application/json"}

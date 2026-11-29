@@ -342,7 +342,7 @@ _GAMING_DRAIN_TIMEOUT_SECONDS = 4.5
 
 
 # Monitoring/control reads must never appear as workload. Keep this hard safety set
-# independent of user config so a dashboard refresh cannot create immortal active jobs.
+# independent of user config so a desktop status refresh cannot create immortal active jobs.
 MONITOR_PATHS = {
     "/health", "/ready", "/api/live", "/api/live/status",
     "/api/status", "/api/mode", "/api/capabilities", "/api/metrics", "/api/adoption",
@@ -546,7 +546,7 @@ def _apply_live_debug_trace_toggle(app: Any, settings: dict[str, Any]) -> bool:
         return False
     store.enabled = enabled
 
-    # Dashboard status is cached for a short interval. Keep its copy of the
+    # Desktop status is cached for a short interval. Keep its copy of the
     # live switch coherent so the post-update poll cannot immediately redraw
     # the old value over the server-confirmed setting.
     status_cache = getattr(app, "_live_status_cache", None)

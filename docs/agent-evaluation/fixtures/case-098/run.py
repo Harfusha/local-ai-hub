@@ -26,7 +26,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('sandbox')
     parser.add_argument('--task-id', default='')
-    parser.add_argument('--no-wait', action='store_true', help='stop after recording MCP and HTTP evidence')
     args = parser.parse_args()
     if args.task_id and not re.fullmatch(r'task_[0-9a-f]{12}', args.task_id):
         raise ValueError('invalid task ID')
@@ -97,9 +96,7 @@ def main():
                 raise RuntimeError('HTTP did not return the MCP task')
             evidence['http'] = http
             evidence_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding='utf-8')
-            print(json.dumps({'task_id':task_id,'dashboard':f'http://127.0.0.1:{port}/dashboard','evidence':str(evidence_path)}), flush=True)
-            if not args.no_wait:
-                input('Inspect the task in the dashboard, then press Enter to stop the sandbox.\n')
+            print(json.dumps({'task_id':task_id,'evidence':str(evidence_path)}), flush=True)
         finally:
             stopped = terminate_tree(process.pid, process_handle=process, grace_seconds=3)
             print('sandbox_tree_terminated:', stopped, flush=True)

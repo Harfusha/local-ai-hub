@@ -80,20 +80,26 @@ class DeterministicEditingMixin:
         )
 
     def split_changes(
-        self, root: str, changed_files: list[str] | None = None, *,
+        self, root: str, changed_paths: list[str] | None = None, *,
         base: str | None = None, head: str = "HEAD",
+        snapshot_session_start: Any | None = None,
+        snapshot_session_path_limit: int | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         """Propose read-only component groups for worktree or committed changes."""
         return run_split_changes(
             self,
             root,
-            changed_files,
+            changed_paths,
             path_type=Path,
             subprocess_module=subprocess,
             hidden_run_kwargs_fn=hidden_run_kwargs,
             base=base,
             head=head,
             git_runner=run_hidden,
+            snapshot_session_start=snapshot_session_start,
+            snapshot_session_path_limit=snapshot_session_path_limit,
+            cancel_event=cancel_event,
         )
 
     def synthesize_rules(self, root: str, limit: int = 10) -> dict[str, Any]:

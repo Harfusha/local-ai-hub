@@ -171,6 +171,9 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     state_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(f"""
+[local_ai_hub]
+config_schema_version = 1
+
 [server]
 bind = "127.0.0.1"
 port = 11497

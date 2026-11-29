@@ -16,6 +16,7 @@ Local AI Hub 8.2.1 uses one current runtime contract across packaging, HTTP, MCP
 - checkpointed background preprocessing that warms built-in indexes, Serena, RAG and compact project cards;
 - read-only local-model explorer/worker/critic tools that can use the same Serena/index/RAG layers;
 - durable whole-task orchestration with dependency planning, transactional edits, validation, whole-task verification and compact/lazy handoff;
+- Git Change Intelligence for Git-visible worktree snapshots with explicit incomplete states, bounded server-side continuation, uncertainty-aware change/dependency context and exact-tree commit planning; incomplete observations and missing verification receipts keep publication blocked. Operator flow and CLI: [docs/GIT_CHANGE_INTELLIGENCE.md](docs/GIT_CHANGE_INTELLIGENCE.md).
 - local semantic retrieval and reranking with persistent caches plus optional Intel NPU/iGPU OpenVINO acceleration;
 - host-native command execution for bounded tests/lint/builds with Agent OS receipt minting;
 - exact evidence IDs and artifact-backed large responses;
@@ -309,7 +310,7 @@ Savings sources are intentionally deduplicated: overlapping input-side transform
 
 ## Native desktop and diagnostics
 
-The desktop is a native Rust/egui application. From a trusted Hub checkout, build it with `cargo build --manifest-path desktop/Cargo.toml --release`, then run `python tools/hubctl.py desktop`. The HTTP and MCP APIs remain available. See [desktop installation and operation](docs/DESKTOP.md) and the [parity register](docs/DESKTOP_PARITY.md) for verification and migration status.
+The desktop is a native Rust/egui application. From a trusted Hub checkout, build it with `cargo build --manifest-path desktop/Cargo.toml --release`, then run `python tools/hubctl.py desktop`. The HTTP and MCP APIs remain available. See [desktop installation and operation](docs/DESKTOP.md) and the [acceptance register](docs/DESKTOP_PARITY.md) for current evidence and open gates.
 
 ```bash
 python tools/doctor.py
@@ -343,7 +344,7 @@ See `SECURITY.md` for reporting and deployment guidance.
 - `docs/CONFIGURATION.md` — configuration/hardware/code-intelligence settings
 - `docs/MCP_AND_AGENTS.md` — tool-first agent routing
 - `docs/HTTP_API.md` — HTTP contracts
-- `docs/DESKTOP_PARITY.md` — desktop operator UI and migration register
+- `docs/DESKTOP_PARITY.md` — native desktop acceptance evidence and open gates
 - `docs/OPERATIONS.md` — service operations and recovery
 - `docs/SECURITY_MODEL.md` — trust boundaries
 - `docs/TESTING.md` — test/release gate

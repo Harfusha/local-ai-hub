@@ -20,7 +20,7 @@ def _local_ai_repo_impl(
     dry_run: bool = False,
     max_tokens: int | None = None,
     evidence: list[dict[str, Any]] | None = None,
-    mode: str = "adaptive",
+    mode: str | None = None,
     relation: str | None = None,
     language: str = "auto",
     profile: str = "",
@@ -64,7 +64,9 @@ def _local_ai_repo_impl(
     match_offset: int = 0,
     file_offset: int | None = None,
     expected_revision: str | None = None,
+    current_observed_change_set_id: str | None = None,
     continuation_revision: str | None = None,
+    continuation_token: str | None = None,
     search_mode: str | None = None,
     old_symbol: str | None = None,
     new_symbol: str | None = None,
@@ -124,8 +126,9 @@ def _local_ai_repo_impl(
         )},
         "diagnose": ("diff", "task", "workspace", "path"),
         **{name: ("query", "task", "workspace", "diff") for name in (
-            "migration_drift", "package_audit", "git_diff", "type_stubs", "split_changes",
+            "migration_drift", "package_audit", "git_diff", "type_stubs",
         )},
+        "split_changes": ("query", "task", "workspace", "diff", "path"),
         "mutation_test": ("query", "task", "workspace"),
         "generate_tests_for_diff": ("query", "task", "changed_paths"),
         "patch": ("query", "task"),
@@ -207,6 +210,8 @@ def _local_ai_repo_impl(
             tuple(services_module.FEATURES.supported_repo_actions()),
             "Keep work bounded in Local AI Hub; use Codex-owned orchestration for peer subagents.",
         )
+    if mode is None:
+        mode = "summary" if action == "split_changes" else "adaptive"
     required_input_fields = {
         **{name: ("query",) for name in (
             "diagnose", "semantic", "intelligence", "resolve_imports",
@@ -458,8 +463,8 @@ def _local_ai_repo_impl(
     if action == "deterministic":
         return services_module._compact(services_module.CLIENT.post("/api/repo/deterministic", {"root": root, "query": query, "limit": 30}, timeout=services_module._timeout("quick")), "context")
     if action == "context":
-        if not isinstance(mode, str) or mode not in {"full", "fast", "adaptive"}:
-            return services_module._context_input_error("context mode must be adaptive, full or fast")
+        if not isinstance(mode, str) or mode not in {"fast", "adaptive"}:
+            return services_module._context_input_error("context mode must be adaptive or fast")
         path_controls = {
             "path_hints": path_hints,
             "directory_hints": directory_hints,
@@ -507,7 +512,7 @@ def _local_ai_repo_impl(
         payload: dict[str, services_module.Any] = {
             "root": root, "query": context_query, "workspace": workspace or None,
             "max_tokens": effective_tokens,
-            "mode": "full" if mode == "full" else "adaptive" if mode == "adaptive" else "fast",
+            "mode": mode,
         }
         if guarded_requested:
             payload.update({
@@ -609,19 +614,24 @@ def _local_ai_repo_impl(
             "root": root, "file": path, "symbol": query,
         }, timeout=services_module._timeout("quick")), "architecture")
     if action == "split_changes":
-        view = ("details" if path else "summary") if mode == "adaptive" else mode
+        view = mode
         page_limit = limit if explicit_limit else 8
         if view not in {"summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta"}:
             return services_module.contract_error("invalid split_changes mode")
-        if path and changed_paths:
-            return services_module.contract_error("specify path or changed_paths, not both")
+        if view == "delta" and current_observed_change_set_id is None:
+            return services_module.contract_error("delta requires current_observed_change_set_id from a completed summary")
+        if continuation_token is not None and (view != "summary" or changed_paths):
+            return services_module.contract_error("continuation_token requires an unscoped summary request")
         if type(page_limit) is not int or not 1 <= page_limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
             return services_module.contract_error("split_changes limit must be 1 through 8 and offset 0 through 100000")
         return services_module._compact(services_module.CLIENT.post("/api/repo/split_changes", {
-            "root": root, "changed_paths": [path] if path else changed_paths,
+            "root": root, "changed_paths": changed_paths,
             "mode": view, "limit": page_limit, "offset": offset,
             **({"expected_revision": expected_revision} if expected_revision is not None else {}),
+            **({"current_observed_change_set_id": current_observed_change_set_id}
+               if current_observed_change_set_id is not None else {}),
             **({"continuation_revision": continuation_revision} if continuation_revision is not None else {}),
+            **({"continuation_token": continuation_token} if continuation_token is not None else {}),
             **({"task_id": task_id} if task_id else {}),
             **({"base": base, "head": head or "HEAD"} if base != "HEAD" or head else {}),
         }, timeout=services_module._timeout("model" if view == "semantic" else "quick")), "architecture",
@@ -638,10 +648,11 @@ def _local_ai_repo_impl(
                           "candidate_dependency_count", "requires_explicit_approval", "requires_post_stage_reinspection",
                           "prospective_index_tree_oid", "prospective_tree_status",
                           "draft_summary", "summary_kind", "semantic_group_proposals", "semantic_group_scope",
-                          "semantic_group_proposals_authoritative", "artifact_id", "artifact_kind", "artifact_status", "artifact_bytes", "baseline_stored", "previous_observed_change_set_id", "continuation_revision", "restart_required", "changed_group_count", "updated_group_count", "review_verification_changed_group_count",
+                          "semantic_group_proposals_authoritative", "artifact_id", "artifact_kind", "artifact_status", "artifact_bytes", "baseline_stored", "previous_observed_change_set_id", "continuation_revision", "continuation_token", "continuation_state", "continuation_sequence", "restart_required", "changed_group_count", "updated_group_count", "review_verification_changed_group_count",
                           "unchanged_content_group_count", "removed_group_count", "removed_group_keys",
-                          "removed_group_keys_omitted", "indexed_impact", "watcher_context", "broker_postimage_context",
-                          "content_changed_group_count", "dependency_context_only_changed_group_count"])
+                          "removed_group_keys_omitted", "indexed_impact", "watcher_context", "broker_transition_context",
+                          "content_changed_group_count", "dependency_context_only_changed_group_count",
+                          "historical_session_observation"])
     if action == "synthesize_rules":
         return services_module._compact(services_module.CLIENT.post("/api/repo/synthesize_rules", {
             "root": root, "limit": 10,
@@ -1152,7 +1163,7 @@ def local_ai_repo(
     dry_run: bool = False,
     max_tokens: int | None = None,
     evidence: list[dict[str, Any]] | None = None,
-    mode: str = "adaptive",
+    mode: str | None = None,
     relation: str | None = None,
     language: str = "auto",
     profile: str = "",
@@ -1194,7 +1205,9 @@ def local_ai_repo(
     match_offset: int = 0,
     file_offset: int | None = None,
     expected_revision: str | None = None,
+    current_observed_change_set_id: str | None = None,
     continuation_revision: str | None = None,
+    continuation_token: str | None = None,
     search_mode: str | None = None,
     old_symbol: str | None = None,
     new_symbol: str | None = None,
@@ -1232,6 +1245,8 @@ def local_ai_repo(
             "local_ai_repo", resolved_action, services_module.operation_actions("local_ai_repo", services_module.FEATURES),
             "Use a canonical advertised repository action.",
         )
+    if mode is None:
+        mode = "summary" if resolved_action == "split_changes" else "adaptive"
     scoped_validation = services_module.validate_operation_arguments(
         "local_ai_repo", resolved_action,
         services_module._repo_validation_arguments(resolved_action, locals()),
@@ -1325,7 +1340,10 @@ def local_ai_repo(
         changed_paths, phase, focus, preload_profile, guarded, since_hash, approval, override_reason,
         token_budget, is_worktree, parent_root, steps, limit=limit,
         summarize_results=summarize_results, offset=offset, match_offset=match_offset,
-        file_offset=file_offset, expected_revision=expected_revision, continuation_revision=continuation_revision,
+        file_offset=file_offset, expected_revision=expected_revision,
+        current_observed_change_set_id=current_observed_change_set_id,
+        continuation_revision=continuation_revision,
+        continuation_token=continuation_token,
         search_mode=search_mode,
         old_symbol=old_symbol, new_symbol=new_symbol, old_code=old_code, new_code=new_code, rev1=rev1, rev2=rev2,
         max_commits=max_commits, author=author, since=since, until=until, days=days, depth=depth, pattern=pattern, head=head, start_line=start_line, end_line=end_line, line_start=line_start, line_end=line_end, owner=owner, lease_id=lease_id, **forward,

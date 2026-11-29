@@ -26,8 +26,8 @@ def _live_api_resources(tmp_path, monkeypatch):
     try:
         config = tmp_path / "config.toml"
         config.write_text(
-            f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
-            f'state_dir = "{(tmp_path / "state").as_posix()}"\n',
+            '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+            f'state_dir = "{(tmp_path / "state").as_posix()}"\n'),
             encoding="utf-8",
         )
         app = LocalAIApp(str(config))
@@ -114,7 +114,7 @@ def test_client_list_tasks_serializes_query_and_preserves_positional_args(tmp_pa
 
     config = tmp_path / "config.toml"
     config.write_text(
-        f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"),
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config), auto_start=False)

@@ -873,7 +873,7 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
             thread.start()
             client_config = tmp_path / "client.toml"
             client_config.write_text(
-                f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+                f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
                 + "state_dir = " + json.dumps(str(tmp_path / "state")) + "\n", encoding="utf-8",
             )
             client = mcp_server._MCPHubClientAdapter(HubClient(config_path=str(client_config), auto_start=False))

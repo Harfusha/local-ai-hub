@@ -926,7 +926,7 @@ class HttpPostHelpersMixin:
     @staticmethod
     def _context_retrieval_mode(payload: Mapping[str, Any]) -> str | None:
         raw_mode = payload.get("mode", "adaptive")
-        return raw_mode if isinstance(raw_mode, str) and raw_mode in {"adaptive", "full", "fast"} else None
+        return raw_mode if isinstance(raw_mode, str) and raw_mode in {"adaptive", "fast"} else None
 
     def _send_service_result(self, result: Any) -> None:
         status = result.get("status_code", 200) if isinstance(result, dict) else 200

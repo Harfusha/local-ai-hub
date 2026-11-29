@@ -139,7 +139,7 @@ class LayaSemanticDeduplicator:
 
         # Estimate byte size
         try:
-            payload_str = json.dumps(payload, default=str)
+            payload_str = json.dumps(payload, default=str, separators=(",", ":"))
         except Exception:
             payload_str = str(payload)
         approx_bytes = len(prompt_text.encode("utf-8")) + len(payload_str.encode("utf-8")) + 256

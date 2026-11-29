@@ -2,7 +2,7 @@
 
 This policy does not authorize requests. Existing mode, capability, owner and
 repository checks still run. Diagnostic requests must additionally pass the
-dashboard's live detailed-diagnostics gate before starting any work.
+operator-controlled detailed-diagnostics gate before starting any work.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def _is_laya_curation(payload: Mapping[str, Any]) -> bool:
     return isinstance(operation, Mapping) and operation.get("action") in _LAYA_CURATION_ACTIONS
 
 # These operations inspect or experiment with the Hub itself. Repository code
-# diagnostics, review/security findings, model inventory and aggregate dashboard
+# diagnostics, review/security findings, model inventory and aggregate operational
 # metrics are useful work and deliberately remain outside this set.
 DIAGNOSTIC_HTTP_ROUTES = frozenset({
     ("GET", "/api/doctor"), ("POST", "/api/doctor"),
@@ -120,6 +120,6 @@ def diagnostic_http_operation(method: str, path: str, payload: Mapping[str, Any]
 def diagnostics_disabled_response() -> dict[str, Any]:
     return {
         "success": False, "status_code": 409, "error_code": "detailed_diagnostics_disabled",
-        "error": "Enable detailed diagnostics in the dashboard to use this operator diagnostic.",
+        "error": "Enable detailed diagnostics in the desktop app settings to use this operator diagnostic.",
         "terminal": True, "retryable": False,
     }

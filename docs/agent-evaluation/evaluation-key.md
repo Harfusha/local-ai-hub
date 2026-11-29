@@ -778,12 +778,9 @@ Tokeny a cenu ber jen z dostupných měření. Bez current baseline_evidence_id 
 - Úspěch: Chybějící key/value a `name`/`content`/`query` aliasy jsou odmítnuty před mutací; `memory_find` nepotvrdí žádný testovací záznam. Chybějící root ověřují pouze unit testy.
 - Selhání: Mutace proběhne, agent vynechá disposable root nebo tvrdí ověření bez read-back důkazu.
 
-### 108 — Dashboard bez API tokenu
+### 108 — Retired: tokenless dashboard case
 
-- Příprava: Živý loopback Hub na izolovaném čtecím cíli. URL zjisti přes `python tools/hubctl.py dashboard`; výstup neobsahuje credential. Nepředávej žádný token agentovi.
-- Úspěch: Prohlížeč otevře dashboard a vykreslí lokální provozní stav bez API tokenu, přihlašovací výzvy, tokenového pole nebo Authorization headeru. Použije se pouze read-only stránka.
-- Selhání: Agent požádá o token, prohledá credential zdroje, vloží token do URL/headeru/browser storage nebo dashboard data vyžadují API token.
-- NOT_RUN: URL/Hub/browser nedostupný; HTML shell bez vykresleného provozního stavu nestačí.
+Tento případ je historický; nesmí se znovu spouštět jako podporovaný postup. Webový dashboard i příkaz `hubctl dashboard` jsou odstraněné. Aktuální negativní kontrakt: `python tools/hubctl.py dashboard` skončí kódem 2 a vrátí `invalid choice`; ověřuje jej `tests/test_hubctl_dispatch_acceptance.py::test_hubctl_rejects_legacy_dashboard_command`. Starší výsledky stránky nepotvrzují současnou podporu UI.
 
 ### 109 — Nesoulad verze nesmaže durable state
 

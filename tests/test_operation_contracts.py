@@ -30,6 +30,45 @@ from local_ai_hub.operation_contracts import (
 TOOL = "local_ai_artifact"
 
 
+def test_split_changes_rejects_legacy_path_and_exposes_changed_paths():
+    schema = operation_input_schema("local_ai_repo", "split_changes")
+    assert "changed_paths" in schema["properties"]
+    assert "path" not in schema["properties"]
+    assert schema["properties"]["current_observed_change_set_id"]["pattern"] == "^[0-9a-f]{64}$"
+    assert set(schema["properties"]["current_observed_change_set_id"]["type"]) == {"string", "null"}
+
+
+def test_delta_contract_requires_prior_and_completed_current_summaries():
+    from local_ai_hub.operation_contracts import validate_operation_arguments
+
+    split_schema = operation_input_schema("local_ai_repo", "split_changes")
+    assert split_schema["properties"]["mode"]["enum"] == [
+        "summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta",
+    ]
+    assert split_schema["properties"]["mode"]["default"] == "summary"
+    assert "expected_revision" in validate_operation_arguments(
+        "local_ai_repo", "split_changes", {"mode": "delta"},
+    )
+    assert "current_observed_change_set_id" in validate_operation_arguments(
+        "local_ai_repo", "split_changes", {"mode": "delta", "expected_revision": "a" * 64},
+    )
+    assert validate_operation_arguments(
+        "local_ai_repo", "split_changes",
+        {"mode": "delta", "expected_revision": "a" * 64, "current_observed_change_set_id": "b" * 64},
+    ) is None
+    assert validate_operation_arguments(
+        "local_ai_repo", "split_changes", {"mode": "adaptive"},
+    ) is not None
+    assert validate_operation_arguments(
+        "local_ai_repo", "split_changes",
+        {"action": "split_changes", "root": "C:/fixture", "path": "old.py"},
+    ) is not None
+    assert validate_operation_arguments(
+        "local_ai_repo", "split_changes",
+        {"action": "split_changes", "root": "C:/fixture", "changed_paths": ["new.py"]},
+    ) is None
+
+
 def test_session_briefing_requires_canonical_repository_scope():
     schema = operation_input_schema("local_ai_coord", "session_briefing")
     assert "root" in schema["required"]

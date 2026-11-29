@@ -41,9 +41,9 @@ def test_unindexed_declaration_through_loopback_mcp(tmp_path, monkeypatch):
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     config = tmp_path / "hub-test.toml"
     config.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
-        f'[security]\nallowed_roots = ["{project.as_posix()}"]\n', encoding="utf-8",
+        f'[security]\nallowed_roots = ["{project.as_posix()}"]\n'), encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
@@ -55,7 +55,7 @@ def test_unindexed_declaration_through_loopback_mcp(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     try:
         _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
-            "action": "definition", "root": str(project), "query": "normalize_path",
+            "action": "declaration", "root": str(project), "query": "normalize_path",
             "response_profile": "compact",
         }))
         assert result["success"] is False, result

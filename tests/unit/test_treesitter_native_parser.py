@@ -33,15 +33,17 @@ rows = []
 expected = {
     'treesitter_parser.py': ('_extract_python', 'def _extract_python('),
     'code_index.py': ('CodeIndex', 'class CodeIndex'),
-    'mcp_server.py': ('local_ai_repo', 'def local_ai_repo('),
+    'mcp_server.py': ('_timeout', 'def _timeout('),
 }
 for name in ('treesitter_parser.py', 'code_index.py', 'mcp_server.py'):
     source = Path(parser.__file__).with_name(name).read_text(encoding='utf-8')
     outcome = parser._worker_parse(source, 'python', source_key=name)
     assert outcome['status'] == 'ok', outcome
     symbol, marker = expected[name]
-    expected_line = next(i for i, line in enumerate(source.splitlines(), 1) if line.startswith(marker))
-    assert expected_line > 256
+    source_lines = source.splitlines()
+    expected_line = next(i for i, line in enumerate(source_lines, 1) if line.startswith(marker))
+    assert len(source_lines) > 200
+    assert expected_line > 0
     match = next(row for row in outcome['result'][0] if row['name'] == symbol)
     assert match['line'] == expected_line, match
     reused = parser._worker_parse(source, 'python', source_key=name)

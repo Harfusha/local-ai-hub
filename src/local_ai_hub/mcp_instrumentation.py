@@ -332,6 +332,10 @@ def _project_minimal_agent_response(result: dict[str, Any], tool: str, action: s
     ):
         if key in result:
             minimal[key] = result[key]
+    if tool == "local_ai_coord" and action.startswith("task_"):
+        for key in ("context_id", "request_id"):
+            if key in result:
+                minimal[key] = result[key]
 
     return minimal if len(minimal) > 1 else result
 
@@ -373,7 +377,14 @@ def _agent_output(
                  else services_module.project_wait_event_response if tool == "local_ai_coord" and arguments.get("action") == "wait_for_event"
                  else services_module.project_agent_response)
     extra = arguments.get("extra_fields") or ()
-    result = projector(value, enabled=detail_enabled, extra_fields=extra)
+    profile = str(arguments.get("response_profile") or "").strip().lower()
+    task_state = tool == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
+    result = (services_module._task_private_state_projection(value)
+              if task_state and profile != "minimal"
+              else projector(value, enabled=detail_enabled, extra_fields=extra))
+    if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
+            and isinstance(value, dict) and isinstance(result, dict)):
+        result.update({key: value[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in value})
     operation = arguments.get("laya_operation")
     if (tool == "local_ai_coord" and arguments.get("action") == "curate_dataset"
             and isinstance(operation, dict) and operation.get("action") == "runtime_status"
@@ -384,8 +395,6 @@ def _agent_output(
             "idle_unload_seconds", "inflight", "loading", "closing", "runtime_verification",
         }
         result["runtime"] = {key: item for key, item in value["runtime"].items() if key in allowed}
-
-    profile = str(arguments.get("response_profile") or "").strip().lower()
 
     # local_ai_status already has a dedicated compact projection above. The
     # generic minimal projection drops its required readiness identity fields.
@@ -399,11 +408,10 @@ def _agent_output(
         if truncated:
             result["truncated"] = True
     result = services_module._reconcile_existing_budget(result) or result
-    if retain_internal_metadata:
-        return result
     # Reconciliation updates accounting after the first projection. Project
     # once more so that private envelope fields stay off the wire by default.
     projected = projector(result, enabled=detail_enabled, extra_fields=extra)
+    projected = services_module._reconcile_existing_budget(projected) or projected
     # Error correlation is part of the public failure contract, not telemetry.
     if isinstance(value, dict) and isinstance(projected, dict) and projected.get("success") is False:
         if isinstance(value.get("request_id"), str):
@@ -533,9 +541,9 @@ def _instrumented_tool(services_module: Any = None):
             call_event_id = uuid.uuid4().hex
             try:
                 result = fn(*args, **kwargs)
-            except Exception:
+            except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
-                services_module._record_adoption(fn.__name__, arguments, None, duration_ms, failed=True, event_id=call_event_id)
+                services_module._record_adoption(fn.__name__, arguments, None, duration_ms, failed=True, failure=exc, event_id=call_event_id)
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},

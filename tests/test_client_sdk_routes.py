@@ -616,7 +616,7 @@ def test_context_pack_rejects_invalid_mode_before_http(live_client, tmp_path, ht
     assert http_post_paths == []
     assert result["success"] is False
     assert result["status_code"] == 400
-    assert result["error"] == "context mode must be adaptive, full or fast"
+    assert result["error"] == "context mode must be adaptive or fast"
     assert result["terminal"] is True
     assert result["retryable"] is False
 

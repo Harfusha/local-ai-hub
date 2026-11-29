@@ -634,6 +634,9 @@ class ServiceCommandMixin:
             # normally visible projection, even if diagnostics are enabled now.
             try:
                 safe_result = project_agent_response(batch_result, enabled=False)
+                for safe_item, original_item in zip(safe_result["results"], batch_result["results"], strict=True):
+                    if isinstance(original_item.get("text"), str):
+                        safe_item["text"] = original_item["text"]
                 item_fields = {
                     "id", "success", "text", "result", "output", "error", "status", "status_code",
                     "terminal", "retryable", "request_not_sent", "outcome_unknown", "in_progress",

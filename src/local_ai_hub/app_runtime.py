@@ -81,7 +81,10 @@ class AppRuntimeMixin:
         self.config = load_config(config_path)
         self.desktop_updates = DesktopUpdates(self.config.get("_config_path"))
         state_dir = Path(self.config["server"]["state_dir"])
-        ensure_state_version(state_dir)
+        state_initialization = ensure_state_version(state_dir)
+        from .change_snapshot_sessions import ensure_fresh_install_schema
+
+        ensure_fresh_install_schema(state_dir, state_initialization)
         require_canonical_agent_state_database(state_dir)
         saving = self.config.get("token_saving", {})
         self.started_at = time.time()
@@ -260,6 +263,7 @@ class AppRuntimeMixin:
             self.artifacts, self.telemetry, self.repo_tools, self.repo_state,
             code_index=self.code_index, evidence=self.evidence, learner=self.learner, tuner=self.tuner, deterministic=self.deterministic, external_tools=self.external_tools,
         )
+        self.agent_context.set_git_change_service(self.services)
         self.services.set_laya_decision_evaluator(self.evaluate_laya_decision)
         self.async_jobs = AsyncJobManager(
             self.config, self.scheduler, self.artifacts, self._execute_async_task,

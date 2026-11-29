@@ -40,6 +40,28 @@ def test_scoped_read_encodes_root(tmp_path):
         client.close.assert_called_once()
 
 
+def test_commit_reconcile_requires_explicit_confirmation_and_uses_scoped_operation(tmp_path):
+    root = str(tmp_path.resolve())
+    control = MagicMock()
+    with pytest.raises(ValueError, match="Explicit confirmation required"):
+        desktop.change_transaction(control, {"action": "commit-reconcile", "root": root})
+
+    with (
+        patch("local_ai_hub.config.load_config", return_value={}),
+        patch("local_ai_hub.repository_scope.authorized_repository_root", return_value=root),
+        patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path),
+        patch("local_ai_hub.change_commit_journal.CommitJournal") as journal,
+    ):
+        journal.return_value.reconcile_published.return_value = {"success": True, "journal_reconciled": True}
+        result = desktop.change_transaction(control, {
+            "action": "commit-reconcile", "root": root,
+            "operation_id": "a" * 32, "confirmed": True,
+        })
+
+    assert result["journal_reconciled"] is True
+    journal.return_value.reconcile_published.assert_called_once_with(root, "a" * 32)
+
+
 @pytest.mark.parametrize("action", ["stop", "restart"])
 def test_lifecycle_reuses_existing_cli(action):
     control = desktop.HubControl("config.toml")
@@ -248,6 +270,7 @@ def test_change_plan_bridge_is_read_only_and_scoped(tmp_path):
             {"root": str(tmp_path.resolve()), "mode": "summary", "offset": 4,
              "limit": 4, "expected_revision": "abc"},
         )
+        assert post.call_args.kwargs["cancel_on_disconnect"] is True
         with pytest.raises(ValueError):
             desktop.dispatch(control, {"op": "change_plan", "args": {
                 "root": str(tmp_path), "mode": "apply",

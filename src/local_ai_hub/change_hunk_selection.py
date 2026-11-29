@@ -17,7 +17,10 @@ def patch_blob_pair(patch: bytes) -> tuple[str, str, str]:
         raise ValueError("Unsupported hunk patch")
     match = _INDEX.fullmatch(lines[1])
     if match is None or not lines[2].startswith(b"--- ") or not lines[3].startswith(b"+++ ") or not _HUNK.match(lines[4]):
-        raise ValueError("Partial staging supports regular text modifications without mode changes only")
+        raise ValueError(
+            "Partial staging supports tracked regular text modifications only; "
+            "use whole-file staging for additions, deletions, binary files, or mode changes"
+        )
     old, new, mode = (part.decode("ascii") for part in match.groups())
     if len(old) != len(new) or not old.strip("0") or not new.strip("0"):
         raise ValueError("Unsupported blob pair")
@@ -25,12 +28,14 @@ def patch_blob_pair(patch: bytes) -> tuple[str, str, str]:
 
 
 def select_hunks(
-    before: bytes, patch: bytes, root: str, path: str, atom_id: str, selected: list[str],
+    before: bytes, patch: bytes, root: str, path: str, scope: str, atom_id: str, selected: list[str],
 ) -> tuple[bytes, str]:
+    if scope not in {"staged", "unstaged"}:
+        raise ValueError("Unsupported hunk scope")
     old, new, mode = patch_blob_pair(patch)
     if len(before) > _MAX_BYTES or not _blob_matches(before, old):
         raise ValueError("Old blob identity or size does not match")
-    if identity("patch-v1", root, path, "unstaged", hashlib.sha256(patch).hexdigest()) != atom_id:
+    if identity("patch-v1", root, path, scope, hashlib.sha256(patch).hexdigest()) != atom_id:
         raise ValueError("Observed patch changed")
     if reconstruct_blob(before, patch, new) is None:
         raise ValueError("Full patch cannot be independently reconstructed")
@@ -46,7 +51,7 @@ def select_hunks(
     seen: set[str] = set()
     for start, end in zip(starts, starts[1:] + [len(lines)]):
         digest = hashlib.sha256(b"\n".join(lines[start:end]) + b"\n").hexdigest()
-        hunk_id = identity("hunk-v1", root, path, "unstaged", digest)
+        hunk_id = identity("hunk-v1", root, path, scope, digest)
         if hunk_id not in selected:
             continue
         seen.add(hunk_id)

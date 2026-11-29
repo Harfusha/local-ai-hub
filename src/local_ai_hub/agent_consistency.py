@@ -17,11 +17,11 @@ import threading
 import time
 import unicodedata
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Iterable, Mapping
 
 from .agent_tasks import GoalContract
+from .context_phases import ContextPhase
 from .process_utils import canonical_root
 from .repo_tools import RepositoryTools
 
@@ -65,16 +65,6 @@ _MEMORY_AUTH_RE = re.compile(
     r"(?:\r?\n[ \t]+[^\r\n]*)*"
 )
 _MEMORY_PROMPT_RE = re.compile(r"(?is)\bprompt\s*([=:])\s*.*$")
-
-
-class ContextPhase(str, Enum):
-    PLAN = "plan"
-    DISCOVER = "discover"
-    EDIT = "edit"
-    IMPLEMENTATION = "implementation"
-    REVIEW = "review"
-    TEST = "test"
-    HANDOFF = "handoff"
 
 
 def normalize_context_phase(value: Any) -> str:

@@ -16,6 +16,16 @@ from .state_paths import configured_state_dir
 from .work_fencing import WorkAttemptFence
 
 class CommandAuthorizationMixin:
+    def _task_session_id(self, task_id: str) -> str:
+        if not isinstance(task_id, str) or not task_id or self.task_store is None:
+            raise ValueError("registered task session identity is unavailable")
+        task = self.task_store.get(task_id)
+        session_id = getattr(getattr(task, "context", None), "session_id", None)
+        if (not isinstance(session_id, str) or not session_id or session_id != session_id.strip()
+                or len(session_id) > 160 or any(ord(char) < 32 for char in session_id)):
+            raise ValueError("registered task session identity is unavailable")
+        return session_id
+
     def _assert_work_attempt_fence(
         self,
         work_attempt_fence: WorkAttemptFence | None,

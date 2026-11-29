@@ -161,12 +161,13 @@ def text_field(data: dict[str, Any], key: str, limit: int = 4096) -> str:
 
 
 def checked_post(control: HubControl, route: str, payload: dict[str, Any],
-                 timeout: float = 120.0) -> dict[str, Any]:
+                 timeout: float = 120.0, *, cancel_on_disconnect: bool = False) -> dict[str, Any]:
     client = control._client()
     try:
         if not client._online(timeout=2.0):
             raise RuntimeError("Hub is not reachable. Start Hub first.")
-        result = client.post(route, payload, timeout=timeout)
+        post_options = {"cancel_on_disconnect": True} if cancel_on_disconnect else {}
+        result = client.post(route, payload, timeout=timeout, **post_options)
         if result.get("success") is False or result.get("outcome_unknown"):
             raise RuntimeError(str(result.get("error") or "Hub did not confirm the outcome"))
         return result
@@ -272,11 +273,11 @@ def change_transaction(control: HubControl, args: dict[str, Any]) -> dict[str, A
     from local_ai_hub.state_paths import configured_state_dir
 
     action = args.get("action")
-    if action not in {"stage-preview", "stage-apply", "commit-list", "commit-inspect",
+    if action not in {"stage-preview", "stage-apply", "commit-list", "commit-inspect", "commit-reconcile",
                       "annotate", "sequence-preview", "sequence-apply", "sequence-suggest",
                       "sequence-status", "sequence-verify-policy", "verification-policy"}:
         raise ValueError("Unsupported local Git operation")
-    if action in {"stage-apply", "annotate", "sequence-apply", "sequence-verify-policy"} and args.get("confirmed") is not True:
+    if action in {"stage-apply", "annotate", "sequence-apply", "sequence-verify-policy", "commit-reconcile"} and args.get("confirmed") is not True:
         raise ValueError("Explicit confirmation required")
     config = load_config(control.config, probe_hardware=False)
     root = authorized_repository_root(config, explicit_root(args.get("root")))
@@ -285,6 +286,8 @@ def change_transaction(control: HubControl, args: dict[str, Any]) -> dict[str, A
         return CommitJournal(state).list_recent(root)
     if action == "commit-inspect":
         return CommitJournal(state).inspect(root, text_field(args, "operation_id", 32))
+    if action == "commit-reconcile":
+        return CommitJournal(state).reconcile_published(root, text_field(args, "operation_id", 32))
     if action == "verification-policy":
         from local_ai_hub.change_tree_verification import verification_manifest_template
 
@@ -381,18 +384,21 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
         if type(offset) is not int or not 0 <= offset <= 100000:
             raise ValueError("Invalid change plan offset")
         payload = {"root": root, "mode": mode, "offset": offset, "limit": 4}
-        for name, maximum in (("base", 512), ("head", 512), ("path", 4096), ("expected_revision", 128)):
+        for name, maximum in (("base", 512), ("head", 512), ("path", 4096), ("expected_revision", 128),
+                              ("continuation_token", 128)):
             value = args.get(name, "")
             if not isinstance(value, str) or len(value) > maximum or "\0" in value:
                 raise ValueError(f"Invalid {name}")
             if value and name == "path":
-                payload["paths"] = [value]
+                payload["changed_paths"] = [value]
             elif value and name != "head":
                 payload[name] = value
+        if payload.get("continuation_token") and (mode != "summary" or payload.get("changed_paths") or payload.get("base")):
+            raise ValueError("continuation_token requires an unscoped summary request")
         if payload.get("base"):
             payload["head"] = args.get("head") or "HEAD"
         return checked_post(control, "/api/repo/split_changes", payload,
-                            timeout=1800.0 if mode == "semantic" else 120.0)
+                            timeout=1800.0 if mode == "semantic" else 120.0, cancel_on_disconnect=True)
     if op == "task_page":
         root = explicit_root(args.get("root"))
         offset = args.get("offset", 0)

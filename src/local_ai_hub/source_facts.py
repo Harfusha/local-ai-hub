@@ -113,6 +113,7 @@ def extract_source_facts(
                 data = {"xml_tags": list(dict.fromkeys(node.tag.split("}")[-1] for node in root.iter()))[:200]}
             for key in flatten_config(data)[:200]:
                 facts.append(fact("config_key", key, key, 1))
+                facts.append(fact("config_key_definition", key, key, 1))
             if lang == "json" and isinstance(data, dict) and ("openapi" in data or "swagger" in data) and isinstance(data.get("paths"), dict):
                 for route, operations in list(data.get("paths", {}).items())[:500]:
                     if not isinstance(operations, dict):
@@ -445,10 +446,14 @@ def extract_source_facts(
             facts.append(fact("route", route, method, line_no, method=method))
         for pattern in ENV_PATTERNS:
             for m in pattern.finditer(line):
-                facts.append(fact("env", m.group(1), m.group(1), line_no))
+                key = m.group(1)
+                facts.append(fact("env", key, key, line_no))
+                facts.append(fact("config_key_reference", key, key, line_no))
         for pattern in CONFIG_PATTERNS:
             for m in pattern.finditer(line):
-                facts.append(fact("config", m.group(1), m.group(1), line_no))
+                key = m.group(1)
+                facts.append(fact("config", key, key, line_no))
+                facts.append(fact("config_key_reference", key, key, line_no))
         todo = TODO_RE.search(line)
         if todo:
             facts.append(fact("todo", todo.group(1).upper(), todo.group(2).strip()[:300], line_no))

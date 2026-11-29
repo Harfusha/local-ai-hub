@@ -1,18 +1,24 @@
 """Bounded structural summaries of exact Git blobs, without source retention."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
 from .ast_diff import ast_diff
-from .change_source_facts import import_candidates, summarize_facts
+from .change_source_facts import _valid_summary_cache, import_candidates, summarize_facts
 
 _INDEX = re.compile(rb"^index ([0-9a-f]{40,64})\.\.([0-9a-f]{40,64})(?: [0-7]{6})?$", re.MULTILINE)
 _MAX_SOURCE = 256 * 1024
 _MAX_SYMBOLS = 24
 _KINDS = {"added", "removed", "modified", "renamed", "moved", "reordered", "module_modified"}
+_SOURCE_CACHE_SIZE = 256
+_SOURCE_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_SOURCE_CACHE_LOCK = threading.Lock()
 
 
 _HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |$)")
@@ -23,6 +29,34 @@ def _blob_matches(content: bytes, oid: str) -> bool:
     if not algorithm:
         return False
     return hashlib.new(algorithm, b"blob " + str(len(content)).encode() + b"\0" + content).hexdigest() == oid
+
+
+def _source_cache_read(cache: Any | None, key: str, valid: Callable[[Any], bool]) -> dict[str, Any] | None:
+    with _SOURCE_CACHE_LOCK:
+        stored = _SOURCE_CACHE.get(key)
+        if stored is not None and valid(stored):
+            _SOURCE_CACHE.move_to_end(key)
+            return copy.deepcopy(stored)
+    if cache is not None:
+        stored = cache.get(key)
+        if valid(stored):
+            with _SOURCE_CACHE_LOCK:
+                _SOURCE_CACHE[key] = copy.deepcopy(stored)
+                _SOURCE_CACHE.move_to_end(key)
+                while len(_SOURCE_CACHE) > _SOURCE_CACHE_SIZE:
+                    _SOURCE_CACHE.popitem(last=False)
+            return copy.deepcopy(stored)
+    return None
+
+
+def _source_cache_write(cache: Any | None, key: str, value: dict[str, Any]) -> None:
+    if cache is not None:
+        cache.set(key, copy.deepcopy(value))
+    with _SOURCE_CACHE_LOCK:
+        _SOURCE_CACHE[key] = copy.deepcopy(value)
+        _SOURCE_CACHE.move_to_end(key)
+        while len(_SOURCE_CACHE) > _SOURCE_CACHE_SIZE:
+            _SOURCE_CACHE.popitem(last=False)
 
 
 def _lines(content: bytes) -> list[bytes]:
@@ -97,10 +131,10 @@ def summarize_source_patch(
     match = _INDEX.search(patch)
     if match is None:
         return {"status": "unavailable", "reason": "no_blob_pair"}
-    if cache is not None:
-        stored = cache.get(key)
-        if path.lower().endswith(".py") and _valid(stored):
-            return stored
+    validator = _valid if path.lower().endswith(".py") else _valid_summary_cache
+    stored = _source_cache_read(cache, key, validator)
+    if stored is not None:
+        return stored
     sources: list[bytes] = []
     for side, raw in enumerate(match.groups()):
         oid = raw.decode("ascii")
@@ -148,10 +182,16 @@ def summarize_source_bytes(
         return summarize_python_sources(before, after, cache=cache, key=key)
     if fact_extractor is None or max(len(before), len(after)) > _MAX_SOURCE:
         return {"status": "unavailable", "reason": "source_facts_unavailable_or_budget"}
+    stored = _source_cache_read(cache, key, _valid_summary_cache)
+    if stored is not None:
+        return stored
     try:
-        return summarize_facts(path, before.decode("utf-8"), after.decode("utf-8"), fact_extractor)
+        result = summarize_facts(path, before.decode("utf-8"), after.decode("utf-8"), fact_extractor)
     except UnicodeError:
         return {"status": "unavailable", "reason": "non_utf8_source"}
+    if result.get("status") == "observed":
+        _source_cache_write(cache, key, result)
+    return result
 
 
 def summarize_python_sources(
@@ -159,10 +199,9 @@ def summarize_python_sources(
 ) -> dict[str, Any]:
     if max(len(before), len(after)) > _MAX_SOURCE:
         return {"status": "unavailable", "reason": "source_budget"}
-    if cache is not None:
-        stored = cache.get(key)
-        if _valid(stored):
-            return stored
+    stored = _source_cache_read(cache, key, _valid)
+    if stored is not None:
+        return stored
     try:
         decoded = [before.decode("utf-8"), after.decode("utf-8")]
     except UnicodeError:
@@ -195,8 +234,7 @@ def summarize_python_sources(
         "symbols_truncated": len(result["changes"]) > _MAX_SYMBOLS,
         "behavior_equivalence_proven": False,
     }
-    if cache is not None:
-        cache.set(key, summary)
+    _source_cache_write(cache, key, summary)
     return summary
 
 

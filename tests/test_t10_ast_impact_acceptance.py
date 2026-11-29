@@ -39,11 +39,15 @@ def test_refactor_impact_matches_qualified_call_graph_edges(tmp_path: Path) -> N
         con.commit()
 
     graph = index.find_callers(str(root), "normalize_path")
+    indexed_impact = index.impact(str(root), ["pkg/paths.py"], verify_freshness=True)
     impact = DeterministicEngine(config, RepositoryTools(config), code_index=index).refactor_impact(
         str(root), "pkg/paths.py", "normalize_path",
     )
 
     assert any(row["path"] == "consumer.py" for row in graph["callers"]), graph
+    dependent = next(row for row in indexed_impact["likely_dependents"] if row["path"] == "consumer.py")
+    assert "calls" in dependent["edge_kinds"], dependent
+    assert indexed_impact["freshness"]["status"] == "verified_current_candidates", indexed_impact
     assert "consumer.py" in impact["impacted_files"], impact
     assert impact["callers_count"] == len(graph["callers"]), impact
     assert impact["risk_level"] == "UNKNOWN", impact
@@ -343,7 +347,7 @@ def test_impact_chunks_large_changed_path_sets_and_caps_graph_queries(tmp_path: 
     symbol_queries = [sql for sql in statements if "SELECT path,name,kind,line,name_path FROM symbols" in sql]
     assert len(symbol_queries) == 1
     assert "LIMIT 12" in symbol_queries[0]
-    graph_queries = [sql for sql in statements if "SELECT path,dst,kind FROM edges" in sql]
+    graph_queries = [sql for sql in statements if "SELECT path,dst,kind,dst_name FROM edges" in sql]
     assert len(graph_queries) == 1
     assert "LIMIT 200" in graph_queries[0]
 

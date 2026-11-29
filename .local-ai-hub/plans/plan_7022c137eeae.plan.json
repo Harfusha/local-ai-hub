@@ -34,7 +34,7 @@
       "depends_on": [],
       "description": "Audit and complete all GCI acceptance requirements, resolve verified findings, validate current PR head and integrate safely.",
       "kind": "code",
-      "next_action": "Continue §9 with verified hard edges, unchanged consumers and other edge classes; audit remaining requirements and current-head CI. Keep unsupported claims uncertain.",
+      "next_action": "Current remote refs verified: PR #11 head and feature branch are 18378cd0; master is 8fa0dbf3, with local HEAD already containing the current PR head and no master-only commits. PR remains Draft. Current Actions run 46064588376 is failed: Windows integration has 10 error annotations and 680 additional failed reports, including many generated configs missing required schema_version=1 and a mock signature mismatch; Linux 3.11 integration was skipped. Desktop workflow 46064588393 succeeded. Fix all CI failure classes after implementation stabilizes. Continue §18–20 audit/performance/evaluation; full tests only after implementation is complete.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",

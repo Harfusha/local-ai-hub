@@ -31,10 +31,11 @@ def test_default_bind_is_loopback_no_lan():
 
 
 def test_origin_and_host_validation_rejects_cross_origin():
-    """DoD: Origin and host validation blocks cross-origin dashboard requests."""
+    """DoD: Origin and host validation blocks cross-origin browser requests."""
     handler = object.__new__(Handler)
     handler.headers = {
-        "X-LocalAI-Client": "dashboard",
+        "Host": "127.0.0.1",
+        "Origin": "http://evil.example",
         "Sec-Fetch-Site": "cross-site",
     }
     sent_responses = []
@@ -44,7 +45,8 @@ def test_origin_and_host_validation_rejects_cross_origin():
     import local_ai_hub.http_server as hs
     old_app = hs.APP
     try:
-        hs.APP = object()  # Simulate active server
+        from types import SimpleNamespace
+        hs.APP = SimpleNamespace(config={"server": {"bind": "127.0.0.1"}})
         valid = handler._validate_host_and_origin()
         assert valid is False
         assert len(sent_responses) == 1

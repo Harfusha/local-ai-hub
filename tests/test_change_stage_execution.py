@@ -75,12 +75,31 @@ def test_preview_and_apply_exact_stage(tmp_path):
     assert not (tmp_path / ".git" / "index.lock").exists()
 
 
+def test_unreferenced_global_filter_does_not_block_staging(tmp_path):
+    engine, leases = _fixture(tmp_path)
+    _git(tmp_path, "config", "--global", "filter.lfs.clean", "git-lfs clean -- %f")
+
+    preview = stage_selection({}, engine, leases, root=str(tmp_path.resolve()), paths=["a"],
+                              expected_revision="a" * 64)
+
+    assert preview["success"] is True
+    assert preview["applied"] is False
+    applied = stage_selection(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a"],
+        expected_revision="a" * 64, expected_tree=preview["prospective_tree_oid"], apply=True,
+    )
+    assert applied["success"] is True
+    assert applied["applied"] is True
+
+
 def test_stage_refuses_filters_and_external_lock(tmp_path):
     engine, leases = _fixture(tmp_path)
     kwargs = dict(root=str(tmp_path.resolve()), paths=["a"], expected_revision="a" * 64)
     _git(tmp_path, "config", "filter.test.clean", "false")
+    (tmp_path / ".gitattributes").write_text("a filter=test\n", encoding="utf-8")
     assert not stage_selection({}, engine, leases, **kwargs)["success"]
     _git(tmp_path, "config", "--unset", "filter.test.clean")
+    (tmp_path / ".gitattributes").unlink()
     lock = tmp_path / ".git" / "index.lock"
     lock.write_text("foreign")
     assert not stage_selection({}, engine, leases, **kwargs)["success"]
@@ -102,9 +121,25 @@ def test_partial_hunks_preserve_unselected_lines(tmp_path):
     atom = identity("patch-v1", root, "a", "unstaged", hashlib.sha256(patch).hexdigest())
     ranges, _, _ = _hunks(patch, atom)
     first = identity("hunk-v1", root, "a", "unstaged", ranges[0][4])
-    actual, mode = select_hunks(before, patch, root, "a", atom, [first])
+    actual, mode = select_hunks(before, patch, root, "a", "unstaged", atom, [first])
     assert actual == b"ONE\ntwo\nthree\nfour\nfive\n"
     assert mode == "100644"
+
+
+def test_partial_hunks_explain_unsupported_change_kinds():
+    import pytest
+    from local_ai_hub.change_hunk_selection import patch_blob_pair
+
+    oid = "1" * 40
+    patches = (
+        f"diff --git a/a b/a\nindex {'0' * 40}..{oid} 100644\nnew file mode 100644\n--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+x\n".encode(),
+        f"diff --git a/a b/a\nindex {oid}..{'0' * 40} 100644\ndeleted file mode 100644\n--- a/a\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n".encode(),
+        f"diff --git a/a b/a\nold mode 100644\nnew mode 100755\nindex {oid}..{oid} 100755\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n".encode(),
+        f"diff --git a/a b/a\nindex {oid}..{oid} 100644\nGIT binary patch\nliteral 1\n".encode(),
+    )
+    for patch in patches:
+        with pytest.raises(ValueError, match="use whole-file staging"):
+            patch_blob_pair(patch)
 
 
 def test_real_partial_stage_commit_preserves_unrelated_changes_and_project_lease(tmp_path):
@@ -197,3 +232,86 @@ def test_stage_rereads_same_size_same_timestamp_tracked_file(tmp_path):
     result = stage_selection({}, engine, leases, **kwargs, expected_tree=preview["prospective_tree_oid"], apply=True)
     assert result["success"], result
     assert _git(tmp_path, "show", ":a") == "new"
+
+
+def test_linked_worktree_supports_staging_and_verified_commit_sequence(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+    from local_ai_hub.change_commit_execution import execute_staged_commit
+    from local_ai_hub.change_tree_verification import verify_sequence
+    from local_ai_hub.leases import ScopeLeaseStore
+    from local_ai_hub.split_changes import run_split_changes
+
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    _git(primary, "init")
+    _git(primary, "config", "user.name", "Fixture")
+    _git(primary, "config", "user.email", "fixture@example.invalid")
+    _git(primary, "config", "commit.gpgsign", "false")
+    (primary / "a.txt").write_text("before\n", encoding="utf-8")
+    _git(primary, "add", "a.txt")
+    _git(primary, "commit", "-m", "base")
+
+    linked = tmp_path / "linked"
+    _git(primary, "worktree", "add", "-b", "linked-change", str(linked), "HEAD")
+    (linked / "a.txt").write_text("after\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    leases = ScopeLeaseStore(tmp_path / "state")
+    root = str(linked.resolve())
+    context = SimpleNamespace(_root=lambda value: value, git_status_timeout=10)
+
+    class Engine:
+        def split_changes(self, requested_root, paths):
+            return run_split_changes(context, requested_root, paths, path_type=Path,
+                                     subprocess_module=subprocess, hidden_run_kwargs_fn=lambda: {})
+
+    engine = Engine()
+    initial = engine.split_changes(root, None)
+    assert initial["git_visible_observation_complete"] is True
+    path_group = next(group for group in initial["clusters"] if group["files"] == ["a.txt"])
+    assert path_group
+    linked_only_config = {
+        **config,
+        "security": {"allowed_roots": [root]},
+    }
+    index_path = Path(_git(linked, "rev-parse", "--git-path", "index"))
+    index_before_denial = index_path.read_bytes()
+    denied = stage_selection(linked_only_config, engine, leases, root=root, paths=["a.txt"],
+                             expected_revision=initial["observed_change_set_id"])
+    assert denied["success"] is False
+    assert "outside allowed_roots" in denied["error"]
+    assert index_path.read_bytes() == index_before_denial
+    preview = stage_selection(config, engine, leases, root=root, paths=["a.txt"],
+                              expected_revision=initial["observed_change_set_id"])
+    assert preview["success"], preview
+    staged = stage_selection(config, engine, leases, root=root, paths=["a.txt"],
+                             expected_revision=initial["observed_change_set_id"],
+                             expected_tree=preview["prospective_tree_oid"], apply=True)
+    assert staged["success"], staged
+
+    current = engine.split_changes(root, None)
+    journal = CommitJournal(tmp_path / "state" / "commit-journal")
+    sequence = [{"paths": ["a.txt"], "message": "chore: update linked file"}]
+    sequence_preview = execute_staged_commit(
+        config, engine, leases, root=root, paths=["a.txt"],
+        expected_revision=current["observed_change_set_id"], expected_tree=preview["prospective_tree_oid"],
+        approved=False, preview_only=True, sequence=sequence, journal=journal,
+    )
+    assert sequence_preview["success"], sequence_preview
+    manifest = {"environment_id": "c" * 64,
+                "commands": [[sys.executable, "-c", "from pathlib import Path; assert Path('a.txt').read_text() == 'after\\n'"]]}
+    assert verify_sequence(root, sequence_preview, manifest, journal)["success"]
+    published = execute_staged_commit(
+        config, engine, leases, root=root, paths=["a.txt"],
+        expected_revision=current["observed_change_set_id"], expected_tree=preview["prospective_tree_oid"],
+        approved=True, preview_digest=sequence_preview["preview_digest"],
+        verification_manifest=manifest, sequence=sequence, journal=journal,
+    )
+    assert published["success"], published
+    assert _git(linked, "rev-parse", "HEAD") == published["commit_oid"]
+    assert _git(primary, "rev-parse", "HEAD") == _git(primary, "rev-parse", "linked-change^")
+    assert (linked / "a.txt").read_text(encoding="utf-8") == "after\n"

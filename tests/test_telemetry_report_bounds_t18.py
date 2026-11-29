@@ -78,10 +78,10 @@ def test_telemetry_report_http_route_accepts_error_page_parameters(tmp_path):
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        "\n".join([
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join([
             "[server]", 'bind = "127.0.0.1"', "port = 11498", f'state_dir = "{state_dir.as_posix()}"',
             "[telemetry]", 'mode = "full"',
-        ]),
+        ])),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

@@ -23,6 +23,17 @@ ROOT_CONFIG = ROOT / "config.toml"
 ACTIVITY_MODES = ("active", "gaming", "maintenance", "preprocessing")
 
 
+class HubctlArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        if "--json" in sys.argv[1:]:
+            print(json.dumps({
+                "success": False, "error": message, "usage": self.format_usage().strip(),
+                "status_code": 2, "terminal": True, "retryable": False,
+            }, ensure_ascii=False))
+            raise SystemExit(2)
+        super().error(message)
+
+
 def is_valid_activity_mode(mode: Any) -> bool:
     """Return True if mode is a supported Local AI Hub activity mode."""
     if not isinstance(mode, str):
@@ -246,7 +257,7 @@ def status_inventory_lines(st: dict) -> tuple[str, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Control the Local AI Hub singleton")
+    parser = HubctlArgumentParser(description="Control the Local AI Hub singleton")
     parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "caveman-compress", "compress-instructions", "client", "knowledge", "changes"])
     parser.add_argument("sub_arg", nargs="?", default=None, metavar="ARG", help="Mode name (for mode action) or client subcommand (status, detect, inject, remove, config)")
     parser.add_argument("--client", dest="client_name", type=str, default="", help="Client ID for client commands (antigravity, codex, claude, opencode, cursor, windsurf, devin, vscode, gemini_cli)")
@@ -279,6 +290,10 @@ def main() -> int:
                         help="Change-plan page offset; continuation requires the prior page revision")
     parser.add_argument("--continuation-revision", default=None,
                         help="Opaque current snapshot cursor returned by a prior changes delta page")
+    parser.add_argument("--current-observation-revision", default=None,
+                        help="Complete current snapshot revision for a paginated changes delta")
+    parser.add_argument("--continuation-token", default=None,
+                        help="Opaque Git snapshot cursor returned by a prior changes summary call")
     parser.add_argument("--operation-id", default="", help="Optional retry-safe knowledge operation ID")
     parser.add_argument("--project-id", default="", help="Explicit project UUID for a replayable knowledge initialization")
     parser.add_argument("--knowledge-mode", choices=["shared", "review_only", "read_only"], default="shared")
@@ -299,9 +314,12 @@ def main() -> int:
     parser.add_argument("--ports", action="store_true", help="Report listeners on ports 11436, 11437, 11439; do not signal them")
     parser.add_argument("-f", "--follow", action="store_true", help="Stream log output continuously (like tail -f)")
     parser.add_argument("--json", dest="raw_json", action="store_true", help="Output raw JSON")
-    args = parser.parse_args()
+    raw_args = sys.argv[1:]
+    args = parser.parse_args(raw_args)
     if args.action != "changes" and (
         args.change_limit != 8 or args.change_offset != 0 or args.continuation_revision is not None
+        or args.current_observation_revision is not None
+        or args.continuation_token is not None
     ):
         parser.error("change pagination options require the changes action")
     if args.action == "mode":
@@ -313,12 +331,50 @@ def main() -> int:
             parser.error(f"Action '{args.action}' takes no arguments")
         requested_mode = None
     elif args.action == "changes":
-        if args.sub_arg not in {None, "summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta", "commit-inspect", "commit-list", "stage-preview", "stage-apply", "sequence-preview", "sequence-verify", "sequence-status", "sequence-apply", "sequence-suggest", "verification-policy", "annotate"} or args.root is None:
+        if args.sub_arg not in {None, "summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta", "commit-inspect", "commit-list", "commit-reconcile", "stage-preview", "stage-apply", "sequence-preview", "sequence-verify", "sequence-status", "sequence-apply", "sequence-suggest", "verification-policy", "annotate"} or args.root is None:
             parser.error("changes requires --root and a supported subcommand")
+        common = {"--root", "--config", "--json"}
+        paged = common | {"--change-limit", "--change-offset", "--expected-revision", "--changed-path", "--base", "--head"}
+        sequence = common | {"--expected-revision", "--expected-tree", "--record-file", "--changed-path", "--allow-mixed-staged", "--preview-digest"}
+        allowed_options = {
+            None: paged | {"--continuation-token"},
+            "summary": paged | {"--continuation-token"},
+            "details": paged,
+            "semantic": paged,
+            "preflight": paged,
+            "pr": paged,
+            "release": paged,
+            "artifact": paged,
+            "delta": paged | {"--continuation-revision", "--current-observation-revision"},
+            "verification-policy": common,
+            "sequence-suggest": common | {"--expected-revision"},
+            "annotate": common | {"--apply", "--expected-revision", "--record-file"},
+            "stage-preview": common | {"--expected-revision", "--expected-tree", "--changed-path", "--hunk-id"},
+            "stage-apply": common | {"--apply", "--expected-revision", "--expected-tree", "--changed-path", "--hunk-id"},
+            "commit-inspect": common | {"--operation-id"},
+            "commit-list": common | {"--limit"},
+            "commit-reconcile": common | {"--operation-id", "--apply"},
+            "sequence-preview": sequence,
+            "sequence-verify": sequence | {"--verification-file", "--rerun-checks"},
+            "sequence-status": sequence | {"--verification-file"},
+            "sequence-apply": sequence | {"--apply", "--verification-file"},
+        }[args.sub_arg]
+        supplied_options = {item.split("=", 1)[0] for item in raw_args if item.startswith("-")}
+        unsupported_options = sorted(supplied_options - allowed_options)
+        if unsupported_options:
+            parser.error(f"changes {args.sub_arg or 'summary'} does not accept " + ", ".join(unsupported_options))
         if args.sub_arg == "verification-policy" and (args.apply or args.base or args.changed_path or args.record_file or args.verification_file):
             parser.error("verification-policy is a read-only local manifest template")
         if args.continuation_revision is not None and args.sub_arg != "delta":
             parser.error("--continuation-revision requires changes delta")
+        if args.current_observation_revision is not None and args.sub_arg != "delta":
+            parser.error("--current-observation-revision requires changes delta")
+        if args.sub_arg == "delta" and args.current_observation_revision is None:
+            parser.error("changes delta requires --current-observation-revision from a completed summary")
+        if args.sub_arg == "delta" and args.expected_revision is None:
+            parser.error("changes delta requires --expected-revision from the prior summary")
+        if args.continuation_token is not None and (args.sub_arg not in {None, "summary"} or args.changed_path or args.base):
+            parser.error("--continuation-token requires an unscoped changes summary")
         if args.change_offset < 0 or args.change_offset > 100000:
             parser.error("--change-offset must be between 0 and 100000")
         paged_modes = {None, "summary", "details", "semantic", "pr", "release", "delta"}
@@ -351,14 +407,16 @@ def main() -> int:
                 parser.error("stage-apply requires --apply and --expected-tree from preview")
             if args.sub_arg == "stage-preview" and args.apply:
                 parser.error("stage-preview cannot apply")
-        elif args.apply:
+        elif args.apply and args.sub_arg != "commit-reconcile":
             parser.error("only stage-apply or sequence-apply accepts --apply")
         if args.hunk_id and args.sub_arg not in {"stage-preview", "stage-apply"}:
             parser.error("--hunk-id requires stage-preview or stage-apply")
         if args.allow_mixed_staged and args.sub_arg not in {"sequence-preview", "sequence-verify", "sequence-status", "sequence-apply"}:
             parser.error("--allow-mixed-staged requires a commit sequence operation")
-        if args.sub_arg == "commit-inspect" and not args.operation_id:
-            parser.error("commit-inspect requires --operation-id")
+        if args.sub_arg in {"commit-inspect", "commit-reconcile"} and not args.operation_id:
+            parser.error(f"{args.sub_arg} requires --operation-id")
+        if args.sub_arg == "commit-reconcile" and (not args.apply or args.dry_run):
+            parser.error("commit-reconcile requires --apply")
         requested_mode = None
     elif args.action == "knowledge":
         if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "legacy-task-batch", "legacy-memory-batch", "legacy-incident-batch", "projection-rebuild"}:
@@ -474,6 +532,17 @@ def main() -> int:
             )
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0 if result.get("success") is True and not result.get("cleanup_unconfirmed") else 1
+        if args.sub_arg == "commit-reconcile":
+            from local_ai_hub.change_commit_journal import CommitJournal
+            from local_ai_hub.repository_scope import authorized_repository_root
+            from local_ai_hub.state_paths import configured_state_dir
+
+            config = load_config(_config_arg(args.config))
+            journal = CommitJournal(configured_state_dir(config))
+            scoped_root = authorized_repository_root(config, str(args.root.resolve()))
+            result = journal.reconcile_published(scoped_root, args.operation_id)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0 if result.get("success") is True else 1
         if args.sub_arg in {"commit-inspect", "commit-list"}:
             from local_ai_hub.change_commit_journal import CommitJournal
             from local_ai_hub.repository_scope import authorized_repository_root
@@ -538,8 +607,12 @@ def main() -> int:
                    "limit": args.change_limit, "offset": args.change_offset}
         if args.expected_revision is not None:
             payload["expected_revision"] = args.expected_revision
+        if args.current_observation_revision is not None:
+            payload["current_observed_change_set_id"] = args.current_observation_revision
         if args.continuation_revision is not None:
             payload["continuation_revision"] = args.continuation_revision
+        if args.continuation_token is not None:
+            payload["continuation_token"] = args.continuation_token
         if args.changed_path:
             payload["changed_paths"] = args.changed_path
         if args.base:

@@ -10,7 +10,7 @@ def test_daemon_start_does_not_exceed_remaining_deadline(tmp_path, monkeypatch) 
     state_dir = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(
-        "[server]\nport=39125\nstate_dir='" + state_dir.as_posix() + "'\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nport=39125\nstate_dir='" + state_dir.as_posix() + "'\n"),
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config))

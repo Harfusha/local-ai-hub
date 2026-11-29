@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from local_ai_hub import http_server, mcp_server
+from local_ai_hub import http_server, mcp_instrumentation, mcp_server
 from local_ai_hub.agent_context import CompiledContext, ContextElement
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.operational_mode import OperationalModeSnapshot
@@ -27,18 +27,17 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
     )
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = false\n"
-        f'\n[telemetry]\nmode = {"full" if detailed_diagnostics else "minimal"}\n',
+        f'\n[telemetry]\nmode = "{"full" if detailed_diagnostics else "minimal"}"\n'
+        f'\n[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n'),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
-    monkeypatch.setattr(mcp_server, "CFG", {
-        **mcp_server.CFG,
-        "_defaults_path": None,
-        "_config_path": str(config_path),
-        "_runtime_override_path": None,
-    })
+    test_config = mcp_server.load_config(str(config_path), probe_hardware=False)
+    services_module = mcp_instrumentation._get_services_module()
+    monkeypatch.setattr(mcp_server, "CFG", test_config)
+    monkeypatch.setattr(services_module, "CFG", test_config)
     previous_app = http_server.APP
     monkeypatch.setattr(http_server, "APP", app)
     calls = []
@@ -115,6 +114,7 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
             token_budget=512,
             max_response_tokens=8192,
             response_profile="compact",
+            extra_fields=["response_budget"],
             reuse_key="t14-context-pack-e2e",
         )
         artifact_id = result.get("task_context_artifact_id") if isinstance(result, dict) else None

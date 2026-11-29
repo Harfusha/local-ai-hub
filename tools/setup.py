@@ -86,6 +86,7 @@ if _update_transaction_spec is None or _update_transaction_spec.loader is None:
 _update_transaction_module = importlib.util.module_from_spec(_update_transaction_spec)
 _update_transaction_spec.loader.exec_module(_update_transaction_module)
 replace_install_payload = _update_transaction_module.replace_install_payload
+RETIRED_INSTALL_FILES = _update_transaction_module.RETIRED_INSTALL_FILES
 stop_existing_runtime = _update_transaction_module.stop_existing_runtime
 installation_update_lock = _update_transaction_module.installation_update_lock
 _setup_wizard_spec = importlib.util.spec_from_file_location("_local_ai_hub_setup_wizard", Path(__file__).with_name("setup_wizard.py"))
@@ -344,8 +345,10 @@ def copy_install_tree(
     before_commit: Callable[[], tuple[bool, str]] | None = None,
     after_swap: Callable[[], tuple[bool, str]] | None = None,
 ) -> bool:
+    retired, retired_digests = _update_transaction_module.legacy_dashboard_manifests(install_dir)
     success, detail = replace_install_payload(
         UPDATE_SOURCE_ROOT, install_dir, config_source, _update_transaction_module.PAYLOAD_FILES,
+        retired_files=(*RETIRED_INSTALL_FILES, *retired), retired_file_digests=retired_digests,
         before_commit=before_commit, after_swap=after_swap,
     )
     log(detail if success else f"ERROR: {detail}")
@@ -2249,10 +2252,10 @@ def generate_provider_plugin_skills() -> None:
 
 
 def sync_packaged_defaults(root: Path | None = None) -> bool:
-    """Copy the repository defaults into the package, which ships that file at runtime."""
-    source_root = (root or SOURCE_ROOT).resolve()
-    repository_defaults = source_root / "defaults.toml"
-    packaged_defaults = source_root / "src" / "local_ai_hub" / "defaults.toml"
+    """Copy canonical repository defaults into the selected package tree."""
+    package_root = (root or SOURCE_ROOT).resolve()
+    repository_defaults = SOURCE_ROOT / "defaults.toml"
+    packaged_defaults = package_root / "src" / "local_ai_hub" / "defaults.toml"
     if repository_defaults.is_symlink() or packaged_defaults.is_symlink():
         raise RuntimeError("Refusing to synchronize defaults through a symbolic link")
     try:
@@ -4170,7 +4173,7 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
     source_install = install_dir.resolve() == SOURCE_ROOT.resolve()
     if source_install:
         sync_packaged_defaults(SOURCE_ROOT)
-    else:
+    elif (install_dir / "src" / "local_ai_hub").is_dir():
         sync_packaged_defaults(install_dir)
     write_all_generated(cfg, install_dir, hub_python, serena)
     if source_install:

@@ -248,7 +248,7 @@ def test_http_binary_artifact_get_is_owner_global_and_complete(tmp_path: Path) -
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n',
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

@@ -19,6 +19,11 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
+def _same_file_version(path_identity: tuple[int, ...], handle_identity: tuple[int, ...]) -> bool:
+    """Compare stable path/handle metadata; Windows may report ctime differently."""
+    return path_identity[:5] == handle_identity[:5]
+
+
 def observe_untracked(root: str, path: str) -> tuple[dict[str, Any], bytes | None]:
     """Return only a bounded regular-file/link observation plus transient bytes.
 
@@ -59,11 +64,11 @@ def observe_untracked(root: str, path: str) -> tuple[dict[str, Any], bytes | Non
         fd = os.open(target, flags)
         try:
             current = os.fstat(fd)
-            if _identity(current) != _identity(initial) or ancestor_ids() != parents:
+            if not _same_file_version(_identity(initial), _identity(current)) or ancestor_ids() != parents:
                 raise ValueError("Untracked file changed before read")
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 content = stream.read(_MAX_BYTES + 1)
-            if _identity(os.fstat(fd)) != _identity(initial) or len(content) != initial.st_size:
+            if _identity(os.fstat(fd)) != _identity(current) or len(content) != initial.st_size:
                 raise ValueError("Untracked file changed during read")
         finally:
             os.close(fd)

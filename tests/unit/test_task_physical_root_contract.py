@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import process_utils
+from local_ai_hub import git_worktrees
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import (
@@ -50,7 +50,7 @@ def test_auto_worktree_requires_explicit_physical_root_before_prepare(tmp_path, 
     store = _task_store(tmp_path)
     prepare_calls = []
     monkeypatch.setattr(
-        process_utils,
+        git_worktrees,
         "prepare_git_worktree",
         lambda *args, **kwargs: prepare_calls.append((args, kwargs)),
     )

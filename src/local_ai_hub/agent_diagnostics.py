@@ -1,4 +1,4 @@
-"""Shared agent response policy; detailed observations require the dashboard toggle."""
+"""Shared response policy; detailed observations require diagnostics to be enabled."""
 from __future__ import annotations
 
 import tomllib
@@ -11,7 +11,7 @@ _DETAIL_FIELDS = frozenset({
     # Telemetry, debug, diagnostic traces and raw outputs
     "telemetry", "debug", "diagnostic_artifacts", "raw", "stdout", "stderr",
     "phase_timings_ms", "token_efficiency", "retrieval", "routing",
-    "response_budget", "request_id", "reused",
+    "response_budget", "reused",
     "model_trace", "trace", "prompt_budget", "net_cloud_token_delta_est", "cache_hits",
     "coalesced_waiters", "context_budget_factor", "path_hint_usage",
     "model_debug", "raw_model_output", "raw_output", "model_response", "full_trace",
@@ -194,6 +194,33 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
+        if not enabled and key == "response_budget":
+            if value.get("error_code") == "response_budget_too_small" and isinstance(item, dict):
+                safe_budget = {
+                    name: item[name]
+                    for name in ("requested_tokens", "required_tokens")
+                    if type(item.get(name)) is int and item[name] >= 0
+                }
+                if item.get("unit") == "estimated_tokens" and len(safe_budget) == 2:
+                    projected[key] = {**safe_budget, "unit": "estimated_tokens"}
+            elif "response_budget" not in requested_extra:
+                continue
+            elif isinstance(item, dict):
+                safe_budget = {
+                    name: item[name]
+                    for name in ("requested_tokens", "returned_tokens", "truncated", "rejected", "unit")
+                    if (
+                        name in {"requested_tokens", "returned_tokens"}
+                        and type(item.get(name)) is int and item[name] >= 0
+                    ) or (
+                        name in {"truncated", "rejected"} and type(item.get(name)) is bool
+                    ) or (
+                        name == "unit" and item.get(name) == "estimated_tokens"
+                    )
+                }
+                if safe_budget:
+                    projected[key] = safe_budget
+            continue
         # Private accounting is consumed by telemetry, never part of the wire.
         if key == "_token_accounting":
             continue
@@ -307,8 +334,6 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             continue
         if not enabled and key == "lease_id" and (item == "" or item is None):
             continue
-        if not enabled and key == "stale" and item is False:
-            continue
         if not enabled and key == "instruction" and isinstance(item, str) and item.startswith("Memory is advisory"):
             continue
         if not enabled and key in {"warnings", "blockers"} and isinstance(item, list) and not item:
@@ -348,7 +373,9 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             # Memory snapshots are canonical task inputs. Their instruction,
             # provenance and empty fields are part of the contract and must
             # survive response projection unchanged.
-        projected[key] = item if key in _DOCUMENT_FIELDS else project_agent_response(item, enabled=enabled, _aggregate=_aggregate)
+        projected[key] = item if key in _DOCUMENT_FIELDS else project_agent_response(
+            item, enabled=enabled, _aggregate=_aggregate, extra_fields=extra_fields,
+        )
     return projected
 
 
@@ -396,7 +423,7 @@ def project_aggregate_response(value: Any, *, enabled: bool, **kwargs: Any) -> A
 
 
 def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
-    """Keep operational/dashboard health; component internals are opt-in detail."""
+    """Keep operational health; component internals are opt-in detail."""
     projected = project_agent_response(value, enabled=enabled, **kwargs)
     if enabled or not isinstance(projected, dict):
         return projected
@@ -419,6 +446,20 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
         pressure = value.get("vram_pressure")
         if isinstance(pressure, str) and pressure in {"nominal", "moderate", "high", "critical", "unknown"}:
             projected["vram_pressure"] = pressure
+        telemetry = value.get("vram_telemetry")
+        if isinstance(telemetry, dict):
+            error = telemetry.get("error")
+            projected["vram_telemetry"] = {
+                "available": telemetry.get("available") if type(telemetry.get("available")) is bool else None,
+                "error": error if isinstance(error, str) and error in {
+                    "sample_failed", "sample_wait_timeout", "sample_pending",
+                    "sample_start_failed", "sample_invalid", "sample_unavailable",
+                } else None,
+                **{
+                    key: telemetry.get(key) if type(telemetry.get(key)) is bool else None
+                    for key in ("sampling", "stale", "wait_timed_out")
+                },
+            }
     dependencies = projected.get("dependency_status")
     if isinstance(dependencies, dict):
         operational = {"degraded", "status", "error", "error_type", "stale", "retryable", "available"}

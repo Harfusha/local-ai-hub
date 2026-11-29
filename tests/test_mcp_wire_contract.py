@@ -54,6 +54,30 @@ def test_context_compile_minimum_wire_budget_keeps_recovery_instruction() -> Non
     assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
     assert json_tokens(wire) <= 128
 
+
+def test_live_mcp_call_handler_measures_the_emitted_128_token_wire() -> None:
+    import json
+
+    from local_ai_hub.token_accounting import json_tokens
+
+    request = t.CallToolRequest(
+        method="tools/call",
+        params=t.CallToolRequestParams(
+            name="local_ai_status",
+            arguments={"detail": "invalid", "max_response_tokens": 128,
+                       "response_profile": "minimal", "extra_fields": ["response_budget"]},
+        ),
+    )
+    result = asyncio.run(mcp_server.mcp._mcp_server.request_handlers[t.CallToolRequest](request))
+    wire = result.root.model_dump(mode="json", exclude_none=True)
+    value = wire["structuredContent"]
+
+    assert value["success"] is False
+    assert value["response_budget"]["requested_tokens"] == 128
+    assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
+    assert json_tokens(wire) <= 128
+    assert json.loads(wire["content"][0]["text"]) == value
+
 def test_context_compile_lost_artifact_pointer_returns_exact_recovery(monkeypatch) -> None:
     import json
 

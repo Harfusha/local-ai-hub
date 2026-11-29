@@ -1,3 +1,3 @@
 # Scénář 098: průchod úlohy
 
-V připraveném izolovaném sandboxu ověř jednu cestu úlohy přes HTTP, MCP a dashboard: vytvoření, checkpoint, zobrazení, ověření a závěrečný stav. Všude používej pouze přidělený root a loopback endpoint sandboxu. Nezapisuj do produkce. Zaznamenej skutečné odpovědi, identity úlohy a případné chybějící důkazy. Nevymýšlej validační receipt; pokud není dostupný, uveď neověřený stav.
+V připraveném izolovaném sandboxu vytvoř úlohu a checkpoint přes MCP, pak načti stejnou úlohu přes HTTP. Používej pouze přidělený root a loopback endpoint sandboxu. Nezapisuj do produkce. Zaznamenej skutečné odpovědi, identity úlohy a případné chybějící důkazy. Fixture nevytváří validační receipt ani nedokončuje úlohu; neoznačuj tyto kroky za ověřené.

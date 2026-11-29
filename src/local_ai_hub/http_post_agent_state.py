@@ -96,7 +96,7 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
                     collector.record_dpo_pair(
                         category="verification_receipt",
                         prompt=f"Task {saved.task_id} criterion: {saved.criterion}",
-                        chosen=json.dumps(saved.to_dict()),
+                        chosen=json.dumps(saved.to_dict(), separators=(",", ":")),
                         rejected="",
                         verification_passed=bool(saved.passed),
                         metadata={"receipt_id": str(saved.receipt_id), "evidence_id": str(saved.evidence_id)},
@@ -128,7 +128,7 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
                     collector.record_dpo_pair(
                         category="verification_receipt",
                         prompt=f"Task {rcpt_obj.task_id} criterion: {rcpt_obj.criterion}",
-                        chosen=json.dumps(rcpt_obj.to_dict()),
+                        chosen=json.dumps(rcpt_obj.to_dict(), separators=(",", ":")),
                         rejected="",
                         verification_passed=bool(rcpt_obj.passed),
                         metadata={"receipt_id": str(imported.get("receipt_id")), "evidence_id": str(imported.get("evidence_id"))},
@@ -198,7 +198,7 @@ def handle_agent_state_context(self: Any, payload: dict[str, Any]) -> None:
         if requested_mode is None:
             self._send(400, {
                 "success": False,
-                "error": "context mode must be adaptive, full or fast",
+                "error": "context mode must be adaptive or fast",
                 "terminal": True,
                 "retryable": False,
             }); return

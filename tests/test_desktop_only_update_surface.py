@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+from pathlib import Path
 import sys
 
 import pytest
 
 from tools import auto_update, hubctl
+
+
+def test_current_desktop_acceptance_doc_has_no_retired_ui_guidance():
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "docs" / "DESKTOP_PARITY.md").read_text(encoding="utf-8").casefold()
+
+    assert "dashboard" not in text
+    assert "browser" not in text
+    assert "html" not in text
 
 
 def test_retired_dashboard_cli_name_is_rejected(monkeypatch):

@@ -110,7 +110,7 @@ def test_retired_web_path_does_not_serve_a_shell(monkeypatch) -> None:
 
     handler.do_GET()
 
-    assert handler.responses == [(404, {"error": "not found"})]
+    assert handler.responses == [(404, {"success": False, "error": "Route not found."})]
 
 
 def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp_path) -> None:

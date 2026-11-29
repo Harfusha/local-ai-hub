@@ -28,20 +28,24 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 class _RegisteredTaskStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, session_id: str = "session-owned") -> None:
         self.root = root.resolve()
+        self.session_id = session_id
 
     def get(self, task_id: str):
         if task_id != "task-owned":
             return None
-        return SimpleNamespace(checkpoint=SimpleNamespace(state_data={
-            "worktree": {
-                "success": True,
-                "worktree_path": str(self.root),
-                "repo_root": _git(self.root, "rev-parse", "--show-toplevel"),
-                "branch": _git(self.root, "symbolic-ref", "--quiet", "--short", "HEAD"),
-            }
-        }))
+        return SimpleNamespace(
+            context=SimpleNamespace(session_id=self.session_id),
+            checkpoint=SimpleNamespace(state_data={
+                "worktree": {
+                    "success": True,
+                    "worktree_path": str(self.root),
+                    "repo_root": _git(self.root, "rev-parse", "--show-toplevel"),
+                    "branch": _git(self.root, "symbolic-ref", "--quiet", "--short", "HEAD"),
+                }
+            }),
+        )
 
 
 def _make_source_repo(source: Path) -> None:
@@ -373,6 +377,46 @@ def test_private_transaction_requires_work_attempt_even_when_store_is_available(
     assert spawned == []
 
 
+def test_command_broker_reads_session_identity_from_registered_task_context(tmp_path: Path) -> None:
+    broker = CommandBroker(
+        {"server": {"state_dir": str(tmp_path / "state")}}, artifacts=None
+    )
+    broker.set_task_store(SimpleNamespace(get=lambda task_id: SimpleNamespace(
+        context=SimpleNamespace(session_id="session-owned")
+    )))
+
+    assert broker._task_session_id("task-owned") == "session-owned"
+
+    broker.set_task_store(SimpleNamespace(get=lambda task_id: SimpleNamespace(
+        context=SimpleNamespace(session_id="")
+    )))
+    with pytest.raises(ValueError, match="session identity"):
+        broker._task_session_id("task-owned")
+
+
+def test_mutating_transaction_requires_registered_session_before_spawn(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "source"
+    _make_source_repo(source)
+    broker = CommandBroker(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "commands": {"allowed": True, "allow_mutating": True}}, artifacts=None
+    )
+    broker.set_task_store(_RegisteredTaskStore(source, session_id=""))
+    install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
+    monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
+    spawned: list[bool] = []
+    monkeypatch.setattr(broker, "_execute", lambda *_args, **_kwargs: spawned.append(True))
+
+    result = broker.run(
+        "git add owned.txt", str(source), force=True, task_id="task-owned", paths=["owned.txt"]
+    )
+
+    assert result["success"] is False
+    assert result["failure_kind"] == "session_identity_unavailable"
+    assert result["outcome_unknown"] is False
+    assert spawned == []
+
+
 def _run_mutation(tmp_path: Path, monkeypatch, *, write_undeclared: bool):
     source = tmp_path / "source"
     _make_source_repo(source)
@@ -425,6 +469,7 @@ def test_mutating_run_executes_private_snapshot_and_imports_declared_output(
     assert result["success"] is True, result
     assert result["transaction_id"]
     assert result["transaction_status"] == "committed"
+    assert result["broker_transition_receipts"] == 1
     assert len(executed_roots) == 1
     assert executed_roots[0] != source.resolve()
     assert (source / "owned.txt").read_text(encoding="utf-8") == "transaction output\n"

@@ -35,7 +35,6 @@ The active tool surface reflects your configuration:
 
 ### 4. Git Inspection & Commits (`local_ai_repo`)
 - **Git Status & Diffs**: Inspect working tree state without shell git -> `local_ai_repo(action="git_status"|"git_diff", root=ABS_ROOT)`
-- **Synthesize Commit**: Draft standardized commit message from verified diff -> `local_ai_repo(action="synthesize_commit", root=ABS_ROOT)`
 
 ### 5. Planning & Agent OS Coordination (`local_ai_coord`)
 - **Mandatory First Entrypoint**: Inspect active plan, status and `spec_refs` -> `local_ai_coord(action="plan_board_view"|"plan_list", root=ABS_ROOT)`
@@ -61,13 +60,10 @@ Use this for non-trivial multi-step, long-running, delegated, or acceptance-crit
 
 ## Context economy contract
 
-- Every Hub response is aggregate-bounded (default ≈8192 tokens).
-- `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
 - Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.
-- Claim savings only with a current `baseline_evidence_id`; report signed `token_savings_delta_est`, including negative values; keep `protocol_tokens_est`, `schema_tokens_est`, and `local_compute_reused_tokens_est` separate.
 - Reject `max_response_tokens` below 128; never raise the request silently.
 - Large task responses: omit `max_response_tokens` unless a cap is needed.
-- For a response-budget rejection, reduce the requested envelope or fetch a smaller artifact page/slice; do not replay the same oversized request.
+- If a requested response is too large, fetch a smaller artifact page/slice; do not repeat the same oversized request.
 - For Hub outages, native fallback requires explicit `terminal=true` and `retryable=false`.
 - If the live MCP schema has no action for an operation, skip Hub and use the authorized native tool directly; no Hub failure or `native_fallback_allowed` signal is needed.
 - After calling an advertised Hub action, native fallback requires explicit `terminal=true` and `retryable=false`.

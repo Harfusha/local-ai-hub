@@ -144,7 +144,7 @@ class DesktopUpdates:
 
     def install(self, version: str, revision: str) -> dict:
         if not self._eligible:
-            raise ValueError("Dashboard updates require a managed installation.")
+            raise ValueError("Desktop updates require a managed installation.")
         with self._lock:
             if self._busy(self._report()):
                 raise ValueError("An update is already running or queued.")

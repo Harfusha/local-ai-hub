@@ -34,8 +34,8 @@ def _setup(tmp_path: Path, task_id: str) -> tuple[LocalAIApp, Path, str]:
     state.mkdir()
     config = tmp_path / "hub.toml"
     config.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n",
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n"),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))

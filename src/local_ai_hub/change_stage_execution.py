@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .change_commit_preflight import commit_preflight
-from .change_git_coordination import git_coordination_id
+from .change_git_coordination import git_coordination_id, git_worktree_paths
 from .change_patch_batch import patch_arguments
 from .process_utils import clean_git_env, run_hidden
 from .repository_scope import authorized_repository_root, _is_redirecting_link
@@ -38,10 +38,12 @@ def stage_selection(
     replaced = False
     outcome: dict[str, Any] = {"success": False}
 
-    def git(*args: str, extra: dict[str, str] | None = None, missing: bool = False) -> bytes:
+    def git(*args: str, extra: dict[str, str] | None = None, missing: bool = False,
+            input_data: bytes | None = None) -> bytes:
         cp = run_hidden(
             ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", "-c", "core.quotePath=true", *args],
-            cwd=root, capture_output=True, check=False, stdin=subprocess.DEVNULL,
+            cwd=root, capture_output=True, check=False,
+            stdin=subprocess.DEVNULL if input_data is None else None, input=input_data,
             timeout=20.0, max_output_bytes=4 * 1024 * 1024,
             env=clean_git_env(extra_env={"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
                                         "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
@@ -77,12 +79,21 @@ def stage_selection(
             raise ValueError("Index exceeds budget")
         return data
 
-    def require_supported(git_dir: Path) -> None:
-        if git("config", "--get-regexp", r"^filter\.", missing=True):
-            raise ValueError("Configured Git filters require manual staging")
+    def require_supported(common_dir: Path, selected_paths: list[str]) -> None:
+        attributes = git(
+            "check-attr", "--stdin", "-z", "filter",
+            input_data=b"".join(os.fsencode(path) + b"\0" for path in selected_paths),
+        ).split(b"\0")
+        if not attributes or attributes[-1] or len(attributes) != len(selected_paths) * 3 + 1:
+            raise ValueError("Git filter attributes could not be verified")
+        for index in range(0, len(attributes) - 1, 3):
+            if attributes[index + 1] != b"filter":
+                raise ValueError("Git filter attribute response is invalid")
+            if attributes[index + 2] not in {b"unspecified", b"unset"}:
+                raise ValueError("Selected paths use Git filters; manual staging is required")
         if git("config", "--get-all", "core.hooksPath", missing=True):
             raise ValueError("Custom Git hooks require manual staging")
-        hooks = git_dir / "hooks"
+        hooks = common_dir / "hooks"
         if _is_redirecting_link(hooks) or (hooks.exists() and any(not p.name.endswith(".sample") for p in hooks.iterdir())):
             raise ValueError("Installed Git hooks require manual staging")
         if git("rev-parse", "--shared-index-path").strip():
@@ -99,14 +110,13 @@ def stage_selection(
 
     try:
         root = authorized_repository_root(config, root)
-        git_dir = Path(root) / ".git"
-        objects = git_dir / "objects"
-        if not git_dir.is_dir() or _is_redirecting_link(git_dir) or not objects.is_dir() or _is_redirecting_link(objects):
-            raise ValueError("Only a primary worktree with a local object database is supported")
+        layout = git_worktree_paths(root, git)
+        git_dir = layout["git_dir"]
+        common_dir = layout["common_dir"]
+        authorized_repository_root(config, str(common_dir))
+        objects = layout["objects"]
         if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve() != Path(root):
             raise ValueError("Expected exact worktree root")
-        if Path(os.fsdecode(git("rev-parse", "--absolute-git-dir").rstrip(b"\r\n"))).resolve() != git_dir:
-            raise ValueError("Unexpected Git metadata location")
         if any(c in str(objects) for c in (os.pathsep, "\n", "\r", '"')):
             raise ValueError("Unsupported object database path")
         coordination_id = git_coordination_id(config, root)
@@ -115,12 +125,12 @@ def stage_selection(
         if claimed.get("success") is not True or not claimed.get("lease_id"):
             raise ValueError("Repository write lease unavailable")
         lease_id = claimed["lease_id"]
-        index = git_dir / "index"
-        lock_path = git_dir / "index.lock"
+        index = layout["index"]
+        lock_path = index.with_name("index.lock")
         lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         info = os.fstat(lock_fd)
         lock_identity = (info.st_dev, info.st_ino)
-        require_supported(git_dir)
+        require_supported(common_dir, paths)
         branch = git("symbolic-ref", "--quiet", "HEAD")
         parent = oid("rev-parse", "--verify", "HEAD^{commit}")
         plan = engine.split_changes(root, None)
@@ -165,7 +175,7 @@ def stage_selection(
                     raise ValueError("Patch exceeds budget")
                 old, _, _ = patch_blob_pair(patch)
                 before = git("cat-file", "blob", old)
-                content, mode = select_hunks(before, patch, root, path, atoms[0]["atom_id"], hunk_ids)
+                content, mode = select_hunks(before, patch, root, path, "unstaged", atoms[0]["atom_id"], hunk_ids)
                 blob_file = temp_dir / "selected-blob"
                 blob_file.write_bytes(content)
                 blob_oid = oid("hash-object", "-w", "--no-filters", str(blob_file), extra=extra)
@@ -182,7 +192,7 @@ def stage_selection(
         if (after.get("observed_change_set_id") != expected_revision
                 or after.get("git_visible_observation_complete") is not True):
             raise ValueError("Worktree observation changed during staging")
-        require_supported(git_dir)
+        require_supported(common_dir, paths)
         if apply:
             if tree != expected_tree:
                 raise ValueError("Prepared tree differs from explicitly approved preview")

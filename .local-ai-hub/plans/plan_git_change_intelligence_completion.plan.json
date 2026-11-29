@@ -1,0 +1,36 @@
+{
+  "default_target_ref": "refs/heads/master",
+  "description": "Complete the existing GCI implementation and audit against the user specification for PR #11. No persistent legacy behavior or backward compatibility except the one-time update migration. Keep Draft and merge only after all gates pass.",
+  "id": "plan_git_change_intelligence_completion",
+  "lifecycle": "active",
+  "schema_version": 1,
+  "spec_refs": [
+    {
+      "path": "docs/GIT_CHANGE_INTELLIGENCE.md",
+      "revision": {
+        "content_sha256": "be7308dbba24885c42f783c89cff915acf08de4a9779c62fd05a06359ef0aa94",
+        "kind": "working"
+      }
+    }
+  ],
+  "tasks": {
+    "task_gci_completion": {
+      "acceptance_criteria": [
+        "All requirements in the supplied GCI completion specification have production implementation or a specific externally evidenced blocker.",
+        "No runtime legacy behavior or backward compatibility remains; only one-time update migration is allowed.",
+        "Requirement traceability, source review, targeted and platform validation, and current-head CI evidence are complete.",
+        "PR #11 is updated; it remains Draft until all gates pass, then merges through the standard workflow."
+      ],
+      "blocker": "§7 core now records exact pre/post digests and Git blob IDs with task, registered session, attempt, owner, scope, lease and fence identity. Missing session fails closed; exact links cover full-blob tracked atoms without mode changes and absent-to-file untracked atoms. Authorship and verification reuse remain false. Process-kill/cross-process replay proof, resource stress, full §§8–25 acceptance, current-head CI, publication and PR integration remain open.",
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Implement, audit, verify and document all §§6–28, preserve no-legacy contract, update PR #11 and perform standard integration only when gates pass.",
+      "kind": "code",
+      "next_action": "Continue §§8–15 semantic/graph, verification and commit orchestration requirements with focused checks only. Full test suite waits until implementation is complete.",
+      "title": "Close GCI end-to-end acceptance",
+      "work_phase": "implementation",
+      "work_status": "in_progress"
+    }
+  },
+  "title": "Git Change Intelligence end-to-end"
+}
