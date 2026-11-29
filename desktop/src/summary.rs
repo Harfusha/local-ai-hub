@@ -263,6 +263,13 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
     lines
 }
 
+fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
+    ui.heading("Host capacity and accelerator telemetry");
+    for line in hardware_lines(snapshot) {
+        ui.label(line);
+    }
+}
+
 pub fn project_progress(project: &Value) -> Option<f32> {
     project["overall_progress_pct"]
         .as_f64()
@@ -426,11 +433,9 @@ pub fn render(
                     }
                 ));
             }
-            ui.collapsing("Host capacity and accelerator telemetry", |ui| {
-                for line in hardware_lines(snapshot) {
-                    ui.label(line);
-                }
-            });
+        });
+        ui.collapsing("Host capacity and accelerator telemetry", |ui| {
+            render_hardware(ui, snapshot);
         });
         ui.collapsing("Recent request durations (ms)", |ui| {
             let samples = recent_durations(snapshot);
@@ -463,6 +468,9 @@ pub fn render(
                 );
             }
         });
+    }
+    if matches!(view, "Hardware" | "GPU") {
+        ui.group(|ui| render_hardware(ui, snapshot));
     }
     if view == "Overview" {
         ui.collapsing("Request telemetry", |ui| {
