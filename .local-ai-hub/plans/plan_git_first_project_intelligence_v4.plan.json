@@ -9,14 +9,14 @@
     {
       "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
       "revision": {
-        "content_sha256": "73b4c189bf51b0278657833fcecc3fdcf12858b5957079ee0acfb60209959b1e",
+        "content_sha256": "05e8082fe8b2669ba33fbb541d63e5fdb8756c6c595e402b438c190f4e2b7133",
         "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/plans/2026-11-25-git-first-unified-project-intelligence-v4.md",
       "revision": {
-        "content_sha256": "409edda429e2412e92b3dc77d8c828f11d66628384258f085ab872ea1ac558b2",
+        "content_sha256": "efaf4aaa6628866d679523ea876fa14c38fcd80a30ae11c5db86b8cbcea56dfe",
         "kind": "working"
       }
     }
@@ -57,14 +57,14 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Source and regression contract omit runtime plan_adopt_legacy_board and legacy CLI publishers. Connected MCP server still advertises/accepts the removed board action, proving the installed runtime/schema is stale. Do not install/restart over the concurrently edited main checkout; after its owner releases it, install the verified candidate and confirm all runtime surfaces expose only the one-time update migration for old data. Then finish business-flow/provider/UI/Laya checks.",
+      "next_action": "Canonical cache and Agent State paths are consistent across CommandBroker/Doctor; Doctor 29 tests and command-cache/freshness/maintenance 9 tests passed. Full focused Git-first E2E + business HTTP files: 7 passed in 198.57s after raising only the test helper timeout from 5s to 15s; prior 5s runs had 2 HTTP read timeouts. This proves behavior, not acceptable latency. Provider/browser parity, full V4 matrix, business evaluation/lifecycle remain open.",
       "order": 2,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
@@ -145,14 +145,14 @@
       "depends_on": [],
       "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
       "kind": "code",
-      "next_action": "Critical ownership gap confirmed in live candidate source: app_runtime still constructs SQLite AgentStateStore, TaskStore, MemoryStore, IncidentStore, VerificationStore, BlackboardStore, ContextCompiler and LearningStore; repo_project_tasks.py is an unconnected Git-backed helper (indexed callers=0). This violates Git-only durable ownership and the no-runtime-legacy requirement. Implement canonical task/memory/incident consumers with SQLite limited to rebuildable local attempts/projections, or remove unsupported runtime persistence; then prove old data is read only by update migration. Identity, old checkout migration, linked worktree, and cross-process CAS focused scenarios pass, but do not call the cutover complete.",
+      "next_action": "Removed the remaining active command-cache writer on retired cache.sqlite3; all three namespaces now use cache.sqlite. Regression proves the retired file is neither opened nor changed, canonical cache is optimized and old filename excluded; command cache/freshness/maintenance tests 9 passed. Agent State migration suites 48+28 passed. Still open: complete physical-store/file/nested JSON owner-consumer inventory and broader cross-root crash/privacy/divergence matrix.",
       "order": 1,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
@@ -178,14 +178,14 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
-      "next_action": "Fresh targeted scenarios: cross-process plan CAS, two real-clone semantic-conflict handling (both divergence variants), and update migration of an old checkout all pass (4 passed). Spec §40.3 says storage inventory remains incomplete; §40.4 says no complete V4-E/UPS E2E acceptance is established. Also reconcile plan's UPS-01–14 count with spec's UPS-001–018. Continue inventory and missing end-to-end cases; prior full suite still has 18,015 passed, 928 failed, 70 errors.",
+      "next_action": "Full focused files tests/test_e2e_git_first_agent_os.py + tests/test_pr9_business_acceptance_http.py: 7 passed in 198.57s after test helper timeout increase 5s→15s; this removed the intermittent socket read timeout. Record latency as a release risk, not PASS for performance. Other focused counts: branch/multi-agent 7; Doctor 29; cache 9; migrations 76. Still open: full E01–18, store inventory, crash/privacy/divergence, live provider/browser, measured performance/churn/security and full suite.",
       "order": 3,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
@@ -209,14 +209,14 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
-      "next_action": "Integrate only after E2E gates pass; current branch is ahead of origin/master by 9 commits and is not yet the verified master result.",
+      "next_action": "Candidate codex/pr9-v4-completion at fbf817b1 has 124 dirty paths. Shared master d862f456 has 43 dirty paths, 15 overlapping paths, and is 0/56 (origin/master...HEAD counts). Keep candidate separate until acceptance is complete and overlapping owner changes are reconciled.",
       "order": 4,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],

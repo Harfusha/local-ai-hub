@@ -41,7 +41,14 @@ def test_documented_intent_detects_current_source_literal_drift(tmp_path):
     assert knowledge_impact(catalog, ["settings.py"])["impacts"][0]["id"] == "paid-reschedule"
     query_result = query_repository_knowledge({}, {"root": str(root), "query": "paid order"})
     assert query_result["records"][0]["source_assertion"]["status"] == "mismatch"
-    finding = quality_report(catalog)["findings"][0]
+    rule_path = root / ".local-ai-hub/knowledge/rules/paid-reschedule.json"
+    rule_bytes = rule_path.read_bytes()
+    first_report = quality_report(catalog)
+    second_report = quality_report(catalog)
+    assert second_report == first_report
+    assert len(first_report["findings"]) == 1
+    assert rule_path.read_bytes() == rule_bytes
+    finding = first_report["findings"][0]
     assert finding["type"] == "source_literal_mismatch"
     assert finding["expected"] is True and finding["actual"] is False
     review = build_finding_review(catalog, finding["id"], finding["subject_digest"], "expected", "Temporary deviation")

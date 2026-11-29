@@ -527,7 +527,7 @@ class PreprocessCardsMixin:
             pending_tasks.append({
                 "prompt": prompt_text,
                 "model": item_model,
-                "system": "Complete the file card using CURRENT SOURCE as authority and DETERMINISTIC BASELINE as starting facts. Preserve all correct deterministic symbols, dependencies, and keywords; add semantic purpose, risks, side effects, tests, and any missing symbols or dependencies found in source. Return empty arrays only when source truly contains no fact for that field. Provide supporting evidence with an exact quote copied from CURRENT SOURCE for purpose and key claims. Return exactly one JSON object with schema: {\"purpose\":\"\",\"symbols\":[],\"dependencies\":[],\"side_effects\":[],\"risks\":[],\"tests\":[],\"keywords\":[],\"evidence\":[{\"field\":\"purpose\",\"value\":\"...\",\"quote\":\"...\"}]}. No markdown or prose.",
+                "system": "Complete the file card using CURRENT SOURCE as authority and DETERMINISTIC BASELINE as starting facts. Preserve all correct deterministic symbols, dependencies, and keywords; add semantic purpose, risks, side effects, tests, and any missing symbols or dependencies found in source. Return empty arrays only when source truly contains no fact for that field. If the source describes a business process, include a conservative process_flow with explicit steps/transitions; otherwise omit it. For every process_flow provide an evidence item whose quote is copied exactly from CURRENT SOURCE. Such a flow is only an unreviewed interpretation, never proof of runtime behavior. Return exactly one JSON object matching the supplied schema. No markdown or prose.",
                 "schema": services_module.CARD_SCHEMA,
                 "max_tokens": int(self.cfg.get("file_card_output_tokens", 3072)),
                 "temperature": 0.2,
@@ -705,6 +705,10 @@ class PreprocessCardsMixin:
                 continue
             from .repo_knowledge_discovery import publish_file_card_candidate
             publish_file_card_candidate(
+                self.config, root, str(item["path"]), source_hash, grounded_data, generated_model,
+            )
+            from .repo_knowledge_discovery import publish_process_card_candidate
+            publish_process_card_candidate(
                 self.config, root, str(item["path"]), source_hash, grounded_data, generated_model,
             )
             progressed = True

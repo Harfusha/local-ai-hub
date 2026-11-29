@@ -13,7 +13,7 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_events import AgentEvent
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskCheckpoint, CompletionGateError
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_incidents import IncidentFingerprint, ToolOutcome
+from local_ai_hub.agent_incidents import ToolOutcome
 
 
 def app_with_agent_state(tmp_path: Path) -> LocalAIApp:
@@ -297,9 +297,11 @@ def test_e2e_completion_gate_enforcement(tmp_path: Path):
 
 def test_e2e_negative_knowledge_retry_decision(tmp_path: Path):
     app = app_with_agent_state(tmp_path)
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_incidents import build_project_incident_record
 
     outcome = ToolOutcome(
-        tool_name="cargo build",
+        tool_name="command",
         error="Syntax error: expected semicolon",
         exit_code=1,
         state_revision="rev-initial",
@@ -309,7 +311,22 @@ def test_e2e_negative_knowledge_retry_decision(tmp_path: Path):
     assert inc is not None
     assert inc.attempts == 1
 
-    # Same revision retry query -> stop (negative knowledge)
+    control = tmp_path / ".local-ai-hub"
+    incidents = control / "agent-os" / "incidents"
+    incidents.mkdir(parents=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": str(uuid.uuid5(uuid.NAMESPACE_URL, str(tmp_path.resolve()))),
+        "mode": "shared",
+    }), encoding="utf-8")
+    record = build_project_incident_record(RepoKnowledgeStore(tmp_path), {
+        "incident_id": inc.incident_id, **inc.fingerprint.to_dict(),
+        "state_revision": inc.state_revision, "resolved": False,
+        "redacted_message": "Syntax error: expected semicolon",
+    })
+    (incidents / f"{inc.incident_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    # Same Git revision -> stop; a changed revision may retry.
     dec1 = app.agent_incidents.retry_decision(
         inc.fingerprint, state_revision="rev-initial", root=str(tmp_path)
     )

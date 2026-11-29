@@ -146,9 +146,15 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         try:
             question_id = str(payload.get("question_id", "")).strip()
             if action == "ask":
+                if task_id and "session_id" in payload:
+                    self._send(400, {
+                        "success": False,
+                        "error": "task-scoped questions must not include session_id",
+                        "terminal": True,
+                        "retryable": False,
+                    }); return
                 result = services_module.APP.agent_tasks.ask_question(
                     root=request_root,
-                    session_id=payload.get("session_id", ""),
                     question=payload.get("question", ""),
                     task_id=task_id,
                     actor=actor,
@@ -192,6 +198,15 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     if action == "create":
         from .repo_plan.schema_validation import RepoPlanError
 
+        declared_repo_root = str(payload.get("repo_root", "")).strip()
+        if declared_repo_root and declared_repo_root != request_root:
+            self._send(400, {
+                "success": False,
+                "error": "repo_root must match the authorized root",
+                "terminal": True,
+                "retryable": False,
+            }); return
+
         if "handoff_resume" in payload:
             from .repo_task_handoff import validate_resume_creation
 
@@ -231,7 +246,7 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 actor=actor,
                 idempotency_key=idempotency_key,
                 auto_worktree=auto_worktree,
-                repo_root=str(payload.get("repo_root", "")),
+                repo_root=request_root,
                 response_budget_tokens=payload.get("response_budget_tokens"),
                 **({"_handoff_resume": payload["handoff_resume"]} if "handoff_resume" in payload else {}),
             )

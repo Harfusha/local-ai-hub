@@ -146,7 +146,7 @@ def test_retired_panels_do_not_keep_background_requests():
 
 
 def test_incident_ui_uses_only_supported_read_and_record_actions():
-    assert "fetchDashboardJson('/api/agent-state/incidents',{cache:'no-store',unscoped:isAll})" in DASHBOARD_HTML
+    assert "`/api/agent-state/incidents?root=${encodeURIComponent(selectedRoot)}`" in DASHBOARD_HTML
     for retired in ("resolveIncidentAction", "setIncidentIgnoredAction", "resolveFixInput", '<option value="ignored">Ignored</option>'):
         assert retired not in DASHBOARD_HTML
 
@@ -316,7 +316,7 @@ const $=()=>({value:"C:/repo"});
 const renderAgentOsView=()=>renders++;
 const fetchDashboardJson=async path=>{
   if(path.split('?')[0].endsWith('/tasks'))throw Error('tasks unavailable');
-  return path.endsWith('/memory')?{records:[{key:'fact'}]}:{incidents:[]};
+  return path.split('?')[0].endsWith('/memory')?{records:[{key:'fact'}]}:{incidents:[]};
 };
 const post=async()=>({incidents:[]});
 (async()=>{

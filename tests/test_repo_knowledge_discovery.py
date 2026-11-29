@@ -28,7 +28,12 @@ def test_candidate_is_opt_in_source_bound_and_preserves_human_edit(tmp_path):
     assert item["record"]["payload"]["layer"] == "interpretation"
     assert item["freshness"] == "matching_sources"
     assert "claim_value" not in item["record"]["payload"]
-    assert publish_file_card_candidate(config, str(root), "order.py", digest, card, "model") == "unchanged"
+    record_path = root / ".local-ai-hub" / "knowledge" / "observations" / f"{item['record']['id']}.json"
+    record_bytes, manifest_bytes = record_path.read_bytes(), (root / ".local-ai-hub/project.json").read_bytes()
+    assert [publish_file_card_candidate(config, str(root), "order.py", digest, card, "model")
+            for _ in range(20)] == ["unchanged"] * 20
+    assert record_path.read_bytes() == record_bytes
+    assert (root / ".local-ai-hub/project.json").read_bytes() == manifest_bytes
     edited = item["record"]
     edited["payload"]["statement"] = "Human correction"
     store.save(edited, expected_revision=item["revision"], owner="operator", idempotency_key="edit",
@@ -75,3 +80,69 @@ def test_source_card_with_credential_in_business_claim_cannot_publish(tmp_path):
 
     assert publish_file_card_candidate(config, str(root), "order.py", digest, card, "model") == "no_candidate"
     assert RepoKnowledgeStore(root).catalog()["records"] == []
+
+
+def test_process_flow_candidate_is_source_bound_opt_in_and_preserves_human_edit(tmp_path):
+    from local_ai_hub.repo_knowledge_discovery import publish_process_card_candidate
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".local-ai-hub").mkdir()
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }))
+    source = root / "order.py"
+    source.write_bytes(b"if not order.paid:\n    raise PaymentRequired()\nreturn reschedule(order)\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    flow = {
+        "entry": "payment",
+        "steps": [
+            {"id": "payment", "title": "Check payment", "kind": "decision"},
+            {"id": "reschedule", "title": "Reschedule order", "kind": "action"},
+            {"id": "reject", "title": "Reject unpaid order", "kind": "terminal"},
+        ],
+        "transitions": [
+            {"from": "payment", "to": "reschedule", "condition": "paid"},
+            {"from": "payment", "to": "reject", "condition": "unpaid"},
+        ],
+    }
+    card = {
+        "process_flow": flow,
+        "evidence": [{"field": "process_flow", "value": "Paid orders may be rescheduled",
+                      "quote": "if not order.paid:"}],
+    }
+    config = {"security": {"knowledge_auto_publish_roots": [str(root)]}}
+    assert publish_process_card_candidate({}, str(root), "order.py", digest, card, "model") == "not_authorized"
+    assert publish_process_card_candidate(
+        config, str(root), "order.py", digest,
+        {**card, "evidence": [{"field": "process_flow", "value": "Unsupported", "quote": "not in source"}]},
+        "model",
+    ) == "no_candidate"
+    assert publish_process_card_candidate(
+        config, str(root), "order.py", digest,
+        {**card, "process_flow": {**flow, "entry": "missing"}}, "model",
+    ) == "no_candidate"
+    assert publish_process_card_candidate(config, str(root), "order.py", digest, card, "model") == "published"
+
+    store = RepoKnowledgeStore(root)
+    item = store.catalog()["records"][0]
+    assert item["record"]["kind"] == "process"
+    assert item["record"]["payload"]["layer"] == "interpretation"
+    assert item["record"]["payload"]["flow"] == flow
+    assert publish_process_card_candidate(config, str(root), "order.py", digest, card, "model") == "unchanged"
+    process_path = root / ".local-ai-hub/knowledge/processes" / f"{item['record']['id']}.json"
+    process_bytes = process_path.read_bytes()
+    manifest_bytes = (root / ".local-ai-hub/project.json").read_bytes()
+    assert [publish_process_card_candidate(config, str(root), "order.py", digest, card, "model")
+            for _ in range(20)] == ["unchanged"] * 20
+    assert process_path.read_bytes() == process_bytes
+    assert (root / ".local-ai-hub/project.json").read_bytes() == manifest_bytes
+
+    edited = item["record"]
+    edited["payload"]["statement"] = "Human corrected process interpretation"
+    store.save(edited, expected_revision=item["revision"], owner="operator", idempotency_key="edit-process",
+               authorize_write=lambda: True)
+    source.write_bytes(source.read_bytes() + b"# corrected source\n")
+    changed_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert publish_process_card_candidate(config, str(root), "order.py", changed_digest, card, "model") == "human_preserved"
+    assert store.get("process", item["record"]["id"])["record"]["payload"]["statement"] == "Human corrected process interpretation"

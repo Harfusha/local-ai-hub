@@ -187,7 +187,7 @@ def main() -> int:
             capabilities = _get_json(f"http://127.0.0.1:{port}/api/capabilities", timeout=3.0)
             checks.append({"name": "http-capabilities", "ok": capabilities.get("success") is True})
             from local_ai_hub.agent_events import AgentStateStore, AgentEvent
-            agent_store = AgentStateStore(state / "agent_state.sqlite3")
+            agent_store = AgentStateStore(state / "agent_state.sqlite")
             res = agent_store.append(AgentEvent.create("test-stream", "test.ping", {"ok": True}, "selftest-key"))
             checks.append({"name": "agent-state-store", "ok": res.seq == 1})
         finally:

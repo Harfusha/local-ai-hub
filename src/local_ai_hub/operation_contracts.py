@@ -983,7 +983,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_task_delete": ("root", "plan_id", "task_id", "expected_revision"),
             "plan_archive": ("root", "plan_id", "expected_revision"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id"),
-            "ask": ("root", "session_id"),
+            "ask": ("root",),
             "curate_dataset": ("root",),
             "laya_decision": ("root", "laya_operation"),
             "memory_record": ("root", "scope", "key", "value"),
@@ -1021,7 +1021,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         non_empty={
             "task_create": ("contract",),
             "task_checkpoint": ("root", "task_id"),
-            "ask": ("root", "session_id"),
+            "ask": ("root",),
             "curate_dataset": ("root",),
             "laya_decision": ("root",),
             "memory_record": ("root", "scope", "key"),
@@ -2231,6 +2231,25 @@ def _cached_operation_parameters_schema(
                 }},
             },
         })
+    if tool == "local_ai_coord":
+        private_memory_scopes = ["global", "clone", "worktree", "branch", "task", "session"]
+        for memory_action in ("memory_record", "memory_delete", "memory_promote"):
+            if memory_action not in available_actions:
+                continue
+            scoped_properties: dict[str, Any] = {
+                "scope": {"type": "string", "enum": private_memory_scopes},
+            }
+            if memory_action == "memory_promote":
+                scoped_properties["target_scope"] = {
+                    "type": "string", "enum": private_memory_scopes,
+                }
+            parameters.setdefault("allOf", []).append({
+                "if": {
+                    "properties": {selector_field: {"const": memory_action}},
+                    "required": [selector_field],
+                },
+                "then": {"properties": scoped_properties},
+            })
     if tool == "local_ai_repo" and "hotspots" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -2547,6 +2566,12 @@ def validate_operation_arguments(
             return f"scope is required for action='{action}'"
         if scope not in {"global", "repository", "clone", "worktree", "branch", "task", "session"}:
             return f"scope must use a canonical AgentScope value for action='{action}'"
+        if scope == "repository":
+            return (
+                "repository memory must be published through /api/repo/knowledge/manage"
+                if action == "memory_record"
+                else "repository memory must be changed through /api/repo/knowledge/manage"
+            )
         if action in {"memory_delete", "memory_promote"}:
             record_id = arguments.get("record_id")
             if not isinstance(record_id, str) or not record_id.strip():
@@ -2555,6 +2580,8 @@ def validate_operation_arguments(
             target_scope = arguments.get("target_scope")
             if not isinstance(target_scope, str) or target_scope not in {"global", "repository", "clone", "worktree", "branch", "task", "session"}:
                 return "target_scope must use a canonical AgentScope value for action='memory_promote'"
+            if target_scope == "repository":
+                return "repository memory must be published through /api/repo/knowledge/manage"
     if tool == "local_ai_coord" and action == "memory_record":
         key = arguments.get("key")
         if not isinstance(key, str) or not key.strip():
@@ -2735,6 +2762,10 @@ def validate_operation_arguments(
         question = arguments.get("question", "")
         if not question_id.strip() and not question.strip():
             return "question or question_id is required for action='ask'"
+        if arguments.get("task_id") and "session_id" in arguments:
+            return "task-scoped questions must not include session_id"
+        if not arguments.get("task_id") and not arguments.get("session_id"):
+            return "task_id or session_id is required for action='ask'"
     if tool == "local_ai_coord" and action == "verify_receipt":
         receipt = arguments.get("receipt")
         if not isinstance(receipt, dict):

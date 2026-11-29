@@ -432,3 +432,17 @@ def test_comment_and_low_entropy_credentials_remain_visible(tmp_path: Path) -> N
         "openai_api_key", "generic_secret_assignment"
     }
     assert all(item["triage_status"] == "untriaged" for item in result["findings"])
+
+
+def test_openai_key_pattern_does_not_match_inside_task_identifier(tmp_path: Path) -> None:
+    source = tmp_path / "config.py"
+    source.write_text(
+        "task_id = 'task-paid-order-reschedule'\n"
+        "api_key = 'sk-proj-123456789012345678901234'\n",
+        encoding="utf-8",
+    )
+
+    result = DeterministicEngine().secret_scan(str(tmp_path))
+
+    assert [item["rule"] for item in result["findings"]] == ["openai_api_key", "generic_secret_assignment"]
+    assert result["findings"][0]["line"] == 2

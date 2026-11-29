@@ -9,7 +9,7 @@ _SECRET_SCAN_MAX_SECONDS = 5.0
 _SECRET_SCAN_MAX_FINDINGS = 100
 
 _SECRET_SCAN_PATTERNS: list[tuple[str, str, re.Pattern[str], str]] = [
-    ("openai_api_key", "OpenAI API Key", re.compile(r"(sk-(?:proj-|live-)?[A-Za-z0-9_-]{20,60})"), "CRITICAL"),
+    ("openai_api_key", "OpenAI API Key", re.compile(r"(?<![A-Za-z0-9_])(sk-(?:proj-|live-)?[A-Za-z0-9_-]{20,60})"), "CRITICAL"),
     ("anthropic_api_key", "Anthropic API Key", re.compile(r"(sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{20,80})"), "CRITICAL"),
     ("aws_access_key", "AWS Access Key ID", re.compile(r"\b(AKIA[0-9A-Z]{16})\b"), "CRITICAL"),
     ("github_pat", "GitHub Personal Access Token", re.compile(r"\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36})\b"), "CRITICAL"),

@@ -1335,7 +1335,7 @@ def test_quarantine_record_and_event_roll_back_when_transaction_budget_expires(
     assert not any(event.kind == "memory.quarantined" for event in events)
 
 
-@pytest.mark.parametrize("scope", [AgentScope.TASK, AgentScope.SESSION])
+@pytest.mark.parametrize("scope", [AgentScope.SESSION])
 def test_conflicts_are_isolated_by_scope_id(store: MemoryStore, scope: AgentScope):
     first = store.record(
         MemoryRecord.create(
@@ -1391,22 +1391,12 @@ def test_repository_conflicts_are_isolated_by_root(store: MemoryStore, tmp_path:
         assert record.status is MemoryStatus.CONFIRMED
 
 
-def test_task_conflicts_are_isolated_by_provenance_root(store: MemoryStore, tmp_path: Path):
-    for index in range(2):
-        record = store.record(
-            MemoryRecord.create(
-                kind=MemoryKind.FACT,
-                scope=AgentScope.TASK,
-                scope_id="same-task",
-                key="root-aware-task-key",
-                value=index,
-                confidence=0.95,
-                status=MemoryStatus.CONFIRMED,
-                provenance={"root": str(tmp_path / f"repo-{index}")},
-            ),
-            idempotency_key=f"root-aware-task-{index}",
-        )
-        assert record.status is MemoryStatus.CONFIRMED
+def test_task_business_memory_rejects_sqlite_only_publication(store: MemoryStore):
+    with pytest.raises(ValueError, match="requires a repository root"):
+        store.record(MemoryRecord.create(
+            kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id="same-task",
+            key="task-fact", value="must be Git-owned", status=MemoryStatus.CONFIRMED,
+        ))
 
 
 def test_consistency_memory_kinds_round_trip():

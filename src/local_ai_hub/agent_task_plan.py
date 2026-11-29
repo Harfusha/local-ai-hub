@@ -537,19 +537,6 @@ class TaskPlanSyncMixin:
 
         def _do_commit(con: sqlite3.Connection) -> tuple[TaskState, list[AgentEvent]]:
             published.clear()
-            if canonical_project_root:
-                ownership_db = Path(self.state_store.db_path).parent / "agent_project_projection.sqlite"
-                attached = {str(row[1]) for row in con.execute("PRAGMA database_list")}
-                if "project_projection_meta" not in attached:
-                    con.execute("ATTACH DATABASE ? AS project_projection_meta", (str(ownership_db),))
-                con.execute(
-                    """CREATE TABLE IF NOT EXISTS project_projection_meta.records (
-                        repo_root TEXT NOT NULL,
-                        record_kind TEXT NOT NULL,
-                        record_id TEXT NOT NULL,
-                        PRIMARY KEY (repo_root, record_kind, record_id)
-                    )"""
-                )
             with write_transaction(
                 con, max_duration_seconds=_AGENT_TASK_WRITE_TIMEOUT_SECONDS,
                 rollback_label="Agent task create"
@@ -574,7 +561,7 @@ class TaskPlanSyncMixin:
                                 (state.task_id,),
                             ).fetchone()
                             owner = con.execute(
-                                "SELECT 1 FROM project_projection_meta.records "
+                                "SELECT 1 FROM agent_project_projection_records "
                                 "WHERE repo_root = ? AND record_kind = 'task' AND record_id = ?",
                                 (canonical_project_root, state.task_id),
                             ).fetchone()
@@ -591,7 +578,7 @@ class TaskPlanSyncMixin:
                     if current:
                         if canonical_project_root:
                             con.execute(
-                                "INSERT OR IGNORE INTO project_projection_meta.records "
+                                "INSERT OR IGNORE INTO agent_project_projection_records "
                                 "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                                 (canonical_project_root, state.task_id),
                             )
@@ -624,7 +611,7 @@ class TaskPlanSyncMixin:
                 )
                 if canonical_project_root:
                     con.execute(
-                        "INSERT OR IGNORE INTO project_projection_meta.records "
+                        "INSERT OR IGNORE INTO agent_project_projection_records "
                         "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                         (canonical_project_root, state.task_id),
                     )
@@ -817,7 +804,16 @@ class TaskPlanSyncMixin:
             latest = self.get(current.task_id)
             if latest is None or self._plan_sync_task_digest(latest) != self._plan_sync_task_digest(current):
                 raise ConcurrentTaskUpdateError(f"Task {current.task_id} changed during transition; reload and retry")
-            self._publish_project_task_update(current, updated, event, root)
+            replayed_event = (
+                self.state_store.event_by_idempotency_key(event.stream_id, event.idempotency_key)
+                if event.idempotency_key else None
+            )
+            if replayed_event is None:
+                if expected_revision is not None and current.updated_at != expected_revision:
+                    raise ConcurrentTaskUpdateError(
+                        f"Task {current.task_id} checkpoint revision changed; reload and retry"
+                    )
+                self._publish_project_task_update(current, updated, event, root)
             binding = TaskBindingManager(root).get_binding(current.task_id)
             if binding is None and pending.exists():
                 raise ValueError("checkpoint recovery binding is unavailable")
@@ -886,6 +882,10 @@ class TaskPlanSyncMixin:
         scope = current.checkpoint.state_data.get("_agent_task_scope", {})
         if scope.get("project_id") != manifest["project_id"]:
             raise ValueError("Task project identity no longer matches its repository manifest")
+        from .project_identity import repository_snapshot_id
+
+        if scope.get("snapshot_id") != repository_snapshot_id(root):
+            raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
 
         try:
             existing = store.get("task", current.task_id, verify_sources=False)

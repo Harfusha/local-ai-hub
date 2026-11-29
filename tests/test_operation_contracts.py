@@ -281,7 +281,7 @@ def test_memory_record_requires_explicit_identity_and_preserves_session_id(tmp_p
     valid = {
         "action": "memory_record",
         "root": str(tmp_path),
-        "scope": "repository",
+        "scope": "session",
         "key": "finding",
         "value": "value",
         "session_id": "session-fixture-101",
@@ -301,7 +301,7 @@ def test_memory_record_requires_explicit_identity_and_preserves_session_id(tmp_p
 
 def test_memory_mutations_accept_absolute_windows_paths_without_accepting_drive_relative():
     for action in ("memory_record", "memory_delete", "memory_promote"):
-        payload = {"action": action, "scope": "repository"}
+        payload = {"action": action, "scope": "session", "session_id": "session-fixture"}
         if action == "memory_record":
             payload.update(key="fixture", value="value")
         else:
@@ -339,7 +339,7 @@ def test_hub_client_forwards_explicit_memory_record_identity(tmp_path):
         client,
         "memory_record",
         root=str(tmp_path),
-        scope="repository",
+        scope="session",
         key="falsey-value-is-explicit",
         value="",
         session_id="session-fixture-101",
@@ -349,10 +349,57 @@ def test_hub_client_forwards_explicit_memory_record_identity(tmp_path):
     assert len(calls) == 1
     payload = calls[0][0][1]
     assert payload["root"] == str(tmp_path)
-    assert payload["scope"] == "repository"
+    assert payload["scope"] == "session"
     assert payload["key"] == "falsey-value-is-explicit"
     assert payload["value"] == ""
     assert payload["session_id"] == "session-fixture-101"
+
+
+def test_repository_memory_mutations_are_rejected_before_sqlite_dispatch(tmp_path):
+    from local_ai_hub.operation_contracts import operation_parameters_schema
+
+    for action in ("memory_record", "memory_delete", "memory_promote"):
+        payload = {"action": action, "root": str(tmp_path), "scope": "repository"}
+        if action == "memory_record":
+            payload.update(key="finding", value="value")
+            expected = "repository memory must be published through /api/repo/knowledge/manage"
+        else:
+            payload["record_id"] = "record-fixture"
+            expected = "repository memory must be changed through /api/repo/knowledge/manage"
+        if action == "memory_promote":
+            payload["target_scope"] = "task"
+        assert validate_operation_arguments("local_ai_coord", action, payload) == expected
+        action_rule = next(
+            rule for rule in operation_parameters_schema("local_ai_coord")["allOf"]
+            if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == action
+        )
+        assert "repository" not in action_rule["then"]["properties"]["scope"]["enum"]
+
+    promote_to_repository = {
+        "action": "memory_promote", "root": str(tmp_path), "scope": "task",
+        "task_id": "task-fixture", "record_id": "record-fixture", "target_scope": "repository",
+    }
+    assert validate_operation_arguments("local_ai_coord", "memory_promote", promote_to_repository) == (
+        "repository memory must be published through /api/repo/knowledge/manage"
+    )
+    promote_rule = next(
+        rule for rule in operation_parameters_schema("local_ai_coord")["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "memory_promote"
+    )
+    assert "repository" not in promote_rule["then"]["properties"]["target_scope"]["enum"]
+
+
+def test_hub_client_rejects_repository_memory_mutations_before_http(tmp_path):
+    calls = []
+    client = SimpleNamespace(post=lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    result = HubClient.coord(
+        client, "memory_delete", root=str(tmp_path), scope="repository", record_id="record-fixture",
+    )
+
+    assert result["success"] is False
+    assert result["error"] == "repository memory must be changed through /api/repo/knowledge/manage"
+    assert calls == []
 
 
 def test_hub_client_rejects_memory_mutations_without_explicit_root_and_scope():
@@ -1704,3 +1751,18 @@ def test_status_brief_output_requires_identity_and_preserves_failures():
     assert validate_operation_output("local_ai_status", "brief", {"success": False, "error": "unavailable"}) is None
     for field in payload:
         assert validate_operation_output("local_ai_status", "brief", {key: value for key, value in payload.items() if key != field}) is not None
+
+
+def test_coord_ask_requires_session_for_private_questions_and_omits_it_for_tasks():
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "task_id": "task-1", "question": "Choose?",
+    }) is None
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "task_id": "task-1", "session_id": "", "question": "Choose?",
+    }) is not None
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "question": "Choose?",
+    }) is not None
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "session_id": "session-1", "question": "Choose?",
+    }) is None

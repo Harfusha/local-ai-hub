@@ -75,9 +75,9 @@ from local_ai_hub.adoption_metrics import AdoptionMetricsStore
 from local_ai_hub.endpoint_stats import BUCKET_INTERVALS, EndpointStatsStore
 from local_ai_hub.state_lifecycle import ensure_state_version
 from local_ai_hub.task_memory_wire import (
+    restore_checkpoint_projection_fields as _restore_checkpoint_projection_fields,
     mcp_wire_tokens as _task_memory_mcp_wire_tokens,  # noqa: F401
     normalize_task_memory_response as _normalize_task_memory_response,  # noqa: F401
-    restore_checkpoint_projection_fields as _restore_checkpoint_projection_fields,  # noqa: F401
     task_memory_essential_response as _task_memory_essential_response,  # noqa: F401
     task_memory_original_tokens as _task_memory_original_tokens,  # noqa: F401
     task_memory_projection as _task_memory_projection,  # noqa: F401
@@ -1252,6 +1252,7 @@ __all__ = [
     '_relation_page_with_prefix',
     '_relation_prefix_fitting',
     '_release_root_family_on_exit',
+    '_restore_checkpoint_projection_fields',
     '_release_root_family_reservation',
     '_repo_action_type',
     '_repo_pipeline_step_contract',

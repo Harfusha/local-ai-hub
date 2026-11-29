@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal, TypeAlias
 
 from local_ai_hub.operation_contracts import operation_actions
+from .task_memory_wire import restore_checkpoint_projection_fields
 
 CoordAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_coord", None))
 
@@ -130,7 +131,7 @@ def local_ai_coord(
     spec_content: str = "",
     expected_spec_revision: str = "",
 ) -> dict[str, Any]:
-    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
+    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. Task-bound questions are published to the shared Git project and must omit session_id; retrieve them with question_id, root and task_id. Taskless session questions remain private to the local state database. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use memory_find/memory_record for task/session memory; read repository knowledge with local_ai_repo knowledge_query and publish it through operator-reviewed Git workflow. Workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
     from . import mcp_server as services_module
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
@@ -254,104 +255,21 @@ def local_ai_coord(
                 projected.get("file_revision") != result.get("file_revision") or
                 not isinstance(result.get("plan"), dict) or
                 not isinstance(result.get("file_revision"), str)):
-                plan = services_module.copy.deepcopy(result.get("plan"))
-                omitted_fields = []
-                if isinstance(plan.get("description"), str):
-                    if len(plan["description"]) > 1200:
-                        plan["description"] = plan["description"][:1200]
-                        omitted_fields.append("long descriptions")
-                if "results" in plan:
-                    plan.pop("results")
-                    omitted_fields.append("plan.results")
-                tasks = plan.get("tasks")
-                if isinstance(tasks, dict):
-                    for task in tasks.values():
-                        if isinstance(task, dict):
-                            if isinstance(task.get("description"), str):
-                                if len(task["description"]) > 1200:
-                                    task["description"] = task["description"][:1200]
-                                    if "long descriptions" not in omitted_fields:
-                                        omitted_fields.append("long descriptions")
-                            if "results" in task:
-                                task.pop("results")
-                                omitted_fields.append("task.results")
+                plan = result.get("plan")
                 revision = result.get("file_revision")
+                incomplete = {
+                    "success": False, "status_code": 413, "terminal": True, "retryable": False,
+                    "partial": True, "complete": False,
+                    "error": "Plan response incomplete; request a larger budget or read the plan in bounded source slices.",
+                    "plan_id": result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else None) or plan_id,
+                }
+                if isinstance(revision, str) and revision:
+                    incomplete["file_revision"] = revision
                 rel_path = result.get("rel_path")
-                resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
-                partial = {
-                    "success": True, "partial": True, "truncated": True, "complete": False,
-                    "plan": plan, "plan_id": resolved_plan_id,
-                    "next_action": "Use plan_board_view for the exact task; read omitted plan details with bounded artifact slices.",
-                }
-                if omitted_fields:
-                    partial["omitted_fields"] = omitted_fields
-                if isinstance(revision, str) and revision:
-                    partial["file_revision"] = revision
                 if isinstance(rel_path, str) and rel_path:
-                    partial["rel_path"] = rel_path
-                compacted_partial = services_module._compact(
-                    partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
-                )
-                if isinstance(compacted_partial, dict) and compacted_partial.get("success") is True:
-                    return compacted_partial
-
-                # Keep plan/task identity and current status if descriptive metadata
-                # still fills the response envelope after the first reduction.
-                summary_plan = {
-                    key: plan[key] for key in ("id", "title", "lifecycle", "schema_version", "default_target_ref")
-                    if key in plan
-                }
-                if isinstance(tasks, dict):
-                    summary_tasks = {}
-                    for task_id, task in tasks.items():
-                        if not isinstance(task, dict):
-                            continue
-                        summary_task = {
-                            key: task[key] for key in (
-                                "title", "kind", "work_status", "work_phase", "next_action", "blocker",
-                            ) if key in task
-                        }
-                        for field in ("next_action", "blocker"):
-                            value = summary_task.get(field)
-                            if isinstance(value, str) and len(value) > 240:
-                                summary_task[field] = value[:240]
-                                if "long descriptions" not in omitted_fields:
-                                    omitted_fields.append("long descriptions")
-                        summary_tasks[task_id] = summary_task
-                        for field in ("description", "acceptance_criteria", "clarifications", "deliveries", "results", "scope", "spec_refs"):
-                            if field in task:
-                                omitted = f"task.{field}"
-                                if omitted not in omitted_fields:
-                                    omitted_fields.append(omitted)
-                    summary_plan["tasks"] = summary_tasks
-                if "spec_refs" in plan:
-                    omitted_fields.append("plan.spec_refs")
-                compact_partial = dict(partial)
-                compact_partial["plan"] = summary_plan
-                compact_partial["omitted_fields"] = omitted_fields
-                compact_partial["next_action"] = (
-                    "Use plan_board_view for the exact task; read omitted details from the plan artifact."
-                )
-                bounded_summary = services_module._compact(
-                    compact_partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
-                )
-                if isinstance(bounded_summary, dict) and bounded_summary.get("success") is True:
-                    return bounded_summary
-
-                minimal_partial = {
-                    "success": True,
-                    "partial": True,
-                    "truncated": True,
-                    "complete": False,
-                    "plan_id": resolved_plan_id,
-                    "next_action": "plan_board_view or bounded artifact slice",
-                }
-                if isinstance(revision, str) and revision:
-                    minimal_partial["file_revision"] = revision
-                if isinstance(rel_path, str) and rel_path:
-                    minimal_partial["rel_path"] = rel_path
+                    incomplete["rel_path"] = rel_path
                 return services_module._compact(
-                    minimal_partial, "coord", ["plan_id", "file_revision", "rel_path"]
+                    incomplete, "coord", ["plan_id", "file_revision", "rel_path", "partial", "complete"]
                 )
         if action in {"plan_list", "plan_board_view"} and isinstance(result, dict) and result.get("success") is True:
             if action == "plan_list":
@@ -436,13 +354,6 @@ def local_ai_coord(
         return services_module._invalid_action(
             "local_ai_coord", action, services_module.operation_actions("local_ai_coord", None),
             "Use a canonical advertised coordination action.",
-        )
-    if action in {"memory_reap", "relation_record", "relation_find", "relation_traverse"}:
-        return services_module._invalid_action(
-            "local_ai_coord",
-            action,
-            tuple(services_module.CoordAction.__args__),
-            "Unscoped memory maintenance and relations remain private until explicit repository scope is supported.",
         )
     if action in {"negative_knowledge_preview", "negative_knowledge_find", "incident_decision"}:
         try:
@@ -840,7 +751,9 @@ def local_ai_coord(
             "question_id": question_id, "task_id": task_id,
         }
         if action == "ask":
-            question_payload.update(session_id=session_id, question=question)
+            question_payload["question"] = question
+            if not task_id:
+                question_payload["session_id"] = session_id
         else:
             question_payload["answer"] = answer
         requested, _, _, budget_enabled = services_module._response_budget(action, {
@@ -912,7 +825,7 @@ def local_ai_coord(
             **task_kwargs,
         )
         task_projection = services_module._compact(task_result, "task_memory")
-        services_module._restore_checkpoint_projection_fields(task_result, task_projection)
+        restore_checkpoint_projection_fields(task_result, task_projection)
         if (action == "task_list" and isinstance(task_result, dict)
                 and task_result.get("success") is True and task_result.get("tasks") == []
                 and isinstance(task_projection, dict) and task_projection.get("success") is True):

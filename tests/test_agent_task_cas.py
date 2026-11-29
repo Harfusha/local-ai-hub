@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
+import json
+from pathlib import Path
 import sqlite3
+import subprocess
 import time
 from types import SimpleNamespace
-from threading import Barrier, Event, local
+from threading import Barrier, Event
 from contextlib import closing
+import uuid
 
 import pytest
 
@@ -24,6 +28,23 @@ from local_ai_hub.agent_tasks import (
 )
 from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
+
+
+def _init_shared_project(root: str) -> None:
+    project_root = Path(root)
+    control = project_root / ".local-ai-hub"
+    control.mkdir(exist_ok=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": str(uuid.uuid4()), "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (project_root / "README.md").write_text("task CAS fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", root, "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", root, "add", ".local-ai-hub/project.json",
+                    ".local-ai-hub/.gitignore", "README.md"], check=True, timeout=15)
+    subprocess.run(["git", "-C", root, "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True, timeout=15)
 
 
 def _complete_with_paused_fencing_acquire(state_path, task_id, acquired, resume):
@@ -312,6 +333,7 @@ def test_completion_fence_blocks_an_independent_process(tmp_path):
 
 def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(tmp_path):
     root = str(tmp_path.resolve())
+    _init_shared_project(root)
     state_path = tmp_path / "agent-state.sqlite3"
     tasks = TaskStore(AgentStateStore(state_path))
     goal = "fence cross-process session lifecycle writes"
@@ -420,6 +442,7 @@ def test_fenced_completion_retry_rereads_after_unknown_response(tmp_path, monkey
 
 def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_path):
     root = str(tmp_path.resolve())
+    _init_shared_project(root)
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "cancel only the bound OpenCode task"
@@ -471,7 +494,10 @@ def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_pa
 
 
 def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_path, monkeypatch):
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
     root = str(tmp_path.resolve())
+    _init_shared_project(root)
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "keep checkpoint and resume on the bound OpenCode task"
@@ -536,6 +562,9 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
     handle_agent_state_tasks(handler, {**checkpoint_payload, "idempotency_key": "stale-checkpoint-write"})
     assert handler.response[0] == 409
     assert tasks.get(task.task_id).checkpoint.phase == "intervening-write"
+    assert RepoKnowledgeStore(root).get("task", task.task_id)["record"]["payload"]["checkpoint"]["phase"] == (
+        "intervening-write"
+    )
 
     active = tasks.transition(
         task.task_id, TaskStatus.ACTIVE, reason="start", actor="opencode-local",
@@ -589,6 +618,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 
 def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch(tmp_path, monkeypatch):
     root = str(tmp_path.resolve())
+    _init_shared_project(root)
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "cancel a session-bound task through HTTP"

@@ -380,7 +380,7 @@ class TaskLifecycleMixin:
             or response_budget_tokens < 1
         ):
             raise ValueError("response_budget_tokens must be a positive integer")
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
         if expected_binding is not None and (
@@ -665,7 +665,7 @@ class TaskLifecycleMixin:
             or response_budget_tokens < 1
         ):
             raise ValueError("response_budget_tokens must be a positive integer")
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
         if _expected_completion_content is not None and (
@@ -843,7 +843,7 @@ class TaskLifecycleMixin:
 
     def claim(self, task_id: str, new_owner: str, *, actor: str) -> TaskState:
         """Adopt or claim task ownership by an authorized agent on this single-owner installation."""
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
         if current.is_terminal():
@@ -1069,7 +1069,7 @@ class TaskLifecycleMixin:
             or response_budget_tokens < 1
         ):
             raise ValueError("response_budget_tokens must be a positive integer")
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
         if current.status == TaskStatus.FAILED:
@@ -1126,7 +1126,7 @@ class TaskLifecycleMixin:
             raise ValueError("reason must be a nonempty string")
         if type(acceptance_criteria) not in (list, tuple):
             raise ValueError("acceptance_criteria must be an array of strings")
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if current is None:
             raise KeyError(f"Task {task_id} not found")
         if actor != current.owner:

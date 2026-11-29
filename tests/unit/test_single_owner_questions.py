@@ -22,17 +22,17 @@ def test_retired_question_argument_rejects_before_database_access(method, argume
         getattr(store, method)(**arguments, tenant=value)
 
 
-def test_question_database_has_no_tenant_and_task_binding_is_preserved(tmp_path):
+def test_private_question_database_has_no_tenant_and_preserves_session_scope(tmp_path):
     db_path = tmp_path / "state.sqlite3"
     store = TaskStore(AgentStateStore(db_path))
-    pending = store.ask_question(root=str(tmp_path), session_id="chat-one", task_id="task-one", question="Proceed?")
+    pending = store.ask_question(root=str(tmp_path), session_id="chat-one", question="Proceed?")
     question_id = pending["question_id"]
-    assert store.ask_question(root=str(tmp_path), session_id="chat-one", task_id="other-task", question_id=question_id) is None
+    (tmp_path / "other-root").mkdir()
+    assert store.ask_question(root=str(tmp_path / "other-root"), session_id="chat-one", question_id=question_id) is None
     assert store.ask_question(root=str(tmp_path), session_id="chat-two", question_id=question_id) is None
-    assert store.answer_question(root=str(tmp_path), task_id="other-task", question_id=question_id, answer="Yes") is None
-    answered = store.answer_question(root=str(tmp_path), task_id="task-one", question_id=question_id, answer="Yes")
+    answered = store.answer_question(root=str(tmp_path), question_id=question_id, answer="Yes")
     assert answered["session_id"] == "chat-one"
-    assert answered["task_id"] == "task-one"
+    assert answered["task_id"] == ""
     with closing(sqlite3.connect(db_path)) as con:
         columns = [row[1] for row in con.execute("PRAGMA table_info(agent_questions)")]
         indexes = con.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agent_questions'").fetchall()

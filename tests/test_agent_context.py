@@ -13,7 +13,6 @@ from local_ai_hub.agent_context import (
     ContextCompiler,
     ContextElement,
     ContextRequest,
-    KnowledgeLink,
 )
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
@@ -212,7 +211,7 @@ def test_repository_sqlite_projection_is_never_context_authority(tmp_path: Path)
         (root, "repo-a", "allowed memory"),
         (foreign_root, "repo-b", "foreign secret"),
     ):
-        memory_store.record(MemoryRecord.create(
+        memory_store._save_record(MemoryRecord.create(
             kind=MemoryKind.FACT,
             scope="repository",
             scope_id=str(repo_root),
@@ -253,7 +252,7 @@ def test_context_reads_canonical_git_memory_and_ignores_old_sqlite_row(tmp_path:
     )
     state = AgentStateStore(tmp_path / "state.sqlite3")
     memory = MemoryStore(state)
-    memory.record(MemoryRecord.create(
+    memory._save_record(MemoryRecord.create(
         kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="old_projection",
         value="stale SQLite answer", provenance={"repository_id": project_id},
     ))
@@ -264,6 +263,200 @@ def test_context_reads_canonical_git_memory_and_ignores_old_sqlite_row(tmp_path:
     content = "\n".join(element.content for element in result.elements)
     assert "Reuse the same idempotency key on retry" in content
     assert "stale SQLite answer" not in content
+
+
+def test_canonical_memory_context_respects_task_and_branch_scopes(tmp_path: Path):
+    from local_ai_hub.agent_context import _canonical_project_memory_records
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_memory import build_project_memory_record
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+
+    root = tmp_path / "repo"
+    task_dir = root / ".local-ai-hub/agent-os/tasks"
+    memory_dir = root / ".local-ai-hub/agent-os/memory"
+    task_dir.mkdir(parents=True)
+    memory_dir.mkdir(parents=True)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json", ".local-ai-hub/.gitignore"],
+                   check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "switch", "--quiet", "--create", "feature/one"],
+                   check=True, timeout=15)
+    store = RepoKnowledgeStore(root)
+
+    for task_id in ("task-one", "task-two"):
+        task = build_project_task_record(store, {
+            "task_id": task_id, "status": "active",
+            "contract": {
+                "goal": task_id, "description": "", "acceptance_criteria": ["done"],
+                "non_goals": [], "constraints": [], "risk_profile": "normal",
+            },
+            "checkpoint": {"phase": "planning", "next_action": "continue", "blockers": [], "affected_paths": []},
+        })
+        store.save(task, expected_revision="", owner="fixture", idempotency_key=task_id,
+                   authorize_write=lambda: True)
+
+    inputs = (
+        ("mem-task-one", "task", "task-one", "Task one only"),
+        ("mem-task-two", "task", "task-two", "Task two only"),
+        ("mem-branch-one", "branch", "feature/one", "Branch one only"),
+        ("mem-branch-two", "branch", "feature/two", "Branch two only"),
+        ("mem-project", "project", "", "All tasks"),
+    )
+    for record_id, scope, scope_id, value in inputs:
+        record = build_project_memory_record(store, {
+            "record_id": record_id, "kind": "fact", "scope": scope,
+            "scope_id": scope_id, "key": record_id, "value": value,
+        })
+        (memory_dir / f"{record_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    task_one = _canonical_project_memory_records(ContextRequest(
+        task_id="task-one", branch="feature/one", root=str(root),
+    ))
+    task_two = _canonical_project_memory_records(ContextRequest(
+        task_id="task-two", branch="feature/two", root=str(root),
+    ))
+
+    assert {record.record_id for record in task_one} == {
+        "mem-task-one", "mem-branch-one", "mem-project",
+    }
+    assert {record.record_id for record in task_two} == {
+        "mem-task-two", "mem-branch-one", "mem-project",
+    }
+    subprocess.run(["git", "-C", str(root), "switch", "--quiet", "--create", "feature/two"],
+                   check=True, timeout=15)
+    branch_two = _canonical_project_memory_records(ContextRequest(
+        task_id="task-two", branch="feature/one", root=str(root),
+    ))
+    assert {record.record_id for record in branch_two} == {
+        "mem-task-two", "mem-branch-two", "mem-project",
+    }
+
+
+def test_confirmed_task_memory_publishes_to_git_and_is_readable_without_local_projection(tmp_path: Path):
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+
+    root = tmp_path / "repo"
+    control = root / ".local-ai-hub"
+    tasks_dir = control / "agent-os/tasks"
+    memory_dir = control / "agent-os/memory"
+    tasks_dir.mkdir(parents=True)
+    memory_dir.mkdir(parents=True)
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    (root / "README.md").write_text("Migration uses stable keys.\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub", "README.md"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True, timeout=15)
+    repo = RepoKnowledgeStore(root)
+    task = build_project_task_record(repo, {
+        "task_id": "task-one", "status": "active",
+        "contract": {
+            "goal": "Choose migration strategy", "description": "",
+            "acceptance_criteria": ["Use stable keys"], "non_goals": [],
+            "constraints": [], "risk_profile": "normal",
+        },
+        "checkpoint": {"phase": "planning", "next_action": "choose", "blockers": [], "affected_paths": []},
+    })
+    repo.save(task, expected_revision="", owner="fixture", idempotency_key="task-one",
+              authorize_write=lambda: True)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/agent-os/tasks/task-one.json"],
+                   check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "share task"],
+                   check=True, timeout=15)
+    clone = tmp_path / "other-checkout"
+    subprocess.run(["git", "clone", "--quiet", str(root), str(clone)], check=True, timeout=15)
+
+    state_a = AgentStateStore(tmp_path / "state-a" / "agent_state.sqlite", enabled=True)
+    memory = MemoryStore(state_a)
+    saved = memory.record(MemoryRecord.create(
+        kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id="task-one",
+        key="migration_idempotency", value="Keep the same key on retries.",
+        status=MemoryStatus.CONFIRMED, source="human", evidence_ids=("README.md",),
+        provenance={
+            "root": str(root), "repository_id": project_id, "task_id": "task-one",
+            "session_id": "private-session", "branch": "main",
+        },
+    ), idempotency_key="migration_idempotency")
+    retry = memory.record(MemoryRecord.create(
+        kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id="task-one",
+        key="migration_idempotency", value="Keep the same key on retries.",
+        status=MemoryStatus.CONFIRMED, source="human", evidence_ids=("README.md",),
+        provenance={"root": str(root), "repository_id": project_id, "task_id": "task-one"},
+    ), idempotency_key="migration_idempotency")
+    assert retry.record_id == saved.record_id
+    with pytest.raises(ValueError, match="already exists with different content"):
+        MemoryStore(AgentStateStore(tmp_path / "state-c" / "agent_state.sqlite", enabled=True)).record(
+            MemoryRecord.create(
+                kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id="task-one",
+                key="migration_idempotency", value="Conflicting agent answer",
+                status=MemoryStatus.CONFIRMED, source="human",
+                provenance={"root": str(root), "repository_id": project_id, "task_id": "task-one"},
+            ), idempotency_key="migration_idempotency",
+        )
+    branch = subprocess.check_output(
+        ["git", "-C", str(root), "branch", "--show-current"], text=True, timeout=15,
+    ).strip()
+    branch_memory = memory.record(MemoryRecord.create(
+        kind=MemoryKind.FACT, scope=AgentScope.BRANCH, scope_id=branch,
+        key="branch_specific_rule", value="Only this checkout branch uses this rule.",
+        status=MemoryStatus.CONFIRMED, source="human",
+        provenance={"root": str(root), "repository_id": project_id, "branch": branch},
+    ))
+    assert (memory_dir / f"{branch_memory.record_id}.json").is_file()
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/agent-os/memory"],
+                   check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "share memory"],
+                   check=True, timeout=15)
+    subprocess.run(["git", "-C", str(clone), "pull", "--quiet"], check=True, timeout=15)
+
+    record_path = memory_dir / f"{saved.record_id}.json"
+    assert record_path.is_file()
+    serialized = record_path.read_text(encoding="utf-8")
+    assert str(root) not in serialized
+    assert "private-session" not in serialized
+    assert json.loads(serialized)["payload"]["scope"] == "task"
+
+    state_b = AgentStateStore(tmp_path / "state-b" / "agent_state.sqlite", enabled=True)
+    from local_ai_hub.agent_context import _canonical_project_memory_records
+    canonical = _canonical_project_memory_records(ContextRequest(
+        task_id="task-one", root=str(clone), coordination_id=project_id,
+    ))
+    assert any(record.record_id == saved.record_id for record in canonical)
+    memory_b = MemoryStore(state_b)
+    memory_b._save_record(MemoryRecord.create(
+        kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id="task-one",
+        key="old_sqlite_fact", value="stale local task memory",
+        status=MemoryStatus.CONFIRMED, provenance={"root": str(clone), "task_id": "task-one"},
+    ))
+    compiler = ContextCompiler(state_b, memory_store=memory_b)
+    result = compiler.compile(ContextRequest(
+        task_id="task-one", root=str(clone), coordination_id=project_id,
+    ))
+    content = "\n".join(element.content for element in result.elements)
+    assert "Keep the same key on retries." in content
+    assert "stale local task memory" not in content
+
+    other_task = compiler.compile(ContextRequest(
+        task_id="task-two", root=str(clone), coordination_id=project_id,
+    ))
+    assert "Keep the same key on retries." not in "\n".join(element.content for element in other_task.elements)
 
 
 def test_memory_provider_failure_degrades_to_state_context_with_warning(tmp_path: Path):
@@ -286,7 +479,7 @@ def test_phase_pack_prioritizes_reuse_for_edit(tmp_path: Path):
     memory_store = MemoryStore(state_store)
     repo_root = str(tmp_path / "repository")
     memory_store.record(MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope="task",
         scope_id="task-1",
         key="broad fact",
