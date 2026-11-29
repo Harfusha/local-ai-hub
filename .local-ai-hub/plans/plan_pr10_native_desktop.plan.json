@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Local Windows native smoke could not verify foreground activation (SetForegroundWindow=False, foreground=0x0); F5 and local idle resource measurements remain unverified. CUA cursor access is denied. Exact-head Windows, Linux, and macOS CI/runtime receipts remain required.",
+      "blocker": "Current-worktree native UI automation remains unavailable: sky.launch_app on the current PR release binary returned GetCursorPos failed: Access is denied. (0x80070005); refreshed app inventory showed no window from this worktree. Earlier foreground activation and F5/runtime measurements remain unverified. Exact-head cross-platform CI and signing credentials/receipts remain open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -79,7 +79,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Focused receipts at HEAD 099bf0ff: desktop install suite 28 passed; config migration suite 19 passed; desktop release SBOM/signature/notarization and update contracts 16 passed; overview egui/AccessKit busy-state click 1 passed; desktop cutover source/import guard passed; Cargo fmt check, desktop binary Clippy (-D warnings), and diff check passed. Full suites deferred until implementation completes per user. Continue source parity audit and fix remaining gaps; physical runtime and exact-head cross-platform CI remain open, followed by full verification, independent audit and PR integration.",
+      "next_action": "Release-security fix: macOS bundle version now passes through the stable/QA tag parser matching release.yml; no raw Git tag reaches PlistBuddy. Fresh targeted receipts: tests/test_desktop_release.py 14 passed (includes malicious tag rejection and QA normalization), py_compile and diff check passed. Full suites remain deferred until implementation completion. Continue exact UI parity, performance, cross-platform runtime, installer/release acceptance and source audit; hosted runtime/signing receipts remain open.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

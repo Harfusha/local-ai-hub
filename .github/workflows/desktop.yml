@@ -130,6 +130,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
+          VERSION="$(python -c 'import sys; sys.path.insert(0, ".."); from tools.verify_desktop_release import release_version; print(release_version(sys.argv[1]))' "$GITHUB_REF_NAME")"
           for value in "$SIGNING_CERTIFICATE" "$SIGNING_PASSWORD" "$SIGNING_IDENTITY" "$APPLE_ID" "$APPLE_APP_SPECIFIC_PASSWORD" "$APPLE_TEAM_ID"; do
             [[ -n "$value" ]] || { echo 'Apple signing and notarization secrets are required.' >&2; exit 1; }
           done
@@ -163,8 +164,8 @@ jobs:
             <key>LSMinimumSystemVersion</key><string>12.0</string>
           </dict></plist>
           PLIST
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${GITHUB_REF_NAME#v}" "$app/Contents/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_REF_NAME#v}" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$app/Contents/Info.plist"
           codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           ditto -c -k --keepParent "$app" "$submission"

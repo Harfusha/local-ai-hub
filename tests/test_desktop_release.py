@@ -16,6 +16,29 @@ def test_desktop_sbom_targets_match_the_release_matrix():
     assert set(RUST_TARGETS) == set(verify_desktop_release.TARGETS)
 
 
+def test_release_tag_version_accepts_stable_and_qa_semver():
+    assert verify_desktop_release.release_version("v1.2.3") == "1.2.3"
+    assert verify_desktop_release.release_version("v1.2.3-qa.4") == "1.2.3"
+    assert verify_desktop_release.release_version("v01.2.3-qa.04") == "01.2.3"
+
+
+@pytest.mark.parametrize("tag", [
+    "1.2.3", "v1.2", "v1.2.3-rc.1", "v1.2.3+build.4",
+    "v1.2.3;Delete :CFBundleIdentifier", "v1.2.3\nInjected",
+])
+def test_release_tag_version_rejects_nonstable_or_command_injection(tag):
+    with pytest.raises(ValueError, match="stable or QA vMAJOR.MINOR.PATCH"):
+        verify_desktop_release.release_version(tag)
+
+
+def test_macos_signing_workflow_validates_tag_before_using_bundle_version():
+    workflow = (verify_desktop_release.ROOT / ".github/workflows/desktop.yml").read_text(encoding="utf-8")
+    assert "release_version(sys.argv[1])" in workflow
+    assert 'Set :CFBundleShortVersionString $VERSION' in workflow
+    assert 'Set :CFBundleVersion $VERSION' in workflow
+    assert "${GITHUB_REF_NAME#v}" not in workflow
+
+
 def test_desktop_sbom_rejects_duplicate_json_fields(tmp_path):
     from tools.desktop_sbom import _load
 

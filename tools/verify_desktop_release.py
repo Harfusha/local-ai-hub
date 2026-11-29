@@ -20,6 +20,19 @@ from tools.install_desktop import verify_archive
 from tools.desktop_sbom import RUST_TARGETS, verify_sbom
 
 TARGETS = (("Linux", "X64"), ("Windows", "X64"), ("macOS", "ARM64"), ("macOS", "X64"))
+_RELEASE_TAG = re.compile(
+    r"^v([0-9]+\.[0-9]+\.[0-9]+)(?:-qa\.[0-9]+)?$"
+)
+
+
+def release_version(tag: str) -> str:
+    """Return bundle version from the stable or QA tag grammar in release.yml."""
+    if not isinstance(tag, str):
+        raise ValueError("Expected stable or QA vMAJOR.MINOR.PATCH release tag")
+    match = _RELEASE_TAG.fullmatch(tag)
+    if match is None:
+        raise ValueError("Expected stable or QA vMAJOR.MINOR.PATCH release tag")
+    return match.group(1)
 
 
 def stage(source: Path, destination: Path, version: str, revision: str) -> None:
