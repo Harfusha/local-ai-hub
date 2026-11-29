@@ -3297,11 +3297,12 @@ def test_verification_cost_amendments_preserve_valid_receipts(stores):
         "execution_graph_revision": {
             "expected_revision": current.checkpoint.state_data.get("contract_revision", 1),
             "reason": "reprioritize verification estimate",
-            "patch": {"units": {"a": {"verification_cost": 40}}},
+            "patch": {"units": {"a": {"risk": 70, "verification_cost": 40}}},
         },
     }))
 
     assert changed.contract.slo_profile["verified_execution"]["units"]["a"]["verification_cost"] == 40
+    assert changed.contract.slo_profile["verified_execution"]["units"]["a"]["risk"] == 70
     assert set(changed.verification_receipts) == {"a"}
     assert verifier.completion(task.task_id).complete
 
@@ -3325,12 +3326,13 @@ def test_inventory_verification_cost_amendment_preserves_valid_receipt(stores):
         "execution_graph_revision": {
             "expected_revision": current.checkpoint.state_data.get("contract_revision", 1),
             "reason": "reprioritize verification estimate",
-            "patch": {"checks": {"review": {"verification_cost": 40}}},
+            "patch": {"checks": {"review": {"risk": 60, "verification_cost": 40}}},
         },
     }))
 
     assert changed.contract.slo_profile["verified_execution"]["inventory"]["checks"][0][
         "verification_cost"] == 40
+    assert changed.contract.slo_profile["verified_execution"]["inventory"]["checks"][0]["risk"] == 60
     assert set(changed.verification_receipts) == {"review: a"}
     assert verifier.completion(task.task_id).complete
 

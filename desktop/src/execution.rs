@@ -22,6 +22,11 @@ fn verification_cost_label(obligation: &Value) -> Option<String> {
     (1..=100).contains(&cost).then(|| format!("Declared verification cost estimate: {cost}/100"))
 }
 
+fn obligation_risk_label(obligation: &Value) -> Option<String> {
+    let risk = obligation.get("risk")?.as_u64()?;
+    (1..=100).contains(&risk).then(|| format!("Declared risk score: {risk}/100"))
+}
+
 fn next_obligation_target_label(obligation: &Value) -> Option<String> {
     let resource = obligation.get("resource")?.as_str()?.trim();
     if resource.is_empty() { return None; }
@@ -433,6 +438,7 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
         ui.heading("Next obligation");
         let next = &execution["next_obligation"];
         ui.label(label(next, "criterion"));
+        if let Some(risk) = obligation_risk_label(next) { ui.small(risk); }
         if let Some(cost) = verification_cost_label(next) { ui.small(cost); }
         if let Some(target) = next_obligation_target_label(next) { ui.small(target); }
         if let Some(parent) = next["parent"].as_str() {
@@ -887,6 +893,14 @@ mod tests {
             "resource": "src/api.py", "check": "review contract",
         })).as_deref(), Some("Target: src/api.py · review contract"));
         assert_eq!(next_obligation_target_label(&json!({"criterion": "review source"})), None);
+    }
+
+    #[test]
+    fn next_obligation_displays_only_bounded_declared_risk() {
+        assert_eq!(obligation_risk_label(&json!({"risk": 90})).as_deref(),
+                   Some("Declared risk score: 90/100"));
+        assert_eq!(obligation_risk_label(&json!({"risk": 0})), None);
+        assert_eq!(obligation_risk_label(&json!({"risk": "90"})), None);
     }
 
     #[test]

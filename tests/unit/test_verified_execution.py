@@ -238,6 +238,9 @@ def test_mutation_impact_tracks_ruby_importers(tmp_path):
     {"version": 1, "units": {"a": {"priority": True}}},
     {"version": 1, "units": {"a": {"verification_cost": True}}},
     {"version": 1, "units": {"a": {"verification_cost": 101}}},
+    {"version": 1, "units": {"a": {"risk": True}}},
+    {"version": 1, "units": {"a": {"risk": 0}}},
+    {"version": 1, "units": {"a": {"risk": 101}}},
     {"version": 1, "units": {"a": {"depends_on": ["a"]}}},
     {"version": 1, "units": {"a": {"parent": "missing"}}},
     {"version": 1, "units": {"a": {"parent": "b"}, "b": {"parent": "a"}}},
@@ -491,15 +494,17 @@ def test_inventory_rejects_conflicting_generated_metadata():
 def test_inventory_check_dependencies_apply_per_resource():
     contract = GoalContract("review", slo_profile={"verified_execution": {"version": 1,
         "inventory": {"resources": ["a", "b"], "checks": [
-            {"name": "inspect", "verification_cost": 25, "evidence_type": "source_review"},
+            {"name": "inspect", "risk": 85, "verification_cost": 25, "evidence_type": "source_review"},
             {"name": "verify", "depends_on": ["inspect"], "priority": 90,
-             "verification_cost": 10, "evidence_type": "test"},
+             "risk": 40, "verification_cost": 10, "evidence_type": "test"},
         ]},
     }})
     config = contract.slo_profile["verified_execution"]
     assert config["units"]["verify: a"]["depends_on"] == ["inspect: a"]
     assert config["units"]["inspect: a"]["verification_cost"] == 25
     assert config["units"]["verify: a"]["verification_cost"] == 10
+    assert config["units"]["inspect: a"]["risk"] == 85
+    assert config["units"]["verify: a"]["risk"] == 40
     assert config["units"]["verify: b"]["depends_on"] == ["inspect: b"]
     assert GoalContract.from_dict(contract.to_dict()) == contract
     result = execution_projection(contract.acceptance_criteria, config,
