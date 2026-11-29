@@ -838,7 +838,7 @@ def test_retired_repo_context_compile_rejects_before_transport(monkeypatch) -> N
     assert calls == []
 
 
-def test_mcp_artifact_page_rejects_store_slice_larger_than_text_limit(monkeypatch, tmp_path) -> None:
+def test_mcp_artifact_page_returns_truthful_prefix_when_wire_budget_is_small(monkeypatch, tmp_path) -> None:
     store = ArtifactStore(tmp_path / "artifacts")
     artifact_id = store.put("small cap payload " * 100, kind="text")
     client = local_ai_mcp.HubClient(auto_start=False)
@@ -852,30 +852,35 @@ def test_mcp_artifact_page_rejects_store_slice_larger_than_text_limit(monkeypatc
             max_chars=payload["max_chars"] + 1,
         )
 
-    monkeypatch.setattr(local_ai_mcp, "MAX_TEXT", 128)
+    monkeypatch.setattr(local_ai_mcp, "MAX_TEXT", 6000)
     monkeypatch.setattr(local_ai_mcp, "CLIENT", client)
     monkeypatch.setattr(client, "post", get_artifact)
     result = asyncio.run(
         local_ai_mcp.mcp.call_tool(
             "local_ai_artifact",
-            {"action": "get", "artifact_id": artifact_id, "offset": 0, "max_chars": 128},
+            {"action": "get", "artifact_id": artifact_id, "offset": 0, "max_chars": 5000,
+             "max_response_tokens": 128},
         )
     )
     if isinstance(result, tuple):
         content = result[0][0]
+        structured = result[1]
     else:
         assert isinstance(result, list) and result
         content = result[0]
+        structured = json.loads(content.text)
     assert isinstance(content, t.TextContent)
     parsed = json.loads(content.text)
-    assert artifact_calls[0][1]["max_chars"] == 128
-    assert parsed["success"] is False
-    assert parsed["error"] == (
-        "Artifact page exceeds configured MCP text limit; "
-        "increase compact_max_text_chars and retry."
-    )
-    assert "text" not in parsed
-    assert "next_offset" not in parsed
+    assert isinstance(structured, dict), structured
+    assert artifact_calls[0][1]["max_chars"] == 5000
+    assert structured["success"] is True
+    assert structured["text"]
+    assert structured["text"] == ("small cap payload " * 100)[:len(structured["text"])]
+    assert len(structured["text"]) < len("small cap payload " * 100)
+    assert structured["offset"] == 0 and structured["next_offset"] == len(structured["text"])
+    assert structured["partial"] is True and structured["complete"] is False
+    assert structured["response_budget"]["returned_tokens"] <= 128
+    assert parsed == {"text": structured["text"], "next_offset": structured["next_offset"]}
 
 
 def test_in_memory_stdio_handles_eight_concurrent_status_calls(monkeypatch) -> None:

@@ -16,6 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from local_ai_hub.project_config import resolve_project_config
+from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
 
 from .models import PlanLifecycle
 from .schema_validation import (
@@ -285,15 +286,19 @@ class RepoPlanWorkspace:
         lifecycle: str | None = None,
         query: str | None = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """List plans in the workspace with metadata and task counts."""
         if not self.plans_dir.exists():
             return []
 
         plans: list[dict[str, Any]] = []
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
-            raise RepoPlanValidationError("limit must be an integer from 1 to 1000")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1001:
+            raise RepoPlanValidationError("limit must be an integer from 1 to 1001")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset + limit > MAX_PAGE_WINDOW + 1:
+            raise RepoPlanValidationError(f"offset + limit must not exceed {MAX_PAGE_WINDOW}")
         query_clean = (query or "").strip().lower()
+        matched = 0
 
         for path in sorted(self.plans_dir.glob("*.plan.json")):
             rel_path = path.relative_to(self.repo_root).as_posix()
@@ -301,7 +306,9 @@ class RepoPlanWorkspace:
                 data, rev = self.storage.read_plan_file(rel_path)
             except Exception as exc:
                 logger.warning("Failed to load plan %s: %s", path, exc)
-                plans.append({"invalid": True, "rel_path": rel_path, "error": str(exc)})
+                if matched >= offset:
+                    plans.append({"invalid": True, "rel_path": rel_path, "error": str(exc)})
+                matched += 1
                 if len(plans) >= limit:
                     break
                 continue
@@ -316,6 +323,11 @@ class RepoPlanWorkspace:
                 searchable = f"{data.get('id', '')} {title} {desc}".lower()
                 if query_clean not in searchable:
                     continue
+
+            if matched < offset:
+                matched += 1
+                continue
+            matched += 1
 
             try:
                 updated_at = path.stat().st_mtime

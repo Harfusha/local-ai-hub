@@ -27,7 +27,7 @@ def local_ai_work(
     max_output_tokens: int = 0,
     keep_failed_workspace: bool = False,
     extra_fields: list[str] | None = None,
-    max_response_tokens: int = 0,
+    max_response_tokens: int | None = None,
     reuse_key: str = "",
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Whole-task local execution with durable verified handoff. See dynamic description for policy and response projection."""

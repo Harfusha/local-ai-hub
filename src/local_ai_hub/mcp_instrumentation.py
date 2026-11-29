@@ -365,6 +365,9 @@ def _agent_output(
             items = value.get(field)
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
                 result[field] = items
+        if tool == "local_ai_artifact" and arguments.get("action") == "source" and value.get("success") is True:
+            from .source_slice import SOURCE_SLICE_FIELDS
+            result.update({field: value[field] for field in SOURCE_SLICE_FIELDS if field in value})
     operation = arguments.get("laya_operation")
     if (tool == "local_ai_coord" and arguments.get("action") == "curate_dataset"
             and isinstance(operation, dict) and operation.get("action") == "runtime_status"
@@ -380,10 +383,11 @@ def _agent_output(
 
     # local_ai_status already has a dedicated compact projection above. The
     # generic minimal projection drops its required readiness identity fields.
-    if profile == "minimal" and tool != "local_ai_status" and isinstance(result, dict) and result.get("success") is True:
+    source_slice = tool == "local_ai_artifact" and arguments.get("action") == "source"
+    if profile == "minimal" and tool != "local_ai_status" and not source_slice and isinstance(result, dict) and result.get("success") is True:
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
-    return services_module._reconcile_existing_budget(result) or result
+    return result if source_slice else services_module._reconcile_existing_budget(result) or result
 
 def _instrumented_tool(services_module: Any = None):
     if services_module is None:

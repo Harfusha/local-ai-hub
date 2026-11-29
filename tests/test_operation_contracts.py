@@ -15,6 +15,7 @@ from local_ai_hub.client import HubClient
 from local_ai_hub import mcp_server as local_ai_mcp
 from local_ai_hub.operation_contracts import (
     OPERATION_CONTRACTS,
+    operation_action_guide,
     operation_actions,
     operation_guide_cards,
     operation_input_schema,
@@ -95,30 +96,52 @@ def test_coord_task_list_exposes_and_scopes_pagination():
     ) is not None
 
 
-def test_coord_task_create_accepts_only_one_contract_object():
+def test_coord_task_create_requires_canonical_contract():
     action = OPERATION_CONTRACTS["local_ai_coord"]["actions"]["task_create"]
-    assert set(action["allowed"]) == {"root", "task_id", "contract"}
     assert set(action["required"]) == {"root", "contract"}
+    assert set(action["allowed"]) == {"root", "task_id", "contract"}
+    schema = operation_input_schema("local_ai_coord", "task_create")
+    assert set(schema["required"]) == {"action", "root", "contract"}
+    contract_schema = schema["properties"]["contract"]
+    assert contract_schema["required"] == ["goal"]
+    assert set(contract_schema["properties"]) == {
+        "goal", "description", "acceptance_criteria", "scope", "non_goals",
+        "constraints", "risk_profile", "slo_profile",
+    }
+    assert contract_schema["properties"]["acceptance_criteria"] == {
+        "type": "array", "items": {"type": "string"},
+    }
+    assert contract_schema["properties"]["scope"]["enum"] == [
+        "global", "repository", "clone", "worktree", "branch", "task", "session",
+    ]
+    assert {"goal", "objective"}.isdisjoint(schema["properties"])
+    assert "objective" not in operation_tool_input_schema("local_ai_coord")["properties"]
     assert validate_operation_arguments(
         "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g"}},
     ) is None
-    for field, value in {
-        "goal": "g", "task": "g", "title": "g", "description": "g",
-        "acceptance_criteria": ["a"], "criteria": ["a"], "scope": "task",
-        "paths": ["src/a.py"], "path": "src/a.py", "file": "src/a.py",
-    }.items():
+    for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
-            "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g"}, field: value},
+            "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
         ) is not None
 
 
-def test_coord_task_create_non_empty_contract_uses_object_constraint():
-    schema = operation_parameters_schema("local_ai_coord")
-    task_create = next(
-        rule["then"] for rule in schema["allOf"]
-        if rule.get("if", {}).get("properties", {}).get("action", {}).get("enum") == ["task_create"]
+def test_coord_task_create_contract_requires_non_empty_goal():
+    error = validate_operation_arguments(
+        "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "  "}},
     )
-    assert task_create["properties"]["contract"] == {"minProperties": 1}
+    assert error == "task_create requires contract.goal"
+
+
+def test_context_guard_schema_requires_task_identity_when_guarded():
+    for schema in (
+        operation_input_schema("local_ai_repo", "context"),
+        operation_action_guide("local_ai_repo", "context")["input_schema"],
+    ):
+        assert any(
+            rule.get("if", {}).get("properties", {}).get("guarded", {}).get("const") is True
+            and "task_id" in rule.get("then", {}).get("required", ())
+            for rule in schema.get("allOf", ())
+        )
 
 
 def test_coord_laya_decision_is_base_action_and_requires_only_repository_root():
@@ -625,9 +648,12 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "action" not in status
     assert "graph" not in repo["action"]["enum"]
     assert "dry_run" not in repo and "edits" not in repo
+    assert "" not in repo["phase"]["enum"]
+    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]
+    assert coord["limit"]["default"] == 50
     assert schemas["local_ai_repo"]["parameters"]["properties"]["max_response_tokens"]["minimum"] == 128
 
     work_parameters = schemas["local_ai_work"]["parameters"]
@@ -970,7 +996,10 @@ def test_coord_verify_receipt_validates_nested_schema_types():
 def test_runtime_validation_enforces_registered_schema_constraints():
     assert validate_operation_arguments(
         "local_ai_artifact", "list", {"max_response_tokens": -1}
-    ) == "max_response_tokens must be >= 128 for action='list'"
+    ) == "max_response_tokens must be at least 128 when provided"
+    assert validate_operation_arguments(
+        "local_ai_artifact", "list", {"max_response_tokens": 0}
+    ) == "max_response_tokens must be at least 128 when provided"
     assert validate_operation_arguments(
         "local_ai_artifact", "list", {"response_profile": "unregistered"}
     ) == "response_profile must be one of minimal, compact, standard, debug, delta, dense for action='list'"

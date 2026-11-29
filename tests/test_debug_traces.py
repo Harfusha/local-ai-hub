@@ -1066,6 +1066,26 @@ def test_full_payload_content_pages_reconstruct_retained_session_and_event_data(
     assert last_page["content_page"]["offset"] == len(output)
 
 
+def test_full_payload_content_page_shrinks_to_hard_wire_budget(tmp_path):
+    store = DebugTraceStore(_config(
+        tmp_path,
+        max_session_text_bytes=2 * 1024 * 1024,
+        max_detail_response_bytes=400,
+    ))
+    trace_id = store.start(kind="async_job", action="reason")
+    output = "😀" * 1000
+    store.update(trace_id, output=output)
+
+    page = store.detail(trace_id, full_payload=True, content_field="output")
+
+    assert page["success"] is True, page
+    content = page["content_page"]
+    assert content["text"] and output.startswith(content["text"])
+    assert content["next_offset"] == len(content["text"])
+    assert content["has_more"] is True
+    assert page["response_bytes"] <= store.max_detail_response_bytes
+
+
 def test_large_unicode_content_pages_use_indexed_chunks_at_late_offsets(tmp_path):
     store = DebugTraceStore(_config(
         tmp_path,

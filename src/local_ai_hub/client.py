@@ -1772,8 +1772,8 @@ class HubClient:
         return self.coord(action="plan_init", root=root)
 
     def list_plans(self, root: str, query: str = "", lifecycle: str | None = None,
-                   limit: int = 5) -> dict[str, Any]:
-        arguments = dict(root=root, query=query, limit=limit)
+                   limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        arguments = dict(root=root, query=query, limit=limit, offset=offset)
         if lifecycle is not None:
             arguments["lifecycle"] = lifecycle
         return self.coord(action="plan_list", **arguments)

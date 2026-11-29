@@ -55,10 +55,12 @@ def _compact(
     raw_value = value
     exact_artifact_text = None
     exact_artifact_slices = None
+    exact_source_text = None
     if (
         task_kind == "artifact" and isinstance(raw_value, dict)
         and raw_value.get("action") == "source" and isinstance(raw_value.get("text"), str)
     ):
+        exact_source_text = raw_value["text"]
         requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
         page_limit = min(services_module.MAX_TEXT, max(1, requested // 4))
         if len(raw_value["text"]) > page_limit:
@@ -135,6 +137,13 @@ def _compact(
         and raw_value["total_items"] >= 0
     ):
         compact_max_items = max(compact_max_items, raw_value["total_items"])
+    if (
+        task_kind == "coord"
+        and options.get("action") == "plan_list"
+        and isinstance(raw_value, dict)
+        and isinstance(raw_value.get("plans"), list)
+    ):
+        compact_max_items = max(compact_max_items, len(raw_value["plans"]))
     compacted = services_module.compact_result(
         projected,
         max_text_chars=services_module.MAX_TEXT,
@@ -250,7 +259,8 @@ def _compact(
                'lexical_total_matches', 'lexical_count_exact', 'lexical_priority', 'candidate_count', 'candidate_count_exact',
                'rag_candidate_count', 'rag_candidate_count_exact', 'degraded', 'degradation_reason', 'reranker',
                'sources') if task_kind == "search" else ()),
-            *(('slices', 'truncated', 'budget_limited') if task_kind == "artifact" else ()),
+            *(('slices', 'truncated', 'budget_limited', 'kind', 'text', 'offset', 'next_offset', 'total_chars', 'sections')
+              if artifact_page else (('slices', 'truncated', 'budget_limited') if task_kind == "artifact" else ())),
             *(SOURCE_SLICE_FIELDS if source_slice and raw_value.get("success") is True else ()),
             *(services_module._CONTEXT_PROTECTED_KEYS if task_kind in {"context", "context_compile"} else ()),
             *(services_module._STATUS_PROTECTED_KEYS if task_kind == "status" else ()),
@@ -259,6 +269,11 @@ def _compact(
             *(services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if task_kind == "hardware_benchmark" else ()),
             *(services_module._VERIFY_PROTECTED_KEYS if task_kind == "verify" else ()),
         )))
+        pubsub_source = (
+            services_module.copy.deepcopy(compacted)
+            if pubsub_messages is not None and isinstance(compacted, dict)
+            else None
+        )
         compacted = services_module.budget_response(
             compacted,
             max_tokens=requested,
@@ -273,8 +288,55 @@ def _compact(
             or services_module.json.dumps(compacted.get("messages"), sort_keys=True, separators=(",", ":"))
             != services_module.json.dumps(pubsub_messages, sort_keys=True, separators=(",", ":"))
         ):
-            return {"success": False, "status_code": 413, "terminal": True, "retryable": False,
-                    "error": "Pubsub messages exceed response budget; reduce limit or increase max_response_tokens"}
+            source = pubsub_source
+            after_seq = options.get("after_seq", 0)
+            if after_seq is None:
+                after_seq = 0
+            if (isinstance(source, dict) and isinstance(source.get("messages"), list)
+                    and len(source["messages"]) > 1 and type(after_seq) is int and after_seq >= 0):
+                sequences = []
+                for message in source["messages"]:
+                    sequence = message.get("sequence", message.get("seq")) if isinstance(message, dict) else None
+                    if type(sequence) is not int or sequence <= (sequences[-1] if sequences else after_seq):
+                        sequences = []
+                        break
+                    sequences.append(sequence)
+                low, high, best = 1, len(sequences) - 1, None
+                while sequences and low <= high:
+                    count = (low + high) // 2
+                    prefix = source["messages"][:count]
+                    candidate = services_module.copy.deepcopy(source)
+                    candidate.update(
+                        messages=prefix, count=count, cursor=sequences[count - 1],
+                        has_more=True, partial=True, truncated=True, complete=False,
+                        response_budget={
+                            "requested_tokens": requested,
+                            "original_tokens": services_module.json_tokens(source),
+                            "returned_tokens": 0, "truncated": True,
+                            "unit": "estimated_tokens",
+                        },
+                    )
+                    prefix_budget = services_module.budget_response(
+                        candidate, max_tokens=requested, profile=profile,
+                        protected_keys=tuple(dict.fromkeys((
+                            *protected_keys, "count", "cursor", "has_more", "partial", "truncated", "complete",
+                        ))), token_metadata=services_module.efficiency_metadata(),
+                    )
+                    if (isinstance(prefix_budget, dict) and prefix_budget.get("success") is True
+                            and prefix_budget.get("messages") == prefix
+                            and prefix_budget.get("cursor") == sequences[count - 1]
+                            and services_module.json_tokens(prefix_budget) <= requested):
+                        best = prefix_budget
+                        low = count + 1
+                    else:
+                        high = count - 1
+                if best is None:
+                    return {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                            "error": "The first complete pubsub message exceeds response budget; increase max_response_tokens"}
+                compacted = best
+            else:
+                return {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                        "error": "The first complete pubsub message exceeds response budget; increase max_response_tokens"}
         if wait_event is not None and any(
             key in wait_event and (not isinstance(compacted, dict) or key not in compacted
                 or services_module.json.dumps(compacted[key], sort_keys=True, separators=(",", ":"))
@@ -352,31 +414,43 @@ def _compact(
             or not exact_artifact_text.startswith(returned_text)
         ):
             compacted = {key: raw_value[key] for key in (
-                "success", "artifact_id", "offset", "kind", "total_chars", "sections",
-                "sections_truncated", "response_budget",
+                "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
             ) if key in raw_value}
-            compacted.update(text="", next_offset=raw_value["offset"], partial=True,
+            compacted.update(text=exact_artifact_text[:max(1, requested // 16)],
+                             next_offset=raw_value["offset"] + min(len(exact_artifact_text), max(1, requested // 16)), partial=True,
                              truncated=True, complete=False, has_more=True, budget_limited=True)
         else:
             compacted["text"] = returned_text
             compacted["next_offset"] = raw_value["offset"] + len(returned_text)
             if compacted["next_offset"] < raw_value["next_offset"]:
                 compacted.update(partial=True, truncated=True, complete=False, has_more=True)
-    if source_slice and raw_value.get("success") is True and isinstance(compacted, dict) and compacted.get("success") is True:
+    if source_slice and raw_value.get("success") is True and exact_source_text is not None:
         identity_fields = tuple(key for key in SOURCE_SLICE_FIELDS if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
-        returned_text = compacted.get("text")
+        returned_text = compacted.get("text") if isinstance(compacted, dict) else None
         truncation_marker = " […truncated…]"
         if isinstance(returned_text, str) and returned_text.endswith(truncation_marker):
             returned_text = returned_text[:-len(truncation_marker)]
         if (
-            any(compacted.get(key) != raw_value.get(key) for key in identity_fields)
+            not isinstance(compacted, dict)
+            or compacted.get("success") is not True
+            or any(compacted.get(key) != raw_value.get(key) for key in identity_fields)
             or not isinstance(returned_text, str)
-            or not raw_value["text"].startswith(returned_text)
+            or not exact_source_text.startswith(returned_text)
         ):
-            compacted = {
-                "success": False, "status_code": 413, "terminal": True, "retryable": False,
-                "error": "Exact source slice exceeds response budget; increase max_response_tokens or reduce the range/max_chars",
-            }
+            requested, _profile, _reuse_key, _enabled = services_module._response_budget(task_kind, options)
+            returned_text = exact_source_text[:max(1, requested // 16)]
+            compacted = {"success": True, **{key: raw_value[key] for key in SOURCE_SLICE_FIELDS if key in raw_value}}
+            prior_lines = len(exact_source_text.splitlines())
+            returned_lines = len(returned_text.splitlines())
+            compacted.update(
+                text=returned_text,
+                line_end=raw_value["line_end"] - max(0, prior_lines - returned_lines),
+                next_offset=raw_value["offset"] + len(returned_text),
+                truncated=True,
+                complete=False,
+            )
+            if isinstance(value, dict) and isinstance(value.get("response_budget"), dict):
+                compacted["response_budget"] = value["response_budget"]
         else:
             compacted["text"] = returned_text
             compacted["line_end"] = raw_value["line_start"] + max(0, len(returned_text.splitlines()) - 1)

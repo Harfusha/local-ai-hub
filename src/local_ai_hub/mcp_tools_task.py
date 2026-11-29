@@ -73,7 +73,7 @@ def local_ai_task(
     operation: Literal["fix", "review", "describe"] | None = None,
     language: str = "auto",
     extra_fields: list[str] | None = None,
-    max_response_tokens: int = 0,
+    max_response_tokens: int | None = None,
     response_profile: str = "",
     reuse_key: str = "",
     code: str = "",

@@ -73,6 +73,40 @@ def test_real_public_plan_lifecycle(public_planner):
     assert archived["plan"]["lifecycle"] == "archived"
 
 
+def test_public_plan_list_returns_truthful_pages(public_planner):
+    services, root = public_planner
+    assert services.plan_init(root=root)["success"]
+    for index in range(4):
+        assert services.plan_create(root=root, plan_id=f"plan_{index}", title=f"Plan {index}")["success"]
+
+    first = services.plan_list(root=root, limit=2, offset=0)
+    second = services.plan_list(root=root, limit=2, offset=first["next_offset"])
+
+    assert [plan["id"] for plan in first["plans"]] == ["plan_0", "plan_1"]
+    assert first["offset"] == 0 and first["next_offset"] == 2
+    assert first["partial"] is True and first["complete"] is False
+    assert [plan["id"] for plan in second["plans"]] == ["plan_2", "plan_3"]
+    assert second["offset"] == 2 and second["next_offset"] is None
+    assert second["partial"] is False and second["complete"] is True
+
+
+def test_plan_list_schema_publishes_bounded_default_and_cursor():
+    schema = operation_input_schema("local_ai_coord", "plan_list")
+    assert schema["properties"]["limit"]["default"] == 50
+    assert schema["properties"]["offset"]["default"] == 0
+    assert schema["properties"]["offset"]["minimum"] == 0
+
+
+def test_hub_client_list_plans_forwards_cursor(monkeypatch):
+    client = HubClient.__new__(HubClient)
+    forwarded = {}
+    monkeypatch.setattr(client, "coord", lambda **kwargs: forwarded.update(kwargs) or {"success": True})
+
+    assert client.list_plans("C:/repo", limit=20, offset=40)["success"] is True
+    assert forwarded == {"action": "plan_list", "root": "C:/repo", "query": "",
+                         "limit": 20, "offset": 40}
+
+
 @pytest.mark.parametrize("revision", [0, False, "", [], {}])
 def test_public_revision_rejects_coercion(public_planner, revision):
     services, root = public_planner
@@ -160,19 +194,24 @@ def test_http_plan_endpoint_ignores_shared_changed_paths_transport_metadata(publ
     from local_ai_hub.http_post_repository_analysis import handle_post_plan
 
     services, root = public_planner
+    assert services.plan_init(root=root)["success"]
+    for index in range(3):
+        assert services.plan_create(root=root, plan_id=f"plan_{index}", title=f"Plan {index}")["success"]
     responses = []
     handler = SimpleNamespace(_send=lambda code, body: responses.append((code, body)))
 
     assert handle_post_plan(
         handler,
-        {"root": root, "changed_paths": ["src/changed.py"]},
+        {"root": root, "limit": 1, "offset": 1, "changed_paths": ["src/changed.py"]},
         "/api/coord/plan_list",
         SimpleNamespace(services=services),
     )
     code, body = responses[0]
     assert code == 200
     assert body["success"] is True
-    assert body["plans"] == []
+    assert [plan["id"] for plan in body["plans"]] == ["plan_1"]
+    assert body["offset"] == 1 and body["next_offset"] == 2
+    assert body["has_more"] is True
 
 
 def test_real_http_client_mcp_plan_roundtrip(public_planner, monkeypatch):
