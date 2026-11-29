@@ -20,7 +20,7 @@ containing `slo_profile.verified_execution`:
       "require_independent_critic": true,
       "required_dimensions": ["contract", "integration", "documentation"],
       "units": {
-        "review API contract": {"dimension": "contract", "priority": 80},
+        "review API contract": {"dimension": "contract", "priority": 80, "verification_cost": 20},
         "consumer integration test": {"dimension": "integration", "depends_on": ["review API contract"], "priority": 90},
         "review documentation": {"dimension": "documentation"}
       }
@@ -42,11 +42,17 @@ Run the configured critic explicitly with
 `python tools/hubctl.py execution --task-id <id> --root <repo> --critic-review`.
 The completion result includes `execution` with exact coverage counts,
 per-dimension counts, a bounded remaining preview and the highest-priority
-unblocked next obligation. Status comes from the persisted receipt evaluator,
+unblocked next obligation. Equal-priority and equal-fanout obligations use
+the optional contract-declared `verification_cost` estimate (integer 1–100;
+lower first; missing estimates sort last). It is a planning estimate, not
+measured runtime cost. Status comes from the persisted receipt evaluator,
 not agent-reported progress. Stale prerequisites prevent dependents from
 counting toward coverage. A new prerequisite receipt also supersedes any older
 receipt of a dependent obligation; reverify the affected chain in dependency
-order. Independent valid receipts remain counted, subject to the existing
+order. An open blocking problem promotes its unresolved criterion and graph
+prerequisites ahead of unrelated obligations; ordinary priority, dependent
+fanout and verification-cost ordering applies within the remaining choices.
+Independent valid receipts remain counted, subject to the existing
 repository revision and mutation-generation gates. Project-configured verification obligations are
 included when the evaluator applies project rules. Receipt IDs are informational.
 
@@ -154,6 +160,10 @@ Each inventory check may also specify `depends_on` with the exact names of
 other checks in the matrix. The compiler expands those prerequisites separately
 for every resource, rejects cycles, and prevents explicit unit metadata from
 removing them. For example, `verify` can depend on `inspect` and `repair`.
+Checks and individual units may declare `verification_cost` from 1 to 100.
+The server considers it only after priority and dependent fanout when choosing
+the next unblocked obligation; an omitted estimate is unknown and sorts after
+declared estimates. The Work Center labels the value as an estimate.
 
 The verification preview includes advisory evidence age. An active incomplete
 task without a recently validated receipt for 15 minutes is flagged
@@ -960,10 +970,11 @@ of an existing criterion must be retained. The server checks the normalized
 graph including problem-confirmation edges, rejects cycles, validates bounded
 metadata, and preserves inventory membership and repository policy. A `units`
 amendment may change an obligation's `dimension` or `evidence_type`; its receipt
-and receipts for downstream obligations are retired. Priority changes do not
-retire receipts. For inventory-generated obligations, a `checks` amendment maps
-an existing check name to `dimension`, `evidence_type`, or `priority` updates
-applied to each resource for that check. Check names, resources, scope,
+and receipts for downstream obligations are retired. Priority and verification
+cost estimate changes do not retire receipts. For inventory-generated
+obligations, a `checks` amendment maps an existing check name to `dimension`,
+`evidence_type`, `priority`, or `verification_cost` updates applied to each
+resource for that check. Check names, resources, scope,
 exclusions, policy digests, and semantic impact manifests cannot change through
 graph steering. New required dimensions must retain all old required dimensions
 and be represented by obligations.

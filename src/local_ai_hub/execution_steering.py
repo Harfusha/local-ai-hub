@@ -53,7 +53,9 @@ def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[
             if update is None:
                 amended_checks.append(dict(check))
                 continue
-            if type(update) is not dict or set(update) - {"dimension", "evidence_type", "priority"}:
+            if type(update) is not dict or set(update) - {
+                "dimension", "evidence_type", "priority", "risk", "verification_cost",
+            }:
                 raise ValueError("invalid inventory check metadata amendment")
             amended_checks.append({**check, **update})
         candidate_inventory["checks"] = amended_checks
@@ -71,7 +73,9 @@ def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[
                 criterion = f"{name}: {resource}"
                 units[criterion] = {**units.get(criterion, {}), **update}
     for name, amendment in raw_units.items():
-        if type(amendment) is not dict or set(amendment) - {"dimension", "evidence_type", "priority", "depends_on"}:
+        if type(amendment) is not dict or set(amendment) - {
+            "dimension", "evidence_type", "priority", "risk", "verification_cost", "depends_on",
+        }:
             raise ValueError("invalid graph amendment unit")
         previous = units.get(name, {})
         if name in existing:

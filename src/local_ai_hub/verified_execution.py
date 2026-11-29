@@ -229,7 +229,7 @@ def expand_declared_inventory(
     check_names: set[str] = set()
     normalized_checks: list[dict[str, Any]] = []
     for check in checks:
-        if type(check) is not dict or set(check) - {"name", "dimension", "priority", "verification_cost", "depends_on", "evidence_type"}:
+        if type(check) is not dict or set(check) - {"name", "dimension", "priority", "risk", "verification_cost", "depends_on", "evidence_type"}:
             raise ValueError("invalid inventory check")
         name = _canonical(check.get("name"), "check name", 100)
         if ":" in name or name in check_names:
@@ -239,6 +239,9 @@ def expand_declared_inventory(
         priority = check.get("priority", 0)
         if type(priority) is not int or not 0 <= priority <= 100:
             raise ValueError("inventory check priority must be an integer from 0 to 100")
+        risk = check.get("risk")
+        if risk is not None and (type(risk) is not int or not 1 <= risk <= 100):
+            raise ValueError("inventory check risk must be an integer from 1 to 100")
         verification_cost = check.get("verification_cost")
         if verification_cost is not None and (type(verification_cost) is not int or not 1 <= verification_cost <= 100):
             raise ValueError("inventory check verification_cost must be an integer from 1 to 100")
@@ -254,6 +257,7 @@ def expand_declared_inventory(
             raise ValueError("every inventory check requires an explicit evidence_type")
         normalized_checks.append({
             "name": name, "dimension": dimension, "priority": priority,
+            **({"risk": risk} if risk is not None else {}),
             **({"verification_cost": verification_cost} if verification_cost is not None else {}),
             **({"evidence_type": evidence} if evidence is not None else {}),
             **({"depends_on": list(dependencies)} if dependencies else {}),
@@ -270,6 +274,8 @@ def expand_declared_inventory(
         for check in normalized_checks:
             criterion = f"{check['name']}: {resource}"
             expected = {"dimension": check["dimension"], "priority": check["priority"]}
+            if "risk" in check:
+                expected["risk"] = check["risk"]
             if "verification_cost" in check:
                 expected["verification_cost"] = check["verification_cost"]
             if "evidence_type" in check:
@@ -342,7 +348,7 @@ def normalize_execution(criteria: Sequence[str], raw: Any) -> dict[str, Any]:
         raise ValueError("every criterion requires an explicit evidence_type")
     units: dict[str, dict[str, Any]] = {}
     for criterion, metadata in supplied.items():
-        if type(metadata) is not dict or set(metadata) - {"dimension", "depends_on", "priority", "verification_cost", "evidence_type", "parent"}:
+        if type(metadata) is not dict or set(metadata) - {"dimension", "depends_on", "priority", "risk", "verification_cost", "evidence_type", "parent"}:
             raise ValueError("invalid execution unit metadata")
         dimension = _canonical(metadata.get("dimension", "general"), "dimension", 64)
         dependencies = metadata.get("depends_on", [])
@@ -356,6 +362,9 @@ def normalize_execution(criteria: Sequence[str], raw: Any) -> dict[str, Any]:
         priority = metadata.get("priority", 0)
         if type(priority) is not int or not 0 <= priority <= 100:
             raise ValueError("execution priority must be an integer from 0 to 100")
+        risk = metadata.get("risk")
+        if risk is not None and (type(risk) is not int or not 1 <= risk <= 100):
+            raise ValueError("execution risk must be an integer from 1 to 100")
         verification_cost = metadata.get("verification_cost")
         if verification_cost is not None and (type(verification_cost) is not int or not 1 <= verification_cost <= 100):
             raise ValueError("verification_cost must be an integer from 1 to 100")
@@ -368,6 +377,7 @@ def normalize_execution(criteria: Sequence[str], raw: Any) -> dict[str, Any]:
             if parent not in criteria or parent == criterion:
                 raise ValueError("invalid execution parent obligation")
         units[criterion] = {"dimension": dimension, "depends_on": list(dependencies), "priority": priority,
+                            **({"risk": risk} if risk is not None else {}),
                             **({"verification_cost": verification_cost} if verification_cost is not None else {}),
                             **({"evidence_type": evidence} if evidence is not None else {}),
                             **({"parent": parent} if parent is not None else {})}
@@ -441,6 +451,7 @@ def execution_projection(
     receipt_observed_at: Mapping[str, float] | None = None,
     include_verified_criteria: bool = False,
     confirmation_dependencies: Mapping[str, Sequence[str]] | None = None,
+    blocking_criteria: Sequence[str] = (),
     obligation_offset: int = 0,
     obligation_limit: int = MAX_PREVIEW,
 ) -> dict[str, Any]:
@@ -451,6 +462,17 @@ def execution_projection(
         raise ValueError(f"obligation_limit must be between 1 and {MAX_PREVIEW}")
     normalized = normalize_execution(criteria, config)
     units = normalized["units"]
+    preferred_blockers = set(blocking_criteria)
+    if (len(preferred_blockers) != len(blocking_criteria)
+            or any(type(criterion) is not str or criterion not in units for criterion in blocking_criteria)):
+        raise ValueError("blocking criteria must be unique members of the execution contract")
+    pending_dependencies = [dependency for criterion in preferred_blockers
+                            for dependency in units[criterion]["depends_on"]]
+    while pending_dependencies:
+        dependency = pending_dependencies.pop()
+        if dependency not in preferred_blockers:
+            preferred_blockers.add(dependency)
+            pending_dependencies.extend(units[dependency]["depends_on"])
     declared = set(criteria)
     for criterion, dependencies in (confirmation_dependencies or {}).items():
         if criterion not in declared or set(dependencies) - declared or criterion in dependencies:
@@ -510,6 +532,7 @@ def execution_projection(
             "depends_on": list(dependencies),
             **({"verification_cost": metadata["verification_cost"]}
                if "verification_cost" in metadata else {}),
+            **({"risk": metadata["risk"]} if "risk" in metadata else {}),
             **({"evidence_type": metadata["evidence_type"]} if "evidence_type" in metadata else {}),
             **({"parent": metadata["parent"]} if "parent" in metadata else {}),
         }
@@ -536,7 +559,9 @@ def execution_projection(
             rows.append(row)
         if status in {"unverified", "stale"}:
             ready.append(row)
-    ready.sort(key=lambda row: (-row["priority"], -row["dependent_count"],
+    ready.sort(key=lambda row: (row["criterion"] not in preferred_blockers,
+                                -row["priority"], -row["dependent_count"],
+                                -row.get("risk", 0),
                                 row.get("verification_cost", 101),
                                 row["criterion"]))
     total = len(ordered)

@@ -3018,6 +3018,40 @@ def test_verified_execution_problem_requires_separate_confirmation(stores):
     assert task_store.complete(task.task_id).status is TaskStatus.COMPLETED
 
 
+def test_open_blocking_problem_precedes_unrelated_higher_priority_obligation(stores):
+    task_store, verifier = stores
+    task = task_store.create(
+        _test_contract(
+            goal="repair and verify",
+            acceptance_criteria=("prepare repair", "repair consumer", "review resolution", "unrelated verification"),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "prepare repair": {"priority": 0},
+                "repair consumer": {"priority": 0, "depends_on": ["prepare repair"]},
+                "review resolution": {"priority": 0},
+                "unrelated verification": {"priority": 100},
+            }}},
+        ),
+        ScopeContext(task_id="blocking-next-action"),
+        task_id="blocking-next-action",
+    )
+    task_store.checkpoint(task.task_id, TaskCheckpoint(state_data={
+        "execution_problem_report": {
+            "id": "consumer-issue", "title": "consumer contract mismatch",
+            "criterion": "repair consumer", "resolution_criterion": "review resolution",
+        },
+    }))
+
+    initial = verifier.completion(task.task_id)
+    assert initial.execution["next_obligation"]["criterion"] == "prepare repair"
+    verifier.record(receipt_for(task.task_id, "prepare repair", artifact_store=verifier.artifact_store))
+    repair = verifier.completion(task.task_id)
+    assert repair.execution["next_obligation"]["criterion"] == "repair consumer"
+    verifier.record(receipt_for(task.task_id, "repair consumer", artifact_store=verifier.artifact_store))
+
+    pending = verifier.completion(task.task_id)
+    assert pending.execution["next_obligation"]["criterion"] == "review resolution"
+
+
 def test_verified_execution_distinct_confirmation_after_task_adoption(stores):
     task_store, verifier = stores
     task = task_store.create(
@@ -3189,6 +3223,24 @@ def test_verified_execution_graph_amendment_retires_only_affected_receipts(store
     for criterion in ("a", "b", "c"):
         verifier.record(receipt_for(task.task_id, criterion, artifact_store=verifier.artifact_store))
     assert verifier.completion(task.task_id).complete
+    command = {
+        "expected_revision": 1,
+        "reason": "reclassify obligation",
+        "patch": {"units": {"b": {"dimension": "security"}}},
+    }
+    changed = task_store.checkpoint(task.task_id, TaskCheckpoint(state_data={
+        "execution_graph_revision": command,
+    }))
+
+    assert changed.contract.slo_profile["verified_execution"]["units"]["b"]["dimension"] == "security"
+    assert set(changed.verification_receipts) == {"a"}
+    result = verifier.completion(task.task_id)
+    assert result.satisfied_criteria == ("a",)
+    assert result.execution["next_obligation"]["criterion"] == "b"
+
+    for criterion in ("b", "c"):
+        verifier.record(receipt_for(task.task_id, criterion, artifact_store=verifier.artifact_store))
+    assert verifier.completion(task.task_id).complete
     patch = {"add_criteria": ["d"], "units": {
         "b": {"depends_on": ["d"]}, "d": {"evidence_type": "source_review"},
     }}
@@ -3227,23 +3279,59 @@ def test_verified_execution_metadata_amendment_retires_receipts_and_dependents(s
         verifier.record(receipt_for(task.task_id, criterion, artifact_store=verifier.artifact_store))
     assert verifier.completion(task.task_id).complete
 
-    command = {
-        "expected_revision": 1,
-        "reason": "reclassify obligation",
-        "patch": {"units": {"b": {"dimension": "security"}}},
-    }
+
+def test_verification_cost_amendments_preserve_valid_receipts(stores):
+    task_store, verifier = stores
+    task = task_store.create(
+        _test_contract(goal="verify", acceptance_criteria=("a",),
+                       slo_profile={"verified_execution": {"version": 1,
+                           "units": {"a": {"verification_cost": 20}}}}),
+        ScopeContext(task_id="cost-amendment"), task_id="cost-amendment",
+    )
+    verifier.record(receipt_for(task.task_id, "a", artifact_store=verifier.artifact_store))
+    assert verifier.completion(task.task_id).complete
+
+    current = task_store.get(task.task_id)
+    assert current is not None
     changed = task_store.checkpoint(task.task_id, TaskCheckpoint(state_data={
-        "execution_graph_revision": command,
+        "execution_graph_revision": {
+            "expected_revision": current.checkpoint.state_data.get("contract_revision", 1),
+            "reason": "reprioritize verification estimate",
+            "patch": {"units": {"a": {"verification_cost": 40}}},
+        },
     }))
 
-    assert changed.contract.slo_profile["verified_execution"]["units"]["b"]["dimension"] == "security"
+    assert changed.contract.slo_profile["verified_execution"]["units"]["a"]["verification_cost"] == 40
     assert set(changed.verification_receipts) == {"a"}
-    result = verifier.completion(task.task_id)
-    assert result.satisfied_criteria == ("a",)
-    assert result.execution["next_obligation"]["criterion"] == "b"
+    assert verifier.completion(task.task_id).complete
 
-    for criterion in ("b", "c"):
-        verifier.record(receipt_for(task.task_id, criterion, artifact_store=verifier.artifact_store))
+
+def test_inventory_verification_cost_amendment_preserves_valid_receipt(stores):
+    task_store, verifier = stores
+    task = task_store.create(
+        _test_contract(goal="verify", acceptance_criteria=("review: a",),
+                       slo_profile={"verified_execution": {"version": 1, "inventory": {
+                           "resources": ["a"], "checks": [{"name": "review",
+                               "evidence_type": "source_review", "verification_cost": 20}],
+                       }}}),
+        ScopeContext(task_id="inventory-cost-amendment"), task_id="inventory-cost-amendment",
+    )
+    verifier.record(receipt_for(task.task_id, "review: a", artifact_store=verifier.artifact_store))
+    assert verifier.completion(task.task_id).complete
+
+    current = task_store.get(task.task_id)
+    assert current is not None
+    changed = task_store.checkpoint(task.task_id, TaskCheckpoint(state_data={
+        "execution_graph_revision": {
+            "expected_revision": current.checkpoint.state_data.get("contract_revision", 1),
+            "reason": "reprioritize verification estimate",
+            "patch": {"checks": {"review": {"verification_cost": 40}}},
+        },
+    }))
+
+    assert changed.contract.slo_profile["verified_execution"]["inventory"]["checks"][0][
+        "verification_cost"] == 40
+    assert set(changed.verification_receipts) == {"review: a"}
     assert verifier.completion(task.task_id).complete
 
 

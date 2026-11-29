@@ -22,6 +22,17 @@ fn verification_cost_label(obligation: &Value) -> Option<String> {
     (1..=100).contains(&cost).then(|| format!("Declared verification cost estimate: {cost}/100"))
 }
 
+fn next_obligation_target_label(obligation: &Value) -> Option<String> {
+    let resource = obligation.get("resource")?.as_str()?.trim();
+    if resource.is_empty() { return None; }
+    let check = obligation.get("check").and_then(Value::as_str).map(str::trim)
+        .filter(|value| !value.is_empty());
+    Some(match check {
+        Some(check) => format!("Target: {resource} · {check}"),
+        None => format!("Target resource: {resource}"),
+    })
+}
+
 fn critic_review_lines(execution: &Value) -> Vec<String> {
     let required = execution
         .get("critic_review_required")
@@ -423,6 +434,7 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value) -> Option<ExecutionPageReques
         let next = &execution["next_obligation"];
         ui.label(label(next, "criterion"));
         if let Some(cost) = verification_cost_label(next) { ui.small(cost); }
+        if let Some(target) = next_obligation_target_label(next) { ui.small(target); }
         if let Some(parent) = next["parent"].as_str() {
             ui.small(format!("Parent obligation: {parent}"));
         }
@@ -867,6 +879,14 @@ mod tests {
                    Some("Declared verification cost estimate: 30/100"));
         assert_eq!(verification_cost_label(&json!({"verification_cost": 0})), None);
         assert_eq!(verification_cost_label(&json!({"verification_cost": "30"})), None);
+    }
+
+    #[test]
+    fn next_obligation_shows_declared_resource_and_check() {
+        assert_eq!(next_obligation_target_label(&json!({
+            "resource": "src/api.py", "check": "review contract",
+        })).as_deref(), Some("Target: src/api.py · review contract"));
+        assert_eq!(next_obligation_target_label(&json!({"criterion": "review source"})), None);
     }
 
     #[test]

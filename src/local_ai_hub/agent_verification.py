@@ -2180,6 +2180,7 @@ class VerificationStore:
                 receipt_observed_at={receipt.criterion: receipt.observed_at for receipt in visible_receipts},
                 include_verified_criteria=True,
                 confirmation_dependencies=problem_confirmation_dependencies(problem_registry),
+                blocking_criteria=sorted(blocking_criteria),
                 obligation_offset=obligation_offset,
                 obligation_limit=obligation_limit,
             )

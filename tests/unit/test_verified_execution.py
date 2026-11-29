@@ -309,6 +309,19 @@ def test_next_obligation_uses_declared_verification_cost_after_priority_and_fano
     assert after_fanout["next_obligation"]["verification_cost"] == 5
 
 
+def test_next_obligation_prioritizes_declared_risk_before_verification_cost():
+    criteria = ("high risk", "low risk")
+    config = normalize_execution(criteria, {"version": 1, "units": {
+        "high risk": {"evidence_type": "test", "risk": 90, "verification_cost": 90},
+        "low risk": {"evidence_type": "test", "risk": 10, "verification_cost": 1},
+    }})
+
+    result = execution_projection(criteria, config, satisfied=(), unsatisfied=criteria, stale=(),
+                                  receipt_ids={}, receipt_gate_complete=False)
+
+    assert result["next_obligation"]["criterion"] == "high risk"
+
+
 def test_project_obligation_and_checkpoint_blockers():
     result = _project(satisfied=("api", "consumer", "docs"), unsatisfied=("lint",))
     assert result["dimensions"]["project_verification"] == {"total": 1, "verified": 0}
