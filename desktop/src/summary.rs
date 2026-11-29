@@ -181,6 +181,63 @@ fn detected_capacity(value: &Value) -> String {
     }
 }
 
+fn accelerator_memory_line(snapshot: &Value) -> String {
+    let memory = &snapshot["vram_balancer"];
+    if memory["telemetry_stale"].as_bool() == Some(true) {
+        return "Accelerator memory telemetry: Stale".into();
+    }
+    if memory["available"].as_bool() != Some(true) {
+        return if memory["available"].as_bool() == Some(false) {
+            "Accelerator memory telemetry: Unavailable".into()
+        } else {
+            "Accelerator memory telemetry: Unknown".into()
+        };
+    }
+    let (label, used, utilization) = match memory["policy_measurement_basis"].as_str() {
+        Some("dedicated_observed") => (
+            "Dedicated VRAM",
+            &memory["vram_used_mb"],
+            &memory["vram_used_pct"],
+        ),
+        Some("shared_unified_observed") => (
+            "Shared or unified memory",
+            memory
+                .get("unified_memory_used_mb")
+                .or_else(|| memory.get("shared_memory_used_mb"))
+                .unwrap_or(&Value::Null),
+            memory
+                .get("unified_memory_used_pct")
+                .or_else(|| memory.get("shared_memory_used_pct"))
+                .unwrap_or(&Value::Null),
+        ),
+        _ => return "Accelerator memory telemetry: Unknown measurement basis".into(),
+    };
+    let utilization = utilization
+        .as_f64()
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        .map(|value| format!("{value:.1}%"))
+        .unwrap_or_else(|| "Unknown".into());
+    let pressure = memory["policy_pressure_pct"]
+        .as_f64()
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        .map(|value| {
+            format!(
+                "{value:.1}% ({})",
+                if memory["policy_pressure_is_derived"].as_bool() == Some(true) {
+                    "derived"
+                } else {
+                    "measured"
+                }
+            )
+        })
+        .unwrap_or_else(|| "Unknown".into());
+    format!(
+        "{label}: {} / {} MB used · utilization {utilization} · policy pressure {pressure}",
+        crate::records::display(used),
+        crate::records::display(&memory["vram_total_mb"]),
+    )
+}
+
 fn hardware_lines(snapshot: &Value) -> Vec<String> {
     let hardware = &snapshot["hardware"];
     let cpu = &hardware["cpu"];
@@ -244,22 +301,7 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
     } else {
         lines.push("NPU inventory: Unknown".into());
     }
-    let vram = &snapshot["vram_balancer"];
-    let vram_status = if vram["telemetry_stale"].as_bool() == Some(true) {
-        "Stale".into()
-    } else if vram["available"].as_bool() == Some(true) {
-        format!(
-            "{} / {} MB used · {}%",
-            crate::records::display(&vram["vram_used_mb"]),
-            crate::records::display(&vram["vram_total_mb"]),
-            crate::records::display(&vram["vram_used_pct"]),
-        )
-    } else if vram["available"].as_bool() == Some(false) {
-        "Unavailable".into()
-    } else {
-        "Unknown".into()
-    };
-    lines.push(format!("Live VRAM telemetry: {vram_status}"));
+    lines.push(accelerator_memory_line(snapshot));
     lines
 }
 
@@ -995,7 +1037,7 @@ mod tests {
         );
         assert_eq!(lines[2], "GPU: GPU · 8192 MB dedicated VRAM");
         assert_eq!(lines[3], "NPU inventory: Unknown");
-        assert_eq!(lines[4], "Live VRAM telemetry: Stale");
+        assert_eq!(lines[4], "Accelerator memory telemetry: Stale");
         assert_eq!(hardware_lines(&json!({}))[2], "GPU inventory: Unknown");
         assert_eq!(
             hardware_lines(
@@ -1014,6 +1056,24 @@ mod tests {
         }));
         assert!(zeros[1].starts_with("RAM: Unknown GB total · Unknown GB available"));
         assert_eq!(zeros[2], "GPU: GPU · Unknown MB dedicated VRAM");
+        assert_eq!(
+            accelerator_memory_line(&json!({"vram_balancer": {
+                "available": true, "telemetry_stale": false,
+                "vram_used_mb": null, "vram_total_mb": 16384,
+                "policy_measurement_basis": "shared_unified_observed",
+                "policy_pressure_pct": 25.0, "policy_pressure_is_derived": true
+            }})),
+            "Shared or unified memory: Unavailable / 16384 MB used · utilization Unknown · policy pressure 25.0% (derived)"
+        );
+        assert_eq!(
+            accelerator_memory_line(&json!({"vram_balancer": {
+                "available": true, "telemetry_stale": false,
+                "vram_used_mb": 2048, "vram_total_mb": 8192, "vram_used_pct": 25.0,
+                "policy_measurement_basis": "dedicated_observed",
+                "policy_pressure_pct": 30.0, "policy_pressure_is_derived": false
+            }})),
+            "Dedicated VRAM: 2048 / 8192 MB used · utilization 25.0% · policy pressure 30.0% (measured)"
+        );
     }
     #[test]
     fn inventory_does_not_invent_empty_or_loaded() {
