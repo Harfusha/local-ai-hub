@@ -7,12 +7,15 @@ import io
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
+import subprocess
 import threading
 import time
 from typing import Any
 
+from .process_utils import clean_git_env, hidden_run_kwargs
 from .source_slice import MAX_SOURCE_BYTES
 from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, write_transaction
 
@@ -153,13 +156,17 @@ class EvidenceStore:
         current = path.stat()
 
         def identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
-            return (
+            values = (
                 info.st_dev,
                 info.st_ino,
                 info.st_size,
                 info.st_mtime_ns,
-                info.st_ctime_ns,
             )
+            # Windows reports creation time for path.stat() but a different
+            # ctime value for fstat() on copied files. Compare stable file
+            # identity and content metadata there; POSIX keeps ctime as an
+            # additional mutation check.
+            return (*values, info.st_ctime_ns if os.name != "nt" else 0)
 
         if (
             identity(path_before) != identity(current)
@@ -712,7 +719,69 @@ class EvidenceStore:
                 return "unavailable"
         except (OSError, RuntimeError, ValueError):
             return "unavailable"
-        return "matching_file" if actual == locator["content_digest"] else "stale"
+        if actual == locator["content_digest"]:
+            return "matching_file"
+        if cls._git_line_ending_checkout_match(
+            root, relative, locator["content_digest"], actual,
+        ):
+            try:
+                return "matching_file" if cls._hash_source_file(source) == actual else "unavailable"
+            except (OSError, RuntimeError, ValueError):
+                return "unavailable"
+        return "stale"
+
+    @staticmethod
+    def _git_line_ending_checkout_match(
+        root: str, relative_path: str, expected_digest: str, actual_digest: str,
+    ) -> bool:
+        """Accept only byte-exact LF/CRLF checkout variants of the staged blob.
+
+        Git may convert line endings between the index blob and a checkout. This
+        fallback avoids false stale declarations without running clean/smudge
+        filters or treating other working-tree edits as matching.
+        """
+        try:
+            common = {
+                "capture_output": True,
+                "timeout": 2.0,
+                "env": clean_git_env(),
+                **hidden_run_kwargs(),
+            }
+            index = subprocess.run(
+                ["git", "-C", root, "ls-files", "--stage", "-z", "--", ":(literal)" + relative_path],
+                **common,
+            )
+            if index.returncode != 0:
+                return False
+            meta, separator, name = index.stdout.partition(b"\t")
+            if (
+                not separator or name != relative_path.encode("utf-8") + b"\0"
+                or not re.fullmatch(rb"(?:100644|100755) ([0-9a-f]{40}|[0-9a-f]{64}) 0", meta)
+            ):
+                return False
+            object_id = meta.split(b" ", 2)[1].decode("ascii")
+            size_result = subprocess.run(
+                ["git", "-C", root, "cat-file", "-s", object_id], **common,
+            )
+            if size_result.returncode != 0:
+                return False
+            size = int(size_result.stdout.strip())
+            if not 0 <= size <= MAX_SOURCE_BYTES:
+                return False
+            blob_result = subprocess.run(
+                ["git", "-C", root, "cat-file", "blob", object_id], **common,
+            )
+            if blob_result.returncode != 0 or len(blob_result.stdout) != size:
+                return False
+            normalized = blob_result.stdout.replace(b"\r\n", b"\n")
+            windows_checkout = normalized.replace(b"\n", b"\r\n")
+            candidates = {
+                hashlib.sha256(value).hexdigest()
+                for value in (blob_result.stdout, normalized, windows_checkout)
+            }
+            return expected_digest in candidates and actual_digest in candidates
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return False
 
     def validate_current(self, evidence_id: str) -> bool:
         """Prove an evidence ID still matches its stored row and current source."""
