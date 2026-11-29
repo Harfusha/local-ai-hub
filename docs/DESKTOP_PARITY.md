@@ -766,8 +766,8 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 
 ## Update migration CI coverage — targeted update (2026-11-29)
 
-- The desktop workflow triggers for canonical configuration and one-time migration source/tests; it now also tracks auto-update, update-install, update-transaction and uninstall code with their focused contract tests in the bridge job. Duplicate workflow path entries were removed.
-- Targeted `tests/test_config_migrations.py` passed 19/19; desktop updater/uninstall modules passed 77 with one Windows symlink-privilege skip; desktop release workflow contract module passed 15/15. Full suites remain deferred until implementation completion.
+- The desktop workflow triggers for canonical configuration and one-time migration source/tests; it also tracks auto-update, update-install, update-transaction, uninstall, desktop dispatch, CLI/operator contracts and their focused bridge tests. Duplicate workflow path entries were removed.
+- Targeted `tests/test_config_migrations.py` passed 19/19; updater/uninstall modules passed 77 with one Windows symlink-privilege skip; CLI/operator/smoke modules passed 16/16; desktop release workflow contract module passed 15/15. Workflow YAML parsed. Full suites remain deferred until implementation completion.
 
 ## RustSec dependency audit and accessibility stack — targeted update (2026-11-29)
 
