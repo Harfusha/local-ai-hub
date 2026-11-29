@@ -197,11 +197,13 @@ impl Desktop {
                             );
                         }
                     });
+                let label = ui.label("Exact action");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.recovery_journal_action)
                         .char_limit(128)
                         .hint_text("Exact action"),
-                );
+                )
+                .labelled_by(label.id);
                 egui::ComboBox::from_label("Recovery journal period")
                     .selected_text(match self.recovery_journal_since_seconds {
                         3600 => "Last hour",

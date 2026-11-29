@@ -184,6 +184,77 @@ pub(super) fn task_revision_payload(
     Ok(payload)
 }
 
+pub(super) fn apply_task_contract_lists(payload: &mut Value, lists: &Value) -> Result<(), String> {
+    let lists = lists
+        .as_object()
+        .ok_or_else(|| "Task list draft is unavailable".to_string())?;
+    for (field, values) in lists {
+        if !matches!(
+            field.as_str(),
+            "acceptance_criteria" | "non_goals" | "constraints"
+        ) {
+            return Err("Unsupported task contract list field".into());
+        }
+        let values = values
+            .as_array()
+            .ok_or_else(|| format!("{field} must be a list of text entries"))?;
+        if values.iter().any(|value| {
+            value
+                .as_str()
+                .is_none_or(|text| text.trim().is_empty() || text.contains('\0'))
+        }) {
+            return Err(format!(
+                "Each {field} entry needs text. Fill in or remove the empty entry."
+            ));
+        }
+    }
+    let contract = payload
+        .pointer_mut("/args/contract")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| "Task contract payload is unavailable".to_string())?;
+    for (field, values) in lists {
+        contract.insert(field.clone(), values.clone());
+    }
+    Ok(())
+}
+
+pub(super) fn task_revision_from_observed(
+    input: TaskCreateInput<'_>,
+    task_id: &str,
+    reason: &str,
+    expected_revision: &str,
+    observed_task: &Value,
+    lists: &Value,
+) -> Result<Value, String> {
+    if observed_task["task_id"].as_str() != Some(task_id) {
+        return Err("Inspect the selected task before revising its contract.".into());
+    }
+    let mut payload = task_revision_payload(input, task_id, reason, expected_revision)?;
+    let observed_revision = observed_task
+        .pointer("/checkpoint/state_data/contract_revision")
+        .map(Value::as_u64)
+        .unwrap_or(Some(1));
+    if observed_revision
+        != payload
+            .pointer("/args/expected_revision")
+            .and_then(Value::as_u64)
+    {
+        return Err(
+            "The task contract revision changed. Inspect the task again before saving.".into(),
+        );
+    }
+    // Item boundaries are intentional: one criterion may contain several lines.
+    // Start with the exact observed arrays before applying per-item edits.
+    let original_lists = json!({
+        "acceptance_criteria": observed_task["contract"]["acceptance_criteria"],
+        "non_goals": observed_task["contract"]["non_goals"],
+        "constraints": observed_task["contract"]["constraints"],
+    });
+    apply_task_contract_lists(&mut payload, &original_lists)?;
+    apply_task_contract_lists(&mut payload, lists)?;
+    Ok(payload)
+}
+
 // The confirmation shows the exact target and reviewed mutation fields.
 // Never dump an arbitrary request (e.g. image bytes, archive passwords).
 pub(super) fn confirmation_items(payload: &Value) -> Vec<(String, String)> {
@@ -412,3 +483,107 @@ pub(super) fn vision_request_id(response: &Value) -> Option<&str> {
 }
 // Plan edits are based on the complete server document, not the potentially
 // truncated Kanban projection. An omitted field is never silently overwritten.
+
+#[cfg(test)]
+mod task_list_tests {
+    use super::*;
+
+    fn input() -> TaskCreateInput<'static> {
+        TaskCreateInput {
+            root: "/repo",
+            goal: "Verify the desktop",
+            criteria: "first\nsecond\nthird",
+            scope: "task",
+            risk_profile: "normal",
+            description: "Review",
+            non_goals: "line one\nline two",
+            constraints: "Keep existing behavior",
+            session_id: "persisted_session",
+            slo_json: "{}",
+        }
+    }
+
+    fn observed() -> Value {
+        json!({"task_id":"task_selected","checkpoint":{"state_data":{"contract_revision":3}},
+            "contract":{"acceptance_criteria":["first\nsecond","third"],"non_goals":["line one\nline two"],"constraints":["Keep existing behavior"]}})
+    }
+
+    #[test]
+    fn revising_unrelated_fields_preserves_original_multiline_item_boundaries() {
+        let task = observed();
+        let payload = task_revision_from_observed(
+            input(),
+            "task_selected",
+            "Clarify description",
+            "3",
+            &task,
+            &json!({}),
+        )
+        .unwrap();
+        for field in ["acceptance_criteria", "non_goals", "constraints"] {
+            assert_eq!(payload["args"]["contract"][field], task["contract"][field]);
+        }
+        assert_eq!(payload["args"]["expected_revision"], 3);
+        assert_eq!(
+            payload["args"]["context"]["session_id"],
+            "persisted_session"
+        );
+    }
+
+    #[test]
+    fn per_item_edits_preserve_multiline_entries_for_revision_and_duplicate_creation() {
+        let lists = json!({"acceptance_criteria":["One criterion\nwith two lines", "Another criterion"],
+            "non_goals":[], "constraints":["One constraint\ncontinued"]});
+        let revised = task_revision_from_observed(
+            input(),
+            "task_selected",
+            "Update criteria",
+            "3",
+            &observed(),
+            &lists,
+        )
+        .unwrap();
+        let mut created = task_create_payload(input()).unwrap();
+        apply_task_contract_lists(&mut created, &lists).unwrap();
+        for field in ["acceptance_criteria", "non_goals", "constraints"] {
+            assert_eq!(revised["args"]["contract"][field], lists[field]);
+            assert_eq!(created["args"]["contract"][field], lists[field]);
+        }
+    }
+
+    #[test]
+    fn exact_entity_and_revision_are_required_for_observed_contract_revision() {
+        assert!(task_revision_from_observed(
+            input(),
+            "task_other",
+            "Reason",
+            "3",
+            &observed(),
+            &json!({})
+        )
+        .is_err());
+        assert!(task_revision_from_observed(
+            input(),
+            "task_selected",
+            "Reason",
+            "4",
+            &observed(),
+            &json!({})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn invalid_list_edits_do_not_partially_modify_the_contract() {
+        let mut payload = task_create_payload(input()).unwrap();
+        let unchanged = payload.clone();
+        for invalid in [
+            json!({"acceptance_criteria":[""]}),
+            json!({"constraints":[false]}),
+            json!({"scope":["global"]}),
+        ] {
+            assert!(apply_task_contract_lists(&mut payload, &invalid).is_err());
+            assert_eq!(payload, unchanged);
+        }
+    }
+}

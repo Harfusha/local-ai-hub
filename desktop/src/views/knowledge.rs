@@ -1,4 +1,109 @@
 use super::super::*;
+use crate::knowledge_workflow::{editor, Section, RESUMED_TASK_LABEL, TASKS_LABEL};
+
+fn knowledge_text(ui: &mut egui::Ui, label: &str, value: &Value) {
+    if let Some(text) = value.as_str().filter(|text| !text.trim().is_empty()) {
+        ui.strong(label);
+        ui.label(text);
+    }
+}
+
+fn knowledge_list(ui: &mut egui::Ui, label: &str, value: &Value) {
+    if let Some(rows) = value.as_array().filter(|rows| !rows.is_empty()) {
+        ui.strong(label);
+        for row in rows.iter().take(64).filter_map(Value::as_str) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("•");
+                ui.label(row);
+            });
+        }
+    }
+}
+
+fn handoff_contract(ui: &mut egui::Ui, contract: &Value) {
+    knowledge_text(ui, "Goal", &contract["goal"]);
+    knowledge_text(ui, "Context", &contract["description"]);
+    knowledge_list(ui, "Acceptance criteria", &contract["acceptance_criteria"]);
+    knowledge_list(ui, "Constraints", &contract["constraints"]);
+    knowledge_list(ui, "Out of scope", &contract["non_goals"]);
+}
+
+fn knowledge_sources(ui: &mut egui::Ui, record: &Value, freshness: Option<&str>) {
+    let sources = record["evidence"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let links = record["relations"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    ui.small(format!(
+        "{} source references · {} relationships{}",
+        sources.len(),
+        links.len(),
+        freshness
+            .map(|state| format!(" · {}", state.replace('_', " ")))
+            .unwrap_or_default()
+    ));
+    if !sources.is_empty() || !links.is_empty() || record["payload"]["source_assertion"].is_object()
+    {
+        ui.collapsing("Sources and relationships", |ui| {
+            for source in sources.iter().take(16) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(source["path"].as_str().unwrap_or("Source path unavailable"));
+                    if let Some(start) = source["start_line"].as_u64() {
+                        ui.small(format!(
+                            "lines {start}–{}",
+                            source["end_line"].as_u64().unwrap_or(start)
+                        ));
+                    }
+                });
+            }
+            if let Some(path) = record["payload"]["source_assertion"]["path"].as_str() {
+                ui.label(format!("Static source assertion: {path}"));
+                ui.small("A static declaration does not establish runtime behavior.");
+            }
+            for link in links.iter().take(32) {
+                ui.label(format!(
+                    "{} · {} · {}",
+                    link["type"].as_str().unwrap_or("Relationship"),
+                    link["target_kind"].as_str().unwrap_or("record"),
+                    link["target_id"].as_str().unwrap_or("Unknown")
+                ));
+            }
+        });
+    }
+}
+
+fn handoff_outcome(ui: &mut egui::Ui, outcome: &crate::knowledge_workflow::Outcome) {
+    ui.group(|ui| {
+        ui.strong(if outcome.confirmed {
+            "Confirmed"
+        } else {
+            "Needs verification"
+        });
+        ui.label(&outcome.message);
+        ui.collapsing("Response details", |ui| {
+            ui.monospace(
+                serde_json::to_string_pretty(&crate::inspector::sanitized_record(&outcome.detail))
+                    .unwrap_or_default(),
+            );
+        });
+    });
+}
+
+fn handoff_preview_details(ui: &mut egui::Ui, title: &str, fields: &[(&str, &str)]) {
+    ui.collapsing(title, |ui| {
+        for (label, value) in fields {
+            ui.small(*label);
+            ui.monospace(if value.is_empty() {
+                "New record"
+            } else {
+                value
+            });
+        }
+    });
+}
 
 fn knowledge_action_disabled_reason(
     root_ready: bool,
@@ -20,6 +125,580 @@ fn knowledge_action_disabled_reason(
 }
 
 impl Desktop {
+    fn run_knowledge_draft(
+        &mut self,
+        ctx: &egui::Context,
+        label: &str,
+        operation: &str,
+        fields: Value,
+    ) {
+        let Some(entry) = self
+            .operator_catalog
+            .iter()
+            .find(|entry| entry["name"] == operation)
+        else {
+            return;
+        };
+        if self.repo.trim().is_empty() {
+            return;
+        }
+        let confirmed = entry["requires_confirmation"] == true;
+        let payload = operator_request(operation, &self.repo, fields, confirmed);
+        if confirmed {
+            self.confirm(label, payload);
+        } else {
+            self.submit(ctx, label.into(), payload);
+        }
+    }
+
+    fn knowledge_editor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let busy = self.pending.is_some()
+            || self.operations.iter().any(|operation| {
+                operation.scope_id == self.scope_id
+                    && (operation.label.starts_with("Knowledge")
+                        || [editor::SAVE, editor::RECOVER].contains(&operation.label.as_str()))
+            });
+        let unresolved = self.knowledge_workflow.editor.recovery_ready();
+        let ready = !self.repo.trim().is_empty() && !busy;
+        ui.heading("Knowledge records");
+        ui.label("Write and review a declaration with its sources, links, and exact repository revision.");
+        ui.horizontal_wrapped(|ui| {
+            if self.handoff_button(ui, "Refresh catalog", "Knowledge catalog", true, busy) {
+                self.run_operator_operation(ctx, "Knowledge catalog", json!({}));
+            }
+            if ui
+                .add_enabled(
+                    ready
+                        && !unresolved
+                        && self.knowledge_workflow.editor.loaded
+                        && self.knowledge_workflow.editor.mode != "read_only",
+                    egui::Button::new("New declaration"),
+                )
+                .clicked()
+            {
+                self.knowledge_workflow.editor.new_record();
+            }
+            if self.knowledge_workflow.editor.loaded {
+                ui.small(format!(
+                    "{} loaded · {}",
+                    self.knowledge_workflow.editor.records.len(),
+                    self.knowledge_workflow.editor.mode.replace('_', " ")
+                ));
+            }
+        });
+        if !self.knowledge_workflow.editor.loaded {
+            ui.label("Load the repository catalog to select a record or start a declaration. New repositories can be initialized under Advanced operations.");
+        }
+        if let Some(notice) = &self.knowledge_workflow.editor.notice {
+            ui.colored_label(ui.visuals().warn_fg_color, notice);
+        }
+        if self.knowledge_workflow.editor.incomplete {
+            ui.colored_label(ui.visuals().warn_fg_color, "This catalog is incomplete. Only loaded, valid records can be selected; missing records have not been ruled out.");
+        }
+        let choices = self
+            .knowledge_workflow
+            .editor
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| editor::Editor::can_edit(item))
+            .map(|(index, item)| {
+                (
+                    index,
+                    item["record"]["id"].as_str().unwrap_or_default().to_owned(),
+                    item["record"]["payload"]["title"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    item["record"]["kind"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace('_', " "),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !choices.is_empty() {
+            let selected_id = self
+                .knowledge_workflow
+                .editor
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.record["id"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let selected = choices
+                .iter()
+                .find(|(_, id, _, _)| id == &selected_id)
+                .map(|(_, _, title, _)| title.clone())
+                .unwrap_or_else(|| "Select a declaration to edit…".into());
+            ui.add_enabled_ui(ready && !unresolved, |ui| {
+                egui::ComboBox::from_id_salt("knowledge_edit_record")
+                    .selected_text(selected)
+                    .width(ui.available_width().min(640.0))
+                    .show_ui(ui, |ui| {
+                        for (index, id, title, kind) in choices {
+                            if ui
+                                .selectable_label(selected_id == id, format!("{title} · {kind}"))
+                                .clicked()
+                            {
+                                self.knowledge_workflow.editor.select(index);
+                            }
+                        }
+                    });
+            });
+        }
+        let mut edited = false;
+        if let Some(draft) = &mut self.knowledge_workflow.editor.draft {
+            ui.add_space(10.0);
+            ui.group(|ui| {
+                ui.add_enabled_ui(ready && !unresolved && self.knowledge_workflow.editor.mode != "read_only", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut kind = draft.record["kind"].as_str().unwrap_or("requirement").to_owned();
+                        if draft.new_record {
+                            let before = kind.clone();
+                            egui::ComboBox::from_id_salt("knowledge_record_kind")
+                                .selected_text(editor::KINDS.iter().find(|(value, _)| *value == kind).map(|(_, label)| *label).unwrap_or("Record type"))
+                                .show_ui(ui, |ui| { for (value, label) in editor::KINDS { ui.selectable_value(&mut kind, (*value).into(), *label); } });
+                            if kind != before { draft.record["kind"] = json!(kind); edited = true; }
+                        } else { ui.strong(kind.replace('_', " ")); }
+                        let before = draft.layer.clone();
+                        egui::ComboBox::from_id_salt("knowledge_record_layer").selected_text(match draft.layer.as_str() {
+                            "intended" => "Intended behavior", "observed" => "Observed behavior", _ => "Interpretation",
+                        }).show_ui(ui, |ui| {
+                            for (value, label) in [("intended", "Intended behavior"), ("observed", "Observed behavior"), ("interpretation", "Interpretation")] {
+                                ui.selectable_value(&mut draft.layer, value.into(), label);
+                            }
+                        });
+                        edited |= before != draft.layer;
+                    });
+                    let label = ui.label("Title");
+                    edited |= ui.add(egui::TextEdit::singleline(&mut draft.title).desired_width(f32::INFINITY)
+                        .hint_text("A specific, readable name")).labelled_by(label.id).changed();
+                    let label = ui.label("Statement");
+                    edited |= ui.add(egui::TextEdit::multiline(&mut draft.statement).desired_rows(5)
+                        .desired_width(f32::INFINITY).hint_text("Describe the requirement, behavior, or operational knowledge.")).labelled_by(label.id).changed();
+                    ui.small(format!("{} / 160 title characters · {} / 2,000 statement characters", draft.title.chars().count(), draft.statement.chars().count()));
+                });
+                knowledge_sources(ui, &draft.record, None);
+                if let Err(reason) = draft.materialize() { ui.small(reason); }
+            });
+        }
+        if edited {
+            self.knowledge_workflow.editor.discard_review();
+        }
+        let valid = self
+            .knowledge_workflow
+            .editor
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.materialize().is_ok());
+        if self.handoff_button(
+            ui,
+            "Review changes",
+            "Knowledge batch preview",
+            valid && !unresolved,
+            busy,
+        ) {
+            match self.knowledge_workflow.editor.begin_preview() {
+                Ok(fields) => self.run_knowledge_draft(
+                    ctx,
+                    editor::PREVIEW,
+                    "Knowledge batch preview",
+                    fields,
+                ),
+                Err(error) => self.knowledge_workflow.editor.notice = Some(error),
+            }
+        }
+        if let Some(preview) = self.knowledge_workflow.editor.preview.clone() {
+            ui.group(|ui| {
+                ui.strong("Reviewed publication");
+                knowledge_text(ui, "Title", &preview.record["payload"]["title"]);
+                knowledge_text(ui, "Statement", &preview.record["payload"]["statement"]);
+                ui.small(if preview.revision.is_empty() {
+                    "Creates a new declaration in this repository."
+                } else {
+                    "Updates only the exact revision selected from the catalog."
+                });
+                if !preview.writable {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Repository knowledge is read only. This preview cannot be saved.",
+                    );
+                }
+                handoff_preview_details(
+                    ui,
+                    "Bound review receipt",
+                    &[
+                        ("Expected revision", &preview.revision),
+                        ("Preview digest", &preview.digest),
+                    ],
+                );
+                if self.handoff_button(
+                    ui,
+                    "Save reviewed record",
+                    "Knowledge batch apply",
+                    self.knowledge_workflow.editor.apply_ready(),
+                    busy,
+                ) {
+                    if let Some(fields) = self.knowledge_workflow.editor.apply_fields(false) {
+                        self.run_knowledge_draft(
+                            ctx,
+                            editor::SAVE,
+                            "Knowledge batch apply",
+                            fields,
+                        );
+                    }
+                }
+            });
+        }
+        if let Some(outcome) = &self.knowledge_workflow.editor.outcome {
+            handoff_outcome(ui, outcome);
+        }
+        if self.knowledge_workflow.editor.recovery_ready() {
+            if self.handoff_button(
+                ui,
+                "Recover the reviewed save",
+                "Knowledge batch recovery",
+                true,
+                busy,
+            ) {
+                if let Some(fields) = self.knowledge_workflow.editor.apply_fields(true) {
+                    self.run_knowledge_draft(
+                        ctx,
+                        editor::RECOVER,
+                        "Knowledge batch recovery",
+                        fields,
+                    );
+                }
+            }
+            if let Some(path) = self.knowledge_workflow.editor.retained_path() {
+                ui.collapsing("Retained recovery input", |ui| {
+                    ui.monospace(path);
+                });
+            }
+        }
+        ui.small("Finding decisions and structured JSON imports remain available under Advanced operations. Generated records keep their original provenance.");
+    }
+
+    fn knowledge_catalog_results(&mut self, ui: &mut egui::Ui) {
+        let search = self.knowledge_workflow.search_result.as_ref();
+        let rows = if let Some(search) = search {
+            search["records"].as_array().cloned().unwrap_or_default()
+        } else {
+            self.knowledge_workflow.editor.records.clone()
+        };
+        if search.is_none() && !self.knowledge_workflow.editor.loaded {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.strong(if search.is_some() {
+            "Search results"
+        } else {
+            "Repository declarations"
+        });
+        if rows.is_empty() {
+            ui.label("No declarations are present in this response.");
+        }
+        if search.is_some_and(|search| search["complete"] != true || search["truncated"] == true) {
+            ui.colored_label(ui.visuals().warn_fg_color, "Results are bounded or incomplete. Refine the search to inspect other declarations.");
+        }
+        if let Some(error) = search.and_then(|search| search["error"].as_str()) {
+            ui.label(error);
+        }
+        ui.small("Declarations describe intended, observed, or interpreted behavior. Source freshness and runtime verification are separate.");
+        for (index, item) in rows.iter().enumerate().take(128) {
+            let record = &item["record"];
+            let title = record["payload"]["title"]
+                .as_str()
+                .unwrap_or("Untitled declaration");
+            egui::CollapsingHeader::new(title)
+                .id_salt(("knowledge_result", index))
+                .show(ui, |ui| {
+                    ui.small(format!(
+                        "{} · {}",
+                        record["kind"]
+                            .as_str()
+                            .unwrap_or("Record")
+                            .replace('_', " "),
+                        record["payload"]["layer"]
+                            .as_str()
+                            .unwrap_or("Unknown layer")
+                    ));
+                    knowledge_text(ui, "Statement", &record["payload"]["statement"]);
+                    knowledge_sources(ui, record, item["freshness"].as_str());
+                    if let Some(index) =
+                        self.knowledge_workflow
+                            .editor
+                            .records
+                            .iter()
+                            .position(|candidate| {
+                                candidate["record"]["id"] == record["id"]
+                                    && candidate["record"]["kind"] == record["kind"]
+                                    && candidate["revision"] == item["revision"]
+                                    && editor::Editor::can_edit(candidate)
+                            })
+                    {
+                        if ui
+                            .add_enabled(
+                                !self.knowledge_workflow.editor.recovery_ready(),
+                                egui::Button::new("Edit this declaration"),
+                            )
+                            .clicked()
+                        {
+                            self.knowledge_workflow.editor.select(index);
+                            self.knowledge_workflow.section = Section::Records;
+                        }
+                    }
+                });
+        }
+    }
+
+    fn handoff_button(
+        &self,
+        ui: &mut egui::Ui,
+        label: &str,
+        operation: &str,
+        ready: bool,
+        busy: bool,
+    ) -> bool {
+        let registered = self
+            .operator_catalog
+            .iter()
+            .any(|entry| entry["name"] == operation)
+            && KNOWLEDGE_OPERATIONS.contains(&operation);
+        let reason = if busy {
+            Some("Wait for the current handoff operation to finish.")
+        } else {
+            knowledge_action_disabled_reason(!self.repo.trim().is_empty(), ready, registered, true)
+        };
+        let response = ui.add_enabled(reason.is_none(), egui::Button::new(label));
+        if let Some(reason) = reason {
+            response.on_disabled_hover_text(reason).clicked()
+        } else {
+            response.clicked()
+        }
+    }
+
+    fn knowledge_handoffs(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let busy = self.pending.is_some()
+            || self.operations.iter().any(|operation| {
+                operation.scope_id == self.scope_id
+                    && (operation.label.starts_with("Handoff")
+                        || operation.label == "List task handoffs")
+            });
+        let ready = !self.repo.trim().is_empty() && !busy;
+        ui.label("Publish the task's intent and checkpoint, or create a fresh local task from a shared handoff.");
+        ui.small("Historical results are context. Every resumed task verifies its own acceptance criteria in this checkout.");
+        if busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Checking the current repository…");
+            });
+        }
+        if let Some(notice) = &self.knowledge_workflow.notice {
+            ui.colored_label(ui.visuals().warn_fg_color, notice);
+        }
+        ui.add_space(10.0);
+        ui.group(|ui| {
+            ui.heading("Publish a task handoff");
+            ui.label("1. Choose a task from this repository");
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Find a task");
+                ui.add_enabled(ready, egui::TextEdit::singleline(&mut self.knowledge_workflow.task_query)
+                    .hint_text("Search by goal or task").desired_width(300.0)).labelled_by(label.id);
+                if ui.add_enabled(ready, egui::Button::new(if self.knowledge_workflow.tasks_loaded {
+                    "Search tasks"
+                } else { "Load tasks" })).clicked() {
+                    self.knowledge_workflow.task_back.clear();
+                    let fields = self.knowledge_workflow.task_page(&self.repo, 0);
+                    self.submit(ctx, TASKS_LABEL.into(), request("task_page", fields));
+                }
+            });
+            if self.knowledge_workflow.tasks_loaded {
+                if self.knowledge_workflow.tasks.is_empty() {
+                    ui.label("No tasks matched this search in the selected repository.");
+                } else {
+                    let selected = self.knowledge_workflow.tasks.iter()
+                        .find(|task| Some(&task.id) == self.knowledge_workflow.task_selection.as_ref())
+                        .map(|task| task.title.clone()).unwrap_or_else(|| "Choose a task…".into());
+                    let choices = self.knowledge_workflow.tasks.clone();
+                    ui.add_enabled_ui(ready, |ui| {
+                        egui::ComboBox::from_id_salt("knowledge_export_task")
+                            .selected_text(selected).width(ui.available_width().min(640.0)).show_ui(ui, |ui| {
+                                for task in &choices {
+                                    let selected = self.knowledge_workflow.task_selection.as_ref() == Some(&task.id);
+                                    if ui.selectable_label(selected, format!("{} · {}", task.title, task.status)).clicked() {
+                                        self.knowledge_workflow.select_task(&task.id);
+                                    }
+                                }
+                            });
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(format!("{} tasks loaded · page {}", self.knowledge_workflow.tasks.len(), self.knowledge_workflow.task_offset / 100 + 1));
+                    if ui.add_enabled(ready && !self.knowledge_workflow.task_back.is_empty(), egui::Button::new("Previous")).clicked() {
+                        if let Some(offset) = self.knowledge_workflow.task_back.pop() {
+                            let fields = self.knowledge_workflow.task_page(&self.repo, offset);
+                            self.submit(ctx, TASKS_LABEL.into(), request("task_page", fields));
+                        }
+                    }
+                    if ui.add_enabled(ready && self.knowledge_workflow.task_next.is_some()
+                        && self.knowledge_workflow.task_back.len() < 500, egui::Button::new("Next")).clicked() {
+                        if let Some(offset) = self.knowledge_workflow.task_next {
+                            self.knowledge_workflow.task_back.push(self.knowledge_workflow.task_offset);
+                            let fields = self.knowledge_workflow.task_page(&self.repo, offset);
+                            self.submit(ctx, TASKS_LABEL.into(), request("task_page", fields));
+                        }
+                    }
+                });
+                if self.knowledge_workflow.tasks_incomplete {
+                    ui.colored_label(ui.visuals().warn_fg_color, "The bounded search is incomplete. Narrow the search to find a specific task.");
+                }
+            }
+            if let Some(task) = self.knowledge_workflow.tasks.iter()
+                .find(|task| Some(&task.id) == self.knowledge_workflow.task_selection.as_ref()) {
+                ui.strong(&task.title);
+                ui.small(format!("Current state: {}", task.status));
+                knowledge_text(ui, "Next action", &task.detail["checkpoint"]["next_action"]);
+            }
+            let mut historical = self.knowledge_workflow.historical;
+            if ui.add_enabled(ready, egui::Checkbox::new(&mut historical, "Include historical verification summaries")).changed() {
+                self.knowledge_workflow.set_historical(historical);
+            }
+            ui.small("Shares bounded summaries; historical verification does not become current proof.");
+            if self.handoff_button(ui, "Preview handoff", "Handoff export preview",
+                self.knowledge_workflow.task_selection.is_some(), busy) {
+                if let Some(fields) = self.knowledge_workflow.begin_export_preview() {
+                    self.run_operator_operation(ctx, "Handoff export preview", fields);
+                }
+            }
+            if let Some(preview) = self.knowledge_workflow.export_preview.clone() {
+                ui.separator();
+                ui.strong("2. Review what will be shared");
+                handoff_contract(ui, &preview.record["payload"]["contract"]);
+                let checkpoint = &preview.record["payload"]["checkpoint"];
+                knowledge_text(ui, "Checkpoint phase", &checkpoint["phase"]);
+                knowledge_text(ui, "Suggested next action", &checkpoint["next_action"]);
+                knowledge_list(ui, "Known blockers", &checkpoint["blockers"]);
+                knowledge_list(ui, "Affected paths", &checkpoint["affected_paths"]);
+                let dependencies = preview.record["payload"]["source_dependencies"].as_array().map_or(0, Vec::len);
+                ui.small(format!("{dependencies} source dependencies will be checked when this handoff is resumed."));
+                if preview.revision.is_empty() { ui.label("This creates a new shared handoff."); }
+                else { ui.label("This updates the existing shared handoff at its reviewed revision."); }
+                handoff_preview_details(ui, "Bound review receipt", &[
+                    ("Source task", &preview.task_id), ("Handoff", &preview.handoff_id),
+                    ("Expected revision", &preview.revision), ("Preview digest", &preview.digest),
+                    ("Publication operation", &preview.operation_id),
+                ]);
+                let fields = self.knowledge_workflow.export_fields();
+                if self.handoff_button(ui, "Publish reviewed handoff", "Handoff export apply", fields.is_some(), busy) {
+                    if let Some(fields) = fields { self.run_operator_operation(ctx, "Handoff export apply", fields); }
+                }
+            } else {
+                ui.small("The preview captures the exact task, source state, and revision for publication.");
+            }
+            if let Some(outcome) = &self.knowledge_workflow.export_outcome { handoff_outcome(ui, outcome); }
+        });
+        ui.add_space(14.0);
+        ui.group(|ui| {
+            ui.heading("Resume a shared handoff");
+            ui.label("1. Choose a handoff available in this checkout");
+            ui.horizontal_wrapped(|ui| {
+                if self.handoff_button(ui, if self.knowledge_workflow.handoffs_loaded { "Refresh handoffs" } else { "Load shared handoffs" },
+                    "List task handoffs", true, busy) {
+                    self.run_operator_operation(ctx, "List task handoffs", json!({"limit":"64"}));
+                }
+                if self.handoff_button(ui, "Check task handoff readiness", "Handoff preflight", true, busy) {
+                    self.run_operator_operation(ctx, "Handoff preflight", json!({"limit":"64"}));
+                }
+            });
+            if self.knowledge_workflow.handoffs_loaded {
+                if self.knowledge_workflow.handoffs.is_empty() {
+                    ui.label("No shared handoffs were found. Publish a task above or update this checkout from the shared repository.");
+                } else {
+                    let choices = self.knowledge_workflow.handoffs.clone();
+                    let selected = choices.iter().find(|row| Some(&row.id) == self.knowledge_workflow.handoff_selection.as_ref())
+                        .map(|row| row.title.clone()).unwrap_or_else(|| "Choose a shared handoff…".into());
+                    ui.add_enabled_ui(ready, |ui| {
+                        egui::ComboBox::from_id_salt("knowledge_resume_handoff")
+                            .selected_text(selected).width(ui.available_width().min(640.0)).show_ui(ui, |ui| {
+                                for handoff in &choices {
+                                    let selected = self.knowledge_workflow.handoff_selection.as_ref() == Some(&handoff.id);
+                                    if ui.selectable_label(selected, format!("{} · previously {}", handoff.title, handoff.status)).clicked() {
+                                        self.knowledge_workflow.select_handoff(&handoff.id);
+                                    }
+                                }
+                            });
+                    });
+                }
+                if self.knowledge_workflow.handoffs_incomplete {
+                    ui.colored_label(ui.visuals().warn_fg_color, "The handoff inventory is incomplete. Only validated records in the loaded batch are shown.");
+                }
+            }
+            if self.handoff_button(ui, "Preview local task", "Handoff resume preview", self.knowledge_workflow.handoff_selection.is_some(), busy) {
+                if let Some(fields) = self.knowledge_workflow.begin_resume_preview() {
+                    self.run_operator_operation(ctx, "Handoff resume preview", fields);
+                }
+            }
+            if let Some(preview) = self.knowledge_workflow.resume_preview.clone() {
+                ui.separator();
+                ui.strong("2. Review the new task and current source checks");
+                handoff_contract(ui, &preview.detail["contract"]);
+                if preview.allowed {
+                    ui.label("Source checks passed for this preview. The new task starts with its own verification requirements.");
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, "This preview does not authorize task creation. Review the source checks, resolve any missing or changed dependencies, then preview again.");
+                }
+                if let Some(rows) = preview.detail["dependencies"]["paths"].as_array() {
+                    for row in rows.iter().take(64) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(row["status"].as_str().unwrap_or("Unknown"));
+                            ui.monospace(row["path"].as_str().unwrap_or("Source path unavailable"));
+                        });
+                    }
+                }
+                handoff_preview_details(ui, "Bound review receipt", &[
+                    ("Shared handoff", &preview.handoff_id), ("Handoff revision", &preview.revision),
+                    ("Preview digest", &preview.digest), ("New local task", &preview.task_id),
+                ]);
+                let fields = self.knowledge_workflow.resume_fields();
+                if self.handoff_button(ui, "Create reviewed local task", "Handoff resume apply", fields.is_some(), busy) {
+                    if let Some(fields) = fields { self.run_operator_operation(ctx, "Handoff resume apply", fields); }
+                }
+            }
+            if let Some(outcome) = &self.knowledge_workflow.resume_outcome { handoff_outcome(ui, outcome); }
+            if let Some(task_id) = self.knowledge_workflow.resumed_task_id().map(str::to_owned) {
+                if self.knowledge_workflow.resume_outcome.is_some()
+                    && ui.add_enabled(ready, egui::Button::new("Check created task")).clicked() {
+                    self.submit(ctx, RESUMED_TASK_LABEL.into(), request("task", json!({"root":self.repo,
+                        "id":task_id,"action":"get","reason":"","status":"","confirmed":true})));
+                }
+            }
+        });
+        if let Some(preflight) = &self.knowledge_workflow.preflight {
+            ui.add_space(10.0);
+            ui.collapsing("Task handoff readiness report", |ui| {
+                if let Some(rows) = preflight["tasks"]
+                    .as_array()
+                    .or_else(|| preflight["records"].as_array())
+                {
+                    for row in rows.iter().take(64) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(row["state"].as_str().unwrap_or("Unknown"));
+                            ui.label(row["goal"].as_str().unwrap_or("Task"));
+                            if let Some(reason) = row["reason"].as_str() {
+                                ui.label(reason);
+                            }
+                        });
+                    }
+                }
+                ui.collapsing("Technical details", |ui| {
+                    ui.monospace(serde_json::to_string_pretty(preflight).unwrap_or_default());
+                });
+            });
+        }
+    }
+
     fn knowledge_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -41,7 +720,6 @@ impl Desktop {
             self.knowledge_save_operation_id.as_str(),
             self.knowledge_review_operation_id.as_str(),
             self.knowledge_batch_operation_id.as_str(),
-            self.knowledge_handoff_export_operation_id.as_str(),
         ];
         let unique_operation_id = knowledge_operation_id_is_unique(operation_id, &known_ids);
         let disabled_reason = knowledge_action_disabled_reason(
@@ -62,7 +740,6 @@ impl Desktop {
                 "Knowledge batch preview" | "Handoff export preview" | "Handoff resume preview"
             ) {
                 self.knowledge_preview_digest.clear();
-                self.knowledge_handoff_revision.clear();
             }
             self.run_operator_operation(ctx, operation, fields);
         }
@@ -72,8 +749,10 @@ impl Desktop {
     }
 
     pub(super) fn knowledge(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.knowledge_workflow
+            .ensure_scope(self.scope_id, &self.repo);
         ui.heading("Repository knowledge");
-        ui.small("Search, review, and hand off repository knowledge. Actions are limited to the loaded local operator catalog.");
+        ui.label("Understand the repository, review shared knowledge, and continue work with a clear handoff.");
         if self.operator_catalog.is_empty() {
             ui.label("Knowledge actions have not been loaded.");
             if ui.button("Load knowledge actions").clicked() {
@@ -86,76 +765,118 @@ impl Desktop {
             ui.label("Select the repository root in the toolbar first.");
         }
 
-        ui.collapsing("Knowledge index and search", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                self.knowledge_button(ui, ctx, "Catalog", "Knowledge catalog", json!({}), true);
-                self.knowledge_button(
-                    ui,
-                    ctx,
-                    "Validate index",
-                    "Knowledge validate",
-                    json!({}),
-                    true,
-                );
-                self.knowledge_button(ui, ctx, "Audit index", "Knowledge audit", json!({}), true);
-                self.knowledge_button(
-                    ui,
-                    ctx,
-                    "Sync status",
-                    "Knowledge sync status",
-                    json!({}),
-                    true,
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Query");
-                ui.text_edit_singleline(&mut self.knowledge_query)
-                    .labelled_by(label.id);
-                let label = ui.label("Result limit");
-                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=1000))
-                    .labelled_by(label.id);
-            });
-            self.knowledge_button(
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            for (section, label) in [
+                (Section::Explore, "Search & sources"),
+                (Section::Handoffs, "Task handoffs"),
+                (Section::Records, "Records & reviews"),
+                (Section::Advanced, "Advanced operations"),
+            ] {
+                ui.selectable_value(&mut self.knowledge_workflow.section, section, label);
+            }
+        });
+        ui.separator();
+        let section = self.knowledge_workflow.section;
+        if section == Section::Handoffs {
+            self.knowledge_handoffs(ui, ctx);
+            return;
+        }
+        if section == Section::Records {
+            self.knowledge_editor(ui, ctx);
+            return;
+        }
+
+        if section == Section::Explore {
+            egui::CollapsingHeader::new("Knowledge index and search")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        self.knowledge_button(
+                            ui,
+                            ctx,
+                            "Catalog",
+                            "Knowledge catalog",
+                            json!({}),
+                            true,
+                        );
+                        self.knowledge_button(
+                            ui,
+                            ctx,
+                            "Validate index",
+                            "Knowledge validate",
+                            json!({}),
+                            true,
+                        );
+                        self.knowledge_button(
+                            ui,
+                            ctx,
+                            "Audit index",
+                            "Knowledge audit",
+                            json!({}),
+                            true,
+                        );
+                        self.knowledge_button(
+                            ui,
+                            ctx,
+                            "Sync status",
+                            "Knowledge sync status",
+                            json!({}),
+                            true,
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label("Query");
+                        ui.text_edit_singleline(&mut self.knowledge_query)
+                            .labelled_by(label.id);
+                        let label = ui.label("Result limit");
+                        ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=32))
+                            .labelled_by(label.id);
+                    });
+                    self.knowledge_button(
                 ui,
                 ctx,
                 "Search knowledge",
                 "Knowledge query",
                 json!({"query":self.knowledge_query,"limit":self.knowledge_limit.to_string()}),
-                true,
+                !self.knowledge_query.trim().is_empty() && self.knowledge_query.chars().count() <= 2000,
             );
-        });
+                });
 
-        ui.collapsing("Repository changes", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Base revision");
-                ui.text_edit_singleline(&mut self.knowledge_base)
+            self.knowledge_catalog_results(ui);
+            ui.collapsing("Repository changes", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label("Base revision");
+                    ui.text_edit_singleline(&mut self.knowledge_base)
+                        .labelled_by(label.id);
+                    let label = ui.label("Head revision");
+                    ui.text_edit_singleline(&mut self.knowledge_head)
+                        .labelled_by(label.id);
+                });
+                self.knowledge_button(
+                    ui,
+                    ctx,
+                    "Compare knowledge revisions",
+                    "Knowledge diff",
+                    json!({"base":self.knowledge_base,"head":self.knowledge_head}),
+                    !self.knowledge_base.trim().is_empty(),
+                );
+                let label = ui.label("Changed repository-relative paths, one per line");
+                ui.text_edit_multiline(&mut self.knowledge_paths)
                     .labelled_by(label.id);
-                let label = ui.label("Head revision");
-                ui.text_edit_singleline(&mut self.knowledge_head)
-                    .labelled_by(label.id);
+                self.knowledge_button(
+                    ui,
+                    ctx,
+                    "Inspect impact",
+                    "Knowledge impact",
+                    json!({"changed-path":self.knowledge_paths}),
+                    !self.knowledge_paths.trim().is_empty(),
+                );
             });
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Compare knowledge revisions",
-                "Knowledge diff",
-                json!({"base":self.knowledge_base,"head":self.knowledge_head}),
-                !self.knowledge_base.trim().is_empty(),
-            );
-            let label = ui.label("Changed repository-relative paths, one per line");
-            ui.text_edit_multiline(&mut self.knowledge_paths)
-                .labelled_by(label.id);
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Inspect impact",
-                "Knowledge impact",
-                json!({"changed-path":self.knowledge_paths}),
-                !self.knowledge_paths.trim().is_empty(),
-            );
-        });
+        }
 
-        ui.collapsing("Finding remediation", |ui| {
+        if section == Section::Advanced {
+            ui.collapsing("Finding remediation", |ui| {
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Finding ID");
                 ui.text_edit_singleline(&mut self.knowledge_finding).labelled_by(label.id);
@@ -186,7 +907,7 @@ impl Desktop {
             );
         });
 
-        ui.collapsing("Knowledge records", |ui| {
+            egui::CollapsingHeader::new("Initialization, JSON import, and finding decisions").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Project UUID");
                 ui.text_edit_singleline(&mut self.knowledge_project_id).labelled_by(label.id);
@@ -287,8 +1008,10 @@ impl Desktop {
                     && !self.knowledge_reason.trim().is_empty(),
             );
         });
+        }
 
-        ui.collapsing("Batch operations and projection", |ui| {
+        if section == Section::Advanced {
+            egui::CollapsingHeader::new("Batch operations and projection").default_open(true).show(ui, |ui| {
             ui.label("Preview digest is captured from the latest successful preview.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Preview digest");
@@ -330,113 +1053,7 @@ impl Desktop {
                 true,
             );
         });
-
-        ui.collapsing("Task handoffs", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Maximum handoffs");
-                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=1000))
-                    .labelled_by(label.id);
-                self.knowledge_button(
-                    ui,
-                    ctx,
-                    "List handoffs",
-                    "List task handoffs",
-                    json!({"limit":self.knowledge_limit.to_string()}),
-                    true,
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Preflight task limit");
-                ui.add(egui::DragValue::new(&mut self.knowledge_handoff_limit).range(1..=64))
-                    .labelled_by(label.id);
-                self.knowledge_button(
-                    ui,
-                    ctx,
-                    "Run preflight",
-                    "Handoff preflight",
-                    json!({"limit":self.knowledge_handoff_limit.to_string()}),
-                    true,
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Task ID");
-                ui.text_edit_singleline(&mut self.knowledge_task_id)
-                    .labelled_by(label.id);
-                ui.checkbox(&mut self.knowledge_historical, "Include historical verification");
-            });
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Preview handoff export",
-                "Handoff export preview",
-                json!({"task-id":self.knowledge_task_id,"include-historical-verification":self.knowledge_historical}),
-                !self.knowledge_task_id.trim().is_empty(),
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Expected revision");
-                ui.monospace(if self.knowledge_handoff_revision.is_empty() {
-                    "Run preview first"
-                } else {
-                    &self.knowledge_handoff_revision
-                });
-                ui.label("Preview digest");
-                ui.monospace(if self.knowledge_preview_digest.is_empty() {
-                    "Run preview first"
-                } else {
-                    &self.knowledge_preview_digest
-                });
-                let label = ui.label("Export operation ID (reuse only to retry)");
-                ui.text_edit_singleline(&mut self.knowledge_handoff_export_operation_id)
-                    .labelled_by(label.id);
-            });
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Export reviewed handoff",
-                "Handoff export apply",
-                json!({"task-id":self.knowledge_task_id,"expected-revision":self.knowledge_handoff_revision,"preview-digest":self.knowledge_preview_digest,"operation-id":self.knowledge_handoff_export_operation_id,"include-historical-verification":self.knowledge_historical}),
-                !self.knowledge_task_id.trim().is_empty()
-                    && !self.knowledge_handoff_revision.trim().is_empty()
-                    && !self.knowledge_preview_digest.trim().is_empty()
-                    && !self.knowledge_handoff_export_operation_id.trim().is_empty(),
-            );
-
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Handoff ID");
-                ui.text_edit_singleline(&mut self.knowledge_handoff_id)
-                    .labelled_by(label.id);
-            });
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Preview handoff resume",
-                "Handoff resume preview",
-                json!({"handoff-id":self.knowledge_handoff_id}),
-                !self.knowledge_handoff_id.trim().is_empty(),
-            );
-            ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Resume task ID");
-                ui.text_edit_singleline(&mut self.knowledge_task_id)
-                    .labelled_by(label.id);
-                ui.label("Expected revision");
-                ui.monospace(if self.knowledge_handoff_revision.is_empty() {
-                    "Run preview first"
-                } else {
-                    &self.knowledge_handoff_revision
-                });
-            });
-            self.knowledge_button(
-                ui,
-                ctx,
-                "Apply handoff resume",
-                "Handoff resume apply",
-                json!({"handoff-id":self.knowledge_handoff_id,"task-id":self.knowledge_task_id,"expected-revision":self.knowledge_handoff_revision,"preview-digest":self.knowledge_preview_digest}),
-                !self.knowledge_handoff_id.trim().is_empty()
-                    && !self.knowledge_task_id.trim().is_empty()
-                    && !self.knowledge_handoff_revision.trim().is_empty()
-                    && !self.knowledge_preview_digest.trim().is_empty(),
-            );
-        });
+        }
     }
 }
 

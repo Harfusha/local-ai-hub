@@ -2,11 +2,14 @@
 
 mod contracts;
 mod inspector;
+mod knowledge_workflow;
 mod navigation;
 mod plan_draft;
 mod records;
 mod settings;
+mod shell;
 mod summary;
+mod theme;
 mod trace;
 mod transport;
 mod views;
@@ -97,6 +100,14 @@ fn knowledge_preview_values<'a>(
     operation: &str,
     response: &'a Value,
 ) -> Option<(&'a str, Option<&'a str>)> {
+    let response = if response.get("report").is_some() {
+        if response["success"] != true || response["exit_code"].as_i64() != Some(0) {
+            return None;
+        }
+        response.get("report")?
+    } else {
+        response
+    };
     if !response["preview"].as_bool()? {
         return None;
     }
@@ -129,6 +140,20 @@ struct Completed {
     probe: bool,
     live: bool,
 }
+#[derive(Clone, Default)]
+struct TaskFormState {
+    goal: String,
+    criteria: String,
+    task_contract_revision: String,
+    task_form_error: Option<String>,
+    task_scope: String,
+    task_non_goals: String,
+    task_constraints: String,
+    task_slo: String,
+    task_session: String,
+    task_risk: String,
+}
+
 #[derive(Clone)]
 struct CachedView {
     snapshot: Option<Value>,
@@ -155,6 +180,10 @@ struct CachedView {
     prompt: String,
     revision: String,
     settings_draft: settings::Draft,
+    task_form: TaskFormState,
+    plan_task: String,
+    plan_execution_id: String,
+    plan_draft: Option<PlanDraft>,
     status: String,
 }
 
@@ -175,6 +204,27 @@ impl CachedView {
 
         std::mem::size_of::<Self>()
             + self.snapshot.as_ref().map_or(0, json_bytes)
+            + self.record_detail.as_ref().map_or(0, json_bytes)
+            + self.plan_task.len()
+            + self.plan_execution_id.len()
+            + self.plan_draft.as_ref().map_or(0, |draft| {
+                serde_json::to_vec(&draft.original).map_or(0, |bytes| bytes.len())
+                    + serde_json::to_vec(&draft.edited).map_or(0, |bytes| bytes.len())
+            })
+            + [
+                self.task_form.goal.as_str(),
+                self.task_form.criteria.as_str(),
+                self.task_form.task_contract_revision.as_str(),
+                self.task_form.task_scope.as_str(),
+                self.task_form.task_non_goals.as_str(),
+                self.task_form.task_constraints.as_str(),
+                self.task_form.task_slo.as_str(),
+                self.task_form.task_session.as_str(),
+                self.task_form.task_risk.as_str(),
+            ]
+            .iter()
+            .map(|value| value.len())
+            .sum::<usize>()
             + self
                 .rows
                 .iter()
@@ -273,6 +323,8 @@ struct Desktop {
     evaluation_duration_ms: i64,
     mode: String,
     appearance: settings::Appearance,
+    shell: shell::State,
+    knowledge_workflow: knowledge_workflow::Workflow,
     settings_draft: settings::Draft,
     metrics_period: String,
     log_lines: i64,
@@ -314,6 +366,7 @@ struct Desktop {
     plan_task: String,
     plan_execution_id: String,
     plan_draft: Option<PlanDraft>,
+    parked_plan_drafts: VecDeque<PlanDraft>,
     description: String,
     archive_path: String,
     semaphore: String,
@@ -412,18 +465,13 @@ struct Desktop {
     knowledge_mode: String,
     knowledge_record_file: String,
     knowledge_revision: String,
-    knowledge_handoff_revision: String,
     knowledge_decision: String,
     knowledge_init_operation_id: String,
     knowledge_save_operation_id: String,
     knowledge_review_operation_id: String,
     knowledge_batch_operation_id: String,
-    knowledge_handoff_export_operation_id: String,
     knowledge_preview_digest: String,
-    knowledge_handoff_id: String,
     knowledge_limit: i64,
-    knowledge_handoff_limit: i64,
-    knowledge_historical: bool,
     rows: Vec<Row>,
     snapshot: Option<Value>,
     snapshot_view: String,
@@ -496,6 +544,8 @@ impl Desktop {
             evaluation_duration_ms: 0,
             mode: "active".into(),
             appearance: settings::Appearance::System,
+            shell: shell::State::default(),
+            knowledge_workflow: knowledge_workflow::Workflow::default(),
             settings_draft: settings::Draft::default(),
             metrics_period: "process".into(),
             log_lines: 250,
@@ -537,6 +587,7 @@ impl Desktop {
             plan_task: String::new(),
             plan_execution_id: String::new(),
             plan_draft: None,
+            parked_plan_drafts: VecDeque::new(),
             description: String::new(),
             archive_path: String::new(),
             semaphore: String::new(),
@@ -635,18 +686,13 @@ impl Desktop {
             knowledge_mode: "shared".into(),
             knowledge_record_file: String::new(),
             knowledge_revision: String::new(),
-            knowledge_handoff_revision: String::new(),
             knowledge_decision: "confirmed_issue".into(),
             knowledge_init_operation_id: String::new(),
             knowledge_save_operation_id: String::new(),
             knowledge_review_operation_id: String::new(),
             knowledge_batch_operation_id: String::new(),
-            knowledge_handoff_export_operation_id: String::new(),
             knowledge_preview_digest: String::new(),
-            knowledge_handoff_id: String::new(),
             knowledge_limit: 100,
-            knowledge_handoff_limit: 32,
-            knowledge_historical: false,
             rows: Vec::new(),
             snapshot: None,
             snapshot_view: String::new(),
@@ -677,6 +723,8 @@ impl Desktop {
 
     fn from_creation_context(cc: &eframe::CreationContext<'_>) -> Self {
         let mut desktop = Self::new();
+        theme::install(&cc.egui_ctx);
+        desktop.shell = shell::State::load(cc.storage);
         desktop.selected_pricing_profile = load_pricing_profile(cc.storage);
         desktop.appearance = settings::Appearance::from_preference(
             cc.egui_ctx.options(|options| options.theme_preference),
@@ -729,6 +777,21 @@ impl Desktop {
                 prompt: self.prompt.clone(),
                 revision: self.revision.clone(),
                 settings_draft: self.settings_draft.clone(),
+                task_form: TaskFormState {
+                    goal: self.goal.clone(),
+                    criteria: self.criteria.clone(),
+                    task_contract_revision: self.task_contract_revision.clone(),
+                    task_form_error: self.task_form_error.clone(),
+                    task_scope: self.task_scope.clone(),
+                    task_non_goals: self.task_non_goals.clone(),
+                    task_constraints: self.task_constraints.clone(),
+                    task_slo: self.task_slo.clone(),
+                    task_session: self.task_session.clone(),
+                    task_risk: self.task_risk.clone(),
+                },
+                plan_task: self.plan_task.clone(),
+                plan_execution_id: self.plan_execution_id.clone(),
+                plan_draft: self.plan_draft.clone(),
                 status: self.status.clone(),
             },
         ));
@@ -761,6 +824,19 @@ impl Desktop {
         self.prompt.clear();
         self.revision.clear();
         self.settings_draft = settings::Draft::default();
+        self.plan_task.clear();
+        self.plan_execution_id.clear();
+        self.plan_draft = None;
+        self.goal.clear();
+        self.criteria.clear();
+        self.task_contract_revision.clear();
+        self.task_form_error = None;
+        self.task_scope = "task".into();
+        self.task_non_goals.clear();
+        self.task_constraints.clear();
+        self.task_slo.clear();
+        self.task_session.clear();
+        self.task_risk = "normal".into();
         let target = PAGES[page].1[view];
         let Some(index) = self
             .view_cache
@@ -808,6 +884,19 @@ impl Desktop {
         self.prompt = cached.prompt;
         self.revision = cached.revision;
         self.settings_draft = cached.settings_draft;
+        self.goal = cached.task_form.goal;
+        self.criteria = cached.task_form.criteria;
+        self.task_contract_revision = cached.task_form.task_contract_revision;
+        self.task_form_error = cached.task_form.task_form_error;
+        self.task_scope = cached.task_form.task_scope;
+        self.task_non_goals = cached.task_form.task_non_goals;
+        self.task_constraints = cached.task_form.task_constraints;
+        self.task_slo = cached.task_form.task_slo;
+        self.task_session = cached.task_form.task_session;
+        self.task_risk = cached.task_form.task_risk;
+        self.plan_task = cached.plan_task;
+        self.plan_execution_id = cached.plan_execution_id;
+        self.plan_draft = cached.plan_draft;
         self.status = cached.status;
     }
     fn retain_background_result(&mut self, result: Completed) {
@@ -1024,7 +1113,41 @@ impl Desktop {
                 self.last_probe = Instant::now();
             }
             Ok(mut value) => {
+                self.knowledge_workflow
+                    .observe(self.scope_id, &self.repo, &done.label, &value);
+                // Detail reads enrich the selected record without replacing its
+                // inventory/board. The exact observed revision fences editing.
+                if done.label == "Plan detail"
+                    && matches!(self.current(), "Plans" | "Plan board")
+                    && self.snapshot_view == self.current()
+                    && value["success"] == true
+                    && value["plan"]["id"].as_str() == Some(self.entity.as_str())
+                {
+                    self.plan_draft = PlanDraft::merge_observed(
+                        self.plan_draft.take(),
+                        PlanDraft::from_response(&value, &self.entity, &self.plan_task),
+                    );
+                    self.revision = value["file_revision"].as_str().unwrap_or_default().into();
+                    let mut record = if self.plan_task.is_empty() {
+                        value["plan"].clone()
+                    } else {
+                        value["plan"]["tasks"][&self.plan_task].clone()
+                    };
+                    if let Some(fields) = record.as_object_mut() {
+                        fields.insert("plan_id".into(), json!(self.entity));
+                        if !self.plan_task.is_empty() {
+                            fields.insert("task_id".into(), json!(self.plan_task));
+                        }
+                    }
+                    self.record_detail = Some(record);
+                    self.status =
+                        "Plan details loaded. Select Edit details to change the reviewed fields."
+                            .into();
+                    return;
+                }
+
                 if done.label == "Overview" {
+                    self.service = Some(true);
                     summary::observe_live_telemetry(&mut self.live_telemetry_samples, &value);
                 }
                 if done.label == "Project config" {
@@ -1132,8 +1255,10 @@ impl Desktop {
                     self.revision.clear();
                 }
                 if done.label == "Plan detail" {
-                    self.plan_draft =
-                        PlanDraft::from_response(&value, &self.entity, &self.plan_task);
+                    self.plan_draft = PlanDraft::merge_observed(
+                        self.plan_draft.take(),
+                        PlanDraft::from_response(&value, &self.entity, &self.plan_task),
+                    );
                     self.revision = if value["plan"]["id"].as_str() == Some(self.entity.as_str())
                         && value["success"] == true
                     {
@@ -1152,14 +1277,25 @@ impl Desktop {
                         | "Archive plan"
                         | "Bind execution task"
                 ) {
-                    self.plan_draft = None;
+                    if value["success"] == true {
+                        self.plan_draft = None;
+                    }
+                    // A rejected write keeps the user's edits, but requires
+                    // a fresh read before another revision-bound submission.
                     self.revision.clear();
                 }
                 if done.label == "Settings" {
-                    self.settings_draft = settings::Draft::from_response(&value);
+                    self.settings_draft = settings::Draft::merge_observed(
+                        std::mem::take(&mut self.settings_draft),
+                        settings::Draft::from_response(&value),
+                    );
                 }
                 if done.label == "Save settings" || done.label == "Reset configuration overrides" {
-                    self.settings_draft = settings::Draft::default();
+                    if value["success"] == true {
+                        self.settings_draft = settings::Draft::default();
+                    } else {
+                        self.settings_draft.invalidate();
+                    }
                 }
                 if matches!(done.label.as_str(), "Run events" | "Trace index") {
                     value = trace::sanitize(&value);
@@ -1187,9 +1323,8 @@ impl Desktop {
                     self.operator_catalog =
                         value["operations"].as_array().cloned().unwrap_or_default();
                 }
-                if let Some((digest, revision)) = knowledge_preview_values(&done.label, &value) {
+                if let Some((digest, _revision)) = knowledge_preview_values(&done.label, &value) {
                     self.knowledge_preview_digest = digest.into();
-                    self.knowledge_handoff_revision = revision.unwrap_or_default().into();
                 }
                 if done.label == "Updates" {
                     self.update_version = value
@@ -1250,6 +1385,17 @@ impl Desktop {
                 }
             }
             Err(error) => {
+                self.knowledge_workflow.observe_error(
+                    self.scope_id,
+                    &self.repo,
+                    &done.label,
+                    &error,
+                );
+                if error.contains("Hub is not reachable") {
+                    self.service = Some(false);
+                } else if done.label == "Overview" {
+                    self.service = None;
+                }
                 // A failed load/mutation must not leave a previously
                 // successful snapshot looking current or enable another
                 // write against its stale plan revision.
@@ -1257,9 +1403,9 @@ impl Desktop {
                 if done.label == "Overview" {
                     self.live_telemetry_samples.clear();
                 }
-                self.plan_draft = None;
+                // Keep the user's draft; clearing its observed revision disables writes.
                 self.revision.clear();
-                self.settings_draft = settings::Draft::default();
+                self.settings_draft.invalidate();
                 self.update_version.clear();
                 self.update_revision.clear();
                 if done.live {
@@ -1307,6 +1453,7 @@ impl Desktop {
         self.revision.clear();
         self.plan_task.clear();
         self.plan_draft = None;
+        self.parked_plan_drafts.clear();
         self.plan_title.clear();
         self.plan_query.clear();
         self.plan_lifecycle.clear();
@@ -1393,19 +1540,55 @@ impl Desktop {
         self.knowledge_mode = "shared".into();
         self.knowledge_record_file.clear();
         self.knowledge_revision.clear();
-        self.knowledge_handoff_revision.clear();
         self.knowledge_decision = "confirmed_issue".into();
         self.knowledge_init_operation_id.clear();
         self.knowledge_save_operation_id.clear();
         self.knowledge_review_operation_id.clear();
         self.knowledge_batch_operation_id.clear();
-        self.knowledge_handoff_export_operation_id.clear();
         self.knowledge_preview_digest.clear();
-        self.knowledge_handoff_id.clear();
         self.knowledge_limit = 100;
-        self.knowledge_handoff_limit = 32;
-        self.knowledge_historical = false;
         self.filter.clear();
+    }
+    // Switching selected records must not silently throw away an edited plan.
+    // Park bounded drafts in memory only, fenced by the repository scope.
+    fn select_plan_target(&mut self, plan_id: &str, task_id: &str, revision: &str) -> bool {
+        let same = self
+            .plan_draft
+            .as_ref()
+            .is_some_and(|draft| draft.plan_id == plan_id && draft.task_id == task_id);
+        if !same {
+            if let Some(draft) = self
+                .plan_draft
+                .as_ref()
+                .filter(|draft| !draft.patch().is_empty())
+            {
+                let bytes = |draft: &PlanDraft| {
+                    serde_json::to_vec(&draft.edited).map_or(0, |bytes| bytes.len())
+                        + serde_json::to_vec(&draft.original).map_or(0, |bytes| bytes.len())
+                };
+                let retained: usize = self.parked_plan_drafts.iter().map(bytes).sum();
+                if self.parked_plan_drafts.len() >= 32 || retained + bytes(draft) > 4 * 1024 * 1024
+                {
+                    self.status = "Save or restore a plan draft before opening another; the draft memory limit has been reached.".into();
+                    return false;
+                }
+                self.parked_plan_drafts.retain(|saved| {
+                    saved.plan_id != draft.plan_id || saved.task_id != draft.task_id
+                });
+                self.parked_plan_drafts.push_back(draft.clone());
+            }
+            self.plan_draft = self
+                .parked_plan_drafts
+                .iter()
+                .position(|draft| draft.plan_id == plan_id && draft.task_id == task_id)
+                .and_then(|index| self.parked_plan_drafts.remove(index));
+        }
+        self.entity = plan_id.into();
+        self.plan_task = task_id.into();
+        self.revision = revision.into();
+        self.plan_title.clear();
+        self.description.clear();
+        true
     }
     fn load_task_contract(&mut self, task: &Value) -> bool {
         if task["task_id"].as_str() != Some(self.entity.as_str()) {
@@ -1443,9 +1626,7 @@ impl Desktop {
         let Some(risk) = contract["risk_profile"].as_str() else {
             return false;
         };
-        let Some(session_id) = task["context"]["session_id"].as_str() else {
-            return false;
-        };
+        let session_id = task["context"]["session_id"].as_str().unwrap_or_default();
         let Some(slo) = contract["slo_profile"].as_object() else {
             return false;
         };

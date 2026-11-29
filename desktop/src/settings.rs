@@ -193,6 +193,25 @@ impl Draft {
         &self.revision
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.revision.clear();
+    }
+
+    pub(super) fn merge_observed(mut current: Self, observed: Self) -> Self {
+        if current.patch().is_empty() {
+            return observed;
+        }
+        // A fresh observation may renew authority only if the draft's exact
+        // baseline is unchanged. Otherwise keep the user's edits for review.
+        if current.original == observed.original {
+            current.revision = observed.revision;
+            current.provenance = observed.provenance;
+        } else {
+            current.invalidate();
+        }
+        current
+    }
+
     pub fn patch(&self) -> Map<String, Value> {
         self.edited
             .iter()
@@ -231,7 +250,7 @@ impl Draft {
         if self.revision.is_empty() {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "Reload settings before changing or resetting overrides.",
+                "This draft has no current save revision. Refresh to recheck; if the source changed, review your edits, discard them, and refresh again.",
             );
         }
         if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
@@ -291,6 +310,26 @@ impl Draft {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn failed_or_changed_reload_preserves_edits_without_stale_save_authority() {
+        let response = |enabled| {
+            json!({"success":true,"config":{"preprocessing":{"enabled":enabled}},
+            "settings_provenance":{"revision":"a".repeat(64),"entries":[]}})
+        };
+        let mut draft = Draft::from_response(&response(true));
+        draft
+            .edited
+            .insert("preprocessing.enabled".into(), json!(false));
+        draft.invalidate();
+        assert!(!draft.patch().is_empty() && draft.revision().is_empty());
+        let renewed = Draft::merge_observed(draft.clone(), Draft::from_response(&response(true)));
+        assert!(!renewed.revision().is_empty());
+        assert_eq!(renewed.patch()["preprocessing.enabled"], false);
+        let conflicting = Draft::merge_observed(draft, Draft::from_response(&response(false)));
+        assert!(conflicting.revision().is_empty());
+        assert_eq!(conflicting.patch()["preprocessing.enabled"], false);
+    }
 
     #[test]
     fn appearance_round_trips_eframe_theme_preferences() {

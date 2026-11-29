@@ -7,6 +7,85 @@ pub struct Records<'a> {
     pub present: bool,
 }
 
+/// Labels and widths describe the returned data, without changing the exact
+/// identifiers used when selecting a record or issuing a scoped request.
+pub fn column_label(field: &str) -> String {
+    let explicit = match field {
+        "status_code" => Some("HTTP status"),
+        "duration_ms" => Some("Duration (ms)"),
+        "duration_seconds" => Some("Duration (s)"),
+        "wait_ms" => Some("Wait (ms)"),
+        "service_ms" => Some("Service time (ms)"),
+        "age_ms" => Some("Age (ms)"),
+        "timeout_seconds" => Some("Timeout (s)"),
+        "avg_ms" => Some("Average (ms)"),
+        "avg_load_ms" => Some("Average load (ms)"),
+        "p50_ms" => Some("Median (ms)"),
+        "p95_ms" => Some("95th percentile (ms)"),
+        "p99_ms" => Some("99th percentile (ms)"),
+        "cwd" => Some("Working directory"),
+        "root" => Some("Root"),
+        "safe_message" | "redacted_message" => Some("Message"),
+        "wait_reason" | "waiting_reason" => Some("Waiting for"),
+        "next_action" => Some("Next step"),
+        "active_count" => Some("Active slots"),
+        "queue_length" => Some("Waiting"),
+        "overall_progress_pct" => Some("Overall progress (%)"),
+        "phase_progress_pct" => Some("Phase progress (%)"),
+        "progress_age_seconds" => Some("Progress age (s)"),
+        "speed_str" => Some("Processing speed"),
+        "eta_str" => Some("Time remaining"),
+        "last_error_short" => Some("Latest error"),
+        "root_availability" | "root_available" => Some("Root availability"),
+        "size_gb" => Some("Size (GB)"),
+        "vram_mb" => Some("VRAM (MB)"),
+        "vram_bytes" => Some("VRAM (bytes)"),
+        "size_bytes" => Some("Size (bytes)"),
+        "num_ctx" => Some("Context length"),
+        "max_ctx" => Some("Maximum context"),
+        "think" => Some("Thinking"),
+        "seq" => Some("Sequence"),
+        _ => None,
+    };
+    if let Some(label) = explicit {
+        return label.into();
+    }
+    let label = field
+        .split('_')
+        .map(|word| match word {
+            "id" => "ID",
+            "pid" => "PID",
+            "rag" => "RAG",
+            "cpu" => "CPU",
+            "gpu" => "GPU",
+            "vram" => "VRAM",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = label.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
+}
+
+pub fn column_width(field: &str) -> f32 {
+    match field {
+        "goal" | "title" | "description" | "safe_message" | "redacted_message" | "wait_reason"
+        | "waiting_reason" | "detail" | "active_detail" | "last_error_short" | "command"
+        | "next_action" => 280.0,
+        "root" | "repository_root" | "canonical_root" | "git_common_dir" | "path" | "cwd"
+        | "workspace" | "model" | "embedding_model" | "name" | "key" => 220.0,
+        "created_at" | "updated_at" | "started_at" | "expires_at" | "last_seen" | "timestamp"
+        | "last_verified_at" | "modified_at" => 160.0,
+        "status" | "state" | "lifecycle" | "outcome" | "phase" | "root_availability" => 130.0,
+        "agent" | "owner" | "action" | "error_type" | "operation_class" | "error_class"
+        | "component" | "source" | "provenance" | "route" => 165.0,
+        field if field == "id" || field.ends_with("_id") => 180.0,
+        _ => 130.0,
+    }
+}
+
 pub const REQUEST_PERIODS: [(&str, &str); 5] = [
     ("", "All loaded"),
     ("3600", "Last hour"),

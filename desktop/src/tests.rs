@@ -900,12 +900,14 @@ fn all_native_views_render_offline_without_spawning_adapter() {
 fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {
     let mut app = Desktop::new();
     assert!(!app.auto_log);
-    app.navigate(7, 1);
+    let (service_page, service_view) = view_destination("Service health").unwrap();
+    let (health_page, health_view) = view_destination("Runtime health").unwrap();
+    app.navigate(service_page, service_view);
     assert_eq!(app.current(), "Service health");
     app.auto_log = true;
-    app.navigate(7, 0);
+    app.navigate(health_page, health_view);
     assert!(!app.auto_log);
-    app.navigate(7, 1);
+    app.navigate(service_page, service_view);
     app.auto_log = true;
     queue_completion(&mut app, "Service health", Err("offline".into()), false);
     app.receive();
@@ -933,7 +935,14 @@ fn support_archive_password_is_not_indexed_by_generic_search() {
         "fixture-secret"
     );
     assert!(!app.reveal_trace);
-    app.navigate(10, 0);
+    app.navigate(
+        view_destination("Project and diagnostics archives")
+            .unwrap()
+            .0,
+        view_destination("Project and diagnostics archives")
+            .unwrap()
+            .1,
+    );
     assert!(app.snapshot.is_none());
 }
 #[test]
@@ -946,6 +955,38 @@ fn failed_worker_invalidates_previous_snapshot_and_mutation_revision() {
     assert!(app.snapshot.is_none() && app.revision.is_empty());
     assert!(app.busy.is_none() && app.operations.is_empty());
     assert!(app.status.contains("conflict"));
+}
+
+#[test]
+fn rejected_plan_write_preserves_edits_without_authorizing_a_retry() {
+    let mut app = Desktop::new();
+    app.entity = "plan_alpha".into();
+    app.revision = "r1".into();
+    app.plan_draft = PlanDraft::from_response(
+        &json!({"success":true,"file_revision":"r1","plan":{
+            "id":"plan_alpha","title":"Original","description":""
+        }}),
+        "plan_alpha",
+        "",
+    );
+    app.plan_draft
+        .as_mut()
+        .unwrap()
+        .edited
+        .insert("title".into(), json!("My edits"));
+    queue_completion(
+        &mut app,
+        "Update plan",
+        Ok(json!({"success":false,"error":"revision conflict"})),
+        true,
+    );
+    app.receive();
+    let draft = app.plan_draft.as_ref().unwrap();
+    assert_eq!(draft.edited["title"], "My edits");
+    assert_eq!(draft.revision, "r1");
+    assert!(app.revision.is_empty());
+    assert!(!draft.matches(&app.entity, &app.plan_task, &app.revision));
+    assert!(app.status.contains("operation failed"));
 }
 
 #[test]
@@ -1099,7 +1140,7 @@ fn ui_async_stale_mutation_completion_is_retained_without_replacing_new_view() {
         app.background_results[&request_id].result.as_ref().unwrap()["revision"],
         "r2"
     );
-    assert!(app.status.contains("result retained as request"));
+    assert!(app.status.contains("previous view; result retained"));
 }
 
 #[test]
@@ -1196,7 +1237,6 @@ fn navigation_preserves_view_state_and_repository_scope() {
     app.knowledge_save_operation_id = "save".into();
     app.knowledge_review_operation_id = "review".into();
     app.knowledge_batch_operation_id = "batch".into();
-    app.knowledge_handoff_export_operation_id = "handoff".into();
     app.incident_message = "old incident".into();
     let scope_id = app.scope_id;
     let (memory_page, memory_view) = view_destination("Memory").unwrap();
@@ -1211,7 +1251,6 @@ fn navigation_preserves_view_state_and_repository_scope() {
     assert_eq!(app.knowledge_save_operation_id, "save");
     assert_eq!(app.knowledge_review_operation_id, "review");
     assert_eq!(app.knowledge_batch_operation_id, "batch");
-    assert_eq!(app.knowledge_handoff_export_operation_id, "handoff");
     assert_eq!(app.incident_message, "old incident");
     assert_eq!((app.event_cursor, app.task_offset), (123, 100));
     app.pending = Some(Pending {
@@ -1326,4 +1365,137 @@ fn response_paths_are_stable() {
     flatten(&json!({"tasks":[{"id":"x"}]}), "", 0, &mut rows);
     assert_eq!(rows[0].path, "tasks[0].id");
     assert_eq!(rows[0].value, "x");
+}
+
+#[test]
+fn navigation_restores_exact_task_form_with_its_selection() {
+    let mut app = Desktop::new();
+    let (page, view) = view_destination("Tasks").unwrap();
+    app.navigate(page, view);
+    app.entity = "task-original".into();
+    app.goal = "Keep the original goal".into();
+    app.criteria = "First criterion".into();
+    app.description = "Draft description".into();
+    app.task_contract_revision = "3".into();
+    let (history_page, history_view) = view_destination("Run history").unwrap();
+    app.navigate(history_page, history_view);
+    app.entity = "another-task".into();
+    app.goal = "Another goal".into();
+    app.task_contract_revision = "9".into();
+    app.navigate(page, view);
+    assert_eq!(app.entity, "task-original");
+    assert_eq!(app.goal, "Keep the original goal");
+    assert_eq!(app.criteria, "First criterion");
+    assert_eq!(app.description, "Draft description");
+    assert_eq!(app.task_contract_revision, "3");
+    app.reset_scope();
+    assert!(app.goal.is_empty() && app.task_contract_revision.is_empty());
+}
+
+#[test]
+fn operator_batch_preview_unwraps_only_a_successful_cli_envelope() {
+    let receipt = json!({"preview":true,"preview_digest":"digest"});
+    let success = json!({"success":true,"exit_code":0,"report":receipt});
+    assert_eq!(
+        knowledge_preview_values("Knowledge batch preview", &success),
+        Some(("digest", None))
+    );
+    let failure = json!({"success":false,"exit_code":1,"report":receipt});
+    assert!(knowledge_preview_values("Knowledge batch preview", &failure).is_none());
+}
+
+#[test]
+fn selecting_another_plan_preserves_and_restores_dirty_revision_bound_draft() {
+    let mut app = Desktop::new();
+    let value = json!({"success":true,"file_revision":"r1","plan":{"id":"plan_alpha", "title":"Original", "description":""}});
+    app.plan_draft = PlanDraft::from_response(&value, "plan_alpha", "");
+    app.plan_draft
+        .as_mut()
+        .unwrap()
+        .edited
+        .insert("title".into(), json!("Unsaved title"));
+    assert!(app.select_plan_target("plan_beta", "", "r2"));
+    assert!(app.plan_draft.is_none());
+    assert_eq!(app.parked_plan_drafts.len(), 1);
+    assert!(app.select_plan_target("plan_alpha", "", "r3"));
+    let draft = app.plan_draft.as_ref().unwrap();
+    assert_eq!(draft.edited["title"], "Unsaved title");
+    assert_eq!(draft.revision, "r1");
+    assert!(!draft.matches(&app.entity, &app.plan_task, &app.revision));
+    app.reset_scope();
+    assert!(app.plan_draft.is_none() && app.parked_plan_drafts.is_empty());
+}
+
+#[test]
+fn plan_list_and_board_restore_their_own_selection_and_dirty_draft() {
+    let mut app = Desktop::new();
+    let plans = view_destination("Plans").unwrap();
+    let board = view_destination("Plan board").unwrap();
+    app.navigate(plans.0, plans.1);
+    app.entity = "plan_alpha".into();
+    app.plan_task = "task_one".into();
+    app.revision = "r1".into();
+    app.plan_draft = PlanDraft::from_response(
+        &json!({"success":true,"file_revision":"r1","plan":{
+            "id":"plan_alpha","title":"Alpha","description":"","tasks":{
+                "task_one":{"title":"One","description":""}
+            }
+        }}),
+        "plan_alpha",
+        "task_one",
+    );
+    app.plan_draft
+        .as_mut()
+        .unwrap()
+        .edited
+        .insert("title".into(), json!("Unsaved one"));
+    app.navigate(board.0, board.1);
+    assert!(app.plan_task.is_empty() && app.plan_draft.is_none());
+    app.entity = "plan_beta".into();
+    app.plan_task = "task_two".into();
+    app.revision = "r2".into();
+    app.navigate(plans.0, plans.1);
+    let draft = app.plan_draft.as_ref().unwrap();
+    assert_eq!(draft.edited["title"], "Unsaved one");
+    assert!(draft.matches(&app.entity, &app.plan_task, &app.revision));
+    assert_eq!(app.plan_task, "task_one");
+    app.navigate(board.0, board.1);
+    assert_eq!(app.entity, "plan_beta");
+    assert_eq!(app.plan_task, "task_two");
+    assert!(app.plan_draft.is_none());
+}
+
+#[test]
+fn plan_detail_keeps_the_board_and_uses_the_observed_record_revision() {
+    let mut app = Desktop::new();
+    let (page, view) = view_destination("Plan board").unwrap();
+    app.navigate(page, view);
+    app.entity = "plan_alpha".into();
+    app.plan_task = "task_one".into();
+    let board = json!({"success":true,"columns":{}});
+    app.snapshot = Some(board.clone());
+    app.snapshot_view = "Plan board".into();
+    queue_completion(
+        &mut app,
+        "Plan detail",
+        Ok(
+            json!({"success":true,"file_revision":"observed-r2", "plan":{
+                "id":"plan_alpha", "title":"Plan", "description":"", "tasks":{"task_one":{"title":"The selected task", "description":"Task details"}}
+            }}),
+        ),
+        false,
+    );
+    app.receive();
+    assert_eq!(app.snapshot, Some(board));
+    assert_eq!(app.snapshot_view, "Plan board");
+    assert_eq!(app.revision, "observed-r2");
+    assert_eq!(
+        app.record_detail.as_ref().unwrap()["title"],
+        "The selected task"
+    );
+    assert!(app
+        .plan_draft
+        .as_ref()
+        .unwrap()
+        .matches("plan_alpha", "task_one", "observed-r2"));
 }

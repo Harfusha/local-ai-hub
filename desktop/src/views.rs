@@ -2,6 +2,7 @@ use super::*;
 mod activity;
 mod commands;
 mod coordination;
+mod home;
 mod knowledge;
 mod models;
 mod projects;
@@ -40,96 +41,6 @@ impl Desktop {
                     "The release check is still running. Use Load / refresh to read its result.",
                 );
             }
-        }
-        if self.current() == "Overview" {
-            ui.group(|ui| {
-                ui.heading(if self.repo.trim().is_empty() {
-                    "Welcome to Local AI Hub"
-                } else {
-                    "Welcome back"
-                });
-                ui.small("Resume from the current Hub and repository state. Nothing is changed until you choose an action.");
-                let checking = self
-                    .operations
-                    .iter()
-                    .any(|operation| {
-                        operation.label == "Check service" || operation.label == "Overview"
-                    });
-                let check_failed = self.status.starts_with("Status check:");
-                let status = crate::settings::HubEntryStatus::from_signals(
-                    self.service,
-                    checking,
-                    check_failed,
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("Hub service");
-                    ui.label(status.label());
-                });
-                match status {
-                    crate::settings::HubEntryStatus::Online => {
-                        ui.small("The latest status check reports the Hub online.");
-                    }
-                    crate::settings::HubEntryStatus::Offline => {
-                        ui.small("The latest status check reports the Hub unreachable.");
-                    }
-                    crate::settings::HubEntryStatus::Checking => {
-                        ui.small("A Hub status check is in progress.");
-                    }
-                    crate::settings::HubEntryStatus::Error => {
-                        ui.colored_label(ui.visuals().warn_fg_color, &self.status);
-                    }
-                    crate::settings::HubEntryStatus::Unknown => {
-                        ui.small("No Hub status result is available yet.");
-                    }
-                }
-                if self.repo.trim().is_empty() {
-                    ui.label("Repository: none selected. Choose a repository root in the toolbar to use repository views.");
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong("Repository");
-                        ui.add(egui::Label::new(self.repo.as_str()).wrap_mode(egui::TextWrapMode::Wrap));
-                    });
-                }
-                if let Some(operation) = &self.busy {
-                    ui.label(format!("Current activity: {operation} is running."));
-                } else if !self.snapshot_view.is_empty() {
-                    ui.label(format!("Recent activity: {} — {}", self.snapshot_view, self.status));
-                } else {
-                    ui.small("No completed operation is available in this session yet.");
-                }
-                if self.status.starts_with("The saved response for ") {
-                    ui.colored_label(ui.visuals().warn_fg_color, &self.status);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for (label, target) in [
-                        ("Projects", "Projects"),
-                        ("Plan board", "Plan board"),
-                        ("Service health", "Service health"),
-                        ("Activity", "Activity"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            if let Some((page, view)) = view_destination(target) {
-                                self.navigate(page, view);
-                                self.refresh(ctx);
-                            }
-                        }
-                    }
-                });
-            });
-            ui.heading("Workload drilldown");
-            if ui.button("Open failed request history").clicked() {
-                self.open_failed_request_history(ctx);
-            }
-            ui.horizontal_wrapped(|ui| {
-                for &(label, target) in OVERVIEW_DRILLDOWNS {
-                    if ui.button(label).clicked() {
-                        let (page, view) =
-                            view_destination(target).expect("native drilldown target exists");
-                        self.navigate(page, view);
-                        self.refresh(ctx);
-                    }
-                }
-            });
         }
         match self.current() {
             "Requests" | "Active requests" | "Scheduler queue" | "Scheduler running"
