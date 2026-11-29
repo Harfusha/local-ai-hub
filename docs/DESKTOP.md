@@ -23,6 +23,8 @@ Select a repository for scoped operations. Settings → Operator tools exposes a
 
 Models & search → Model configuration shows allowlisted values from the redacted Hub configuration: configured role defaults, provider/fallback preferences, and execution-profile settings. Hardware overlays may change the active route; installed and resident inventories and live runtime profiles are separate views.
 
+Overview shows Hub health, active and queued work, and available request metrics. Its **Hardware** and **GPU** tabs show detected CPU/RAM/GPU/NPU inventories and live readings when the platform provider reports them. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
+
 Instruction Compression uses the configured staging directory by default. An optional override is applied consistently to staging, review, apply, and restore; staging may create it beneath an existing non-link parent, while manifest operations require an existing non-link directory. The selected path is included in confirmations.
 
 Settings → **Settings** edits the hardware profile and the supported preprocessing, code-intelligence and Hub feature switches with typed controls. The view reports each available default, effective value and source without exposing host paths or secrets. Save writes only changed fields; reset removes runtime overrides. Save, telemetry changes and reset are bound to the loaded runtime-override revision and require a reload after a concurrent edit. Restart-required results are shown explicitly. Telemetry mode is a separate control because it can change sensitive-content retention.
