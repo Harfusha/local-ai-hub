@@ -139,6 +139,34 @@ def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeyp
     assert seen[0][2] == "proxy:opencode"
 
 
+def test_chat_completions_resolves_auto_to_setup_preferred_model_and_drops_root(live_api, tmp_path, monkeypatch):
+    app, client = live_api
+    app.config.setdefault("models", {}).update({
+        "opencode": "opencode-special:latest",
+        "general": "general:latest",
+    })
+    monkeypatch.setattr(app.runtime, "installed_models", lambda: ["opencode-special:latest"])
+    seen = []
+    monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source: (
+        seen.append((endpoint, payload, source)) or {
+            "done": True, "model": payload["model"],
+            "message": {"role": "assistant", "content": "ok"},
+            "prompt_eval_count": 1, "eval_count": 1,
+        }
+    ))
+
+    result = client.post("/api/chat/completions", {
+        "model": "auto", "root": str(tmp_path.resolve()),
+        "messages": [{"role": "user", "content": "hello"}],
+    })
+
+    assert result["choices"][0]["message"]["content"] == "ok"
+    assert seen[0][0] == "/api/chat"
+    assert seen[0][1]["model"] == "opencode-special:latest"
+    assert "root" not in seen[0][1]
+    assert seen[0][2] == "proxy:opencode"
+
+
 def test_chat_completions_rejects_remote_or_uninstalled_model_without_dispatch(live_api, monkeypatch):
     app, client = live_api
     app.config.setdefault("models", {})["general"] = "local:1b"

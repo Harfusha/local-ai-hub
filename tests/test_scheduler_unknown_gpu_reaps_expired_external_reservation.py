@@ -1,7 +1,6 @@
 from __future__ import annotations
 import pytest
 
-import os
 import threading
 import time
 
@@ -11,10 +10,11 @@ from local_ai_hub.scheduler import AffinityScheduler
 
 def test_unknown_internal_gpu_state_still_reaps_expired_external_reservation(tmp_path):
     reservation_path = tmp_path / "external-gpu-reservation"
-    reservation_path.write_text("a" * 64, encoding="ascii")
-    expired_at = time.time() - 2
-    os.utime(reservation_path, (expired_at, expired_at))
-    store = ExternalGpuReservationStore(reservation_path, ttl_seconds=1)
+    now = [100.0]
+    store = ExternalGpuReservationStore(reservation_path, ttl_seconds=1, clock=lambda: now[0])
+    lease = store.reserve("a" * 64, owner="expired-test-owner", owner_vram_budget_bytes=1024)
+    assert lease is not None
+    now[0] = lease["expires_at"] + 1
 
     scheduler = object.__new__(AffinityScheduler)
     scheduler._cond = threading.Condition()

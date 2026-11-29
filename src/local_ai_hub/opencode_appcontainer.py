@@ -33,6 +33,7 @@ _ENVIRONMENT_KEYS = frozenset({
     "OPENCODE_CONFIG", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_TELEMETRY",
     "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_DISABLE_MODELS_FETCH",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR",
+    "LOCAL_AI_PIPE_PORT",
 })
 _BRIDGE_ENVIRONMENT_KEYS = frozenset({
     "LOCAL_AI_PIPE_NAME", "LOCAL_AI_PIPE_SECRET", "LOCAL_AI_PIPE_PORT_FILE",
@@ -420,7 +421,14 @@ class ManagedAppContainerProcessSession:
                 ctypes.windll.kernel32.LocalFree(ctypes.cast(sid_text, wintypes.HLOCAL))
 
     def launch(self, application: str, arguments: Sequence[str], environment: Mapping[str, str]) -> int:
-        return self._launch(application, arguments, environment, bridge_client=False)
+        if any(key.upper() == "LOCAL_AI_PIPE_PORT_FILE" for key in environment):
+            raise ValueError("managed pipe identity is supplied by the session")
+        if any(key.upper() == "LOCAL_AI_PIPE_PORT" for key in environment):
+            raise ValueError("managed pipe port is supplied by the session")
+        process_environment = dict(environment)
+        if self.bridge_pid is not None:
+            process_environment["LOCAL_AI_PIPE_PORT"] = str(self.wait_bridge_port())
+        return self._launch(application, arguments, process_environment, bridge_client=False)
 
     def launch_bridge(self, application: str, arguments: Sequence[str], environment: Mapping[str, str]) -> int:
         if self.pipe_listener is None:
@@ -546,6 +554,9 @@ class ManagedAppContainerProcessSession:
             raise RuntimeError("pipe listener exited during startup") from self.pipe_error
 
     def start_pipe_listener(self, *, hub_port: int, hub_api_token: str | None = None,
+                            mcp_status_handler=None,
+                            mcp_repo_search_handler=None,
+                            mcp_goal_handler=None, mcp_goal_root: str | None = None,
                             io_timeout: float = 120.0, ready_timeout: float = 5.0) -> None:
         """Create and attach the listener with session-owned identity and secret."""
         from .opencode_pipe_broker import WindowsOpenCodePipeListener
@@ -557,6 +568,10 @@ class ManagedAppContainerProcessSession:
             secret=self.secret,
             hub_port=hub_port,
             hub_api_token=hub_api_token,
+            mcp_status_handler=mcp_status_handler,
+            mcp_repo_search_handler=mcp_repo_search_handler,
+            mcp_goal_handler=mcp_goal_handler,
+            mcp_goal_root=mcp_goal_root,
             io_timeout=io_timeout,
         )
         self.attach_pipe_listener(listener, ready_timeout=ready_timeout)

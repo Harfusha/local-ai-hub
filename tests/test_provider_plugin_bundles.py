@@ -10,6 +10,7 @@ import pytest
 from local_ai_hub.client_adapters.registry import detect_client, get_adapter
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ("codex", "antigravity", "claude", "copilot", "cursor", "gemini", "devin")
+SKILL_SOURCE = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills"
 
 
 def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
@@ -21,10 +22,15 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
         assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
         assert "current `tools/list` schema is authoritative for tool availability" in skill
         assert "Laya does not fetch evidence or grant permissions" in skill
+        workflow = (
+            ROOT / "plugins" / provider / "local-ai-hub" / "skills"
+            / "local-ai-orchestrator" / "references" / "workflows.md"
+        ).read_text(encoding="utf-8")
+        assert "local inference stays bounded and advisory" in workflow
 
 
 def test_orchestrator_skill_discovery_description_covers_supported_providers():
-    paths = [ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"] + [
+    paths = [
         ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
         for provider in PROVIDERS
     ]
@@ -43,22 +49,24 @@ def test_orchestrator_skill_discovery_description_covers_supported_providers():
 
 def _assert_shared_skills(plugin: Path) -> None:
     for skill in ("local-ai-orchestrator", "plan-led-work", "token-economizer"):
-        source_root = ROOT / "skills" / skill
+        source_root = SKILL_SOURCE / skill
         for source in source_root.rglob("*"):
             if source.is_file():
+                if skill == "local-ai-orchestrator" and source.name == "workflows.md":
+                    continue  # Provider bundles carry different live action snapshots.
                 packaged = plugin / "skills" / skill / source.relative_to(source_root)
                 assert packaged.read_bytes() == source.read_bytes(), packaged
 
 
 def test_orchestrator_skill_uses_live_mcp_schema_as_capability_authority():
-    skill = (ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
 
     assert "The connected MCP server's current `tools/list` schema is authoritative" in skill
     assert "This bundled action list and `references/tools.md` are snapshots only" in skill
 
 
 def test_orchestrator_skill_teaches_active_laya_context_source_flow():
-    skill = (ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+    skill = (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8")
 
     assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
     assert "evaluate_context_source" in skill

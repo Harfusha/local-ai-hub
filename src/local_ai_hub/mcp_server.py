@@ -501,6 +501,14 @@ _CURRENT_RESPONSE_OPTIONS: contextvars.ContextVar[dict[str, Any]] = contextvars.
 _CURRENT_MCP_CALL_ARGUMENTS: contextvars.ContextVar[tuple[str, dict[str, Any]] | None] = contextvars.ContextVar(
     "_CURRENT_MCP_CALL_ARGUMENTS", default=None
 )
+_CURRENT_OPENCODE_SESSION_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "_CURRENT_OPENCODE_SESSION_ID", default=""
+)
+_CURRENT_OPENCODE_CLIENT_INSTANCE_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "_CURRENT_OPENCODE_CLIENT_INSTANCE_ID", default=""
+)
+_OPENCODE_TASK_ATTEMPT_FENCES: dict[tuple[str, str], dict[str, Any]] = {}
+_OPENCODE_TASK_ATTEMPT_FENCES_LOCK = threading.RLock()
 _PENDING_MCP_ACCOUNTING: contextvars.ContextVar[list[dict[str, Any]] | None] = contextvars.ContextVar("_PENDING_MCP_ACCOUNTING", default=None)
 _CURRENT_ROOT_FAMILY_RESERVATION: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "_CURRENT_ROOT_FAMILY_RESERVATION", default=None

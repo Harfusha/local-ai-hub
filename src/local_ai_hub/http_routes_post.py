@@ -18,8 +18,12 @@ class HTTPPostRoutesMixin:
             value.strip() for key, value in configured.items()
             if key in role_keys and isinstance(value, str) and value.strip()
         } if isinstance(configured, dict) else set()
+        auto_model = next((
+            configured[role].strip() for role in ("opencode", "general", "heavy_code", "reasoning", "fast_code")
+            if isinstance(configured.get(role), str) and configured[role].strip()
+        ), None) if isinstance(configured, dict) else None
         try:
-            request, wants_stream = to_ollama_chat(payload, configured_models)
+            request, wants_stream = to_ollama_chat(payload, configured_models, auto_model=auto_model)
         except (TypeError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
             return

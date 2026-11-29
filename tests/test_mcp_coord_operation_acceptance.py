@@ -191,7 +191,13 @@ class ApiBackend:
 def test_local_ai_coord_task_get_forwards_task_and_root_identity(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
     backend = CoordBackend(
-        {"success": True, "summary": "task t-get-1 is active", "task": {"task_id": "t-get-1", "status": "active"}}
+        {"success": True, "summary": "task t-get-1 is active", "task": {
+            "task_id": "t-get-1", "status": "active", "checkpoint_revision": "a" * 64,
+            "checkpoint": {
+                "phase": "verify", "next_action": "verify", "affected_paths": [],
+                "evidence_ids": [], "blockers": [], "state_data": {},
+            },
+        }}
     )
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server, "CLIENT", backend)
@@ -207,6 +213,7 @@ def test_local_ai_coord_task_get_forwards_task_and_root_identity(monkeypatch, tm
     }]
     assert result["success"] is True
     assert result["summary"] == "task t-get-1 is active"
+    assert result["task"]["checkpoint_revision"] == "a" * 64
 
 
 def test_local_ai_coord_task_checkpoint_preserves_checkpoint_payload(monkeypatch, tmp_path):
@@ -484,6 +491,8 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     db_path = tmp_path / "agent-state.sqlite3"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
+    from local_ai_hub.work_fencing import FencingLeaseStore
+    tasks.fencing_store = FencingLeaseStore(tmp_path / "task-fences.sqlite3")
     task_id = "task-rollback-acceptance"
     target = tmp_path / "rollback-target.txt"
     target.write_text("baseline", encoding="utf-8")
@@ -521,6 +530,16 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     app = SimpleNamespace(agent_state=state_store, agent_tasks=tasks, config={"security": {}})
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    claim_status, claim = _direct_post(app, "/api/agent-state/tasks", {
+        "action": "claim", "root": str(tmp_path.resolve()), "task_id": task_id,
+        "owner": "T08-test", "session_id": "api-token-default",
+        "client_instance_id": "rollback-test",
+    })
+    assert claim_status == 200, claim
+    monkeypatch.setitem(
+        mcp_server._OPENCODE_TASK_ATTEMPT_FENCES,
+        ("api-token-default", task_id), claim["attempt_fence"],
+    )
 
     def post_without_socket(path, payload, **_kwargs):
         assert path == "/api/agent-state/tasks"
@@ -531,14 +550,22 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
         return response
 
     monkeypatch.setattr(mcp_server.CLIENT, "post", post_without_socket)
-    tool_result = asyncio.run(
-        mcp_server.mcp.call_tool(
-            "local_ai_coord", {
-                "action": "task_rollback", "task_id": task_id,
-                "root": str(tmp_path.resolve()),
-            }
-        )
+    from mcp.server.lowlevel.server import request_ctx
+
+    session_token = request_ctx.set(
+        SimpleNamespace(meta={"ai.opencode/sessionID": "api-token-default"})
     )
+    try:
+        tool_result = asyncio.run(
+            mcp_server.mcp.call_tool(
+                "local_ai_coord", {
+                    "action": "task_rollback", "task_id": task_id,
+                    "root": str(tmp_path.resolve()),
+                }
+            )
+        )
+    finally:
+        request_ctx.reset(session_token)
     if isinstance(tool_result, tuple):
         content = tool_result[0][0]
     else:
@@ -923,12 +950,13 @@ def test_local_ai_coord_swarm_step_forwards_role_action_and_payload(monkeypatch,
 
 def test_local_ai_coord_task_cleanup_worktree_forwards_task_identity(monkeypatch):
     backend = _prepare_coord_api(monkeypatch)
-    result = mcp_server.local_ai_coord(action='task_cleanup_worktree', task_id="task-55")
+    root = str(Path.cwd().resolve())
+    result = mcp_server.local_ai_coord(action='task_cleanup_worktree', task_id="task-55", root=root)
     assert result["success"] is True
     calls = backend.calls
     assert calls == [(
         "/api/agent-state/tasks",
-        {"action": "cleanup_worktree", "task_id": "task-55", "response_budget_tokens": 8192},
+        {"action": "cleanup_worktree", "task_id": "task-55", "root": root, "response_budget_tokens": 8192},
         {"timeout": mcp_server._timeout("quick")},
     )]
 
@@ -1449,14 +1477,39 @@ def test_local_ai_coord_memory_find_dispatch_with_query(monkeypatch, tmp_path):
 def test_local_ai_coord_task_create_dispatch(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
     backend = _prepare_coord_rpc(monkeypatch)
-    tool_result = mcp_server.local_ai_coord(
-        action="task_create", root=root, contract={"goal": "canonical task"}, task_id="canonical-task-71"
+    fence = {
+        "resource": "agent-state.sqlite3", "work_id": "canonical-task-71",
+        "attempt_id": "a" * 32, "owner_id": "opencode-local:" + "b" * 32,
+        "fencing_token": 1, "expires_at": 10_000.0, "scope_id": "project:ses_71",
+    }
+    backend.coord = lambda **payload: backend.calls.append(payload) or (
+        {"success": True, "task": {"task_id": "canonical-task-71"}}
+        if payload["action"] == "task_create"
+        else {"success": True, "attempt_fence": fence}
     )
+    monkeypatch.delitem(mcp_server._OPENCODE_TASK_ATTEMPT_FENCES, ("ses_71", "canonical-task-71"), raising=False)
+    token = mcp_server._CURRENT_OPENCODE_SESSION_ID.set("ses_71")
+    instance_token = mcp_server._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.set("b" * 32)
+    try:
+        tool_result = mcp_server.local_ai_coord(
+            action="task_create", root=root, contract={"goal": "canonical task"}, task_id="canonical-task-71"
+        )
+    finally:
+        mcp_server._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.reset(instance_token)
+        mcp_server._CURRENT_OPENCODE_SESSION_ID.reset(token)
     result = _mcp_coord_json(tool_result)
     assert result["success"] is True
     assert backend.calls[0]["action"] == "task_create"
     assert backend.calls[0]["contract"] == {"goal": "canonical task"}
     assert backend.calls[0]["task_id"] == "canonical-task-71"
+    assert backend.calls[0]["context"] == {"session_id": "ses_71"}
+    assert backend.calls[1] == {
+        "action": "task_claim", "task_id": "canonical-task-71",
+        "owner": "opencode-local", "root": root,
+        "session_id": "ses_71", "client_instance_id": "b" * 32,
+    }
+    assert mcp_server._OPENCODE_TASK_ATTEMPT_FENCES[("ses_71", "canonical-task-71")] == fence
+    assert "attempt_fence" not in result
 
 
 def test_local_ai_coord_task_checkpoint_dispatch(monkeypatch, tmp_path):
@@ -1470,27 +1523,113 @@ def test_local_ai_coord_task_checkpoint_dispatch(monkeypatch, tmp_path):
         "state_data": {"revision": "r72"},
     }
     backend = _prepare_coord_rpc(monkeypatch)
-    tool_result = mcp_server.local_ai_coord(
-        action="task_checkpoint", root=root, task_id="task-72", checkpoint=checkpoint
-    )
+    fence = {
+        "resource": "agent-state.sqlite3", "work_id": "task-72",
+        "attempt_id": "c" * 32, "owner_id": "opencode-local:" + "b" * 32,
+        "fencing_token": 2, "expires_at": 10_000.0, "scope_id": "project:ses_72",
+    }
+    renewed_fence = {**fence, "expires_at": 20_000.0}
+    backend.coord = lambda **payload: backend.calls.append(payload) or {
+        "success": True, "task": {"task_id": "task-72"}, "attempt_fence": renewed_fence,
+    }
+    monkeypatch.setitem(mcp_server._OPENCODE_TASK_ATTEMPT_FENCES, ("ses_72", "task-72"), fence)
+    token = mcp_server._CURRENT_OPENCODE_SESSION_ID.set("ses_72")
+    try:
+        tool_result = mcp_server.local_ai_coord(
+            action="task_checkpoint", root=root, task_id="task-72", checkpoint=checkpoint,
+            expected_revision="e" * 64,
+        )
+    finally:
+        mcp_server._CURRENT_OPENCODE_SESSION_ID.reset(token)
     result = _mcp_coord_json(tool_result)
     assert result["success"] is True
     assert backend.calls[0]["action"] == "task_checkpoint"
     assert backend.calls[0]["checkpoint"] == checkpoint
     assert backend.calls[0]["task_id"] == "task-72"
+    assert backend.calls[0]["session_id"] == "ses_72"
+    assert backend.calls[0]["expected_revision"] == "e" * 64
+    assert backend.calls[0]["attempt_fence"] == fence
+    assert mcp_server._OPENCODE_TASK_ATTEMPT_FENCES[("ses_72", "task-72")] == renewed_fence
+    assert "attempt_fence" not in result
 
 
 def test_local_ai_coord_task_complete_dispatch(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
     backend = _prepare_coord_rpc(monkeypatch)
-    tool_result = mcp_server.local_ai_coord(
-        action="task_complete", root=root, task_id="task-73", reason="verified"
-    )
+    fence = {
+        "resource": "agent-state.sqlite3", "work_id": "task-73",
+        "attempt_id": "d" * 32, "owner_id": "opencode-local:" + "b" * 32,
+        "fencing_token": 3, "expires_at": 10_000.0, "scope_id": "project:ses_73",
+    }
+    monkeypatch.setitem(mcp_server._OPENCODE_TASK_ATTEMPT_FENCES, ("ses_73", "task-73"), fence)
+    token = mcp_server._CURRENT_OPENCODE_SESSION_ID.set("ses_73")
+    try:
+        tool_result = mcp_server.local_ai_coord(
+            action="task_complete", root=root, task_id="task-73", reason="verified"
+        )
+    finally:
+        mcp_server._CURRENT_OPENCODE_SESSION_ID.reset(token)
     result = _mcp_coord_json(tool_result)
     assert result["success"] is True
     assert backend.calls[0]["action"] == "task_complete"
     assert backend.calls[0]["task_id"] == "task-73"
     assert backend.calls[0]["reason"] == "verified"
+    assert backend.calls[0]["session_id"] == "ses_73"
+    assert backend.calls[0]["attempt_fence"] == fence
+
+
+def test_local_ai_coord_task_mutations_bind_opencode_session(monkeypatch, tmp_path):
+    root = str(tmp_path.resolve())
+    backend = _prepare_coord_rpc(monkeypatch)
+    for task_id in ("task-74", "task-75", "task-76", "task-77", "task-78"):
+        monkeypatch.setitem(mcp_server._OPENCODE_TASK_ATTEMPT_FENCES, ("ses_74", task_id), {
+            "resource": "agent-state.sqlite3", "work_id": task_id,
+            "attempt_id": "e" * 32, "owner_id": "opencode-local:" + "b" * 32,
+            "fencing_token": 4, "expires_at": 10_000.0, "scope_id": "project:ses_74",
+        })
+    token = mcp_server._CURRENT_OPENCODE_SESSION_ID.set("ses_74")
+    try:
+        failed = mcp_server.local_ai_coord(
+            action="task_fail", root=root, task_id="task-74", reason="stop"
+        )
+        transitioned = mcp_server.local_ai_coord(
+            action="task_transition", root=root, task_id="task-75", status="active"
+        )
+        rolled_back = mcp_server.local_ai_coord(
+            action="task_rollback", root=root, task_id="task-76"
+        )
+        resumed = mcp_server.local_ai_coord(
+            action="task_resume", root=root, task_id="task-77"
+        )
+        heartbeat = mcp_server.local_ai_coord(
+            action="task_heartbeat", root=root, task_id="task-78"
+        )
+    finally:
+        mcp_server._CURRENT_OPENCODE_SESSION_ID.reset(token)
+    for result in (failed, transitioned, rolled_back, resumed, heartbeat):
+        assert _mcp_coord_json(result)["success"] is True
+    assert [call["session_id"] for call in backend.calls] == ["ses_74"] * 5
+    assert all("attempt_fence" in call for call in backend.calls)
+
+
+def test_local_ai_coord_task_cleanup_worktree_binds_opencode_session(monkeypatch):
+    backend = _prepare_coord_api(monkeypatch)
+    fence = {
+        "resource": "agent-state.sqlite3", "work_id": "task-79",
+        "attempt_id": "f" * 32, "owner_id": "opencode-local:" + "b" * 32,
+        "fencing_token": 5, "expires_at": 10_000.0, "scope_id": "project:ses_79",
+    }
+    monkeypatch.setitem(mcp_server._OPENCODE_TASK_ATTEMPT_FENCES, ("ses_79", "task-79"), fence)
+    token = mcp_server._CURRENT_OPENCODE_SESSION_ID.set("ses_79")
+    try:
+        root = str(Path.cwd().resolve())
+        result = mcp_server.local_ai_coord(action="task_cleanup_worktree", task_id="task-79", root=root)
+    finally:
+        mcp_server._CURRENT_OPENCODE_SESSION_ID.reset(token)
+    assert result["success"] is True
+    assert backend.calls[0][1]["session_id"] == "ses_79"
+    assert backend.calls[0][1]["root"] == root
+    assert backend.calls[0][1]["attempt_fence"] == fence
 
 
 def test_local_ai_coord_claim_forwards_owned_paths(monkeypatch, tmp_path):

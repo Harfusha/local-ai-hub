@@ -54,7 +54,7 @@ def test_pipe_identity_requires_exact_appcontainer_and_session():
     assert not verify_client_identity(sid, sid, 7, 7, "S-1-5-5-0-9", logon)
 
 
-def test_pipe_name_uses_unqualified_cross_trust_path():
+def test_pipe_name_uses_unqualified_host_pipe():
     session_id = "0123456789abcdef0123456789abcdef"
 
     builder = getattr(pipe_broker, "build_pipe_name", None)
@@ -113,6 +113,493 @@ def test_hub_request_parser_rejects_chunked_and_ambiguous_http():
             b"POST /api/chat/completions HTTP/1.1\r\n"
             b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
         )
+
+
+def test_hub_status_parser_accepts_only_the_fixed_light_status_read():
+    parser = getattr(pipe_broker, "parse_hub_status_request", None)
+    assert callable(parser)
+    request = (
+        b"GET /api/live/status?light=1 HTTP/1.1\r\n"
+        b"Host: ignored.invalid\r\n"
+        b"X-LocalAI-Agent: untrusted\r\n\r\n"
+    )
+    assert parser(request) is None
+
+
+@pytest.mark.parametrize("raw_request", [
+    b"GET /api/status HTTP/1.1\r\n\r\n",
+    b"GET /api/live/status?light=0 HTTP/1.1\r\n\r\n",
+    b"POST /api/live/status?light=1 HTTP/1.1\r\n\r\n",
+    b"GET /api/live/status?light=1 HTTP/1.1\r\nContent-Length: 1\r\n\r\nx",
+    b"GET /api/live/status?light=1 HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+])
+def test_hub_status_parser_rejects_other_routes_and_request_bodies(raw_request):
+    parser = getattr(pipe_broker, "parse_hub_status_request", None)
+    assert callable(parser)
+    with pytest.raises(ValueError):
+        parser(raw_request)
+
+
+def test_hub_status_forwarder_uses_only_fixed_loopback_route_and_host_credentials():
+    observed = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            observed["path"] = self.path
+            observed["host"] = self.headers.get("Host")
+            observed["authorization"] = self.headers.get("Authorization")
+            observed["agent"] = self.headers.get("X-LocalAI-Agent")
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        forward = getattr(pipe_broker, "forward_hub_status", None)
+        assert callable(forward)
+        result = forward(hub_port=server.server_port, api_token="host-held-token")
+    finally:
+        server.shutdown()
+        worker.join(timeout=2)
+        server.server_close()
+
+    assert observed == {
+        "path": "/api/live/status?light=1",
+        "host": f"127.0.0.1:{server.server_port}",
+        "authorization": "Bearer host-held-token",
+        "agent": "opencode",
+    }
+    assert result == (200, "application/json", b'{"status":"ok"}')
+
+
+def test_pipe_http_reader_accepts_header_only_fixed_status_get():
+    request = b"GET /api/live/status?light=1 HTTP/1.1\r\n\r\n"
+    remaining = [request]
+
+    def read_some(limit):
+        result = remaining[0][:limit]
+        remaining[0] = remaining[0][len(result):]
+        return result
+
+    def read_exact(length):
+        raise AssertionError(f"status GET must not read a body of {length} bytes")
+
+    assert pipe_broker._read_pipe_http_request(read_some, read_exact) == request
+
+
+def _mcp_pipe_request(payload):
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return (
+        b"POST /api/opencode/mcp HTTP/1.1\r\n"
+        b"Host: ignored.invalid\r\nContent-Type: application/json\r\n"
+        + f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
+    )
+
+
+def test_mcp_pipe_dispatches_initialize_tools_list_and_only_status_call():
+    dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
+    assert callable(dispatch)
+    observed = []
+
+    def status_handler():
+        observed.append("local_ai_status")
+        return {"success": True, "hub_online": True}
+
+    initialize = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "pipe-test", "version": "1"},
+        },
+    })
+    status, content_type, body = dispatch(initialize, status_handler=status_handler)
+    assert status == 200 and content_type == "application/json"
+    initialized = json.loads(body)
+    assert initialized["id"] == 1
+    assert initialized["result"]["protocolVersion"] == "2025-03-26"
+
+    catalog_request = _mcp_pipe_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    _, _, body = dispatch(catalog_request, status_handler=status_handler)
+    catalog = json.loads(body)
+    assert [tool["name"] for tool in catalog["result"]["tools"]] == ["local_ai_status"]
+
+    call_request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "local_ai_status", "arguments": {"detail": "brief"}},
+    })
+    _, _, body = dispatch(call_request, status_handler=status_handler)
+    result = json.loads(body)
+    assert result["id"] == 3
+    assert result["result"]["structuredContent"] == {"success": True, "hub_online": True}
+    assert observed == ["local_ai_status"]
+
+
+def test_mcp_pipe_dispatches_bounded_repo_search_only_through_host_callback():
+    observed = []
+
+    def repo_search_handler(*, query, limit, metadata):
+        observed.append((query, limit, metadata))
+        return {"success": True, "results": [{"path": "src/main.py", "text": "match"}]}
+
+    catalog = _mcp_pipe_request({"jsonrpc": "2.0", "id": 20, "method": "tools/list", "params": {}})
+    _, _, body = pipe_broker.handle_hub_mcp_request(
+        catalog, repo_search_handler=repo_search_handler,
+    )
+    tools = json.loads(body)["result"]["tools"]
+    assert [tool["name"] for tool in tools] == ["local_ai_status", "local_ai_repo"]
+    repo_schema = tools[1]["inputSchema"]
+    assert repo_schema["required"] == ["action", "query"]
+    assert repo_schema["properties"]["action"] == {"type": "string", "const": "search"}
+    assert "root" not in repo_schema["properties"]
+
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+        "params": {
+            "name": "local_ai_repo",
+            "arguments": {"action": "search", "query": "bounded lookup", "limit": 4},
+            "_meta": {"ai.opencode/sessionID": "ses_pipe", "ai.opencode/clientInstanceID": "a" * 32},
+        },
+    })
+    _, _, body = pipe_broker.handle_hub_mcp_request(
+        request, repo_search_handler=repo_search_handler,
+    )
+    result = json.loads(body)
+    assert result["id"] == 21
+    assert result["result"]["structuredContent"] == {
+        "success": True, "results": [{"path": "src/main.py", "text": "match"}],
+    }
+    assert observed == [("bounded lookup", 4, {
+        "ai.opencode/sessionID": "ses_pipe", "ai.opencode/clientInstanceID": "a" * 32,
+    })]
+
+
+@pytest.mark.parametrize("arguments", [
+    {"action": "context", "query": "x"},
+    {"action": "search", "query": "x", "root": "C:/outside"},
+    {"action": "search", "query": "x", "limit": 9},
+    {"action": "search", "query": ""},
+    {"action": "search", "query": "x", "include_code": True},
+])
+def test_mcp_pipe_repo_search_rejects_unbounded_or_unbound_arguments(arguments):
+    called = []
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+        "params": {
+            "name": "local_ai_repo", "arguments": arguments,
+            "_meta": {"ai.opencode/sessionID": "ses_pipe", "ai.opencode/clientInstanceID": "a" * 32},
+        },
+    })
+    _, _, body = pipe_broker.handle_hub_mcp_request(
+        request, repo_search_handler=lambda **_kwargs: called.append(True),
+    )
+    result = json.loads(body)
+    assert result["id"] == 22
+    assert result["error"]["code"] == -32602
+    assert called == []
+
+
+def test_mcp_pipe_repo_search_rejects_malformed_client_instance_id():
+    called = []
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 23, "method": "tools/call",
+        "params": {
+            "name": "local_ai_repo",
+            "arguments": {"action": "search", "query": "x"},
+            "_meta": {"ai.opencode/sessionID": "ses_pipe", "ai.opencode/clientInstanceID": []},
+        },
+    })
+
+    _, _, body = pipe_broker.handle_hub_mcp_request(
+        request, repo_search_handler=lambda **_kwargs: called.append(True),
+    )
+
+    result = json.loads(body)
+    assert result["id"] == 23
+    assert result["error"]["code"] == -32602
+    assert called == []
+
+
+def test_mcp_pipe_repo_search_oversized_result_returns_bounded_error():
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 24, "method": "tools/call",
+        "params": {
+            "name": "local_ai_repo", "arguments": {"action": "search", "query": "x"},
+            "_meta": {"ai.opencode/sessionID": "ses_pipe", "ai.opencode/clientInstanceID": "a" * 32},
+        },
+    })
+
+    status, content_type, body = pipe_broker.handle_hub_mcp_request(
+        request, repo_search_handler=lambda **_kwargs: {"success": True, "text": "x" * 70_000},
+    )
+
+    result = json.loads(body)
+    assert status == 200
+    assert content_type == "application/json"
+    assert len(body) <= pipe_broker.MAX_MCP_MESSAGE_BYTES
+    assert result["id"] == 24
+    assert result["error"]["code"] == -32603
+    assert "result" not in result
+
+
+def test_mcp_pipe_goal_lifecycle_is_root_and_session_bound():
+    dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
+    assert callable(dispatch)
+    calls = []
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 41, "method": "tools/call",
+        "params": {
+            "name": "local_ai_goal",
+            "arguments": {
+                "action": "get", "root": r"C:\repo", "task_id": "task_123", "session_id": "ses_123",
+            },
+            "_meta": {
+                "ai.opencode/sessionID": "ses_123",
+                "ai.opencode/clientInstanceID": "a" * 32,
+            },
+        },
+    })
+
+    _, _, body = dispatch(
+        request,
+        goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
+        goal_root=r"C:\repo",
+    )
+
+    response = json.loads(body)
+    assert response["result"]["structuredContent"] == {"success": True}
+    assert calls == [{
+        "action": "get",
+        "arguments": {"action": "get", "root": r"C:\repo", "task_id": "task_123", "session_id": "ses_123"},
+        "metadata": {
+            "ai.opencode/sessionID": "ses_123",
+            "ai.opencode/clientInstanceID": "a" * 32,
+        },
+    }]
+
+
+@pytest.mark.parametrize("action,root,metadata", [
+    ("admin", r"C:\repo", {
+        "ai.opencode/sessionID": "ses_123",
+        "ai.opencode/clientInstanceID": "a" * 32,
+    }),
+    ("get", r"C:\other", {
+        "ai.opencode/sessionID": "ses_123",
+        "ai.opencode/clientInstanceID": "a" * 32,
+    }),
+    ("get", r"C:\repo", {}),
+])
+def test_mcp_pipe_goal_lifecycle_rejects_unscoped_requests(action, root, metadata):
+    dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
+    assert callable(dispatch)
+    calls = []
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 42, "method": "tools/call",
+        "params": {
+            "name": "local_ai_goal",
+            "arguments": {"action": action, "root": root, "task_id": "task_123"},
+            "_meta": metadata,
+        },
+    })
+
+    _, _, body = dispatch(
+        request,
+        goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
+        goal_root=r"C:\repo",
+    )
+
+    response = json.loads(body)
+    assert response["error"]["code"] == -32602
+    assert calls == []
+
+
+@pytest.mark.parametrize("arguments", [
+    {
+        "action": "checkpoint", "root": r"C:\repo", "task_id": "task_123",
+        "session_id": "ses_123", "checkpoint": {}, "expected_revision": "stale",
+        "idempotency_key": "key", "attempt_fence": {},
+    },
+    {
+        "action": "complete", "root": r"C:\repo", "task_id": "task_123",
+        "expected_criteria": ["verified"],
+        "expected_binding": {"goal": "goal", "session_id": "ses_other"},
+        "attempt_fence": {},
+    },
+])
+def test_mcp_pipe_goal_lifecycle_rejects_invalid_fence_or_binding(arguments):
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 43, "method": "tools/call",
+        "params": {
+            "name": "local_ai_goal", "arguments": arguments,
+            "_meta": {
+                "ai.opencode/sessionID": "ses_123",
+                "ai.opencode/clientInstanceID": "a" * 32,
+            },
+        },
+    })
+    calls = []
+
+    _, _, body = pipe_broker.handle_hub_mcp_request(
+        request,
+        goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
+        goal_root=r"C:\repo",
+    )
+
+    assert json.loads(body)["error"]["code"] == -32602
+    assert calls == []
+
+
+def test_mcp_pipe_goal_tool_is_advertised_only_for_bound_handler():
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 44, "method": "tools/list", "params": {},
+    })
+
+    _, _, without_binding = pipe_broker.handle_hub_mcp_request(request, goal_handler=lambda **_kwargs: {})
+    _, _, with_binding = pipe_broker.handle_hub_mcp_request(
+        request, goal_handler=lambda **_kwargs: {}, goal_root=r"C:\repo",
+    )
+
+    assert "local_ai_goal" not in [tool["name"] for tool in json.loads(without_binding)["result"]["tools"]]
+    schema = next(tool["inputSchema"] for tool in json.loads(with_binding)["result"]["tools"]
+                  if tool["name"] == "local_ai_goal")
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]["action"]["enum"]) == set(pipe_broker._GOAL_ACTION_FIELDS)
+
+
+def test_hub_goal_handler_uses_fixed_routes_and_host_authentication():
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append((self.path, {key.lower(): value for key, value in self.headers.items()}, payload))
+            data = json.dumps({"success": True, "task": {"task_id": payload.get("task_id")}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    metadata = {
+        "ai.opencode/sessionID": "ses_123",
+        "ai.opencode/clientInstanceID": "a" * 32,
+    }
+    try:
+        handler = pipe_broker.make_hub_goal_handler(
+            hub_port=server.server_port, goal_root=r"C:\repo", api_token="host-secret-test",
+        )
+        fence = {"fencing_token": 1}
+        actions = [
+            ("create", {"contract": {}, "idempotency_key": "create-key"}),
+            ("get", {"session_id": "ses_123"}),
+            ("claim", {}),
+            ("checkpoint", {"session_id": "ses_123", "checkpoint": {},
+                             "expected_revision": "a" * 64, "idempotency_key": "checkpoint-key",
+                             "attempt_fence": fence}),
+            ("resume", {"session_id": "ses_123", "reason": "resume", "attempt_fence": fence}),
+            ("transition", {"session_id": "ses_123", "status": "cancelled", "reason": "cancel",
+                             "expected_binding": {"goal": "goal", "session_id": "ses_123"},
+                             "attempt_fence": fence}),
+            ("complete", {"expected_criteria": ["verified"],
+                           "expected_binding": {"goal": "goal", "session_id": "ses_123"},
+                           "attempt_fence": fence}),
+            ("completion", {"session_id": "ses_123"}),
+            ("project_command", {"session_id": "ses_123", "alias": "verify",
+                                 "request_id": "b" * 32, "attempt_fence": fence}),
+            ("native_receipt", {"criterion": "verified", "command_id": "command-1"}),
+        ]
+        for action, fields in actions:
+            result = handler(action=action, arguments={
+                "action": action, "root": r"C:\repo", "task_id": "task_123", **fields,
+            }, metadata=metadata)
+            assert result["success"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    assert [item[0] for item in received] == [
+        *(["/api/agent-state/tasks"] * 7),
+        *(["/api/agent-state/verification"] * 3),
+    ]
+    assert received[0][2]["context"]["session_id"] == "ses_123"
+    assert received[2][2]["owner"] == "opencode-local"
+    assert received[2][2]["session_id"] == "ses_123"
+    assert received[2][2]["client_instance_id"] == "a" * 32
+    assert received[3][2]["session_id"] == "ses_123"
+    assert received[4][2]["session_id"] == "ses_123"
+    assert received[5][2]["session_id"] == "ses_123"
+    assert received[7][2]["session_id"] == "ses_123"
+    assert received[8][2]["session_id"] == "ses_123"
+    assert received[8][1]["x-localai-request-id"] == "b" * 32
+    assert all(item[1]["authorization"] == "Bearer host-secret-test" for item in received)
+
+
+def test_mcp_pipe_answers_legacy_ping_without_tool_dispatch():
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 8, "method": "ping", "params": {},
+    })
+    status, content_type, body = pipe_broker.handle_hub_mcp_request(
+        request, status_handler=lambda: pytest.fail("ping must not dispatch a Hub tool"),
+    )
+
+    assert status == 200
+    assert content_type == "application/json"
+    assert json.loads(body) == {"jsonrpc": "2.0", "id": 8, "result": {}}
+
+
+def test_mcp_pipe_negotiates_current_opencode_protocol_version():
+    dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 19, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "opencode", "version": "2.2.5"},
+        },
+    })
+    status, _, body = dispatch(request)
+    assert status == 200
+    assert json.loads(body)["result"]["protocolVersion"] == "2025-11-25"
+
+
+@pytest.mark.parametrize("raw_request", [
+    b"GET /api/opencode/mcp HTTP/1.1\r\n\r\n",
+    b"POST /api/opencode/mcp/other HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+    b"POST /api/opencode/mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+])
+def test_mcp_pipe_dispatch_rejects_other_http_routes(raw_request):
+    dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
+    assert callable(dispatch)
+    with pytest.raises(ValueError):
+        dispatch(raw_request, status_handler=lambda: pytest.fail("unexpected status dispatch"))
+
+
+def test_mcp_pipe_dispatch_never_calls_status_for_other_tools():
+    dispatch = getattr(pipe_broker, "handle_hub_mcp_request", None)
+    assert callable(dispatch)
+    called = []
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {"name": "local_ai_repo", "arguments": {"action": "search", "query": "private"}},
+    })
+    _, _, body = dispatch(request, status_handler=lambda: called.append(True))
+    result = json.loads(body)
+    assert result["id"] == 4
+    assert result["result"]["isError"] is True
+    assert called == []
     with pytest.raises(ValueError, match="duplicate"):
         parse_hub_chat_request(
             b"POST /api/chat/completions HTTP/1.1\r\n"

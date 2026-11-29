@@ -6,9 +6,11 @@ import ctypes
 import base64
 import json
 import os
+import re
 import shutil
 import sys
 import subprocess
+import socket
 import tempfile
 import threading
 import time
@@ -186,16 +188,21 @@ def _launch_appcontainer_process(
 
 def _client_js(
     pipe_basename: str, secret: bytes, *, request_target: str, ack: int, host_port: int,
+    method: str = "POST", expected_body: str = '{"answer":"ok"}',
 ) -> str:
     if isinstance(host_port, bool) or not isinstance(host_port, int) or not 1 <= host_port <= 65535:
         raise ValueError("host_port must be a valid TCP port")
     path = json.dumps(r"\\.\pipe" + "\\" + pipe_basename)
     key = json.dumps(secret.hex())
     host_endpoint = json.dumps({"host": "127.0.0.1", "port": host_port})
-    request = json.dumps(
-        f"POST {request_target} HTTP/1.1\r\nHost: attacker.invalid\r\n"
-        "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
-    )
+    if method == "GET":
+        request_text = f"GET {request_target} HTTP/1.1\r\nHost: attacker.invalid\r\n\r\n"
+    elif method == "POST":
+        request_text = f"POST {request_target} HTTP/1.1\r\nHost: attacker.invalid\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+    else:
+        raise ValueError("unsupported pipe client method")
+    request = json.dumps(request_text)
+    expected_body_json = json.dumps(expected_body)
     return f"""
 const net = require('node:net');
 const timer = setTimeout(() => process.exit(250), 12000);
@@ -236,7 +243,7 @@ socket.on('data', data => {{
     if (length === 0) {{
       if (pending.length) process.exit(239);
       const response = Buffer.concat(chunks).toString('ascii');
-      if (!response.startsWith('HTTP/1.1 200 OK\\r\\n') || !response.endsWith('{{"answer":"ok"}}')) process.exit(238);
+      if (!response.startsWith('HTTP/1.1 200 OK\\r\\n') || !response.endsWith({expected_body_json})) process.exit(238);
       ackSent = true;
       socket.write(Buffer.from([{ack}]), () => {{ clearTimeout(timer); socket.end(); process.exit(0); }});
       return;
@@ -366,32 +373,31 @@ try {{
             base64.b64encode(script.encode("utf-16le")).decode("ascii")]
 
 
-@pytest.mark.parametrize(
-    "client_kind",
-    [
-        "node", "powershell-container", "powershell-host", "powershell-createfile",
-        "dotnet-server-local-local", "dotnet-server-plain-local",
-        "dotnet-server-local-plain", "dotnet-server-plain-plain", "fromapp-plain-pipe",
-    ],
-    ids=[
-        "node-roundtrip", "inbox-container-diagnostic", "inbox-host-control", "win32-createfile-diagnostic",
-        "dotnet-server-local-local", "dotnet-server-plain-local",
-        "dotnet-server-local-plain", "dotnet-server-plain-plain", "fromapp-plain-pipe",
-    ],
-)
-def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: str):
+def _run_named_pipe_transport_behavior(client_kind: str, *, status_get: bool = False):
+    request_target = "/api/live/status?light=1" if status_get else "/api/chat/completions"
+    expected_body = '{"status":"ok"}' if status_get else '{"answer":"ok"}'
+    hub_api_token = "test-host-held-token" if status_get else None
     observed: dict[str, object] = {}
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            observed["path"] = self.path
-            observed["body"] = self.rfile.read(int(self.headers["Content-Length"]))
-            response = json.dumps({"answer": "ok"}, separators=(",", ":")).encode()
+        def _respond(self, response):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()
             self.wfile.write(response)
+
+        def do_POST(self):
+            observed["path"] = self.path
+            observed["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+            self._respond(json.dumps({"answer": "ok"}, separators=(",", ":")).encode())
+
+        def do_GET(self):
+            observed["path"] = self.path
+            observed["body"] = b""
+            observed["agent"] = self.headers.get("X-LocalAI-Agent")
+            observed["authorization"] = self.headers.get("Authorization")
+            self._respond(json.dumps({"status": "ok"}, separators=(",", ":")).encode())
 
         def log_message(self, *_args):
             pass
@@ -446,6 +452,7 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         windows_session_id=windows_session_id,
         secret=secret,
         hub_port=hub.server_port,
+        hub_api_token=hub_api_token,
         io_timeout=15,
     )
     if client_kind == "powershell-createfile":
@@ -474,7 +481,8 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         )
     client_script = _client_js(
         f"lah-opencode-{session_id}", secret,
-        request_target="/api/chat/completions", ack=6, host_port=hub.server_port,
+        request_target=request_target, ack=6, host_port=hub.server_port,
+        method="GET" if status_get else "POST", expected_body=expected_body,
     )
     try:
         if client_kind in dotnet_cases:
@@ -571,7 +579,13 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
             return
         assert exit_code == 0, f"AppContainer client stage exit {exit_code}; listener={outcome}; Hub={observed}"
         assert outcome == {"returned": True}
-        assert observed == {"path": "/api/chat/completions", "body": b"{}"}
+        if status_get:
+            assert observed == {
+                "path": "/api/live/status?light=1", "body": b"",
+                "agent": "opencode", "authorization": "Bearer test-host-held-token",
+            }
+        else:
+            assert observed == {"path": "/api/chat/completions", "body": b"{}"}
     finally:
         if pipe_thread is not None:
             pipe_thread.join(timeout=20)
@@ -592,6 +606,27 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         userenv.DeleteAppContainerProfile.argtypes = [wintypes.LPCWSTR]
         userenv.DeleteAppContainerProfile.restype = ctypes.c_long
         userenv.DeleteAppContainerProfile(profile)
+
+
+@pytest.mark.parametrize(
+    "client_kind",
+    [
+        "node", "powershell-container", "powershell-host", "powershell-createfile",
+        "dotnet-server-local-local", "dotnet-server-plain-local",
+        "dotnet-server-local-plain", "dotnet-server-plain-plain", "fromapp-plain-pipe",
+    ],
+    ids=[
+        "node-roundtrip", "inbox-container-diagnostic", "inbox-host-control", "win32-createfile-diagnostic",
+        "dotnet-server-local-local", "dotnet-server-plain-local",
+        "dotnet-server-local-plain", "dotnet-server-plain-plain", "fromapp-plain-pipe",
+    ],
+)
+def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: str):
+    _run_named_pipe_transport_behavior(client_kind)
+
+
+def test_named_pipe_status_read_from_appcontainer():
+    _run_named_pipe_transport_behavior("node", status_get=True)
 
 
 def test_appcontainer_workspace_junction_cannot_read_private_external_target():
@@ -849,10 +884,60 @@ def test_managed_session_stops_owned_pipe_listener_before_profile_cleanup():
             session.close()
 
 
-def test_managed_session_bridge_and_opencode_profile_boundary():
+def test_managed_session_bridge_and_opencode_profile_boundary(monkeypatch):
+    from local_ai_hub import opencode_pipe_broker
     from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
 
     observed: dict[str, object] = {}
+    mcp_calls: list[dict[str, object]] = []
+    mcp_requests: list[dict[str, object]] = []
+    mcp_responses: list[dict[str, object]] = []
+    model_turns: list[dict[str, object]] = []
+    original_mcp_handler = opencode_pipe_broker.handle_hub_mcp_request
+    pipe_request_lines: list[str] = []
+    pipe_read_failures: list[str] = []
+    original_pipe_reader = opencode_pipe_broker._read_pipe_http_request
+
+    def observe_pipe_request(read_some, read_exact):
+        header_prefix = bytearray()
+
+        def capture_header(limit):
+            chunk = read_some(limit)
+            if len(header_prefix) < 4096:
+                header_prefix.extend(chunk[:4096 - len(header_prefix)])
+            return chunk
+
+        try:
+            raw = original_pipe_reader(capture_header, read_exact)
+        except Exception as error:
+            line = bytes(header_prefix).partition(b"\r\n")[0].decode("ascii", "replace")
+            pipe_read_failures.append(f"{line}: {type(error).__name__}: {error}")
+            raise
+        pipe_request_lines.append(raw.partition(b"\r\n")[0].decode("ascii", "replace"))
+        return raw
+
+    monkeypatch.setattr(opencode_pipe_broker, "_read_pipe_http_request", observe_pipe_request)
+
+    def observe_mcp_request(raw, *, status_handler=None, repo_search_handler=None, goal_handler=None, goal_root=None):
+        request_line = raw.partition(b"\r\n")[0]
+        request = None
+        if request_line == b"POST /api/opencode/mcp HTTP/1.1":
+            body = raw.split(b"\r\n\r\n", 1)[1]
+            request = json.loads(body)
+            mcp_requests.append(request)
+        result = original_mcp_handler(
+            raw, status_handler=status_handler, repo_search_handler=repo_search_handler,
+            goal_handler=goal_handler, goal_root=goal_root,
+        )
+        if request is not None:
+            status, _content_type, body = result
+            mcp_responses.append({
+                "method": request.get("method"), "status": status,
+                "body": json.loads(body) if body else None,
+            })
+        return result
+
+    monkeypatch.setattr(opencode_pipe_broker, "handle_hub_mcp_request", observe_mcp_request)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -860,26 +945,82 @@ def test_managed_session_bridge_and_opencode_profile_boundary():
             body = self.rfile.read(int(self.headers["Content-Length"]))
             observed["body"] = body
             request = json.loads(body)
-            if request.get("stream") is True:
-                chunks = [
-                    {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                     "model":"fake-model","choices":[{"index":0,"delta":{"role":"assistant","content":"managed ok"},"finish_reason":None}]},
-                    {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                     "model":"fake-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]},
-                    {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
-                     "model":"fake-model","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}},
+            request_messages = request.get("messages", [])
+            if "tools" in request:
+                observed["tools"] = [
+                    item.get("function", {}).get("name")
+                    for item in request.get("tools", []) if isinstance(item, dict)
                 ]
+            previous_tool_result = any(message.get("role") == "tool" for message in request_messages)
+            status_tool = next((
+                item.get("function", {}).get("name")
+                for item in request.get("tools", [])
+                if isinstance(item, dict)
+                and isinstance(item.get("function"), dict)
+                and item["function"].get("name", "").endswith("local_ai_status")
+            ), None)
+            execute_tool = next((
+                item.get("function", {}).get("name")
+                for item in request.get("tools", [])
+                if isinstance(item, dict)
+                and isinstance(item.get("function"), dict)
+                and item["function"].get("name") == "execute"
+            ), None)
+            selected_tool = status_tool or execute_tool
+            model_turns.append({
+                "model": request.get("model"), "stream": request.get("stream"),
+                "tools": observed.get("tools"), "selected_tool": selected_tool,
+                "previous_tool_result": previous_tool_result,
+                "tool_results": [str(message.get("content", ""))[:500]
+                                 for message in request_messages if message.get("role") == "tool"],
+            })
+            tool_arguments = (
+                {} if status_tool else {
+                    "code": 'return await tools["local-ai-hub"].local_ai_status({detail: "brief"})'
+                }
+            )
+            if request.get("stream") is True:
+                if selected_tool and not previous_tool_result:
+                    chunks = [
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":"fake-model","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":None}]},
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":"fake-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-status","type":"function","function":{"name":selected_tool,"arguments":json.dumps(tool_arguments,separators=(",",":"))}}]},"finish_reason":None}]},
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":"fake-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},
+                    ]
+                else:
+                    chunks = [
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":"fake-model","choices":[{"index":0,"delta":{"role":"assistant","content":"managed ok"},"finish_reason":None}]},
+                        {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                         "model":"fake-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]},
+                    ]
+                chunks.append({
+                    "id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
+                    "model":"fake-model","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3},
+                })
                 response = b"".join(
                     b"data: " + json.dumps(chunk, separators=(",", ":")).encode("utf-8") + b"\n\n"
                     for chunk in chunks
                 ) + b"data: [DONE]\n\n"
                 content_type = "text/event-stream; charset=utf-8"
             else:
-                response = (
-                b'{"id":"chatcmpl-test","object":"chat.completion","created":0,'
-                b'"model":"fake-model","choices":[{"index":0,"message":'
-                b'{"role":"assistant","content":"managed ok"},"finish_reason":"stop"}]}'
-                )
+                message = ({
+                    "role": "assistant", "tool_calls": [{
+                        "id": "call-status", "type": "function",
+                        "function": {"name": selected_tool, "arguments": json.dumps(tool_arguments)},
+                    }],
+                } if selected_tool and not previous_tool_result else {
+                    "role": "assistant", "content": "managed ok",
+                })
+                finish_reason = "tool_calls" if "tool_calls" in message else "stop"
+                response = json.dumps({
+                    "id": "chatcmpl-test", "object": "chat.completion", "created": 0,
+                    "model": "fake-model", "choices": [{
+                        "index": 0, "message": message, "finish_reason": finish_reason,
+                    }],
+                }).encode("utf-8")
                 content_type = "application/json"
             self.send_response(200)
             self.send_header("Content-Type", content_type)
@@ -887,6 +1028,17 @@ def test_managed_session_bridge_and_opencode_profile_boundary():
             self.end_headers()
             self.wfile.write(response)
             observed["response_sent"] = True
+
+        def do_GET(self):
+            observed["path"] = self.path
+            observed["agent"] = self.headers.get("X-LocalAI-Agent")
+            observed["authorization"] = self.headers.get("Authorization")
+            response = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
 
         def log_message(self, *_args):
             pass
@@ -899,12 +1051,38 @@ def test_managed_session_bridge_and_opencode_profile_boundary():
         with tempfile.TemporaryDirectory(prefix="lah-opencode-managed-roundtrip-") as temp_root:
             session = ManagedAppContainerProcessSession.create()
             stage = session.stage
-            session.start_pipe_listener(hub_port=hub.server_port, io_timeout=10)
+            session.start_pipe_listener(
+                hub_port=hub.server_port, hub_api_token="test-host-held-token",
+                mcp_status_handler=lambda: mcp_calls.append({
+                    "success": True, "hub_online": True, "version": "test",
+                }) or mcp_calls[-1],
+                mcp_goal_handler=lambda **_kwargs: {"success": True}, mcp_goal_root=temp_root,
+                io_timeout=10,
+            )
             node = shutil.which("node")
             assert node
             bridge_source = Path(__file__).resolve().parents[1] / "tools" / "opencode_pipe_client.cjs"
             bridge_copy = stage / "opencode_pipe_client.cjs"
             shutil.copy2(bridge_source, bridge_copy)
+            mcp_source = Path(__file__).resolve().parents[1] / "tools" / "opencode_pipe_mcp.cjs"
+            mcp_copy = stage / "opencode_pipe_mcp.cjs"
+            shutil.copy2(mcp_source, mcp_copy)
+            plugin_adapter_dir = stage / "tools"
+            plugin_adapter_dir.mkdir()
+            shutil.copy2(mcp_source, plugin_adapter_dir / "opencode_pipe_mcp.cjs")
+            goal_plugin = stage / "tools" / "opencode_goal"
+            shutil.copytree(Path(__file__).resolve().parents[1] / "tools" / "opencode_goal", goal_plugin)
+            hub_plugin = stage / "plugins" / "opencode" / "local-ai-hub"
+            shutil.copytree(
+                Path(__file__).resolve().parents[1] / "plugins" / "opencode" / "local-ai-hub",
+                hub_plugin,
+            )
+            mcp_loader = (
+                "const fs=require('node:fs'),Module=require('node:module');"
+                "const file=process.argv[1],adapter=new Module(file);"
+                "adapter.filename=file;adapter.paths=module.paths;"
+                "adapter._compile(fs.readFileSync(file,'utf8'),file);adapter.exports.runCli();"
+            )
             environment = {
                 "SystemRoot": os.environ["SystemRoot"],
                 "WINDIR": os.environ["WINDIR"],
@@ -922,6 +1100,24 @@ def test_managed_session_bridge_and_opencode_profile_boundary():
             )
             bridge_pid = session.launch_bridge(node, ["-e", appcontainer_entry, str(bridge_copy)], environment)
             bridge_port = session.wait_bridge_port()
+            status_script = f"""
+const http=require('node:http');
+const req=http.get({{host:'127.0.0.1',port:{bridge_port},path:'/api/live/status?light=1'}},res=>{{
+  const chunks=[];
+  res.on('data',chunk=>chunks.push(chunk));
+  res.on('end',()=>process.exit(res.statusCode===200&&Buffer.concat(chunks).toString()==='{{"status":"ok"}}'?0:94));
+}});
+req.setTimeout(5000,()=>req.destroy());
+req.on('error',()=>process.exit(95));
+"""
+            status_pid = session.launch(node, ["-e", status_script], environment)
+            assert session.wait_child(status_pid, 10_000) == 0
+            assert observed == {
+                "path": "/api/live/status?light=1",
+                "agent": "opencode",
+                "authorization": "Bearer test-host-held-token",
+            }
+            observed.clear()
             client_script = f"""
 const net=require('node:net');
 const client=net.connect({bridge_port},'127.0.0.1');
@@ -944,6 +1140,69 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
             assert observed == {
                 "path": "/api/chat/completions", "body": b"{}", "response_sent": True,
             }
+            observed.clear()
+            http_script = f"""
+const http=require('node:http');
+const req=http.request({{host:'127.0.0.1',port:{bridge_port},method:'POST',path:'/api/chat/completions',headers:{{'Content-Type':'application/json','Content-Length':2}}}},res=>{{
+  const chunks=[];
+  res.on('data',chunk=>chunks.push(chunk));
+  res.on('end',()=>{{
+    try {{ process.exit(res.statusCode===200&&JSON.parse(Buffer.concat(chunks).toString()).choices?.[0]?.message?.content==='managed ok'?0:93); }}
+    catch {{ process.exit(93); }}
+  }});
+}});
+req.setTimeout(8000,()=>req.destroy());
+req.on('error',()=>process.exit(94));
+req.end('{{}}');
+"""
+            http_pid = session.launch(node, ["-e", http_script], environment)
+            assert session.wait_child(http_pid, 15_000) == 0, (
+                f"Node HTTP request child failed; listener={session.pipe_error}; Hub={observed}"
+            )
+            assert observed == {
+                "path": "/api/chat/completions", "body": b"{}", "response_sent": True,
+            }
+            mcp_probe_path = stage / "mcp-sidecar-probe.json"
+            mcp_probe_script = r"""
+const fs=require('node:fs');
+const requests=[
+  {jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'probe',version:'1'}}},
+  {jsonrpc:'2.0',id:2,method:'ping',params:{}},
+  {jsonrpc:'2.0',id:3,method:'tools/list',params:{}},
+  {jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'local_ai_status',arguments:{detail:'brief'}}},
+];
+(async()=>{
+ try {
+  const Module=require('node:module'),file=process.argv[1],adapter=new Module(file);
+  adapter.filename=file;adapter.paths=module.paths;
+  adapter._compile(fs.readFileSync(file,'utf8'),file);
+  const {forwardMcpMessage}=adapter.exports;
+  const responses=[];
+  for(const request of requests)responses.push(await forwardMcpMessage(process.argv[2],request));
+  const evidence={responses};
+  fs.writeFileSync(process.argv[3],JSON.stringify(evidence));
+  if(responses.length!==4||responses[0].result?.protocolVersion!=='2025-11-25'||Object.keys(responses[1].result||{}).length!==0||
+     responses[2].result?.tools?.[0]?.name!=='local_ai_status'||!responses[3].result?.structuredContent)process.exit(93);
+ } catch(error) {
+  fs.writeFileSync(process.argv[3],JSON.stringify({error:String(error&&error.stack||error)}));
+  process.exitCode=1;
+ }
+})();
+"""
+            mcp_probe_pid = session.launch(
+                node, ["-e", mcp_probe_script, str(mcp_copy), str(bridge_port), str(mcp_probe_path)], environment,
+            )
+            mcp_probe_exit = session.wait_child(mcp_probe_pid, 20_000)
+            assert mcp_probe_path.is_file(), f"AppContainer MCP probe produced no evidence file; exit={mcp_probe_exit}; listener={session.pipe_error!r}"
+            mcp_probe = json.loads(mcp_probe_path.read_text(encoding="utf-8"))
+            assert mcp_probe_exit == 0, f"AppContainer MCP sidecar probe failed: {mcp_probe!r}; listener={session.pipe_error!r}"
+            assert [item["method"] for item in mcp_requests] == ["initialize", "ping", "tools/list", "tools/call"]
+            assert len(mcp_calls) == 1 and mcp_calls[0]["hub_online"] is True
+            mcp_requests.clear()
+            mcp_responses.clear()
+            mcp_calls.clear()
+            pipe_request_lines.clear()
+            observed.clear()
 
             opencode = shutil.which("opencode") or (
                 r"C:\Users\Adam\AppData\Local\Programs\OpenCode-LocalAIHub\2.2.5\opencode.exe"
@@ -951,8 +1210,13 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
             assert opencode and os.path.isfile(opencode), "OpenCode 2.2.5 executable is unavailable"
             staged_opencode = stage / "opencode.exe"
             shutil.copy2(opencode, staged_opencode)
-            config_path = stage / "opencode.json"
+            config_dir = stage / "xdg-config" / "opencode"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            config_path = config_dir / "opencode.json"
             config_path.write_text(json.dumps({
+                "plugins": [{"package": str(goal_plugin), "options": {
+                    "hubURL": f"http://127.0.0.1:{bridge_port}", "actor": "opencode-local",
+                }}],
                 "providers": {
                     "local-ai-hub": {
                         "name": "Local AI Hub",
@@ -968,10 +1232,20 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
                     },
                 },
                 "model": "local-ai-hub/fake-model",
+                "permissions": [{
+                    "action": "local-ai-hub_local_ai_status", "resource": "*", "effect": "allow",
+                }],
+                "mcp": {"servers": {"local-ai-hub": {
+                    "type": "local",
+                    "command": [node, "-e", mcp_loader, str(mcp_copy), str(bridge_port)],
+                    "environment": {},
+                    "protocol": "legacy",
+                    "codemode": False,
+                    "timeout": {"startup": 10000, "catalog": 10000},
+                }}},
             }), encoding="utf-8")
             opencode_environment = {
                 **environment,
-                "OPENCODE_CONFIG": str(config_path),
                 "OPENCODE_DISABLE_AUTOUPDATE": "1",
                 "OPENCODE_DISABLE_TELEMETRY": "1",
                 "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
@@ -984,48 +1258,385 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
             }
             debug_paths_pid = session.launch(str(staged_opencode), ["debug", "paths"], opencode_environment)
             assert session.wait_child(debug_paths_pid, 10_000) == 0
+            with socket.socket() as port_socket:
+                port_socket.bind(("127.0.0.1", 0))
+                opencode_server_port = port_socket.getsockname()[1]
+            mcp_ready_path = stage / "opencode-mcp-ready"
+            opencode_result_path = stage / "opencode-run-result.json"
+            opencode_server_log = stage / "opencode-server.log"
+            opencode_mcp_list_log = stage / "opencode-command-list.log"
+            opencode_client_log = stage / "opencode-client.log"
+            opencode_runner = r"""
+const fs=require('node:fs'),http=require('node:http'),{spawn}=require('node:child_process');
+const [executable,port,readyPath,resultPath,serverLog,mcpListLog,clientLog]=process.argv.slice(1);
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function start(args,logPath,extraEnv={}){
+  const fd=fs.openSync(logPath,'w');
+  const child=spawn(executable,args,{env:{...process.env,...extraEnv},stdio:['ignore',fd,fd],windowsHide:true});
+  child.once('error',error=>fs.appendFileSync(logPath,'\\n'+String(error&&error.stack||error)));
+  return child;
+}
+function exitOf(child){return new Promise((resolve,reject)=>{
+  child.once('error',reject);
+  child.once('exit',(code,signal)=>resolve({code,signal}));
+});}
+(async()=>{
+  let server;
+  try{
+    server=start(['serve','--hostname','127.0.0.1','--port',port,'--print-logs','--log-level','debug'],serverLog);
+    const serverExit=exitOf(server);
+    const deadline=Date.now()+30000;
+    while(!fs.existsSync(serverLog)||!fs.readFileSync(serverLog,'utf8').includes('server listening')){
+      if(server.exitCode!==null)throw new Error('OpenCode serve exited before MCP catalog was ready');
+      if(Date.now()>=deadline)throw new Error('timed out waiting for managed MCP catalog');
+      await delay(25);
+    }
+    const passwordLine=fs.readFileSync(serverLog,'utf8').split(String.fromCharCode(10)).find(line=>line.startsWith('server password '));
+    const password=passwordLine?.slice('server password '.length);
+    if(!password)throw new Error('OpenCode server did not expose its isolated client credential');
+    const clientEnvironment={OPENCODE_SERVER_PASSWORD:password};
+    const auth='Basic '+Buffer.from(`opencode:${password}`).toString('base64');
+    const query=new URLSearchParams({'location[directory]':process.cwd()});
+    const readMcp=()=>new Promise((resolve,reject)=>{
+      const request=http.get({host:'127.0.0.1',port,path:`/api/mcp?${query}`,headers:{Authorization:auth}},response=>{
+        const chunks=[];response.on('data',chunk=>chunks.push(chunk));
+        response.on('end',()=>resolve({status:response.statusCode,body:Buffer.concat(chunks).toString('utf8')}));
+      });
+      request.setTimeout(3000,()=>request.destroy(new Error('OpenCode MCP API timed out')));
+      request.on('error',reject);
+    });
+    const readCommands=()=>new Promise((resolve,reject)=>{
+      const request=http.get({host:'127.0.0.1',port,path:`/api/command?${query}`,headers:{Authorization:auth}},response=>{
+        const chunks=[];response.on('data',chunk=>chunks.push(chunk));
+        response.on('end',()=>resolve({status:response.statusCode,body:Buffer.concat(chunks).toString('utf8')}));
+      });
+      request.setTimeout(3000,()=>request.destroy(new Error('OpenCode command API timed out')));
+      request.on('error',reject);
+    });
+    const postJson=(path,body)=>new Promise((resolve,reject)=>{
+      const payload=Buffer.from(JSON.stringify(body));
+      const request=http.request({host:'127.0.0.1',port,path,method:'POST',headers:{
+        Authorization:auth,'Content-Type':'application/json','Content-Length':payload.length,
+      }},response=>{
+        const chunks=[];response.on('data',chunk=>chunks.push(chunk));
+        response.on('end',()=>resolve({status:response.statusCode,body:Buffer.concat(chunks).toString('utf8')}));
+      });
+      request.setTimeout(5000,()=>request.destroy(new Error('OpenCode session command API timed out')));
+      request.on('error',reject);request.end(payload);
+    });
+    let commandApiResult,mcpApiResult;
+    while(Date.now()<deadline){
+      try{commandApiResult=await readCommands();}catch(error){commandApiResult={error:String(error)};}
+      try{mcpApiResult=await readMcp();}catch(error){mcpApiResult={error:String(error)};}
+      fs.writeFileSync(mcpListLog,JSON.stringify(commandApiResult));
+      if(commandApiResult.status===200&&/"name"\s*:\s*"local-ai-goal"/.test(commandApiResult.body)&&
+         mcpApiResult.status===200&&mcpApiResult.body.includes('local-ai-hub')&&mcpApiResult.body.includes('connected'))break;
+      if(server.exitCode!==null)throw new Error('OpenCode serve exited before Hub command and MCP registration');
+      await delay(100);
+    }
+    fs.writeFileSync(resultPath+'.commands',JSON.stringify(commandApiResult));
+    fs.writeFileSync(resultPath+'.mcp',JSON.stringify(mcpApiResult));
+    if(commandApiResult?.status!==200||!/"name"\s*:\s*"local-ai-goal"/.test(commandApiResult.body)||
+       mcpApiResult?.status!==200||!mcpApiResult.body.includes('local-ai-hub')||!mcpApiResult.body.includes('connected'))
+      throw new Error('OpenCode did not register Hub goal command and MCP server');
+    const sessionResult=await postJson('/api/session',{title:'Managed goal status acceptance'});
+    if(sessionResult.status!==200)throw new Error(`OpenCode session creation failed: ${JSON.stringify(sessionResult)}`);
+    const sessionID=JSON.parse(sessionResult.body)?.data?.id;
+    if(typeof sessionID!=='string'||!sessionID)throw new Error(`OpenCode session response omitted ID: ${sessionResult.body}`);
+    const goalStatusResult=await postJson(`/api/session/${encodeURIComponent(sessionID)}/command`,{
+      name:'local-ai-goal',text:'status',
+    });
+    fs.writeFileSync(resultPath+'.goal-status',JSON.stringify(goalStatusResult));
+    const goalStatusError=goalStatusResult.status===500?JSON.parse(goalStatusResult.body):null;
+    if(goalStatusError?._tag!=='CommandExecutionError'||!goalStatusError.message?.includes('NO_GOAL'))
+      throw new Error(`OpenCode /local-ai-goal status command did not report the isolated empty-goal state: ${JSON.stringify(goalStatusResult)}`);
+    while(!fs.existsSync(readyPath)){
+      if(server.exitCode!==null)throw new Error('OpenCode serve exited before client run');
+      if(Date.now()>=deadline)throw new Error('timed out waiting for managed MCP acceptance');
+      await delay(25);
+    }
+    const client=start(['--server',`http://127.0.0.1:${port}`,'--print-logs','--log-level','debug',
+      'run','--model','local-ai-hub/fake-model','--format','json',
+      'call local_ai_status, then respond with exactly managed ok'],clientLog,clientEnvironment);
+    const result=await exitOf(client);
+    if(result.code!==0)throw new Error(`OpenCode run exited ${result.code} (${result.signal||'no signal'})`);
+    server.kill();
+    await serverExit;
+    fs.writeFileSync(resultPath,JSON.stringify({ok:true,clientExit:result.code}));
+  }catch(error){
+    if(server&&server.exitCode===null)server.kill();
+    fs.writeFileSync(resultPath,JSON.stringify({ok:false,error:String(error&&error.stack||error)}));
+    process.exitCode=1;
+  }
+})();
+"""
             observed.clear()
-            opencode_pid = session.launch(str(staged_opencode), [
-                "--print-logs", "--log-level", "error", "run", "--standalone",
-                "--model", "local-ai-hub/fake-model", "--format", "json",
-                "respond with exactly managed ok",
-            ], opencode_environment)
+            opencode_runner_pid = session.launch(
+                node,
+                ["-e", opencode_runner, str(staged_opencode), str(opencode_server_port),
+                 str(mcp_ready_path), str(opencode_result_path), str(opencode_server_log),
+                 str(opencode_mcp_list_log), str(opencode_client_log)],
+                opencode_environment,
+            )
+            mcp_deadline = time.monotonic() + 20
+            while time.monotonic() < mcp_deadline and "tools/list" not in [
+                item.get("method") for item in mcp_requests
+            ]:
+                time.sleep(0.05)
+            assert "tools/list" in [item.get("method") for item in mcp_requests], (
+                f"OpenCode did not load managed MCP catalog; requests={mcp_requests!r}; "
+                f"server_log={opencode_server_log.read_text(encoding='utf-8', errors='replace') if opencode_server_log.exists() else None!r}; "
+                f"command_list_log={opencode_mcp_list_log.read_text(encoding='utf-8', errors='replace') if opencode_mcp_list_log.exists() else None!r}; "
+                f"runner_result={opencode_result_path.read_text(encoding='utf-8', errors='replace') if opencode_result_path.exists() else None!r}; "
+                f"listener={session.pipe_error!r}"
+            )
+            mcp_ready_path.write_text("ready", encoding="ascii")
             try:
-                opencode_exit = session.wait_child(opencode_pid, 15_000)
-            except TimeoutError:
-                request = json.loads(observed["body"])
-                prompt_present = any(
-                    "respond with exactly managed ok" in str(message.get("content"))
-                    for message in request["messages"]
-                )
-                summary = {
-                    "path": observed.get("path"), "model": request.get("model"),
-                    "stream": request.get("stream"), "prompt_present": prompt_present,
-                    "response_sent": observed.get("response_sent"),
-                }
-                assert observed.get("path") == "/api/chat/completions"
-                assert request["model"] == "fake-model"
-                assert prompt_present, f"OpenCode lost the test prompt; request={summary}"
-                assert observed.get("response_sent") is True, "fake Hub response was not fully written"
-                assert session.state == "cancelled" and not session.processes
-            else:
-                request = json.loads(observed["body"])
-                summary = {
-                    "path": observed.get("path"), "model": request.get("model"),
-                    "stream": request.get("stream"), "response_sent": observed.get("response_sent"),
-                }
-                assert opencode_exit == 0, f"OpenCode failed after the fake Hub response; {summary}"
-                assert observed.get("path") == "/api/chat/completions"
-                request = json.loads(observed["body"])
-                assert request["model"] == "fake-model"
-                assert any("respond with exactly managed ok" in str(message.get("content"))
-                           for message in request["messages"])
+                opencode_runner_exit = session.wait_child(opencode_runner_pid, 30_000)
+            except TimeoutError as exc:
+                raise AssertionError(
+                    f"managed OpenCode client timed out; mcp_requests={mcp_requests!r}; "
+                    f"mcp_calls={mcp_calls!r}; model_turns={model_turns!r}; "
+                    f"commands_api={opencode_mcp_list_log.read_text(encoding='utf-8', errors='replace') if opencode_mcp_list_log.exists() else None!r}; "
+                    f"server_log={opencode_server_log.read_text(encoding='utf-8', errors='replace') if opencode_server_log.exists() else None!r}; "
+                    f"client_log={opencode_client_log.read_text(encoding='utf-8', errors='replace') if opencode_client_log.exists() else None!r}"
+                ) from exc
+            run_result = json.loads(opencode_result_path.read_text(encoding="utf-8"))
+            assert opencode_runner_exit == 0 and run_result.get("ok") is True, (
+                f"managed OpenCode client failed: {run_result!r}; "
+                f"server_log={opencode_server_log.read_text(encoding='utf-8', errors='replace') if opencode_server_log.exists() else None!r}; "
+                f"client_log={opencode_client_log.read_text(encoding='utf-8', errors='replace') if opencode_client_log.exists() else None!r}"
+            )
+            command_list = json.loads(Path(str(opencode_result_path) + ".commands").read_text(encoding="utf-8"))
+            assert command_list["status"] == 200 and re.search(r'"name"\s*:\s*"local-ai-goal"', command_list["body"]), command_list
+            request = json.loads(observed["body"])
+            assert observed.get("path") == "/api/chat/completions"
+            assert request["model"] == "fake-model"
+            assert any("call local_ai_status, then respond with exactly managed ok" in str(message.get("content"))
+                       for message in request["messages"])
+            assert any(
+                item.get("method") == "initialize"
+                and item.get("params", {}).get("clientInfo", {}).get("name") == "local-ai-hub-goal"
+                for item in mcp_requests
+            ), (
+                f"OpenCode goal plugin did not initialize over the managed pipe: {mcp_requests!r}; "
+                f"plugin_log={[line for line in opencode_server_log.read_text(encoding='utf-8', errors='replace').splitlines() if any(word in line.lower() for word in ('plugin', 'error', 'failed', 'goal'))][-20:] if opencode_server_log.exists() else None!r}"
+            )
+            model_hub_tools = [name for name in observed.get("tools", [])
+                               if any(term in str(name).lower() for term in ("mcp", "hub", "local_ai"))]
+            assert len(mcp_calls) == 1 and mcp_calls[0]["hub_online"] is True, (
+                f"mcp_calls={mcp_calls!r}; mcp_responses={mcp_responses!r}; "
+                f"model_turns={model_turns!r}; "
+                f"pipe_lines={pipe_request_lines[-8:]!r}; provider_tools={observed.get('tools')!r}; "
+                f"model_hub_tools={model_hub_tools!r}; "
+                f"pipe_read_failures={pipe_read_failures[-4:]!r}; "
+                f"listener={session.pipe_error!r}"
+            )
             staged_path = session.stage
             session.close()
             assert not staged_path.exists(), f"session stage was not removed: {staged_path}"
     finally:
         if session is not None:
             session.close()
+        hub.shutdown()
+        hub_thread.join(timeout=2)
+        hub.server_close()
+
+
+def test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from local_ai_hub import mcp_server
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
+    from mcp.server.lowlevel.server import request_ctx
+
+    observed = {}
+    goal_requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            observed["path"] = self.path
+            body = json.dumps({
+                "success": True, "hub_online": True, "version": "test",
+                "hardware_profile": "standard", "capabilities": {}, "scheduler": {},
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/api/search":
+                observed["search_path"] = self.path
+                observed["search_payload"] = payload
+                result = {
+                    "success": True, "root": payload["root"], "query": payload["query"],
+                    "results": [{"path": "src/example.py", "text": "bounded match"}],
+                    "total_matches": 1, "has_more": False,
+                    "limit": payload["limit"], "offset": payload["offset"],
+                }
+            elif self.path == "/api/agent-state/tasks":
+                goal_requests.append((payload, {key.lower(): value for key, value in self.headers.items()}))
+                if payload["action"] == "get":
+                    result = {"success": True, "task": {
+                        "task_id": payload["task_id"], "status": "active", "owner": "opencode-local",
+                        "repo_root": payload["root"], "context": {"session_id": payload["session_id"]},
+                    }}
+                elif payload["action"] == "claim":
+                    result = {"success": True, "attempt_fence": {
+                        "resource": "C:\\state\\agent_state.db", "work_id": payload["task_id"],
+                        "attempt_id": "b" * 32,
+                        "owner_id": f"{payload['owner']}:{payload['client_instance_id']}",
+                        "fencing_token": 7, "expires_at": 9_999_999_999,
+                        "scope_id": f"project:{payload['session_id']}",
+                    }}
+                else:
+                    result = {"success": False, "terminal": True, "retryable": False}
+            else:
+                result = {"success": True}
+            body = json.dumps(result).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    hub = HTTPServer(("127.0.0.1", 0), Handler)
+    hub_thread = threading.Thread(target=hub.serve_forever, daemon=True)
+    hub_thread.start()
+    session = None
+    client = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="lah-opencode-mcp-pipe-") as temp_root:
+            config_path = Path(temp_root) / "config.toml"
+            config_path.write_text(
+                f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = {hub.server_port}\nbind = "127.0.0.1"\n', encoding="utf-8",
+            )
+            client = HubClient(config_path=str(config_path), auto_start=False)
+            monkeypatch.setattr(mcp_server, "CLIENT", client)
+            status_handler = lambda: mcp_server._local_ai_status(detail="brief")
+
+            def repo_search_handler(*, query, limit, metadata):
+                token = request_ctx.set(SimpleNamespace(meta=metadata))
+                try:
+                    _contents, result = asyncio.run(mcp_server._compact_mcp_call_tool(
+                        "local_ai_repo", {
+                            "action": "search", "root": temp_root,
+                            "query": query, "limit": limit, "search_mode": "lexical",
+                        },
+                    ))
+                    return result
+                finally:
+                    request_ctx.reset(token)
+
+            session = ManagedAppContainerProcessSession.create()
+            stage = session.stage
+            session.start_pipe_listener(
+                hub_port=hub.server_port, hub_api_token="host-pipe-test-token", mcp_status_handler=status_handler,
+                mcp_repo_search_handler=repo_search_handler,
+                mcp_goal_root=temp_root, io_timeout=10,
+            )
+            node = shutil.which("node")
+            assert node
+            repo_root = Path(__file__).resolve().parents[1]
+            bridge_copy = stage / "opencode_pipe_client.cjs"
+            tools_stage = stage / "tools"
+            tools_stage.mkdir(parents=True)
+            shutil.copy2(repo_root / "tools" / "opencode_pipe_client.cjs", bridge_copy)
+            shutil.copy2(repo_root / "tools" / "opencode_pipe_mcp.cjs", tools_stage / "opencode_pipe_mcp.cjs")
+            plugin_copy = stage / "opencode-hub-plugin.mjs"
+            shutil.copy2(repo_root / "plugins" / "opencode" / "local-ai-hub" / "index.js", plugin_copy)
+            environment = {
+                "SystemRoot": os.environ["SystemRoot"], "WINDIR": os.environ["WINDIR"],
+                "LOCALAPPDATA": os.path.join(os.environ["LOCALAPPDATA"], "Packages", session.profile.name, "AC", "Temp"),
+                "APPDATA": str(stage), "TEMP": str(stage), "TMP": str(stage),
+                "HOME": str(stage), "USERPROFILE": str(stage), "PATH": os.path.dirname(node),
+            }
+            os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
+            bridge_loader = (
+                "const fs=require('node:fs'),Module=require('node:module');"
+                "const file=process.argv[1],bridge=new Module(file);bridge.filename=file;bridge.paths=module.paths;"
+                "bridge._compile(fs.readFileSync(file,'utf8'),file);bridge.exports.runCli();"
+            )
+            bridge_pid = session.launch_bridge(node, ["-e", bridge_loader, str(bridge_copy)], environment)
+
+            result_path = stage / "mcp-result.json"
+            runner = (
+                "const fs=require('node:fs'),{pathToFileURL}=require('node:url');"
+                "const [hubPluginFile,resultFile,stage]=process.argv.slice(1);"
+                "const progressFile=resultFile+'.progress';"
+                "const progress=value=>fs.appendFileSync(progressFile,value+'\\n');"
+                "progress('started');"
+                "let mcp; (async()=>{try{"
+                "const plugin=await import(pathToFileURL(hubPluginFile));"
+                "const port=process.env.LOCAL_AI_PIPE_PORT;if(!/^[1-9][0-9]{0,4}$/.test(port??'')||Number(port)>65535)throw new Error('managed pipe port was not injected');"
+                "const server={command:[process.execPath,stage+'/tools/opencode_pipe_mcp.cjs',port],cwd:stage,environment:{}};"
+                "mcp=plugin.openMcp(server);"
+                "const call=(name,args)=>mcp.request('tools/call',plugin.opencodeMcpCallParams(name,args,{sessionID:'ses_pipe_e2e'}));"
+                "progress('initialize');const init=await mcp.request('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'pipe-e2e',version:'1'}});"
+                "mcp.notify('notifications/initialized');"
+                "progress('list');const list=await mcp.request('tools/list',{});"
+                "if(!list.tools?.some(t=>t.name==='local_ai_status'))throw new Error('status tool missing');"
+                "if(!list.tools?.some(t=>t.name==='local_ai_repo'))throw new Error('repo tool missing');"
+                "if(!list.tools?.some(t=>t.name==='local_ai_goal'))throw new Error('goal tool missing');"
+                "progress('call');const status=await call('local_ai_status',{detail:'brief'});"
+                "if(status.structuredContent?.hub_online!==true)throw new Error('status result not verified');"
+                "progress('repo');const repo=await call('local_ai_repo',{action:'search',query:'pipe search',limit:3});"
+                "if(repo.structuredContent?.results?.[0]?.path!=='src/example.py')throw new Error('repo result not verified');"
+                f"const goal=await call('local_ai_goal',{{action:'get',root:{json.dumps(temp_root)},task_id:'task_pipe_e2e',session_id:'ses_pipe_e2e'}});"
+                "if(goal.structuredContent?.task?.context?.session_id!=='ses_pipe_e2e')throw new Error('goal binding not verified');"
+                f"const claim=await call('local_ai_goal',{{action:'claim',root:{json.dumps(temp_root)},task_id:'task_pipe_e2e'}});"
+                "if(claim.structuredContent?.attempt_fence?.fencing_token!==7)throw new Error('task fence not verified');"
+                "fs.writeFileSync(resultFile,JSON.stringify({success:true,protocol:init.protocolVersion,status:status.structuredContent,repo:repo.structuredContent,goal:goal.structuredContent,claim:claim.structuredContent,clientInstanceID:plugin.opencodeClientInstanceID}));"
+                "}catch(error){fs.writeFileSync(resultFile,JSON.stringify({success:false,error:error?.stack??String(error)}));process.exitCode=96;}finally{if(mcp)await mcp.stop();}})();"
+            )
+            runner_pid = session.launch(
+                # Node's AppContainer ESM realpath checks cannot query C:\\; preserve symlink identity in this harness.
+                node, ["--preserve-symlinks", "-e", runner, str(plugin_copy), str(result_path), str(stage)], environment,
+            )
+            try:
+                runner_exit = session.wait_child(runner_pid, 11_000)
+            except TimeoutError as exc:
+                progress_path = Path(str(result_path) + ".progress")
+                raise AssertionError(
+                    f"MCP runner timeout; progress={progress_path.read_text(encoding='utf-8') if progress_path.exists() else None}; "
+                    f"result={result_path.read_text(encoding='utf-8') if result_path.exists() else None}; "
+                    f"listener={session.pipe_error}; Hub={observed}"
+                ) from exc
+            assert runner_exit == 0, (
+                f"MCP runner failed; result={result_path.read_text(encoding='utf-8') if result_path.exists() else None}; "
+                f"progress={Path(str(result_path) + '.progress').read_text(encoding='utf-8') if Path(str(result_path) + '.progress').exists() else None}; "
+                f"listener={session.pipe_error}; Hub={observed}"
+            )
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            assert result["success"] is True, result
+            assert [item[0]["action"] for item in goal_requests] == ["get", "claim"]
+            assert goal_requests[0][0]["session_id"] == "ses_pipe_e2e"
+            assert goal_requests[1][0]["client_instance_id"] == result["clientInstanceID"]
+            assert re.fullmatch(r"[a-f0-9]{32}", result["clientInstanceID"])
+            assert all(item[1]["authorization"] == "Bearer host-pipe-test-token" for item in goal_requests)
+            assert observed == {
+                "path": "/api/live/status?light=1",
+                "search_path": "/api/search",
+                "search_payload": {
+                    "root": str(Path(temp_root).resolve()), "query": "pipe search",
+                    "top_k": 12, "enrich": False, "limit": 3, "offset": 0,
+                    "search_mode": "lexical",
+                },
+            }
+            assert bridge_pid in [child.pid for child in session.processes]
+    finally:
+        if session is not None:
+            session.close()
+        if client is not None:
+            client.close()
         hub.shutdown()
         hub_thread.join(timeout=2)
         hub.server_close()
@@ -1048,7 +1659,11 @@ def test_managed_bridge_and_open_code_children_share_one_job_without_secret_inhe
             "PATH": os.path.dirname(node),
         }
         os.makedirs(common_environment["LOCALAPPDATA"], exist_ok=True)
-        bridge_pid = session.launch_bridge(node, ["-e", "setInterval(()=>{},1000)"], common_environment)
+        bridge_script = (
+            "require('node:fs').writeFileSync(process.env.LOCAL_AI_PIPE_PORT_FILE,'12345');"
+            "setInterval(()=>{},1000)"
+        )
+        bridge_pid = session.launch_bridge(node, ["-e", bridge_script], common_environment)
         app_environment = {**common_environment, "PATH": os.path.dirname(powershell)}
         env_probe = session.stage / "open-code-env.txt"
         check_secret = (

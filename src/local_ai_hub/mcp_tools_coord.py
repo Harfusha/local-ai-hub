@@ -1,10 +1,64 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Literal, TypeAlias
 
 from local_ai_hub.operation_contracts import operation_actions
 
 CoordAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_coord", None))
+
+
+def _remember_opencode_task_fence(services_module: Any, session_id: str, task_id: str, fence: Any) -> bool:
+    if not isinstance(fence, dict) or fence.get("work_id") != task_id:
+        return False
+    fences = services_module._OPENCODE_TASK_ATTEMPT_FENCES
+    with services_module._OPENCODE_TASK_ATTEMPT_FENCES_LOCK:
+        key = (session_id, task_id)
+        if key not in fences and len(fences) >= 512:
+            return False
+        fences[key] = dict(fence)
+    return True
+
+
+def _opencode_task_fence(services_module: Any, session_id: str, task_id: str) -> dict[str, Any] | None:
+    with services_module._OPENCODE_TASK_ATTEMPT_FENCES_LOCK:
+        fence = services_module._OPENCODE_TASK_ATTEMPT_FENCES.get((session_id, task_id))
+        return dict(fence) if isinstance(fence, dict) else None
+
+
+def _forget_opencode_task_fence(services_module: Any, session_id: str, task_id: str) -> None:
+    with services_module._OPENCODE_TASK_ATTEMPT_FENCES_LOCK:
+        services_module._OPENCODE_TASK_ATTEMPT_FENCES.pop((session_id, task_id), None)
+
+
+def _refresh_opencode_task_fence(
+    services_module: Any, session_id: str, task_id: str, previous: Any, renewed: Any,
+) -> bool:
+    identity = ("resource", "work_id", "attempt_id", "owner_id", "fencing_token", "scope_id")
+    previous_expiry = previous.get("expires_at") if isinstance(previous, dict) else None
+    renewed_expiry = renewed.get("expires_at") if isinstance(renewed, dict) else None
+    if (not isinstance(previous, dict) or not isinstance(renewed, dict)
+            or previous.get("work_id") != task_id
+            or any(renewed.get(key) != previous.get(key) for key in identity)
+            or type(previous_expiry) not in {int, float}
+            or type(renewed_expiry) not in {int, float}
+            or not math.isfinite(previous_expiry)
+            or not math.isfinite(renewed_expiry)
+            or renewed_expiry <= previous_expiry):
+        return False
+    fences = services_module._OPENCODE_TASK_ATTEMPT_FENCES
+    with services_module._OPENCODE_TASK_ATTEMPT_FENCES_LOCK:
+        key = (session_id, task_id)
+        current = fences.get(key)
+        if (not isinstance(current, dict)
+                or any(current.get(field) != previous.get(field) for field in identity)
+                or type(current.get("expires_at")) not in {int, float}
+                or not math.isfinite(current["expires_at"])):
+            return False
+        if current["expires_at"] <= renewed_expiry:
+            fences[key] = dict(renewed)
+    return True
+
 
 def local_ai_coord(
     action: CoordAction,
@@ -600,6 +654,7 @@ def local_ai_coord(
     coord_canonical_inputs: dict[str, dict[str, services_module.Any]] = {
         "task_checkpoint": {
             "root": root, "task_id": task_id, "checkpoint": checkpoint,
+            **({"expected_revision": expected_revision} if expected_revision is not None else {}),
         },
         "ask": {
             "root": root, "session_id": session_id,
@@ -728,6 +783,12 @@ def local_ai_coord(
             "action": "reap_expired", "auto_recover": True,
             "root": root, "task_id": task_id,
         }
+        opencode_session_id = services_module._CURRENT_OPENCODE_SESSION_ID.get()
+        if opencode_session_id:
+            fence = _opencode_task_fence(services_module, opencode_session_id, task_id)
+            if fence is None:
+                return services_module.contract_error("OpenCode task fence is unavailable; claim the task first", status_code=409)
+            reap_payload.update(session_id=opencode_session_id, attempt_fence=fence)
         requested, _, _, budget_enabled = services_module._response_budget(action, {
             "max_response_tokens": max_response_tokens,
             "response_profile": response_profile,
@@ -736,13 +797,33 @@ def local_ai_coord(
         })
         if budget_enabled:
             reap_payload["response_budget_tokens"] = requested
-        return services_module._compact(services_module.CLIENT.post(
+        result = services_module.CLIENT.post(
             "/api/agent-state/tasks", reap_payload, timeout=services_module._timeout("quick")
-        ), "status")
+        )
+        if opencode_session_id and isinstance(result, dict):
+            renewed = result.get("attempt_fence")
+            if renewed is not None:
+                current = _opencode_task_fence(services_module, opencode_session_id, task_id)
+                if not _refresh_opencode_task_fence(
+                    services_module, opencode_session_id, task_id, current, renewed,
+                ):
+                    return services_module.contract_error("OpenCode task lease renewal was not confirmed", status_code=409)
+                result = {key: value for key, value in result.items() if key != "attempt_fence"}
+        if (opencode_session_id and isinstance(result, dict)
+                and result.get("success") is True and result.get("task_status") in {"completed", "failed", "cancelled"}):
+            _forget_opencode_task_fence(services_module, opencode_session_id, task_id)
+        return services_module._compact(result, "status")
     if action == "task_cleanup_worktree":
         cleanup_payload = {
-            "action": "cleanup_worktree", "task_id": task_id,
+            "action": "cleanup_worktree", "task_id": task_id, "root": root,
         }
+        opencode_session_id = services_module._CURRENT_OPENCODE_SESSION_ID.get()
+        if opencode_session_id:
+            cleanup_payload["session_id"] = opencode_session_id
+            fence = _opencode_task_fence(services_module, opencode_session_id, task_id)
+            if fence is None:
+                return services_module.contract_error("OpenCode task fence is unavailable; claim the task first", status_code=409)
+            cleanup_payload["attempt_fence"] = fence
         requested, _, _, budget_enabled = services_module._response_budget(action, {
             "max_response_tokens": max_response_tokens,
             "response_profile": response_profile,
@@ -751,9 +832,19 @@ def local_ai_coord(
         })
         if budget_enabled:
             cleanup_payload["response_budget_tokens"] = requested
-        return services_module._compact(services_module.CLIENT.post(
+        result = services_module.CLIENT.post(
             "/api/agent-state/tasks", cleanup_payload, timeout=services_module._timeout("quick")
-        ), "status")
+        )
+        if opencode_session_id and isinstance(result, dict):
+            renewed = result.get("attempt_fence")
+            if renewed is not None:
+                current = _opencode_task_fence(services_module, opencode_session_id, task_id)
+                if not _refresh_opencode_task_fence(
+                    services_module, opencode_session_id, task_id, current, renewed,
+                ):
+                    return services_module.contract_error("OpenCode task lease renewal was not confirmed", status_code=409)
+                result = {key: value for key, value in result.items() if key != "attempt_fence"}
+        return services_module._compact(result, "status")
     if action in {"ask", "answer"}:
         question_payload = {
             "action": action, "root": root,
@@ -814,6 +905,17 @@ def local_ai_coord(
         if action == "task_fail":
             fail_reason = reason or "Task failed"
             task_kwargs["reason"] = fail_reason
+        if action == "task_checkpoint" and expected_revision is not None:
+            task_kwargs["expected_revision"] = expected_revision
+        opencode_session_id = services_module._CURRENT_OPENCODE_SESSION_ID.get()
+        opencode_instance_id = services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get()
+        if opencode_session_id and action == "task_create":
+            task_kwargs["context"] = {"session_id": opencode_session_id}
+        elif opencode_session_id and action in {
+            "task_checkpoint", "task_fail", "task_transition", "task_complete",
+            "task_rollback", "task_resume", "task_heartbeat",
+        }:
+            task_kwargs["session_id"] = opencode_session_id
         if action == "task_create":
             task_inputs: dict[str, services_module.Any] = {
                 "root": root, "task_id": task_id, "contract": contract,
@@ -838,9 +940,38 @@ def local_ai_coord(
         if action == "task_complete" and operator_waiver is not None:
             task_kwargs["operator_waiver"] = operator_waiver
         if action in {"task_claim", "task_adopt"}:
-            return services_module._compact(services_module.CLIENT.coord(
-                action="task_claim", task_id=task_id, owner=owner, root=root,
-            ), "task_memory")
+            claim_kwargs = {"action": "task_claim", "task_id": task_id, "owner": owner, "root": root}
+            if opencode_session_id:
+                claim_kwargs["session_id"] = opencode_session_id
+                claim_kwargs["client_instance_id"] = opencode_instance_id
+                cached = _opencode_task_fence(services_module, opencode_session_id, task_id)
+                if cached is not None:
+                    task = services_module.CLIENT.post(
+                        "/api/agent-state/tasks", {"action": "get", "root": root, "task_id": task_id},
+                        timeout=services_module._timeout("quick"),
+                    )
+                    return services_module._compact(task, "task_memory")
+            claim_result = services_module.CLIENT.coord(**claim_kwargs)
+            if opencode_session_id and isinstance(claim_result, dict):
+                fence = claim_result.get("attempt_fence")
+                if claim_result.get("success") is True and _remember_opencode_task_fence(
+                    services_module, opencode_session_id, task_id, fence
+                ):
+                    claim_result = {key: value for key, value in claim_result.items() if key != "attempt_fence"}
+                else:
+                    return services_module.contract_error(
+                        "OpenCode task lease could not be retained; task mutation remains blocked",
+                        status_code=409,
+                    )
+            return services_module._compact(claim_result, "task_memory")
+        if opencode_session_id and action in {
+            "task_checkpoint", "task_fail", "task_transition", "task_complete",
+            "task_rollback", "task_resume", "task_heartbeat",
+        }:
+            fence = _opencode_task_fence(services_module, opencode_session_id, task_id)
+            if fence is None:
+                return services_module.contract_error("OpenCode task fence is unavailable; claim the task first", status_code=409)
+            task_kwargs["attempt_fence"] = fence
         task_result = services_module.CLIENT.coord(
             **task_kwargs,
         )
@@ -855,7 +986,43 @@ def local_ai_coord(
             if type(required_tokens) is int and required_tokens > requested:
                 task_kwargs["response_budget_tokens"] = required_tokens
                 task_result = services_module.CLIENT.coord(**task_kwargs)
+        if (opencode_session_id and action in {
+                "task_checkpoint", "task_fail", "task_transition", "task_complete",
+                "task_rollback", "task_resume", "task_heartbeat",
+        } and isinstance(task_result, dict)):
+            renewed = task_result.get("attempt_fence")
+            if renewed is not None and action not in {"task_complete", "task_fail"}:
+                if not _refresh_opencode_task_fence(
+                    services_module, opencode_session_id, task_id,
+                    _opencode_task_fence(services_module, opencode_session_id, task_id), renewed,
+                ):
+                    return services_module.contract_error("OpenCode task lease renewal was not confirmed", status_code=409)
+            task_result = {key: value for key, value in task_result.items() if key != "attempt_fence"}
+        if (opencode_session_id and isinstance(task_result, dict)
+                and task_result.get("success") is True and action == "task_create"):
+            created_task = task_result.get("task")
+            created_task_id = created_task.get("task_id") if isinstance(created_task, dict) else task_id
+            if _opencode_task_fence(services_module, opencode_session_id, created_task_id) is None:
+                claim_result = services_module.CLIENT.coord(
+                    action="task_claim", task_id=created_task_id,
+                    owner=getattr(services_module.CLIENT, "agent", "opencode-local"), root=root,
+                    session_id=opencode_session_id, client_instance_id=opencode_instance_id,
+                )
+                fence = claim_result.get("attempt_fence") if isinstance(claim_result, dict) else None
+                if (not isinstance(claim_result, dict) or claim_result.get("success") is not True
+                        or not _remember_opencode_task_fence(
+                            services_module, opencode_session_id, created_task_id, fence
+                        )):
+                    return services_module.contract_error(
+                        "OpenCode task was created but its session lease could not be retained; mutation remains blocked",
+                        status_code=409,
+                    )
+            task_result = {key: value for key, value in task_result.items() if key != "attempt_fence"}
         task_projection = services_module._compact(task_result, "task_memory")
+        if (opencode_session_id and isinstance(task_result, dict)
+                and task_result.get("success") is True
+                and action in {"task_complete", "task_fail"}):
+            _forget_opencode_task_fence(services_module, opencode_session_id, task_id)
         if (action == "task_list" and isinstance(task_result, dict)
                 and task_result.get("success") is True and task_result.get("tasks") == []
                 and isinstance(task_projection, dict) and task_projection.get("success") is True):

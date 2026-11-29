@@ -57,6 +57,64 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
 
 def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
+    action = payload.get("action", "")
+    if action not in {"project_command", "receipt", "native_receipt"}:
+        return _handle_agent_state_verification_impl(self, payload)
+
+    task_id = str(payload.get("task_id", "") or "").strip()
+    if action == "receipt" and isinstance(payload.get("receipt"), dict):
+        task_id = str(payload["receipt"].get("task_id", "") or task_id).strip()
+    root = str(payload.get("root", ""))
+    task = self._request_task(task_id, root) if task_id else None
+    if task is None:
+        return
+    bound_session = str(getattr(getattr(task, "context", None), "session_id", "") or "")
+    session_id = payload.get("session_id")
+    if action == "project_command" and (not bound_session or session_id != bound_session):
+        self._send(409, {
+            "success": False, "error_code": "task_session_binding_mismatch",
+            "error": "project command requires the task's bound session",
+            "terminal": True, "retryable": False, "mutation_applied": False,
+        }); return
+    if bound_session:
+        if session_id is not None and session_id != bound_session:
+            self._send(409, {
+                "success": False, "error_code": "task_session_binding_mismatch",
+                "error": "task is not bound to the supplied session",
+                "terminal": True, "retryable": False, "mutation_applied": False,
+            }); return
+        from .http_post_tasks import _run_fenced_task_operation
+
+        if action == "project_command":
+            alias = payload.get("alias")
+            criteria = getattr(getattr(task, "contract", None), "acceptance_criteria", ())
+            if not isinstance(alias, str) or alias not in criteria:
+                self._send(403, {
+                    "success": False, "error_code": "project_command_not_in_task_contract",
+                    "error": "project command alias must be an acceptance criterion for this task",
+                    "terminal": True, "retryable": False, "mutation_applied": False,
+                }); return
+            ok, result = _run_fenced_task_operation(
+                self, payload, task_id=task_id, session_id=bound_session,
+                operation=lambda: services_module.APP.commands.run_project_command(
+                    alias, root, task_id=task_id, criterion=alias, timeout=55, bypass_cache=True,
+                ),
+            )
+            if ok:
+                self._send(200, result)
+            return
+
+        _run_fenced_task_operation(
+            self, payload, task_id=task_id, session_id=bound_session,
+            operation=lambda: _handle_agent_state_verification_impl(self, payload),
+        )
+        return
+
+    return _handle_agent_state_verification_impl(self, payload)
+
+
+def _handle_agent_state_verification_impl(self: Any, payload: dict[str, Any]) -> None:
+    from . import http_server as services_module
     if not getattr(services_module.APP, "agent_verification", None) or not services_module.APP.agent_verification.state_store.enabled:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
     action = payload.get("action", "")

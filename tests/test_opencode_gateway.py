@@ -109,3 +109,23 @@ def test_openai_sse_can_emit_final_usage_chunk():
 def test_openai_gateway_rejects_unapproved_or_ambiguous_requests(payload):
     with pytest.raises(ValueError):
         to_ollama_chat(payload, {"gemma4:12b-128k"})
+
+
+def test_auto_model_route_requires_absolute_root_and_configured_model(tmp_path):
+    with pytest.raises(ValueError, match="absolute repository root"):
+        to_ollama_chat({
+            "model": "auto", "root": "relative/repo",
+            "messages": [{"role": "user", "content": "hello"}],
+        }, {"gemma4:12b-128k"}, auto_model="gemma4:12b-128k")
+
+    with pytest.raises(ValueError, match="configured local OpenCode model"):
+        to_ollama_chat({
+            "model": "auto", "root": str(tmp_path.resolve()),
+            "messages": [{"role": "user", "content": "hello"}],
+        }, {"gemma4:12b-128k"})
+
+    with pytest.raises(ValueError, match="unsupported chat request fields"):
+        to_ollama_chat({
+            "model": "gemma4:12b-128k", "root": str(tmp_path.resolve()),
+            "messages": [{"role": "user", "content": "hello"}],
+        }, {"gemma4:12b-128k"})

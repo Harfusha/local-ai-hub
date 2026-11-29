@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from local_ai_hub.opencode_appcontainer import build_environment_block
+from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession, build_environment_block
 
 
 def test_explicit_environment_block_is_sorted_and_double_terminated():
@@ -38,6 +38,34 @@ def test_bridge_environment_is_separate_and_requires_session_secret():
         "LOCAL_AI_PIPE_PORT_FILE": r"C:\Users\test\bridge.port",
     }, bridge_client=True)
     assert "".join(buffer[:len(buffer)]).count("LOCAL_AI_PIPE_SECRET=") == 1
+
+
+def test_session_port_is_allowed_for_opencode_but_pipe_secret_is_not():
+    buffer, _ = build_environment_block({"PATH": "C:\\Windows", "LOCAL_AI_PIPE_PORT": "43125"})
+    assert "LOCAL_AI_PIPE_PORT=43125" in "".join(buffer[:len(buffer)])
+    with pytest.raises(ValueError, match="not allowed"):
+        build_environment_block({"LOCAL_AI_PIPE_SECRET": "ab" * 32})
+
+
+def test_session_injects_verified_bridge_port_without_pipe_secret(monkeypatch):
+    session = ManagedAppContainerProcessSession.__new__(ManagedAppContainerProcessSession)
+    session.bridge_pid = 41
+    monkeypatch.setattr(session, "wait_bridge_port", lambda: 43125)
+    observed = {}
+
+    def launch(application, arguments, environment, *, bridge_client):
+        observed.update(application=application, arguments=arguments, environment=dict(environment), bridge_client=bridge_client)
+        return 42
+
+    monkeypatch.setattr(session, "_launch", launch)
+    assert session.launch("opencode.exe", ["run"], {"PATH": r"C:\Windows"}) == 42
+    assert observed == {
+        "application": "opencode.exe", "arguments": ["run"],
+        "environment": {"PATH": r"C:\Windows", "LOCAL_AI_PIPE_PORT": "43125"},
+        "bridge_client": False,
+    }
+    with pytest.raises(ValueError, match="supplied by the session"):
+        session.launch("opencode.exe", [], {"LOCAL_AI_PIPE_PORT": "43125"})
 
 
 def test_appcontainer_primitives_fail_closed_off_windows():

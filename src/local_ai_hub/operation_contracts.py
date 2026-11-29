@@ -433,6 +433,7 @@ _ACTION_SCOPED_FIELDS = {
         "changed_paths": frozenset({"context"}),
     },
     "local_ai_coord": {
+        "expected_revision": frozenset({"task_checkpoint", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_reconcile_steering"}),
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -939,7 +940,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "task_create": ("root", "task_id", "contract"),
-            "task_checkpoint": ("root", "task_id", "checkpoint"),
+            "task_checkpoint": ("root", "task_id", "checkpoint", "expected_revision"),
             "task_update": ("root", "task_id", "checkpoint", "contract", "goal", "acceptance_criteria", "criteria"),
             "memory_list": ("root", "scope", "query", "limit", "kind"),
             "memory_find": ("root", "scope", "query", "limit", "kind", "key", "status", "session_id"),
@@ -2508,6 +2509,10 @@ def validate_operation_arguments(
             revision = arguments["expected_revision"]
             if not isinstance(revision, str) or not revision or revision != revision.strip():
                 return "expected_revision must be a nonempty content revision string"
+            if action == "task_checkpoint" and (
+                len(revision) != 64 or any(char not in "0123456789abcdef" for char in revision)
+            ):
+                return "expected_revision must be a lowercase 64-character SHA-256 checkpoint digest"
     if tool == "local_ai_coord" and action == "task_sync":
         sync_action = arguments.get("sync_action", "export")
         if not isinstance(sync_action, str) or sync_action not in {"export", "import"}:
