@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from tools import hubctl
-from tools.desktop_operator import catalog
+from tools.desktop_operator import build_argv, catalog
 from tools.hubctl import main
 
 
@@ -91,7 +91,12 @@ def test_knowledge_mutations_use_separate_retry_ids_and_batch_recovery_reuses_id
     assert '"operation-id":self.knowledge_save_operation_id' in source
     assert '"operation-id":self.knowledge_review_operation_id' in source
     assert source.count('"operation-id":self.knowledge_batch_operation_id') == 2
-    assert '"operation-id":self.knowledge_handoff_export_operation_id' in source
+    # The primary handoff UI now gets an immutable generated receipt from the
+    # scoped workflow. Executable Rust tests cover identity stability across
+    # repeated previews and unknown resume outcomes.
+    assert "self.knowledge_workflow.export_fields()" in source
+    assert "self.knowledge_workflow.resume_fields()" in source
+    assert "knowledge_handoff_export_operation_id" not in source
     assert "self.knowledge_operation_id" not in source
     assert "knowledge_handoff_resume_operation_id" not in source
 
@@ -100,3 +105,21 @@ def test_knowledge_mutations_use_separate_retry_ids_and_batch_recovery_reuses_id
         if operation["name"] == "Handoff resume apply"
     )
     assert "operation-id" not in {field["name"] for field in resume["fields"]}
+
+
+def test_native_handoff_generated_receipts_preserve_create_and_retry_protocol(tmp_path):
+    fields = {
+        "task-id": "task-a", "expected-revision": "", "preview-digest": "a" * 64,
+        "operation-id": "desktop-export-1-2-3", "include-historical-verification": False,
+    }
+    request = {"name": "Handoff export apply", "root": str(tmp_path), "fields": fields,
+               "confirmed": True}
+    first, operation = build_argv(request)
+    retry, retry_operation = build_argv(request)
+    assert first == retry
+    assert operation == retry_operation
+    assert "--expected-revision=" in first  # Initial handoffs deliberately have no previous revision.
+    assert "--operation-id=desktop-export-1-2-3" in first
+    assert "--preview-digest=" + "a" * 64 in first
+    assert "--task-id=task-a" in first
+    assert operation.mutation

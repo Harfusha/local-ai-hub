@@ -9,6 +9,9 @@ import shutil
 from typing import Any
 
 from .command_policy import (
+    KNOWN_PYTHON_MODULES,
+    READ_FILTERS,
+    READ_ONLY,
     _classification_result,
     classify_command_sequence,
     classify_pipeline_filter,
@@ -62,7 +65,7 @@ class CommandClassificationMixin:
             for _, stage in pipe_parts[1:]:
                 stok = self._tokens(stage)
                 pipeline_filter_result = classify_pipeline_filter(
-                    stok, self.READ_FILTERS, self.READ_ONLY
+                    stok, READ_FILTERS, READ_ONLY
                 )
                 if pipeline_filter_result is not None:
                     return pipeline_filter_result
@@ -109,7 +112,7 @@ class CommandClassificationMixin:
             for index, token in enumerate(tokens[1:], 1):
                 if token == "-m" and index + 1 < len(tokens):
                     module = tokens[index + 1].lower()
-                    if module == "compileall" or module not in self.KNOWN_PYTHON_MODULES:
+                    if module == "compileall" or module not in KNOWN_PYTHON_MODULES:
                         return False
                     break
         if command_class == "read":

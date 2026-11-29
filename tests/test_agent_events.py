@@ -86,7 +86,22 @@ def test_pubsub_diagnostic_projection_preserves_only_caller_payload():
     assert ordinary["messages"][0]["payload"] == {}
 
 
-@pytest.mark.parametrize("message", [None, False, 0, "", [], {}, "hello", [0], {"nested": False}])
+def test_wire_cache_comparison_preserves_scalar_types_and_exact_float_values():
+    from local_ai_hub.mcp_wire import _same_wire_value
+
+    assert _same_wire_value({"flag": True, "value": 1.000000123}, {"value": 1.000000123, "flag": True})
+    assert not _same_wire_value({"flag": True}, {"flag": 1})
+    assert not _same_wire_value([1.0], [1])
+    assert not _same_wire_value({"value": 1.000000123}, {"value": 1.0})
+    assert not _same_wire_value(-0.0, 0.0)
+    assert not _same_wire_value({True: "value"}, {1: "value"})
+    assert not _same_wire_value([1], (1,))
+
+
+@pytest.mark.parametrize("message", [
+    None, False, 0, "", [], {}, "hello", [0], {"nested": False},
+    0.123456789, {"measurement": 1.000000123, "delta": -0.00000042},
+])
 def test_registered_mcp_pubsub_preserves_falsey_json(tmp_path, monkeypatch, message):
     from local_ai_hub import http_server, mcp_server
     from local_ai_hub.client import HubClient
@@ -120,7 +135,10 @@ def test_registered_mcp_pubsub_preserves_falsey_json(tmp_path, monkeypatch, mess
             "action": action, "root": str(tmp_path), "topic": "falsey-mcp", **kwargs,
         }))
         contents = result[0] if isinstance(result, tuple) else result
-        return json.loads(next(item.text for item in contents if item.type == "text"))
+        visible = json.loads(next(item.text for item in contents if item.type == "text"))
+        if action == "pubsub_poll" and isinstance(result, tuple):
+            assert visible["messages"] == result[1]["messages"]
+        return visible
 
     assert call("pubsub_publish", message=message, publisher="synthetic")["success"] is True
     received = call("pubsub_poll", after_seq=0, limit=10)

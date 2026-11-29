@@ -932,6 +932,9 @@ def local_ai_coord(
             task_inputs: dict[str, services_module.Any] = {
                 "root": root, "task_id": task_id, "contract": contract,
             }
+            if criterion != "":
+                # Do not silently discard a receipt field as a flat contract alias.
+                task_inputs["criterion"] = criterion
             validation_error = services_module.validate_operation_arguments(
                 "local_ai_coord", "task_create", task_inputs,
             )

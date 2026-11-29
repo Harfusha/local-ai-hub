@@ -19,6 +19,15 @@ from local_ai_hub.endpoint_stats import EndpointStatsStore
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _offline_runtime_config(root: Path) -> str:
+    """Disable optional startup services and isolate any installation paths."""
+    return (
+        "\n[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false"
+        + "\n[setup]\ninstall_optional_tools = false\ninstall_dir = " + json.dumps(str(root / "installation"))
+        + "\n[prewarm]\nenabled = false\n[models]\nallow_hf_downloads = false\n"
+    )
+
+
 def test_work_order_inventory_live_http_and_ipc_is_root_scoped_and_metadata_only(tmp_path, monkeypatch):
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     app = None
@@ -33,7 +42,8 @@ def test_work_order_inventory_live_http_and_ipc_is_root_scoped_and_metadata_only
         + "state_dir = " + json.dumps(str(tmp_path / "state"))
         + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
-        + "\n[preprocessing]\nenabled = false\n[agent_state]\nenabled = true\n",
+        + "\n[preprocessing]\nenabled = false\n[agent_state]\nenabled = true\n"
+        + _offline_runtime_config(tmp_path),
         encoding="utf-8",
     )
 
@@ -122,7 +132,8 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         + "state_dir = " + json.dumps(str(tmp_path / "state"))
         + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
-        + "\n[preprocessing]\nenabled = false\n[agent_state]\nenabled = true\n",
+        + "\n[preprocessing]\nenabled = false\n[agent_state]\nenabled = true\n"
+        + _offline_runtime_config(tmp_path),
         encoding="utf-8",
     )
 
@@ -491,7 +502,8 @@ def test_desktop_supervisor_lifecycle(tmp_path):
         + "\n[background_gpu]\nenabled = false\n[preprocessing]\nenabled = false"
         + "\n[mcp_http]\nenabled = false\n[headless]\nmanage_ollama = false"
         + "\nstop_managed_ollama_on_stop = false\nstartup_grace_seconds = 20"
-        + "\nunhealthy_grace_seconds = 10\nhealth_check_interval_seconds = 0.5\n",
+        + "\nunhealthy_grace_seconds = 10\nhealth_check_interval_seconds = 0.5\n"
+        + _offline_runtime_config(tmp_path),
         encoding="utf-8",
     )
     env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
@@ -627,7 +639,8 @@ def test_desktop_ollama_management_through_real_http_and_ipc(tmp_path, monkeypat
         + "\nauto_start_ollama = false\n[ollama]\nenabled = false\nurl = "
         + json.dumps(f"http://127.0.0.1:{backend.server_address[1]}")
         + "\n[smart_ollama]\nenabled = false\n[observability]\nenabled = false"
-        + "\n[background_gpu]\nenabled = false\n[preprocessing]\nenabled = false\n",
+        + "\n[background_gpu]\nenabled = false\n[preprocessing]\nenabled = false\n"
+        + _offline_runtime_config(tmp_path),
         encoding="utf-8",
     )
     app = None

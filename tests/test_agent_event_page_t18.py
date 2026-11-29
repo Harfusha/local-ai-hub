@@ -8,6 +8,11 @@ import urllib.request
 
 from local_ai_hub import http_server
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
+from local_ai_hub.project_identity import (
+    project_scope_id,
+    repository_snapshot_id,
+    worktree_scope_id,
+)
 
 
 EVENT_FIELDS = {
@@ -74,13 +79,25 @@ def _task_event_app(root, store):
     task = SimpleNamespace(
         task_id="task-1",
         checkpoint=SimpleNamespace(
-            state_data={"_agent_task_scope": {"version": 2, "repo_root": canonical_root}}
+            state_data={"_agent_task_scope": {
+                "version": 4,
+                "repo_root": canonical_root,
+                "project_id": project_scope_id(canonical_root),
+                "worktree_id": worktree_scope_id(canonical_root),
+                "snapshot_id": repository_snapshot_id(canonical_root),
+            }}
         ),
     )
+    lookups = []
+
+    def get_task(task_id, *, repo_root):
+        lookups.append((task_id, repo_root))
+        return task if task_id == task.task_id and repo_root == canonical_root else None
+
     return SimpleNamespace(
         config={"security": {"allowed_roots": [canonical_root]}},
         agent_state=store,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-1" else None),
+        agent_tasks=SimpleNamespace(get=get_task, lookups=lookups),
     )
 
 
@@ -93,7 +110,8 @@ def _event_query(root, query):
 def test_http_events_route_returns_event_page_envelope(monkeypatch, tmp_path) -> None:
     store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     _append(store, stream_id="task:task-1")
-    monkeypatch.setattr(http_server, "APP", _task_event_app(tmp_path, store))
+    app = _task_event_app(tmp_path, store)
+    monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/events?" + _event_query(tmp_path, "stream_id=task%3Atask-1&after_seq=1&limit=1")
@@ -114,6 +132,7 @@ def test_http_events_route_returns_event_page_envelope(monkeypatch, tmp_path) ->
     }
     assert payload["events"][0]["seq"] == 2
     assert set(payload["events"][0]) == EVENT_FIELDS
+    assert app.agent_tasks.lookups == [("task-1", str(tmp_path.resolve()))]
 
     handler.path = "/api/agent-state/events?" + _event_query(tmp_path, "stream_id=task%3Atask-1&after_seq=invalid&limit=0")
     handler.responses.clear()
@@ -123,6 +142,34 @@ def test_http_events_route_returns_event_page_envelope(monkeypatch, tmp_path) ->
     assert [event["seq"] for event in payload["events"]] == [1]
     assert payload["next_seq"] == 1
     assert payload["has_more"] is True
+
+
+def test_http_events_route_rejects_task_outside_requested_root(monkeypatch, tmp_path) -> None:
+    store = AgentStateStore(tmp_path / "agent_state.sqlite3")
+    _append(store, stream_id="task:task-1")
+    app = _task_event_app(tmp_path, store)
+    other_root = tmp_path / "other-project"
+    other_root.mkdir()
+    app.config["security"]["allowed_roots"].append(str(other_root.resolve()))
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = "/api/agent-state/events?" + _event_query(
+        other_root, "stream_id=task%3Atask-1&after_seq=0"
+    )
+    handler.client_address = ("127.0.0.1", 12345)
+    handler.headers = {}
+    handler._begin_trace = lambda _path: None
+    handler._require_authorized = lambda: True
+    handler.responses = []
+    handler._send = lambda status, payload: handler.responses.append((status, payload))
+
+    handler.do_GET()
+
+    assert handler.responses == [(404, {
+        "success": False, "error": "task not found", "terminal": True, "retryable": False,
+    })]
+    assert app.agent_tasks.lookups == [("task-1", str(other_root.resolve()))]
 
 
 def test_http_events_route_rejects_disabled_store_without_page_metadata(monkeypatch, tmp_path) -> None:

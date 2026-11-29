@@ -591,6 +591,80 @@ def _task_scope_root(task: TaskState) -> str:
         return ""
 
 
+@dataclass(frozen=True)
+class TaskScopeSnapshot:
+    """Request-local task scope; callers must recheck it before disclosure.
+
+    Each capture resolves the existing project/worktree/HEAD authority. Task
+    comparisons reuse that result without launching Git once per record.
+    This is deliberately not a process-wide or time-based identity cache.
+    """
+
+    root: str
+    project_id: str
+    worktree_id: str
+    snapshot_id: str
+    fingerprint: tuple[int, int, bytes | None]
+
+    @staticmethod
+    def _fingerprint(root: str) -> tuple[int, int, bytes | None]:
+        import hashlib
+
+        path = Path(root)
+        info = path.stat()
+        manifest = path / ".local-ai-hub" / "project.json"
+        from .repository_scope import _is_redirecting_link
+
+        if _is_redirecting_link(manifest) or _is_redirecting_link(manifest.parent):
+            raise ValueError("project manifest must not cross symlinks or junctions")
+        try:
+            manifest_digest = hashlib.sha256(manifest.read_bytes()).digest()
+        except FileNotFoundError:
+            manifest_digest = None
+        return info.st_dev, info.st_ino, manifest_digest
+
+    @classmethod
+    def capture(cls, repo_root: str) -> TaskScopeSnapshot:
+        root = _canonical_repository_root(repo_root)
+        before = cls._fingerprint(root)
+        result = cls(
+            root=root,
+            project_id=project_scope_id(root),
+            worktree_id=worktree_scope_id(root),
+            snapshot_id=repository_snapshot_id(root),
+            fingerprint=before,
+        )
+        if cls._fingerprint(root) != before:
+            raise ValueError("repository scope changed during capture")
+        return result
+
+    def matches(self, task: TaskState, task_id: str | None = None) -> bool:
+        try:
+            if task_id and task.task_id != task_id:
+                return False
+            scope = task.checkpoint.state_data.get("_agent_task_scope")
+            if not isinstance(scope, Mapping) or scope.get("version") != 4:
+                return False
+            if scope.get("project_id") != self.project_id or scope.get("snapshot_id") != self.snapshot_id:
+                return False
+            if getattr(task, "owner", "") == "canonical-git":
+                return True
+            return (
+                scope.get("worktree_id") == self.worktree_id
+                and _canonical_repository_root(scope.get("repo_root", "")) == self.root
+            )
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            return False
+
+    def is_current(self) -> bool:
+        from .repo_plan.schema_validation import RepoPlanValidationError
+
+        try:
+            return self.capture(self.root) == self
+        except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+            return False
+
+
 def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = None) -> bool:
     if task_id and task.task_id != task_id:
         return False
@@ -598,16 +672,6 @@ def _task_matches_scope(task: TaskState, repo_root: str, task_id: str | None = N
         scope = task.checkpoint.state_data.get("_agent_task_scope")
         if not isinstance(scope, Mapping) or scope.get("version") != 4:
             return False
-        canonical_root = _canonical_repository_root(repo_root)
-        if scope.get("project_id") != project_scope_id(canonical_root):
-            return False
-        if scope.get("snapshot_id") != repository_snapshot_id(canonical_root):
-            return False
-        if getattr(task, "owner", "") == "canonical-git":
-            return True
-        return (
-            scope.get("worktree_id") == worktree_scope_id(canonical_root)
-            and _canonical_repository_root(scope.get("repo_root", "")) == canonical_root
-        )
+        return TaskScopeSnapshot.capture(repo_root).matches(task, task_id)
     except (OSError, RuntimeError, TypeError, ValueError):
         return False

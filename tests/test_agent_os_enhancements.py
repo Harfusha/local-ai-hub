@@ -20,6 +20,14 @@ from local_ai_hub import http_server
 
 
 def _init_test_repo(root: Path) -> str:
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "72a8a1ce-295c-48c9-bd85-198ce98c93f5",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     (root / ".test-marker").write_text("single-owner fixture\n", encoding="utf-8")
     (root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n', encoding="utf-8"
@@ -27,7 +35,7 @@ def _init_test_repo(root: Path) -> str:
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "Hub test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True)
-    subprocess.run(["git", "add", ".test-marker", ".local-ai.toml"], cwd=root, check=True)
+    subprocess.run(["git", "add", ".test-marker", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize fixture repository"], cwd=root, check=True)
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True

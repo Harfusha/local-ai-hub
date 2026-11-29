@@ -1,7 +1,8 @@
 """Native desktop window smoke and resource measurements (X11, Win32, macOS).
 
 Offline mode uses an empty installation. Online mode runs a real isolated Hub
-with inference, preprocessing and observability disabled; no production state.
+with inference, preprocessing, managed tools and observability disabled; no
+production state.
 Both modes measure idle, active F5 input and minimized use. Online active F5
 refreshes are confirmed by the isolated Hub. Samples include Rust desktop and
 separately bounded child data.
@@ -53,7 +54,10 @@ def isolated_hub(temp: Path):
             + "state_dir = " + json.dumps(str(temp / "state"))
             + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
             + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
-            + "\n[preprocessing]\nenabled = false\n",
+            + "\n[preprocessing]\nenabled = false"
+            + "\n[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false"
+            + "\n[setup]\ninstall_optional_tools = false\ninstall_dir = " + json.dumps(str(temp / "installation"))
+            + "\n[prewarm]\nenabled = false\n[models]\nallow_hf_downloads = false\n",
             encoding="utf-8",
         )
         app = LocalAIApp(str(config))
@@ -136,7 +140,6 @@ def _linux_window_id(window_tree: str):
 
 def _windows_f5_inputs():
     import ctypes
-    from ctypes import wintypes
 
     class KEYBDINPUT(ctypes.Structure):
         _fields_ = [

@@ -1,3 +1,5 @@
+import pytest
+
 from local_ai_hub.command_policy import (
     DANGEROUS_EXES,
     KNOWN_PYTHON_MODULES,
@@ -113,3 +115,32 @@ def test_git_read_classification_respects_read_gate():
         "reason": "read-only git status",
     }
     assert classify_git_command(tokens, tokens, {"allow_read": False})["allowed"] is False
+
+
+@pytest.mark.parametrize(
+    ("command", "config", "allowed", "cacheable", "replay_safe"),
+    [
+        (["rg", "needle", "."], {}, True, True, True),
+        (["env"], {}, True, False, True),
+        ("rg needle . | head -n 2", {}, True, False, True),
+        (["python", "-m", "pytest", "-q"], {}, True, True, True),
+        (["npm", "install"], {}, False, False, False),
+        (["custom-tool"], {}, False, False, False),
+        (["rg", "needle", "."], {"allow_read": False}, False, True, False),
+        (["pytest"], {"allow_validation": False}, False, True, False),
+        ("rg needle . | unknown-filter", {}, False, False, False),
+        (["rm", "file"], {}, False, False, False),
+    ],
+)
+def test_broker_classification_reads_canonical_policy_after_class_attributes_were_removed(
+    command, config, allowed, cacheable, replay_safe,
+):
+    # Classification needs only configuration; do not create stores or processes.
+    broker = CommandBroker.__new__(CommandBroker)
+    broker.config = {"commands": config}
+
+    result = broker.classify(command)
+
+    assert result["allowed"] is allowed
+    assert result["cacheable"] is cacheable
+    assert result["replay_safe"] is replay_safe

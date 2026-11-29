@@ -8,6 +8,23 @@ from typing import Any
 # import uuid
 
 
+def _same_wire_value(original: Any, candidate: Any) -> bool:
+    """Cache ordering may change; emitted value types and precision may not."""
+    if type(original) is not type(candidate):
+        return False
+    if isinstance(original, dict):
+        if {(type(key), key) for key in original} != {(type(key), key) for key in candidate}:
+            return False
+        return all(_same_wire_value(value, candidate[key]) for key, value in original.items())
+    if isinstance(original, (list, tuple)):
+        return len(original) == len(candidate) and all(
+            _same_wire_value(left, right) for left, right in zip(original, candidate)
+        )
+    if isinstance(original, float):
+        return original.hex() == candidate.hex()
+    return original == candidate
+
+
 def _get_services_module() -> Any:
     for mod_name, mod in list(sys.modules.items()):
         if mod_name.startswith("local_ai_hub._mcp_server_") and mod is not None:
@@ -1491,12 +1508,18 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
         active_adapter = services_module.ClientRegistry.get(agent_header=services_module.os.environ.get("LOCAL_AI_AGENT"))
         if active_adapter.capabilities.prompt_cache_shield:
             if structured_value is not None:
-                structured_value = active_adapter.normalize_for_cache(structured_value)
+                normalized = active_adapter.normalize_for_cache(structured_value)
+                # Cache-key normalization may round floats. Emitted contracts,
+                # message payloads and evidence must retain their exact values.
+                if _same_wire_value(structured_value, normalized):
+                    structured_value = normalized
             elif contents and hasattr(contents[0], "text"):
                 try:
                     parsed = services_module.json.loads(contents[0].text)
-                    norm_text = services_module.json_dumps(active_adapter.normalize_for_cache(parsed))
-                    contents = [services_module.mcp_types.TextContent(type="text", text=norm_text)]
+                    normalized = active_adapter.normalize_for_cache(parsed)
+                    if _same_wire_value(parsed, normalized):
+                        norm_text = services_module.json_dumps(normalized)
+                        contents = [services_module.mcp_types.TextContent(type="text", text=norm_text)]
                 except Exception:
                     pass
         if structured_value is None:

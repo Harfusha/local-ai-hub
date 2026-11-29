@@ -193,6 +193,8 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     subprocess.run(["git", "add", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize project identity"], cwd=root, check=True)
     cfg_path = tmp_path / "config.toml"
+    # This scope contract does not need installed code-intelligence tools or models.
+    # Keep its Hub instance independent of optional tools in the user's setup.
     cfg_path.write_text(f"""
 [local_ai_hub]
 config_schema_version = 1
@@ -201,6 +203,22 @@ config_schema_version = 1
 bind = "127.0.0.1"
 port = 11497
 state_dir = "{state_dir.as_posix()}"
+auto_start_ollama = false
+
+[code_intelligence]
+enabled = false
+serena_enabled = false
+preprocess_serena = false
+
+[setup]
+install_dir = "{(tmp_path / 'optional-tools').as_posix()}"
+install_optional_tools = false
+
+[prewarm]
+enabled = false
+
+[models]
+allow_hf_downloads = false
 
 [agent_state]
 enabled = true
@@ -256,7 +274,6 @@ allowed_roots = ["{tmp_path.as_posix()}"]
             {
                 "action": "create",
                 "task_id": "auto-pack-task-1",
-                "goal": "Verify context pack auto injection",
                 "contract": {
                     "goal": "Verify context pack auto injection",
                     "acceptance_criteria": ["All tests pass"],

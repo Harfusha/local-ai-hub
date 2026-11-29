@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
 
 
@@ -193,14 +194,25 @@ class HttpGetMixin:
                     }); return
                 include_stale = str((query.get("include_stale") or ["false"])[0]).lower() in ("true", "1", "yes")
                 task_query = (query.get("query") or [""])[0]
-                from .agent_tasks import _task_matches_scope
+                from .agent_task_models import TaskScopeSnapshot
                 from .http_scoped_tasks import page_scoped_tasks
+                from .repo_plan.schema_validation import RepoPlanValidationError
+
+                scope_error = {
+                    "success": False, "error": "repository scope changed during task paging",
+                    "terminal": True, "retryable": False,
+                }
+                try:
+                    scope = TaskScopeSnapshot.capture(str(services_module._strict_root_path(request_root)))
+                except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+                    self._send(409, scope_error); return
+
                 def scoped_task_list(**kwargs):
                     return services_module.APP.agent_tasks.list_tasks(**kwargs, include_counts=True)
 
                 page = page_scoped_tasks(
                     scoped_task_list,
-                    lambda task: _task_matches_scope(task, request_root),
+                    scope.matches,
                     status=status_filter,
                     limit=limit,
                     offset=offset,
@@ -208,12 +220,6 @@ class HttpGetMixin:
                     query=task_query,
                     repo_root=request_root,
                 )
-                # The query root was authorized before scanning. Revalidate the returned page before disclosure.
-                if any(not self._task_matches_request(task, request_root) for task in page["tasks"]):
-                    self._send(409, {
-                        "success": False, "error": "repository scope changed during task paging",
-                        "terminal": True, "retryable": False,
-                    }); return
                 response = {
                     "success": True,
                     "tasks": [task.to_dict() for task in page["tasks"]],
@@ -229,6 +235,17 @@ class HttpGetMixin:
                     "has_more": page["has_more"],
                     "query_truncated": page["incomplete"],
                 }
+                # Recheck the live root, allowlist, project manifest and HEAD
+                # after all reads and serialization, immediately before send.
+                # No per-record Git launch and no cross-request scope cache.
+                try:
+                    current_root = str(services_module._strict_root_path(request_root))
+                    allowed_root = services_module.authorized_repository_root(services_module.APP.config, request_root)
+                    current = current_root == allowed_root == scope.root and scope.is_current()
+                except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+                    current = False
+                if not current:
+                    self._send(409, scope_error); return
                 self._send(200, response); return
             if path == "/api/agent-state/incidents":
                 if not getattr(services_module.APP, "agent_incidents", None) or not services_module.APP.agent_incidents.state_store.enabled:
@@ -403,7 +420,7 @@ class HttpGetMixin:
                 through_seq = (query.get("through_seq") or [None])[0]
                 limit = (query.get("limit") or [100])[0]
                 try:
-                    after_seq = max(0, min(int(after_seq), services_module.MAX_EVENT_SEQUENCE))
+                    after_seq = max(0, min(int(after_seq), MAX_EVENT_SEQUENCE))
                 except (TypeError, ValueError, OverflowError):
                     after_seq = 0
                 if agent_state is None:
@@ -493,7 +510,7 @@ class HttpGetMixin:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
                 stream_filter = (query.get("stream_id") or [""])[0]
                 kind_filter = (query.get("kind") or [""])[0]
-                after_seq = max(0, min(int((query.get("after_seq") or [0])[0]), services_module.MAX_EVENT_SEQUENCE))
+                after_seq = max(0, min(int((query.get("after_seq") or [0])[0]), MAX_EVENT_SEQUENCE))
                 timeout = float((query.get("timeout") or [0.0])[0])
                 last_event_id = str(self.headers.get("Last-Event-ID", "") or (query.get("last_event_id") or [""])[0])
                 self._stream_agent_events(

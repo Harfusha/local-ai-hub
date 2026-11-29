@@ -213,6 +213,86 @@ def test_handoff_preflight_is_scoped_read_only_and_never_imports_runtime_state(t
     assert not (root / ".local-ai-hub/local").exists()
 
 
+def test_handoff_preflight_rejects_unbounded_inventory_and_unknown_completeness(tmp_path):
+    import pytest
+
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+    from local_ai_hub.repo_task_handoff import preflight_task_handoffs
+
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    for tasks in (None, {}, (), [None] * 65):
+        with pytest.raises(RepoPlanValidationError):
+            preflight_task_handoffs(store, tasks)
+    for complete in (None, 1, "true"):
+        with pytest.raises(RepoPlanValidationError):
+            preflight_task_handoffs(store, [], inventory_complete=complete)
+    report = preflight_task_handoffs(store, [None] * 64)
+    assert report["complete"] is True
+    assert report["records"] == [{"state": "blocked_invalid_or_out_of_scope"}] * 64
+    assert not (root / ".local-ai-hub/local").exists()
+
+
+def test_handoff_preflight_blocks_changed_corrupt_and_read_only_targets(tmp_path):
+    from local_ai_hub.repo_task_handoff import build_task_handoff, preflight_task_handoffs
+
+    root = tmp_path / "repo"
+    directory = root / ".local-ai-hub/agent-os/handoffs"
+    directory.mkdir(parents=True)
+    manifest_path = root / ".local-ai-hub/project.json"
+    manifest = {
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    task = {"task_id": "task-review", "status": "planned", "repo_root": str(root),
+            "contract": {"goal": "Current private intent"}, "checkpoint": {}}
+    record = build_task_handoff(store, task)
+    target = directory / (record["id"] + ".json")
+    published = {**record, "payload": {**record["payload"], "contract": {
+        **record["payload"]["contract"], "goal": "Previously reviewed intent",
+    }}}
+    target.write_text(json.dumps(published), encoding="utf-8")
+    before = target.read_bytes()
+    report = preflight_task_handoffs(store, [task])
+    assert report["records"][0]["state"] == "blocked_existing_record_differs"
+    assert target.read_bytes() == before
+    assert "private intent" not in str(report)
+    target.write_text("private malformed payload", encoding="utf-8")
+    report = preflight_task_handoffs(store, [task])
+    assert report["records"] == [{"state": "blocked_invalid_or_out_of_scope"}]
+    assert "private malformed payload" not in str(report)
+    target.unlink()
+    manifest_path.write_text(json.dumps({**manifest, "mode": "read_only"}), encoding="utf-8")
+    report = preflight_task_handoffs(store, [task])
+    assert report["records"][0]["state"] == "blocked_read_only"
+    assert list(directory.iterdir()) == []
+    assert not (root / ".local-ai-hub/local").exists()
+
+
+def test_handoff_preflight_rejects_a_changed_publication_epoch(tmp_path, monkeypatch):
+    import pytest
+
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
+    from local_ai_hub.repo_task_handoff import preflight_task_handoffs
+
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    epochs = iter(["before"])
+    monkeypatch.setattr(store, "read_epoch", lambda: next(epochs, "changed"))
+    with pytest.raises(RepoPlanConflictError, match="changed during read"):
+        preflight_task_handoffs(store, [])
+    assert not (root / ".local-ai-hub/local").exists()
+
+
 def test_portable_handoff_receipt_summary_never_grants_current_verification(tmp_path):
     from local_ai_hub.repo_task_handoff import (
         attach_historical_verification, build_task_handoff, handoff_resume_contract,

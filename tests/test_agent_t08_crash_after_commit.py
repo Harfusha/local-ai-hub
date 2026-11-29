@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import subprocess
 import sys
@@ -125,6 +126,14 @@ def test_process_exit_during_receipt_write_recovers_atomically(tmp_path, phase):
     db_path = tmp_path / "agent_state.sqlite3"
     repo_root = tmp_path / "receipt-repository"
     repo_root.mkdir()
+    control = repo_root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "26f13996-f407-4931-9ec8-8adbb74615dd",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     (repo_root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n',
         encoding="utf-8",
@@ -135,7 +144,7 @@ def test_process_exit_during_receipt_write_recovers_atomically(tmp_path, phase):
     subprocess.run(["git", "init", "--quiet"], cwd=repo_root, check=True, timeout=10, **hidden_run_kwargs())
     subprocess.run(["git", "config", "user.name", "Hub test"], cwd=repo_root, check=True, timeout=10, **hidden_run_kwargs())
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=repo_root, check=True, timeout=10, **hidden_run_kwargs())
-    subprocess.run(["git", "add", ".local-ai.toml", "test_receipt_crash.py"], cwd=repo_root, check=True, timeout=10, **hidden_run_kwargs())
+    subprocess.run(["git", "add", ".local-ai.toml", "test_receipt_crash.py", ".local-ai-hub"], cwd=repo_root, check=True, timeout=10, **hidden_run_kwargs())
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize crash receipt fixture"], cwd=repo_root, check=True, timeout=10, **hidden_run_kwargs())
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo_root, check=True, capture_output=True, timeout=10, **hidden_run_kwargs(text=True)
