@@ -39,8 +39,9 @@ def test_macos_signing_workflow_validates_tag_before_using_bundle_version():
     assert "${GITHUB_REF_NAME#v}" not in workflow
 
 
-def test_desktop_ci_tracks_and_runs_desktop_cli_update_and_uninstall_contracts():
+def test_desktop_ci_tracks_and_runs_desktop_bridge_contracts():
     workflow = (verify_desktop_release.ROOT / ".github/workflows/desktop.yml").read_text(encoding="utf-8")
+    trigger_paths = workflow.split("  pull_request:\n", 1)[1].split("    strategy:", 1)[0]
     test_command = next(line for line in workflow.splitlines() if "python -m pytest tests/test_desktop_control.py" in line)
     for path in (
         "tools/auto_update.py", "tools/update_install.py", "tools/update_transaction.py", "tools/uninstall.py",
@@ -48,12 +49,15 @@ def test_desktop_ci_tracks_and_runs_desktop_cli_update_and_uninstall_contracts()
         "tests/test_desktop_operator_catalog.py", "tests/test_desktop_smoke.py",
         "tests/test_auto_update.py", "tests/test_update_install.py",
         "tests/acceptance/test_uninstall_ownership_roundtrip.py", "tests/unit/test_uninstall_safety.py",
+        "tests/test_packaging_assets.py", "tests/test_endpoint_stats_integration.py",
+        "src/local_ai_hub/runtime_assets.py", "src/local_ai_hub/endpoint_stats.py",
     ):
-        assert path in workflow
+        assert path in trigger_paths
     for test_file in (
         "tests/test_desktop_cli_contract.py", "tests/test_desktop_operator_catalog.py", "tests/test_desktop_smoke.py",
         "tests/test_auto_update.py", "tests/test_update_install.py",
         "tests/acceptance/test_uninstall_ownership_roundtrip.py", "tests/unit/test_uninstall_safety.py",
+        "tests/test_packaging_assets.py", "tests/test_endpoint_stats_integration.py",
     ):
         assert test_file in test_command
 
