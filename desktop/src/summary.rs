@@ -170,6 +170,17 @@ fn telemetry_line(snapshot: &Value) -> String {
     )
 }
 
+fn detected_capacity(value: &Value) -> String {
+    if value
+        .as_f64()
+        .is_some_and(|capacity| capacity.is_finite() && capacity > 0.0)
+    {
+        crate::records::display(value)
+    } else {
+        "Unknown".into()
+    }
+}
+
 fn hardware_lines(snapshot: &Value) -> Vec<String> {
     let hardware = &snapshot["hardware"];
     let cpu = &hardware["cpu"];
@@ -182,8 +193,8 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
         ),
         format!(
             "RAM: {} GB total · {} GB available at detection · live utilization unavailable",
-            crate::records::display(&ram["total_gb"]),
-            crate::records::display(&ram["available_gb"]),
+            detected_capacity(&ram["total_gb"]),
+            detected_capacity(&ram["available_gb"]),
         ),
     ];
     if let Some(gpus) = hardware["gpus"].as_array() {
@@ -196,13 +207,10 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
             let memory = if shared {
                 gpu.get("unified_memory_mb")
                     .filter(|value| !value.is_null())
-                    .map(|value| format!("{} MB unified memory", crate::records::display(value)))
+                    .map(|value| format!("{} MB unified memory", detected_capacity(value)))
                     .unwrap_or_else(|| "shared memory capacity unavailable".into())
             } else {
-                format!(
-                    "{} MB dedicated VRAM",
-                    crate::records::display(&gpu["vram_mb"])
-                )
+                format!("{} MB dedicated VRAM", detected_capacity(&gpu["vram_mb"]))
             };
             lines.push(format!(
                 "GPU: {} · {memory}",
@@ -992,6 +1000,12 @@ mod tests {
                 [3],
             "NPU: NPU · runtime available"
         );
+        let zeros = hardware_lines(&json!({
+            "hardware": {"ram": {"total_gb": 0.0, "available_gb": 0.0},
+                         "gpus": [{"name": "GPU", "vram_mb": 0}]}
+        }));
+        assert!(zeros[1].starts_with("RAM: Unknown GB total · Unknown GB available"));
+        assert_eq!(zeros[2], "GPU: GPU · Unknown MB dedicated VRAM");
     }
     #[test]
     fn inventory_does_not_invent_empty_or_loaded() {
