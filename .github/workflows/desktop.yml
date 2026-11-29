@@ -225,6 +225,59 @@ jobs:
           cargo cyclonedx --manifest-path Cargo.toml --format json --describe binaries --spec-version 1.5 --target "$target" --target-in-filename
           python ../tools/desktop_sbom.py --sbom "$generated" --binary "$binary" --cargo-lock Cargo.lock --revision "$GITHUB_SHA" --target "$target"
           mv -- "$generated" "$sbom"
+      - name: Prepare verified Windows software OpenGL for native smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'The pinned CI Mesa runtime supports Windows X64 only.' }
+          # Third-party static LLVMpipe build; not an official Mesa binary distribution.
+          # App-local deployment: https://docs.mesa3d.org/drivers/llvmpipe.html#windows
+          # Build provenance: https://github.com/mmozeiko/build-mesa/blob/73f7cfb6d2ec725d1c036c33eba62f420f87818e/build.cmd
+          # SHA256 is the GitHub release-asset digest for asset 766799941, pinned before extraction.
+          $mesaVersion = '26.3.1'
+          $mesaSourceCommit = '73f7cfb6d2ec725d1c036c33eba62f420f87818e'
+          $assetName = "mesa-llvmpipe-x64-$mesaVersion.7z"
+          $assetUrl = "https://github.com/mmozeiko/build-mesa/releases/download/$mesaVersion/$assetName"
+          $expectedSha256 = '08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12'
+          $smokeRoot = Join-Path $env:RUNNER_TEMP 'local-ai-hub-desktop-llvmpipe'
+          if (Test-Path -LiteralPath $smokeRoot) { throw 'The Windows smoke runtime directory must be new.' }
+          New-Item -ItemType Directory -Path $smokeRoot | Out-Null
+          $archive = Join-Path $smokeRoot $assetName
+          Invoke-WebRequest -Uri $assetUrl -OutFile $archive
+          $archiveSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($archiveSha256 -cne $expectedSha256) { throw 'The pinned Mesa archive SHA256 does not match.' }
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) { throw 'The runner 7-Zip installation is unavailable.' }
+          # Extract only the static WGL runtime. Do not run vendor installers or change system DLLs.
+          & $sevenZip e $archive "-o$smokeRoot" 'opengl32.dll' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Extracting the verified Mesa runtime failed.' }
+          $openglDll = Join-Path $smokeRoot 'opengl32.dll'
+          if (-not (Test-Path -LiteralPath $openglDll -PathType Leaf)) { throw 'The verified Mesa archive did not contain opengl32.dll.' }
+          # Keep the shipped binary, portable package and SBOM separate from the CI-only runtime.
+          $releaseBinary = (Resolve-Path 'target/release/local-ai-hub-desktop.exe').Path
+          $smokeBinary = Join-Path $smokeRoot 'local-ai-hub-desktop.exe'
+          Copy-Item -LiteralPath $releaseBinary -Destination $smokeBinary
+          $binarySha256 = (Get-FileHash -LiteralPath $releaseBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-FileHash -LiteralPath $smokeBinary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $binarySha256) { throw 'The smoke binary differs from the packaged release binary.' }
+          $evidence = [ordered]@{
+            format = 1; purpose = 'CI native window acceptance'; configured_renderer = 'Mesa LLVMpipe'
+            rendering = 'software'; physical_gpu_evidence = $false; included_in_portable_package = $false
+            vendor = 'mmozeiko/build-mesa'; mesa_version = $mesaVersion; vendor_source_commit = $mesaSourceCommit
+            asset_url = $assetUrl; asset_sha256 = $archiveSha256
+            opengl32_sha256 = (Get-FileHash -LiteralPath $openglDll -Algorithm SHA256).Hash.ToLowerInvariant()
+            desktop_binary_sha256 = $binarySha256
+          }
+          $evidence | ConvertTo-Json | Set-Content -Encoding utf8 'desktop-windows-renderer.json'
+          "LOCAL_AI_DESKTOP_WINDOWS_SMOKE_BINARY=$smokeBinary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "GLUTIN_WGL_OPENGL_DLL=$openglDll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          @"
+          ### Windows native smoke: software OpenGL
+          Mesa LLVMpipe $mesaVersion is configured for the actual-window smoke on a hash-identical release binary copy.
+          Archive SHA256: $archiveSha256
+          These window and process measurements use software rendering and do not establish physical GPU performance.
+          The runtime is isolated under RUNNER_TEMP and is not included in the portable package or release SBOM.
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
       - name: Linux native window, idle, active and minimized measurements (Xvfb and Openbox)
         if: runner.os == 'Linux'
         run: |
@@ -244,7 +297,7 @@ jobs:
           python -m pip install -e .. psutil
           binary=target/release/local-ai-hub-desktop
           if [ "$RUNNER_OS" = Windows ]; then
-            binary="$binary.exe"
+            binary="${LOCAL_AI_DESKTOP_WINDOWS_SMOKE_BINARY:?Windows software OpenGL smoke binary was not prepared}"
           else
             python -m pip install pyobjc-framework-Quartz pyobjc-framework-Cocoa
           fi
@@ -267,6 +320,7 @@ jobs:
             desktop/local-ai-hub-desktop-Windows-*.authenticode.json
             desktop/desktop-smoke-*.json
             desktop/desktop-online-smoke-*.json
+            desktop/desktop-windows-renderer.json
           if-no-files-found: error
   bridge:
     strategy:
