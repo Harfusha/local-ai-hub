@@ -170,6 +170,55 @@ fn telemetry_line(snapshot: &Value) -> String {
     )
 }
 
+fn hardware_lines(snapshot: &Value) -> Vec<String> {
+    let hardware = &snapshot["hardware"];
+    let cpu = &hardware["cpu"];
+    let ram = &hardware["ram"];
+    let mut lines = vec![
+        format!(
+            "CPU: {} · {} logical cores · live utilization unavailable",
+            crate::records::display(&cpu["name"]),
+            crate::records::display(&cpu["logical_cores"]),
+        ),
+        format!(
+            "RAM: {} GB total · {} GB available at detection · live utilization unavailable",
+            crate::records::display(&ram["total_gb"]),
+            crate::records::display(&ram["available_gb"]),
+        ),
+    ];
+    if let Some(gpus) = hardware["gpus"].as_array() {
+        for gpu in gpus.iter().take(8) {
+            lines.push(format!(
+                "GPU: {} · {} MB dedicated VRAM",
+                crate::records::display(&gpu["name"]),
+                crate::records::display(&gpu["vram_mb"]),
+            ));
+        }
+        if gpus.len() > 8 {
+            lines.push(format!("{} more GPUs omitted", gpus.len() - 8));
+        }
+    } else {
+        lines.push("GPU inventory: Unknown".into());
+    }
+    let vram = &snapshot["vram_balancer"];
+    let vram_status = if vram["telemetry_stale"].as_bool() == Some(true) {
+        "Stale".into()
+    } else if vram["available"].as_bool() == Some(true) {
+        format!(
+            "{} / {} MB used · {}%",
+            crate::records::display(&vram["vram_used_mb"]),
+            crate::records::display(&vram["vram_total_mb"]),
+            crate::records::display(&vram["vram_used_pct"]),
+        )
+    } else if vram["available"].as_bool() == Some(false) {
+        "Unavailable".into()
+    } else {
+        "Unknown".into()
+    };
+    lines.push(format!("Live VRAM telemetry: {vram_status}"));
+    lines
+}
+
 pub fn project_progress(project: &Value) -> Option<f32> {
     project["overall_progress_pct"]
         .as_f64()
@@ -333,6 +382,11 @@ pub fn render(
                     }
                 ));
             }
+            ui.collapsing("Host capacity and accelerator telemetry", |ui| {
+                for line in hardware_lines(snapshot) {
+                    ui.label(line);
+                }
+            });
         });
         ui.collapsing("Recent request durations (ms)", |ui| {
             let samples = recent_durations(snapshot);
@@ -870,6 +924,26 @@ mod tests {
             telemetry_line(&json!({"observability":{"enabled":true,"mode":"full","data_available":true,"failures":3,"failure_rate":1.5,"p95_duration_ms":-2.0,"avg_queue_wait_ms":7.0,"scope":"process"}})),
             "Failures: 3 · failure rate: Unknown · p95: Unknown · avg queue wait: 7.0 ms · process scope"
         );
+    }
+    #[test]
+    fn hardware_summary_preserves_capacity_and_unknown_or_stale_utilization() {
+        let lines = hardware_lines(&json!({
+            "hardware": {"cpu": {"name": "CPU", "logical_cores": 16},
+                         "ram": {"total_gb": 32.0, "available_gb": 12.5},
+                         "gpus": [{"name": "GPU", "vram_mb": 8192}]},
+            "vram_balancer": {"available": true, "telemetry_stale": true}
+        }));
+        assert_eq!(
+            lines[0],
+            "CPU: CPU · 16 logical cores · live utilization unavailable"
+        );
+        assert_eq!(
+            lines[1],
+            "RAM: 32.0 GB total · 12.5 GB available at detection · live utilization unavailable"
+        );
+        assert_eq!(lines[2], "GPU: GPU · 8192 MB dedicated VRAM");
+        assert_eq!(lines[3], "Live VRAM telemetry: Stale");
+        assert_eq!(hardware_lines(&json!({}))[2], "GPU inventory: Unknown");
     }
     #[test]
     fn inventory_does_not_invent_empty_or_loaded() {
