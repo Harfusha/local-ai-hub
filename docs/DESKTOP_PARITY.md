@@ -688,7 +688,7 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 - `python -m pytest tests/test_audit_critical_coverage_contract.py -q` — 19 passed, including the historical-threshold/no-old-module regression. `python tools/check_desktop_cutover.py` passed. The selected settings contract/control tests passed 172/172.
 - `cargo build --locked --manifest-path desktop/Cargo.toml --release` succeeded without warnings after removing an unused project-row sorter; its focused Rust regression passed 1/1.
 - `cargo fmt --manifest-path desktop/Cargo.toml --check` and `cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` passed.
-- `python tools/desktop_smoke.py desktop/target/release/local-ai-hub-desktop.exe --idle-seconds 60` found the owned native window but exited before idle measurement: `SetForegroundWindow=False`, foreground handle `0x0`. The process was cleaned up; startup timing, idle CPU/RSS and foreground interaction remain unverified in this agent session. Do not repeat without a foreground-capable interactive session.
+- Historical invocation used `--idle-seconds 60` (renamed to `--sample-seconds`; no alias retained). It found the owned native window but exited before idle measurement: `SetForegroundWindow=False`, foreground handle `0x0`. The process was cleaned up; startup timing, idle CPU/RSS and foreground interaction remain unverified in this agent session. Do not repeat without a foreground-capable interactive session.
 - Full suites remain deferred until implementation is complete, per user instruction. Cross-platform runtime, fresh CI and release acceptance remain open.
 
 ## Desktop dispatch module split — targeted verification (2026-11-29)
@@ -841,3 +841,8 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 
 - While Overview is focused, its existing 30-second automatic cycle performs a lightweight Overview refresh instead of a separate health probe. Other views keep the health probe. Three session-only charts record HTTP event totals, p95 latency and average queue wait; the buffer caps at 30, resets on stale/unavailable data or scope change, and never claims server-history completeness.
 - Targeted Rust buffer and AccessKit output tests pass; runtime sampling cadence and measured idle/active resource cost remain unverified on platform runners.
+
+## Active and minimized resource samples — targeted update (2026-11-29)
+
+- `tools/desktop_smoke.py` now records CPU/RSS in idle, active and minimized states offline and online. Active phase sends focused F5 input at most once per second; online each input must be followed by an isolated Hub status request, while offline records successful input injection without a Hub receipt. Bridge-child CPU/RSS remain separate lower-bound measurements. Minimize state is verified through Win32 `IsIconic`, macOS on-screen window inventory, or X11 unmapped state; Linux CI starts Openbox.
+- `tests/test_desktop_smoke.py` passes 12/12; `py_compile`, workflow YAML parse and diff checks pass. Platform measurements remain unverified until candidate CI runs. GPU-use sampling remains open; local Windows foreground input is unavailable.

@@ -225,19 +225,21 @@ jobs:
           cargo cyclonedx --manifest-path Cargo.toml --format json --describe binaries --spec-version 1.5 --target "$target" --target-in-filename
           python ../tools/desktop_sbom.py --sbom "$generated" --binary "$binary" --cargo-lock Cargo.lock --revision "$GITHUB_SHA" --target "$target"
           mv -- "$generated" "$sbom"
-      - name: Linux native window and idle measurement (isolated Xvfb)
+      - name: Linux native window, idle, active and minimized measurements (Xvfb and Openbox)
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update
+          sudo apt-get install -y openbox
           python -m pip install -e .. psutil
           set -o pipefail
           for sample in 1 2 3; do
-            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py target/release/local-ai-hub-desktop | tee "desktop-smoke-${sample}.json"
-            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py target/release/local-ai-hub-desktop --online-hub-root .. | tee "desktop-online-smoke-${sample}.json"
+            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' sh -c 'openbox --sm-disable >/dev/null 2>&1 & sleep 1; exec env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py "$@"' smoke target/release/local-ai-hub-desktop | tee "desktop-smoke-${sample}.json"
+            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' sh -c 'openbox --sm-disable >/dev/null 2>&1 & sleep 1; exec env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py "$@"' smoke target/release/local-ai-hub-desktop --online-hub-root .. | tee "desktop-online-smoke-${sample}.json"
           done
-      - name: Native Win32 or macOS window acceptance (offline and online)
+      - name: Native Win32 or macOS window acceptance (offline and online, idle/active/minimized)
         if: runner.os != 'Linux'
         shell: bash
-        timeout-minutes: 20
+        timeout-minutes: 35
         run: |
           python -m pip install -e .. psutil
           binary=target/release/local-ai-hub-desktop
