@@ -1299,7 +1299,10 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     services_module._restore_checkpoint_projection_fields(checkpoint_source, safe)
     if isinstance(safe, dict):
         if isinstance(structured.get("response_budget"), dict):
-            safe["response_budget"] = structured["response_budget"]
+            budget = dict(structured["response_budget"])
+            if not detail_enabled:
+                budget.pop("original_tokens", None)
+            safe["response_budget"] = budget
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             if isinstance(structured.get(field), str):
                 safe[field] = structured[field]

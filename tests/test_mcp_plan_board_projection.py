@@ -69,9 +69,37 @@ def test_plan_board_view_keeps_all_cards_below_response_budget(monkeypatch, tmp_
     assert len(result["columns"]["planned"]) == 60
 
 
+def test_plan_list_does_not_report_omitted_fields_for_a_continuation_page(monkeypatch, tmp_path):
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({
+        "success": True,
+        "plans": [{"id": "plan_0", "title": "Plan 0"}],
+        "count": 1,
+        "offset": 0,
+        "limit": 1,
+        "has_more": True,
+        "next_offset": 1,
+        "partial": True,
+        "complete": False,
+    }))
+    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_list",
+        "root": str(tmp_path),
+        "limit": 1,
+        "offset": 0,
+        "max_response_tokens": 1200,
+        "response_profile": "minimal",
+    }))
+
+    assert result["success"] is True, result
+    assert result["partial"] is True and result["has_more"] is True, result
+    assert result["next_offset"] == 1
+    assert "omitted_fields" not in result
+
+
 @pytest.mark.parametrize("diagnostics_enabled", [False, True])
 @pytest.mark.parametrize(("requested", "plan_count"), [(1200, 20), (4096, 50)])
-def test_plan_list_budget_rejection_reports_size_before_inner_clipping(
+def test_plan_list_returns_truthful_partial_page_within_response_budget(
     monkeypatch, tmp_path, requested, plan_count, diagnostics_enabled,
 ):
     plans = [
@@ -81,25 +109,35 @@ def test_plan_list_budget_rejection_reports_size_before_inner_clipping(
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({"success": True, "plans": plans}))
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
-    monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _cfg: diagnostics_enabled)
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda _cfg, _args=None: diagnostics_enabled)
     content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_list",
         "root": str(tmp_path),
+        "limit": plan_count,
+        "offset": 0,
         "max_response_tokens": requested,
         "response_profile": "minimal",
     }))
-
-    assert result["success"] is False
-    assert result["status_code"] == 413
-    assert "Reduce limit or narrow query" in result["error"]
-    assert "plans" not in result
+    assert result["success"] is True, result
+    assert 0 < len(result["plans"]) <= plan_count
+    assert result["has_more"] is (len(result["plans"]) < plan_count)
+    assert result["partial"] is True and result["truncated"] is True
+    if any("description" not in plan for plan in result["plans"]):
+        assert result.get("omitted_fields") == ["plan descriptions and optional metadata"], result
+    else:
+        assert "omitted_fields" not in result
+    assert result["offset"] == 0 and result["limit"] == plan_count
+    assert result["count"] == len(result["plans"])
+    assert result.get("next_offset") == (len(result["plans"]) if result["has_more"] else None)
+    assert [item["id"] for item in result["plans"]] == [
+        plan["id"] for plan in plans[:len(result["plans"])]]
     budget = result["response_budget"]
+    assert budget["requested_tokens"] == requested
+    assert budget.get("rejected", False) is False
     if diagnostics_enabled:
-        assert budget["original_tokens"] > requested
+        assert isinstance(budget["original_tokens"], int)
     else:
         assert "original_tokens" not in budget
-    assert budget["rejected"] is True
-    assert budget["truncated"] is True
     wire = {
         "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
         "structuredContent": result,

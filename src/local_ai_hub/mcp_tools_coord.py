@@ -226,6 +226,7 @@ def local_ai_coord(
             "board", "columns", "items", "tasks",
             "project_root", "counts", "total_items", "plan_filter", "plan_task_id",
             "offset", "limit", "count", "has_more", "next_offset", "partial", "truncated", "complete",
+            "omitted_fields",
         ]
         projected = services_module._compact(
             result,
@@ -295,6 +296,14 @@ def local_ai_coord(
                     if omitted:
                         candidate["omitted_fields"] = ["plan descriptions and optional metadata"]
                     compacted = services_module._compact(candidate, "coord", plan_extra)
+                    compacted_plans = compacted.get("plans") if isinstance(compacted, dict) else None
+                    details_omitted = isinstance(compacted_plans, list) and any(
+                        isinstance(source, dict) and isinstance(returned, dict)
+                        and any(key not in returned for key in source)
+                        for source, returned in zip(source_plans, compacted_plans)
+                    )
+                    if isinstance(compacted, dict) and (omitted or details_omitted):
+                        compacted["omitted_fields"] = ["plan descriptions and optional metadata"]
                     fits = (
                         isinstance(compacted, dict)
                         and compacted.get("success") is True
