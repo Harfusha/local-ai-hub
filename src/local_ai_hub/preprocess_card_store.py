@@ -382,7 +382,7 @@ class PreprocessCardStoreMixin:
             if (
                 isinstance(item, dict)
                 and isinstance(item.get("field"), str)
-                and item["field"] in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords"}
+                and item["field"] in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow"}
                 and isinstance(item.get("quote"), str)
                 and item["quote"].strip()
                 and item["quote"].casefold() in source_folded
@@ -491,6 +491,15 @@ class PreprocessCardStoreMixin:
             data["symbols"] = []
             data["dependencies"] = []
         data["evidence"] = valid_evidence
+        if data.get("process_flow") is not None:
+            try:
+                from .repo_plan.schema_validation import RepoPlanError
+                from .repo_knowledge_graph import validate_process_flow
+                validate_process_flow(data["process_flow"])
+            except RepoPlanError:
+                data.pop("process_flow", None)
+            if not evidence_by_field.get("process_flow"):
+                data.pop("process_flow", None)
         data["epistemic_class"] = "llm_enriched"
         data["confidence"] = 0.95
         try:

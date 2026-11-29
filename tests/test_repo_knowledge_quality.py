@@ -49,6 +49,6 @@ def test_stale_knowledge_creates_remediation_candidate_not_completion():
     assert "order.py" in contract["description"]
     assert len(contract["acceptance_criteria"]) == 4
     assert "status" not in contract
-    item["revision"] = "new"
+    item["record"]["payload"]["title"] = "changed"
     with pytest.raises(RepoPlanValidationError):
         build_remediation_contract(catalog, finding["id"], finding["subject_digest"])

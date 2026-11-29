@@ -338,7 +338,7 @@ class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, Comma
         suppression_ttl = max(0, int(cfg.get("suppression_ttl_seconds", 900)))
         self.success_cache = TieredCache(
             SQLiteCache(
-                state_dir / "cache.sqlite3",
+                state_dir / "cache.sqlite",
                 "command:success",
                 success_ttl,
                 int(cfg.get("max_entries", 5000)),
@@ -348,7 +348,7 @@ class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, Comma
         )
         self.failure_cache = TieredCache(
             SQLiteCache(
-                state_dir / "cache.sqlite3",
+                state_dir / "cache.sqlite",
                 "command:failure",
                 failure_ttl,
                 int(cfg.get("max_failure_entries", 1000)),
@@ -358,7 +358,7 @@ class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, Comma
         )
         self.suppression_cache = TieredCache(
             SQLiteCache(
-                state_dir / "cache.sqlite3",
+                state_dir / "cache.sqlite",
                 "command:suppression",
                 suppression_ttl,
                 int(cfg.get("max_suppression_entries", 2000)),

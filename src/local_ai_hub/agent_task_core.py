@@ -15,6 +15,7 @@ from .agent_events import AgentEvent
 from .agent_identity import ScopeContext
 from .agent_task_models import (
     MAX_TASK_QUERY_SCAN_ROWS,
+    ConcurrentTaskUpdateError,
     GoalContract,
     TaskCheckpoint,
     TaskIdempotencyConflictError,
@@ -24,6 +25,7 @@ from .agent_task_models import (
     TaskWorktreeError,
     _canonical_repository_root,
     _task_matches_scope,
+    _task_scope_root,
 )
 from .json_utils import dumps as json_dumps
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
@@ -90,7 +92,7 @@ class TaskCoreMixin:
                 and existing_payload.get("task_id") == state.task_id
                 and existing_payload.get("contract") == record["payload"]["contract"]
             ):
-                return False
+                return False if existing_payload == record["payload"] else None
             raise RepoPlanConflictError("Canonical project task already exists with different contents")
         result = store.save(
             record, expected_revision="", owner="agent-task-create",
@@ -113,7 +115,7 @@ class TaskCoreMixin:
                     and concurrent_payload.get("task_id") == state.task_id
                     and concurrent_payload.get("contract") == record["payload"]["contract"]
                 ):
-                    return False
+                    return False if concurrent_payload == record["payload"] else None
             raise RepoPlanConflictError("Canonical project task publication was not confirmed")
         return True
 
@@ -284,15 +286,23 @@ class TaskCoreMixin:
                 actor=actor,
                 idempotency_key=event.idempotency_key,
             )
-            if canonical_root and project_task_created is False:
-                from .repo_agent_state import rebuild_agent_state_projection
-
-                rebuilt = rebuild_agent_state_projection(canonical_root, Path(self.state_store.db_path).parent)
-                if rebuilt.get("success") is not True:
+            if canonical_root and project_task_created is not True:
+                if project_task_created is False:
+                    existing = self.get(t_id)
+                    if (
+                        existing is not None
+                        and _task_matches_scope(existing, canonical_root, t_id)
+                        and existing.status == initial_state.status
+                        and existing.contract == initial_state.contract
+                        and existing.checkpoint == initial_state.checkpoint
+                    ):
+                        return existing
+                try:
+                    existing = self.get(t_id, repo_root=canonical_root)
+                except RuntimeError as exc:
                     raise TaskIdempotencyConflictError(
-                        rebuilt.get("error", "Canonical project task projection refresh failed")
-                    )
-                existing = self.get(t_id, repo_root=canonical_root)
+                        f"Canonical project task projection refresh failed: {exc}"
+                    ) from exc
                 if existing is None:
                     raise TaskIdempotencyConflictError("Canonical project task is unavailable after projection refresh")
                 return existing
@@ -370,6 +380,18 @@ class TaskCoreMixin:
         if canonical_root is not None and not _task_matches_scope(task, canonical_root, task_id):
             return None
         return task
+
+    def _task_for_mutation(self, task_id: str) -> TaskState | None:
+        task = self.get(task_id)
+        if task is None or task.status in {TaskStatus.ACTIVE, TaskStatus.WAITING, TaskStatus.VERIFYING}:
+            return task
+        root = _task_scope_root(task)
+        if not root:
+            return task
+        refreshed = self.get(task_id, repo_root=root)
+        if refreshed is None:
+            raise ConcurrentTaskUpdateError("task no longer belongs to its recorded repository")
+        return refreshed
 
     @staticmethod
     def _normalize_search_text(value: Any) -> str:

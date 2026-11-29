@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,59 @@ from local_ai_hub.agent_tasks import GoalContract, TaskStore
 from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.sqlite_support import DurableSchemaMismatchError
+
+
+def test_one_time_memory_migration_maps_repository_and_task_scopes(tmp_path: Path):
+    from local_ai_hub.agent_state_migration import preview_legacy_memory_batch
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+
+    root = tmp_path / "repo"
+    control = root / ".local-ai-hub"
+    (control / "agent-os/tasks").mkdir(parents=True)
+    (control / "agent-os/memory").mkdir(parents=True)
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True, timeout=15)
+    repo = RepoKnowledgeStore(root)
+    task = build_project_task_record(repo, {
+        "task_id": "task-migrated", "status": "active",
+        "contract": {"goal": "Migrate memory", "description": "", "acceptance_criteria": ["review"],
+                     "non_goals": [], "constraints": [], "risk_profile": "normal"},
+        "checkpoint": {"phase": "planning", "next_action": "review", "blockers": [], "affected_paths": []},
+    })
+    repo.save(task, expected_revision="", owner="fixture", idempotency_key="task-migrated",
+              authorize_write=lambda: True)
+    state = tmp_path / "state"
+    state.mkdir()
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("""CREATE TABLE agent_memory_records (
+            record_id TEXT, kind TEXT, scope TEXT, scope_id TEXT, key TEXT, value TEXT,
+            confidence REAL, source TEXT, sensitivity TEXT, status TEXT, quarantine_reason TEXT,
+            provenance TEXT)""")
+        provenance = json.dumps({"root": str(root), "repository_id": project_id})
+        con.executemany("INSERT INTO agent_memory_records VALUES (?, 'fact', ?, ?, ?, ?, 0.9, 'human', 'normal', 'active', '', ?)", [
+            ("legacy-repository-memory", "repository", project_id, "project_rule", json.dumps("Shared project rule"), provenance),
+            ("legacy-task-memory", "task", "task-migrated", "task_rule", json.dumps("Task-only rule"), provenance),
+            ("legacy-global-memory", "global", "", "personal_rule", json.dumps("Private rule"), provenance),
+        ])
+        con.commit()
+
+    result = preview_legacy_memory_batch(state, repo)
+    states = {item.get("record_id"): item["state"] for item in result["states"]}
+    records = {item["record"]["id"]: item["record"] for item in result["batch"]["records"]}
+    assert states["legacy-repository-memory"] == "review_required"
+    assert states["legacy-task-memory"] == "review_required"
+    assert states["legacy-global-memory"] == "blocked_local_scope"
+    assert records["legacy-repository-memory"]["payload"]["scope"] == "project"
+    assert records["legacy-task-memory"]["payload"]["scope"] == "task"
 
 
 def _seed_durable_rows(db_path: Path, artifact_dir: Path):
@@ -29,7 +84,7 @@ def _seed_durable_rows(db_path: Path, artifact_dir: Path):
 
     memories = MemoryStore(state)
     memory = memories.record(MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.TASK,
         scope_id=task.task_id,
         key="migration-marker",
