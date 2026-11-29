@@ -76,6 +76,9 @@ impl Desktop {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
         {
             self.shell.command_open = !self.shell.command_open;
+            if self.shell.command_open {
+                self.shell.command_query.clear();
+            }
             self.shell.command_focus = true;
             self.shell.command_index = 0;
         }
@@ -219,6 +222,7 @@ impl Desktop {
                             && self.can_navigate()
                         {
                             self.shell.command_open = true;
+                            self.shell.command_query.clear();
                             self.shell.command_focus = true;
                         }
                     });
@@ -228,7 +232,7 @@ impl Desktop {
 
     pub(super) fn shell_navigation(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let compact = self.shell.collapsed || ctx.input(|i| i.content_rect().width() < 1000.0);
-        let width = if compact { 84.0 } else { 222.0 };
+        let width = if compact { 112.0 } else { 222.0 };
         egui::Panel::left("navigation")
             .resizable(false)
             .exact_size(width)
@@ -253,7 +257,8 @@ impl Desktop {
                                     } else {
                                         14.0
                                     }),
-                                ),
+                                )
+                                .truncate(),
                             )
                             .on_hover_text(*name)
                             .clicked()
@@ -301,6 +306,7 @@ impl Desktop {
 
     pub(super) fn shell_page_heading(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let compact = self.shell.collapsed || ctx.input(|i| i.content_rect().width() < 1000.0);
+        let short = ctx.input(|i| i.content_rect().height() < 650.0);
         ui.horizontal(|ui| {
             theme::section(ui, PAGES[self.page].0);
             if compact {
@@ -327,12 +333,16 @@ impl Desktop {
                 }
             });
         });
-        ui.heading(view_label(self.current()));
-        ui.label(
-            egui::RichText::new(view_description(self.current()))
-                .color(ui.visuals().weak_text_color()),
-        );
-        ui.add_space(12.0);
+        if !compact || !short {
+            ui.heading(view_label(self.current()));
+        }
+        if !short {
+            ui.label(
+                egui::RichText::new(view_description(self.current()))
+                    .color(ui.visuals().weak_text_color()),
+            );
+        }
+        ui.add_space(if short { 4.0 } else { 12.0 });
     }
 
     pub(super) fn shell_dialogs(&mut self, ctx: &egui::Context) {

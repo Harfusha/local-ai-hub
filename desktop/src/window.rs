@@ -135,7 +135,8 @@ impl Desktop {
                 return;
             }
             if needs_repository(self.current()) && self.repo.trim().is_empty() {
-                theme::card(ui).show(ui, |ui| {
+                let short_window = ctx.input(|i| i.content_rect().height() < 650.0);
+                theme::card(ui).inner_margin(if short_window { 8 } else { 16 }).show(ui, |ui| {
                     ui.heading("Choose a project to continue");
                     ui.label("Select a repository to see its work and available actions.");
                     if ui.button("Choose project…").clicked() { self.choose_repository(); }
@@ -155,7 +156,8 @@ impl Desktop {
 
                 });
                 let control_height = (ui.available_height() * 0.44).max(100.0);
-                theme::card(ui).show(ui, |ui| {
+                let short_window = ctx.input(|i| i.content_rect().height() < 650.0);
+                theme::card(ui).inner_margin(if short_window { 8 } else { 16 }).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     let form_first = matches!(self.current(), "Projects" | "Endpoint analytics" | "Knowledge" | "Settings" | "Project config" | "Model configuration"
                         | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode");
@@ -382,12 +384,17 @@ impl Desktop {
                     }
                     if self.current() == "Plan board" {
                         if let Some(columns) = records::board_columns(snapshot) {
-                            ui.checkbox(&mut self.board_compact, "Compact cards");
                             let (base_width, _title_chars, item_spacing) = board_density(self.board_compact);
                             let column_width = base_width + 16.0;
-                            if let Some((total, declared, verified)) = records::progress(snapshot) {
-                                ui.label(format!("{verified} verified complete / {total} tasks · {declared} declared done"));
-                                if total > 0 { ui.add(egui::ProgressBar::new(verified as f32 / total as f32).show_percentage()); }
+                            let progress = records::progress(snapshot);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut self.board_compact, "Compact cards");
+                                if let Some((total, declared, verified)) = progress {
+                                    ui.label(format!("{verified} verified / {total} tasks · {declared} declared done"));
+                                }
+                            });
+                            if let Some((total, _, verified)) = progress.filter(|(total, _, _)| *total > 0) {
+                                ui.add(egui::ProgressBar::new(verified as f32 / total as f32).desired_height(6.0));
                             }
                             let mut selected = None;
                             let needle = self.filter.to_lowercase();
@@ -806,48 +813,55 @@ mod event_follow_tests {
 
     #[test]
     fn board_cards_stack_vertically_inside_separate_columns() {
-        let mut app = Desktop::new();
-        app.auto_probe = false;
-        app.repo = "/repo".into();
-        let (page, view) = view_destination("Plan board").unwrap();
-        app.navigate(page, view);
-        app.snapshot_view = "Plan board".into();
-        app.snapshot = Some(json!({"success":true,"columns":{
-            "planned":[{"title":"First planned card"},{"title":"Second planned card"}],
-            "blocked":[{"title":"Blocked card"}]
-        }}));
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let output = crate::run_ui_frame(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 1000.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.render_ui(ui),
-        );
-        let tree = output.platform_output.accesskit_update.unwrap();
-        let bounds = |label| {
-            tree.nodes
-                .iter()
-                .find_map(|(_, node)| {
-                    (node.role() == egui::accesskit::Role::Button && node.label() == Some(label))
+        for (width, height) in [(1200.0, 1000.0), (800.0, 500.0)] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = "/repo".into();
+            let (page, view) = view_destination("Plan board").unwrap();
+            app.navigate(page, view);
+            app.snapshot_view = "Plan board".into();
+            app.snapshot = Some(json!({"success":true,"columns":{
+                "planned":[{"title":"First planned card"},{"title":"Second planned card"}],
+                "blocked":[{"title":"Blocked card"}]
+            }}));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, height),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let bounds = |label| {
+                tree.nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(label))
                         .then(|| node.bounds().unwrap())
-                })
-                .expect("Board card is accessible")
-        };
-        let first = bounds("First planned card");
-        let second = bounds("Second planned card");
-        let blocked = bounds("Blocked card");
-        assert!((first.x0 - second.x0).abs() < 1.0);
-        assert!(
-            second.y0 >= first.y1,
-            "Cards must not overlap or share a row"
-        );
-        assert!(blocked.x0 > first.x1, "States occupy separate columns");
+                    })
+                    .expect("Board card is accessible")
+            };
+            let first = bounds("First planned card");
+            let second = bounds("Second planned card");
+            let blocked = bounds("Blocked card");
+            assert!((first.x0 - second.x0).abs() < 1.0);
+            assert!(
+                second.y0 >= first.y1,
+                "Cards must not overlap or share a row"
+            );
+            assert!(blocked.x0 > first.x1, "States occupy separate columns");
+            assert!(
+                second.y1 < f64::from(height) - 24.0,
+                "The compact window must leave space for task content"
+            );
+        }
     }
 
     #[test]
