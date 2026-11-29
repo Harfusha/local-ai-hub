@@ -198,6 +198,7 @@ def test_real_git_clone_and_checkout_keep_shared_knowledge_without_local_journal
     _git(root, "init", "-b", "main")
     _git(root, "config", "user.email", "fixture@example.invalid")
     _git(root, "config", "user.name", "Knowledge fixture")
+    _git(root, "config", "core.autocrlf", "true")
     (root / ".local-ai-hub").mkdir()
     (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
     (root / "order.py").write_bytes(b"paid = True\n")
