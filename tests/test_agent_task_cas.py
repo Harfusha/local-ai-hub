@@ -528,6 +528,20 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
         "expected_criteria": list(criteria), "expected_revision": task.updated_at,
         "idempotency_key": "bound-checkpoint-write",
     }
+    handle_agent_state_tasks(handler, {
+        "action": "checkpoint", "root": root, "task_id": task.task_id,
+        "checkpoint": checkpoint.to_dict(), "expected_revision": task.updated_at,
+        "idempotency_key": "unbound-checkpoint-write",
+    })
+    assert handler.response[0] == 409
+    assert tasks.get(task.task_id).checkpoint == task.checkpoint
+    missing_revision = {**checkpoint_payload, "idempotency_key": "missing-revision-checkpoint"}
+    missing_revision.pop("expected_revision")
+    handle_agent_state_tasks(handler, missing_revision)
+    assert handler.response[0] == 409
+    missing_checkpoint_key = {**checkpoint_payload, "idempotency_key": ""}
+    handle_agent_state_tasks(handler, missing_checkpoint_key)
+    assert handler.response[0] == 409
     handle_agent_state_tasks(handler, checkpoint_payload)
     assert handler.response[0] == 200
     handle_agent_state_tasks(handler, checkpoint_payload)
@@ -561,6 +575,14 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
         "expected_criteria": list(criteria),
         "idempotency_key": "http-resume-bound-session",
     }
+    handle_agent_state_tasks(handler, {
+        "action": "resume", "root": root, "task_id": task.task_id,
+        "idempotency_key": "http-resume-missing-binding",
+    })
+    assert handler.response[0] == 409
+    assert tasks.get(task.task_id).status is TaskStatus.WAITING
+    handle_agent_state_tasks(handler, {**resume_payload, "idempotency_key": ""})
+    assert handler.response[0] == 409
     handler.response = None
     handle_agent_state_tasks(handler, {**resume_payload, "expected_root": str(tmp_path.parent)})
     assert handler.response[0] == 409
@@ -623,10 +645,26 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
         "task_id": task.task_id,
         "status": "cancelled",
         "reason": "cancelled by OpenCode goal command",
+        "expected_root": root,
         "idempotency_key": "goal-cancel-http-test",
         "expected_binding": {"goal": goal, "session_id": "wrong-session"},
         "expected_criteria": list(criteria),
     }
+    unbound_payload = {
+        key: value for key, value in payload.items()
+        if key not in {"expected_binding", "expected_criteria"}
+    }
+    handle_agent_state_tasks(handler, unbound_payload)
+    assert handler.response[0] == 409
+    assert tasks.get(task.task_id).status is TaskStatus.PLANNED
+    unkeyed_payload = {
+        **payload,
+        "expected_binding": {"goal": goal, "session_id": session_id},
+        "idempotency_key": "",
+    }
+    handle_agent_state_tasks(handler, unkeyed_payload)
+    assert handler.response[0] == 409
+    assert tasks.get(task.task_id).status is TaskStatus.PLANNED
     handle_agent_state_tasks(handler, payload)
     assert handler.response[0] == 409
     assert handler.response[1]["error_code"] == "task_binding_conflict"

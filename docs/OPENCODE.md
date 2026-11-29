@@ -1,5 +1,76 @@
 # OpenCode integration (in progress)
 
+## Latest continuation status (2026-11-29)
+
+- `opencode --version` reports `v2.2.5`. `python tools/hubctl.py status` reports
+  `Local AI Hub: Offline (stopped)`; no Hub restart, live model request, GPU
+  admission change, or OpenCode profile write was performed.
+- Targeted task-context coverage passed:
+  `python -m pytest tests/test_t08_http_memory_context_immutable.py -q --tb=short --show-capture=no`
+  (**5 passed**). Fixtures now use canonical `.local-ai-hub/agent-os/memory`
+  records; repository memory deletion through `/api/agent-state/memory` is
+  expected to fail closed with HTTP 409 and direct callers to
+  `/api/repo/knowledge/manage`.
+- Cross-process lifecycle checks passed: the focused OpenCode goal-controller
+  checkpoint-recovery Node test (**1 passed**) and
+  `python -m pytest tests/test_agent_task_cas.py::test_stale_checkpoint_client_cannot_overwrite_newer_checkpoint tests/test_agent_task_cas.py::test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner -q --tb=short --show-capture=no`
+  (**2 passed**). These are isolated/source-level checks, not a live Hub receipt.
+- Focused OpenCode goal resume/controller binding tests passed (**8 passed**):
+  `node --test --test-name-pattern='resume' tools/opencode_goal/controller.test.js tools/opencode_goal/transport.test.js`.
+  They verify plugin-side binding and recovery only; the earlier live `task_resume`
+  HTTP 500 remains unexplained and was not retried.
+- OpenCode local-only routing guards passed:
+  `python -m pytest tests/test_opencode_gateway.py::test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch tests/test_opencode_gateway.py::test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable -q --tb=short --show-capture=no`
+  (**2 passed**). Both prove no Hub/provider dispatch occurs when the configured
+  model is absent or local inventory cannot be read.
+- Hub queue/model-route, bounded-context fallback, and taskless Laya advisory
+  tests for OpenCode, Codex, and Antigravity passed (**12 passed**). Command:
+  `python -m pytest tests/test_t04_public_api_contracts.py::test_chat_completions_uses_only_configured_installed_models_through_hub tests/test_t04_public_api_contracts.py::test_chat_completions_accepts_explicit_opencode_model_role tests/test_t04_public_api_contracts.py::test_opencode_context_policy_uses_bounded_fallback_without_vram_evidence tests/test_t04_public_api_contracts.py::test_chat_completions_rejects_remote_or_uninstalled_model_without_dispatch tests/test_t04_public_api_contracts.py::test_chat_completions_sse_is_openai_shaped_and_still_uses_hub_queue tests/test_laya_request_scope_entrypoints.py::test_repository_scoped_chat_uses_taskless_laya_model_route_for_provider tests/test_laya_request_scope_entrypoints.py::test_explicit_proxy_model_bypasses_laya_route tests/test_laya_request_scope_entrypoints.py::test_proxy_without_authorized_repository_root_bypasses_laya -q --tb=short --show-capture=no`.
+- The integrated OpenCode HTTP → real `LocalAIServices.proxy_request` →
+  scheduler-entrypoint test passed (**1 passed**):
+  `python -m pytest tests/test_t04_public_api_contracts.py::test_opencode_gateway_routes_real_service_request_through_hub_scheduler -q --tb=short --show-capture=no`.
+- Focused shared GPU fence/capacity/unknown-outcome contracts passed
+  (**13 passed**, synthetic telemetry and test runtimes):
+  `python -m pytest tests/test_gpu_capacity_lease.py::test_capacity_lease_aggregates_multiple_owners tests/test_external_gpu_reservation_lifecycle.py::test_scheduler_requires_fresh_gpu_telemetry_before_capacity_lease tests/test_external_gpu_reservation_lifecycle.py::test_internal_and_external_claims_share_one_atomic_fence tests/test_external_gpu_reservation_lifecycle.py::test_competing_external_reservations_have_one_winner tests/test_scheduler_status_external_reservation.py::test_scheduler_status_tracks_external_reservation_fence tests/test_scheduler_status_external_reservation.py::test_isolated_scheduler_can_share_hub_gpu_fence_with_separate_state tests/test_mixed_scheduler_integration.py::test_scheduler_admission_uses_measured_free_capacity_not_reservation_budget tests/test_mixed_scheduler_integration.py::test_scheduler_dispatch_coadmits_around_resident_capacity_lease tests/test_local_model_availability.py::test_cancelled_scheduler_worker_without_cleanup_is_outcome_unknown -q --tb=short --show-capture=no`.
+- Additional focused checks passed:
+  - `python -m pytest tests/test_setup.py tests/test_verify_agent_handshake.py tests/unit/test_client_adapter_opencode.py -k opencode -q --tb=short --show-capture=no` (**28 passed**).
+  - `python -m pytest tests/test_opencode_local_launcher.py tests/test_mcp_live_wire_schema.py::test_opencode_mcp_schema_keeps_action_enum_but_omits_large_conditional_union -q --tb=short --show-capture=no` (**8 passed**).
+  - `python -m pytest tests/test_opencode_pipe_dispatch.py -q --tb=short --show-capture=no` (**11 passed**).
+  - `node --test tests/js/opencode_goal_cancel.test.mjs tests/js/opencode_pipe_client.test.mjs` (**10 passed**).
+  - Task zombie reaper and MCP contract (**26 passed**): `python -m pytest tests/test_shared_runtime_security_lifecycle.py::test_task_reaper_canonical_action_is_scoped_and_retired_aliases_reject tests/test_shared_runtime_security_lifecycle.py::test_task_reaper_uses_authenticated_token_and_explicit_repository_root tests/test_shared_runtime_security_lifecycle.py::test_scoped_reaper_real_store_preserves_other_tasks_and_identities tests/test_shared_runtime_security_lifecycle.py::test_scoped_reaper_hides_foreign_or_missing_tasks tests/test_shared_runtime_security_lifecycle.py::test_scoped_reaper_does_not_partition_tasks_by_session tests/test_shared_runtime_security_lifecycle.py::test_scoped_reaper_rejects_invalid_mutation_inputs tests/test_shared_runtime_security_lifecycle.py::test_scoped_reaper_preserves_fresh_task tests/test_shared_runtime_security_lifecycle.py::test_scoped_reaper_does_not_overwrite_concurrent_heartbeat tests/test_shared_runtime_security_lifecycle.py::test_scoped_reaper_does_not_report_store_failure_as_empty_success tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_task_zombie_reap_forwards_recovery_flag tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_task_zombie_reap_rejects_missing_or_nonstring_identity -q --tb=short --show-capture=no`. These isolated checks do not prove live client or Hub behavior.
+- Read-only resource snapshot: `ollama list` contains `gemma4:12b-128k`
+  (`8.0 GB`); `ollama ps` showed no resident model. `nvidia-smi` reported
+  RTX 5070 Ti, `16303 MiB` total and `13663 MiB` free. These figures do not
+  establish scheduler admission, effective 128k context, Q4 KV cache, or safe
+  inference capacity.
+- Hub remains stopped. The read-only `inspect_state_migration_path` reports
+  state version 11 and a structurally available two-step path to source
+  version 13; it does not validate task rows. The 11→12 migration resolves
+  repository roots from task checkpoints with `strict=True` and aborts if a
+  bound checkout is unavailable. No task storage or migration was touched.
+- Current `service-status --json` reports a stale supervisor owner (`pid=60016`,
+  absent process), `hub_pid=0`, 324 restarts, and `hub failed health check`.
+  The child stderr identifies the cause: startup refuses state 11 against
+  target 13 because the live state directory contains data outside the simple
+  startup allowlist; it explicitly requires offline conversion. The supervisor
+  then hit `OSError [Errno 22] Invalid argument` writing `supervisor.pid`.
+- State occupies `33.69 GiB`; C: has `17.49 GiB` free, D: `102.75 GiB`. The
+  supported migration creates a verified backup and a staged full copy beside
+  the state root. C: lacks space; staging three state-sized copies on D: would
+  leave about `1.65 GiB` free. No migration/start attempted.
+- OpenCode documents a client/server architecture: local clients connect to a
+  server, while `opencode run --standalone` uses a private server. The isolated
+  AppContainer evidence records `EACCES` for OpenCode's own local client/server
+  transport under the strict network policy. Standalone mode is not evidence
+  that this transport works inside the production sandbox; do not broaden
+  loopback access to bypass the restriction. See the official
+  [CLI architecture](https://opencode.ai/docs/cli/) and
+  [CLI command reference](https://opencode.ai/docs/cli/commands/).
+- Production managed-launcher acceptance remains **unverified**: live MCP
+  visibility, real Gemma inference, authentic receipts, live GPU fencing, and
+  race-safe workspace confinement still lack current receipts. Keep the
+  launcher fail-closed. The full test suite was not run.
+
 ## Continuation status (2026-11-27)
 
 - `opencode mcp list` reports `local-ai-hub` and `browser-mcp` connected. The
@@ -1443,3 +1514,13 @@ Investigation of the OpenCode 2.2.5 binary and runtime identified the root cause
 - Managed setup defines OpenCode's `local-ai-hub` OpenAI-compatible provider at the configured Hub `/api` endpoint and disables OpenCode's auto-discovered Ollama provider. It registers only configured local model roles; Hub gateway validates the selected model against configured and installed inventory, then submits `/api/chat` through Hub policy and scheduler. Explicit model selection remains supported; client-supplied context overrides are rejected.
 - Fresh focused validation: `python -m pytest tests/test_opencode_gateway.py tests/test_setup.py -q` — **150 passed**. This covers isolated setup and mocked Hub routing; it does not prove the live profile, active Hub process, GPU admission, or real inference.
 - No service, OpenCode profile, model, or GPU state changed. Managed AppContainer launch remains fail-closed because OpenCode's internal local client/server transport is denied by strict ProcessContainer networking (`EACCES`).
+
+### Continuation checkpoint — 2026-11-29, lifecycle fencing and state migration
+
+- `local_ai_coord` now exposes and forwards `expected_binding`, `expected_root`, and `expected_criteria` for session-bound checkpoint, cancel, complete, and resume calls. `task_checkpoint` maps `expected_task_revision` to the backend CAS revision. Stable `idempotency_key` is forwarded for those four mutations. Completion still uses the existing receipt-gated endpoint.
+- Focused validation: MCP dispatch 5 passed; MCP wire schema 2 passed; task CAS/cancel/receipt tests 4 passed; coordination description 1 passed. `git diff --check` passed. These are source/contract tests, not live Hub receipts.
+- Current Hub port `127.0.0.1:11435` has no listener. The listener on `127.0.0.1:28894` belongs to the user's `opencode.exe` process (PID 16608), not Hub. No Hub, OpenCode profile, inference, or GPU operation was started.
+- State migration preflight found version 11, target 13. A full-digest copy was created at `D:\LocalAIHub-State-Migration-Candidate-2026-11-29`; source and copied trees matched (`92352c90c8d15ca74be96061276bb9d54484059bebd62488facf9f3f36a57b03`). Candidate SQLite `quick_check` passed; candidate marker remains version 11.
+- Migration on the candidate stopped in `_task_scopes_v12` because task scope roots must resolve strictly. Read-only inventory of 830 task rows found 101 scoped roots; **68 roots covering 131 tasks are missing**. First failure: `C:\Ostatní\WoodTycoon.worktrees\p23-on-demand-world`; that exact worktree is absent and the parent repository lists only its main checkout. No root was fabricated or remapped; original C: state remains untouched.
+- HTTP now rejects session-bound checkpoint, cancel, resume, and completion mutations unless the caller provides the task/session binding, repository root, acceptance criteria, and idempotency key; checkpoints also require the expected task revision. Completion still traverses the persisted-receipt gate. Focused validation passed: the three route regressions (**3 passed**) and MCP forwarding/schema checks (**8 passed**). These are source-level receipts only.
+- Live completion remains blocked on restoring or explicitly resolving those missing checkouts through a safe supported migration design. GPU admission is still unknown, and AppContainer runtime acceptance remains unverified; public launcher stays fail-closed. No full suite run.

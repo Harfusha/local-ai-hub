@@ -101,7 +101,7 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
     seen = []
 
-    def proxy(endpoint, payload, *, source):
+    def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "hello"},
                 "prompt_eval_count": 3, "eval_count": 1}
@@ -118,6 +118,33 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
     assert seen[0][1]["model"] == model
     assert seen[0][1]["stream"] is False
     assert seen[0][2] == "proxy:opencode"
+
+
+def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live_api, monkeypatch):
+    app, client = live_api
+    model = "gemma4:12b-128k"
+    app.config.setdefault("models", {})["opencode"] = model
+    monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
+    monkeypatch.setattr(app.services, "_available_vram_mb", lambda: None)
+    monkeypatch.setattr(app.runtime, "request", lambda endpoint, payload, **_kwargs: {
+        "done": True, "model": model,
+        "message": {"role": "assistant", "content": "scheduled"},
+        "prompt_eval_count": 1, "eval_count": 1,
+    })
+    scheduled = []
+
+    def submit(model_name, *, source, execute, **_kwargs):
+        scheduled.append((model_name, source))
+        return execute()
+
+    monkeypatch.setattr(app.services.scheduler, "submit", submit)
+
+    result = client.post("/api/chat/completions", {
+        "model": "auto", "messages": [{"role": "user", "content": "Use Hub scheduling."}],
+    })
+
+    assert result["choices"][0]["message"]["content"] == "scheduled"
+    assert scheduled == [(model, "proxy:opencode")]
 
 
 @pytest.mark.parametrize("model", ["gemma4:12b-128k", "qwen3.5:9b-nvfp4", "qwen2.5-coder:7b"])
@@ -188,7 +215,7 @@ def test_chat_completions_sse_is_openai_shaped_and_still_uses_hub_queue(live_api
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
     seen = []
 
-    def proxy(endpoint, payload, *, source):
+    def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "streamed"},
                 "prompt_eval_count": 2, "eval_count": 1}

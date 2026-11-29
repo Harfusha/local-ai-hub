@@ -20,6 +20,7 @@ from .config import load_config
 from .ollama import OllamaRuntime
 from .llama_cpp_runtime import llama_cpp_managed_selected
 from .process_utils import (
+    atomic_write_file,
     close_pidfd,
     find_listening_pid,
     hidden_run_kwargs,
@@ -473,7 +474,10 @@ class Supervisor:
         supervisor_owner = process_owner_record(os.getpid(), self.state_dir, "supervisor")
         if supervisor_owner:
             atomic_json(self.owner_path, supervisor_owner)
-            self.pid_path.write_text(str(os.getpid()), encoding="utf-8")
+            try:
+                atomic_write_file(self.pid_path, str(os.getpid()))
+            except OSError as exc:
+                self.log(f"supervisor pid marker write failed: {type(exc).__name__} errno={exc.errno}")
         hub_owner = self.child_owner
         if self.child is not None and self.child.poll() is None:
             if hub_owner is None:

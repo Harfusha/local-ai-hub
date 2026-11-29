@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import types
 from pathlib import Path
@@ -20,6 +21,41 @@ def test_hubctl_status_dispatch_reports_offline(monkeypatch, capsys):
 
     assert _invoke(monkeypatch, "status") == 0
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
+
+
+def test_hubctl_plans_reports_transport_failure_instead_of_empty_plan_list(monkeypatch, capsys, tmp_path):
+    class OfflineClient:
+        def list_plans(self, **_kwargs):
+            return {
+                "success": False, "error": "plan service unavailable",
+                "terminal": True, "retryable": False, "request_id": "req-plan-list",
+            }
+
+    monkeypatch.setattr(hubctl, "client", lambda: OfflineClient())
+
+    assert _invoke(monkeypatch, "plans", "--root", str(tmp_path)) == 1
+    captured = capsys.readouterr()
+    assert "No plans found" not in captured.out
+    assert "plan service unavailable" in captured.err
+    assert "req-plan-list" in captured.err
+
+
+def test_hubctl_plan_get_preserves_transport_failure_as_json(monkeypatch, capsys, tmp_path):
+    failure = {
+        "success": False, "error": "plan service unavailable",
+        "terminal": True, "retryable": False, "request_id": "req-plan-get",
+    }
+
+    class OfflineClient:
+        def get_plan(self, *_args, **_kwargs):
+            return failure
+
+    monkeypatch.setattr(hubctl, "client", lambda: OfflineClient())
+
+    assert _invoke(
+        monkeypatch, "plans", "--root", str(tmp_path), "--task-id", "plan_x", "--json",
+    ) == 1
+    assert json.loads(capsys.readouterr().out) == failure
 
 
 def test_hubctl_rejects_removed_legacy_migration_flags(monkeypatch, capsys):
@@ -100,6 +136,24 @@ def test_hubctl_service_status_dispatch_reads_status_file(monkeypatch, tmp_path,
 
     assert _invoke(monkeypatch, "service-status") == 0
     assert capsys.readouterr().out.strip() == payload
+
+
+def test_hubctl_service_status_marks_missing_supervisor_stale(monkeypatch, tmp_path, capsys):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    payload = {
+        "state": "degraded", "pid": 321,
+        "supervisor_owner": {"pid": 321, "state_dir": str(state_dir), "role": "supervisor"},
+    }
+    (state_dir / "supervisor.status.json").write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args: {"server": {"state_dir": str(state_dir)}})
+    monkeypatch.setattr(hubctl, "process_owner_state", lambda *_args: "stale", raising=False)
+
+    assert _invoke(monkeypatch, "service-status") == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["supervisor_owner_state"] == "stale"
+    assert result["running"] is False
+    assert result["status_stale"] is True
 
 
 def test_hubctl_clean_dispatch_forwards_full_clean_flag(monkeypatch, capsys):

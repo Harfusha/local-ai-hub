@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import json
 from pathlib import Path
+import subprocess
+import uuid
 
 import pytest
 
@@ -62,6 +65,53 @@ def _public_task_client(tmp_path: Path, monkeypatch):
     return app, root, post
 
 
+def _prepare_project_memory_root(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    if not (root / ".git").exists():
+        subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
+    gitignore = root / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    config_dir = root / ".local-ai-hub"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = config_dir / "project.json"
+    if not manifest_path.exists():
+        project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, str(root.resolve())))
+        manifest_path.write_text(json.dumps({
+            "schema_version": 1, "project_id": project_id, "mode": "review_only",
+        }), encoding="utf-8")
+        subprocess.run([
+            "git", "-C", str(root), "-c", "user.name=Test", "-c",
+            "user.email=test@example.invalid", "add", "--", ".gitignore",
+            ".local-ai-hub/project.json",
+        ], check=True, capture_output=True)
+        subprocess.run([
+            "git", "-C", str(root), "-c", "user.name=Test", "-c",
+            "user.email=test@example.invalid", "commit", "--quiet", "-m", "test fixture",
+        ], check=True, capture_output=True)
+
+
+def _seed_canonical_project_memory(root: Path, record: MemoryRecord) -> None:
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_memory import build_project_memory_record
+
+    store = RepoKnowledgeStore(root)
+    canonical = build_project_memory_record(store, {
+        "record_id": record.record_id,
+        "kind": record.kind.value,
+        "scope": "project",
+        "key": record.key,
+        "value": record.value,
+        "source": "acceptance_fixture",
+        "sensitivity": "internal",
+    }, provenance={"origin_kind": "acceptance_fixture"})
+    memory_dir = root / ".local-ai-hub" / "agent-os" / "memory"
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    (memory_dir / f"{record.record_id}.json").write_text(
+        json.dumps(canonical), encoding="utf-8",
+    )
+
+
 def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Path, monkeypatch):
     config = tmp_path / "config.toml"
     config.write_text(
@@ -71,6 +121,7 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
     )
     root = tmp_path / "repo"
     root.mkdir()
+    _prepare_project_memory_root(root)
     app = LocalAIApp(str(config))
     try:
         record = MemoryRecord.create(
@@ -83,7 +134,7 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
             source="user",
             provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
         )
-        app.agent_memory.record(record, actor="user", idempotency_key="seed-http-memory")
+        _seed_canonical_project_memory(root, record)
         monkeypatch.setattr(http_server, "APP", app)
         monkeypatch.setattr(http_server.Handler, "_require_authorized", lambda _self: True)
         monkeypatch.setattr(http_server.Handler, "_agent", lambda _self: "test-agent")
@@ -214,7 +265,7 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
         app.close()
 
 
-def test_memory_delete_route_passes_verified_repository_identity(tmp_path: Path, monkeypatch):
+def test_repository_memory_delete_requires_project_management_route(tmp_path: Path, monkeypatch):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
     record = app.agent_memory.record(MemoryRecord.create(
         kind=MemoryKind.FACT,
@@ -237,8 +288,8 @@ def test_memory_delete_route_passes_verified_repository_identity(tmp_path: Path,
             path="/api/agent-state/memory",
         )
 
-        assert status == 200 and result["deleted"] is True, result
-        assert app.agent_memory.get(record.record_id) is None
+        assert status == 409 and result["success"] is False, result
+        assert "repository memory must be changed through /api/repo/knowledge/manage" in result["error"]
     finally:
         app.close()
 
@@ -248,6 +299,7 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
 ):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
     try:
+        _prepare_project_memory_root(root)
         first = MemoryRecord.create(
             kind=MemoryKind.FACT,
             scope=AgentScope.REPOSITORY,
@@ -258,10 +310,11 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             source="user",
             provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
         )
-        app.agent_memory.record(first, actor="user", idempotency_key="seed-first-fact")
+        _seed_canonical_project_memory(root, first)
 
         wrong_root = tmp_path / "other-repo"
         wrong_root.mkdir()
+        _prepare_project_memory_root(wrong_root)
         wrong_root_fact = MemoryRecord.create(
             kind=MemoryKind.FACT,
             scope=AgentScope.REPOSITORY,
@@ -272,9 +325,7 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             source="user",
             provenance={"root": str(wrong_root), "repository_id": repository_memory_id(wrong_root, app.agent_state)},
         )
-        app.agent_memory.record(
-            wrong_root_fact, actor="user", idempotency_key="seed-wrong-root-fact"
-        )
+        _seed_canonical_project_memory(wrong_root, wrong_root_fact)
 
 
         status, created = post(
@@ -325,7 +376,7 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             source="user",
             provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
         )
-        app.agent_memory.record(later, actor="user", idempotency_key="seed-later-fact")
+        _seed_canonical_project_memory(root, later)
         status, resumed = post(
             {"action": "resume", "task_id": "public-memory-resume"},
             "public-memory-resume",
@@ -378,6 +429,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
 ):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
     try:
+        _prepare_project_memory_root(root)
         record = MemoryRecord.create(
             kind=MemoryKind.FACT,
             scope=AgentScope.REPOSITORY,
@@ -388,7 +440,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
             source="user",
             provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
         )
-        app.agent_memory.record(record, actor="user", idempotency_key="seed-public-transition-fact")
+        _seed_canonical_project_memory(root, record)
         status, created = post(
             {
                 "action": "create",

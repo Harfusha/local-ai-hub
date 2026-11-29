@@ -1,5 +1,7 @@
 # Local AI Hub
 
+[![Support Local AI Hub on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/harfusha)
+
 **Release status:** stable release **8.2.1**. See [`RELEASE.json`](RELEASE.json) and the release workflow for verification gates.
 
 Local AI Hub **8.2.1** is a local, deterministic-first tool and inference layer for coding agents such as Codex, Claude Code, Gemini CLI, Cursor, Windsurf, VS Code/Copilot and other MCP clients. Its purpose is to keep repetitive repository discovery, code-relationship analysis, validation, retrieval and bounded local reasoning off the cloud agent's context while sharing the resulting work across agents.

@@ -84,3 +84,36 @@ def test_scope_cutover_failure_keeps_state_and_verified_backup(tmp_path: Path):
     assert db.read_bytes() == original
     with closing(sqlite3.connect(error.value.backup_path / "agent_state.sqlite")) as con:
         assert json.loads(con.execute("SELECT checkpoint FROM agent_tasks_projection").fetchone()[0]) == checkpoint
+
+
+def test_missing_task_checkout_blocks_scope_cutover_without_rewriting_task(tmp_path: Path):
+    state = tmp_path / "state"
+    state.mkdir()
+    write_state_version(state, version=12)
+    db = state / "agent_state.sqlite"
+    missing_root = tmp_path / "unresolved-owner-checkout"
+    checkpoint = {"state_data": {"_agent_task_scope": {
+        "version": 3,
+        "project_id": "existing-project-identity",
+        "worktree_id": "existing-worktree-identity",
+        "repo_root": str(missing_root),
+    }}}
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("CREATE TABLE agent_tasks_projection (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, checkpoint TEXT NOT NULL, lease_id TEXT NOT NULL DEFAULT '', heartbeat_expires_at REAL NOT NULL DEFAULT 0, updated_at REAL NOT NULL DEFAULT 0)")
+        con.execute("INSERT INTO agent_tasks_projection VALUES ('task-owner-unknown','active',?,'owner-lease',9999999999,1)", (json.dumps(checkpoint),))
+        con.commit()
+    original = db.read_bytes()
+
+    with pytest.raises(StateMigrationError, match="task-owner-unknown.*repository root") as error:
+        run_state_migrations(state)
+
+    assert error.value.backup_path.is_dir()
+    assert read_state_version(state) == 12
+    assert db.read_bytes() == original
+    with closing(sqlite3.connect(db)) as con:
+        status, lease, heartbeat, raw = con.execute(
+            "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='task-owner-unknown'"
+        ).fetchone()
+    assert (status, lease, heartbeat, json.loads(raw)) == (
+        "active", "owner-lease", 9999999999, checkpoint,
+    )

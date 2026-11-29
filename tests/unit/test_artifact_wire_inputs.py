@@ -89,7 +89,7 @@ def test_mcp_get_rejects_noncanonical_arguments_before_post(monkeypatch, argumen
     assert _non_accounting_posts(posts) == []
 
 
-def test_mcp_get_forwards_small_page_exactly_and_schema_keeps_source_bounds(tmp_path, monkeypatch) -> None:
+def test_mcp_get_forwards_small_page_exactly_and_schema_keeps_canonical_bounds(tmp_path, monkeypatch) -> None:
     store = ArtifactStore(tmp_path)
     artifact_id = store.put("small page", kind="text")
     posts = []
@@ -118,12 +118,11 @@ def test_mcp_get_forwards_small_page_exactly_and_schema_keeps_source_bounds(tmp_
     schema = operation_parameters_schema("local_ai_artifact")
     assert schema["properties"]["max_chars"]["minimum"] == 1
     assert schema["properties"]["max_chars"]["maximum"] == 50_000
-    source_bounds = [
-        item["then"]["properties"]["max_chars"]
+    assert not any(
+        item.get("if", {}).get("properties", {}).get("action", {}).get("const") == "source"
+        and "max_chars" in item.get("then", {}).get("properties", {})
         for item in schema["allOf"]
-        if item.get("if", {}).get("properties", {}).get("action", {}).get("const") == "source"
-    ]
-    assert source_bounds == [{"minimum": 512, "maximum": 12000}]
+    )
 
 
 def test_mcp_rejects_pages_above_configured_response_text_limit(monkeypatch) -> None:
@@ -150,10 +149,10 @@ def test_mcp_rejects_slice_mixed_with_single_page_arguments(monkeypatch) -> None
     assert _non_accounting_posts(posts) == []
 
 
-@pytest.mark.parametrize("size, valid", [(511, False), (512, True), (12_000, True), (12_001, False)])
-def test_source_action_keeps_its_existing_exact_size_bounds(size, valid) -> None:
+@pytest.mark.parametrize("size, valid", [(0, False), (1, True), (512, True), (12_000, True), (50_000, True), (50_001, False)])
+def test_source_action_uses_canonical_max_chars_bounds(size, valid) -> None:
     error = validate_operation_arguments(
-        "local_ai_artifact", "source", {"path": "src/file.py", "max_chars": size},
+        "local_ai_artifact", "source", {"root": "C:/repo", "path": "src/file.py", "max_chars": size},
     )
     assert (error is None) is valid
 

@@ -481,13 +481,23 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
 
     if (name == "local_ai_coord" and action == "plan_get" and isinstance(value, dict)
             and value.get("success") is True):
-        protected_plan = ("success", "partial", "truncated", "complete", "plan_id", "file_revision", "rel_path")
+        protected_plan = ("success", "partial", "truncated", "complete", "plan_id", "file_revision", "rel_path", "next_action")
 
         def plan_wire(candidate: dict[str, Any]) -> dict[str, Any]:
             wire = services_module._mcp_wire_view(candidate, structured=True)
-            wire["content"][0]["text"] = services_module.json_dumps({
-                key: candidate[key] for key in ("success", "partial") if key in candidate
-            })
+            text_result = {
+                key: candidate[key]
+                for key in (
+                    "success", "partial", "truncated", "complete", "plan_id",
+                    "file_revision", "rel_path", "next_action", "omitted_fields",
+                    "incomplete_fields",
+                ) if key in candidate
+            }
+            if "plan_id" not in text_result and isinstance(candidate.get("plan"), dict):
+                plan_id = candidate["plan"].get("id")
+                if isinstance(plan_id, str) and plan_id:
+                    text_result["plan_id"] = plan_id
+            wire["content"][0]["text"] = services_module.json_dumps(text_result)
             return wire
 
         for inner_limit in dict.fromkeys((requested, max(64, requested - 32), max(64, requested // 2), 64)):
@@ -498,12 +508,40 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             )
             if not isinstance(candidate, dict) or candidate.get("success") is not True:
                 continue
+            candidate_plan = candidate.get("plan")
+            compacted_plan = services_module.copy.deepcopy(candidate_plan)
+            restored_spec_paths = []
+            source_plan = value.get("plan")
+            if isinstance(candidate_plan, dict) and isinstance(source_plan, dict):
+                if isinstance(source_plan.get("spec_refs"), list) and source_plan["spec_refs"]:
+                    candidate_plan["spec_refs"] = services_module.copy.deepcopy(source_plan["spec_refs"])
+                    restored_spec_paths.append("plan.spec_refs")
+                source_tasks = source_plan.get("tasks")
+                candidate_tasks = candidate_plan.get("tasks")
+                if isinstance(source_tasks, dict) and isinstance(candidate_tasks, dict):
+                    for task_id, source_task in source_tasks.items():
+                        candidate_task = candidate_tasks.get(task_id)
+                        if not isinstance(source_task, dict) or not isinstance(candidate_task, dict):
+                            continue
+                        refs = source_task.get("spec_refs")
+                        if isinstance(refs, list) and refs:
+                            candidate_task["spec_refs"] = services_module.copy.deepcopy(refs)
+                            restored_spec_paths.append(f"tasks.{task_id}.spec_refs")
             candidate["partial"] = bool(candidate.get("partial")) or candidate.get("plan") != value.get("plan")
-            candidate["truncated"] = bool(candidate.get("truncated")) or candidate["partial"]
+            candidate["truncated"] = bool(candidate.get("truncated")) or candidate.get("plan") != value.get("plan")
             candidate["complete"] = not candidate["partial"]
             candidate["response_budget"] = {
                 "requested_tokens": requested, "returned_tokens": 0, "unit": "estimated_tokens",
             }
+            if (restored_spec_paths and services_module.json_tokens(plan_wire(candidate)) > requested):
+                candidate["plan"] = compacted_plan
+                candidate["partial"] = True
+                candidate["truncated"] = True
+                candidate["complete"] = False
+                candidate["omitted_fields"] = list(dict.fromkeys([
+                    *(candidate.get("omitted_fields") if isinstance(candidate.get("omitted_fields"), list) else []),
+                    *restored_spec_paths,
+                ]))
             for _ in range(16):
                 returned = services_module.json_tokens(plan_wire(candidate))
                 candidate["response_budget"]["returned_tokens"] = returned

@@ -543,7 +543,14 @@ def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
     if migrate:
         from local_ai_hub.agent_state_migration import migrate_runtime_task_scopes_on_update
 
-        migrate_runtime_task_scopes_on_update(state)
+        migration = migrate_runtime_task_scopes_on_update(state)
+        if migration.get("status") == "blocked":
+            task_ids = ", ".join(migration.get("blocked_task_ids", []))
+            more = " and additional tasks" if migration.get("truncated") else ""
+            raise RuntimeError(
+                f"task scope migration blocked for {task_ids}{more}: "
+                f"{migration.get('reason', 'repository root cannot be verified')}"
+            )
     if not database.is_file():
         return True
     if database.is_symlink():

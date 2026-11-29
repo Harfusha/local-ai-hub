@@ -92,6 +92,67 @@ def test_mcp_plan_list_forwards_offset(monkeypatch, tmp_path):
     assert forwarded["offset"] == 4
 
 
+def test_mcp_plan_get_marks_incomplete_spec_revisions_partial(monkeypatch, tmp_path):
+    plan = {
+        "id": "plan_incomplete",
+        "title": "Incomplete plan projection",
+        "description": "",
+        "lifecycle": "active",
+        "schema_version": 1,
+        "default_target_ref": "refs/heads/master",
+        "spec_refs": [{
+            "path": "docs/valid-spec.md",
+            "revision": {"kind": "working", "content_sha256": "b" * 64},
+        }],
+        "tasks": {
+            "task_a": {
+                "title": "Task",
+                "kind": "analysis",
+                "work_status": "in_progress",
+                "spec_refs": [
+                    {"path": "docs/spec.md", "revision": {"kind": "working"}},
+                    {"path": "docs/commit-spec.md", "revision": {"kind": "git_commit"}},
+                    {"path": "docs/unknown-spec.md", "revision": {"kind": "unknown"}},
+                ],
+            },
+        },
+    }
+
+    class FakeClient:
+        def coord(self, **kwargs):
+            assert kwargs["action"] == "plan_get"
+            return {
+                "success": True,
+                "plan": plan,
+                "plan_id": plan["id"],
+                "file_revision": "a" * 64,
+                "rel_path": ".local-ai-hub/plans/plan_incomplete.plan.json",
+            }
+
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
+    monkeypatch.setattr(mcp_server, "_compact", lambda value, *_args: value)
+    from local_ai_hub.mcp_tools_coord import local_ai_coord as coord_impl
+    direct = coord_impl(action="plan_get", root=str(tmp_path), plan_id=plan["id"])
+    assert direct["plan"]["spec_refs"][0]["revision"]["content_sha256"] == "b" * 64
+    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_get", "root": str(tmp_path), "plan_id": plan["id"],
+    }))
+
+    assert result["success"] is True, result
+    assert result["partial"] is True, result
+    assert result["complete"] is False, result
+    assert result["truncated"] is False, result
+    assert result["incomplete_fields"] == [
+        "tasks.task_a.spec_refs[0].revision.content_sha256",
+        "tasks.task_a.spec_refs[1].revision.commit",
+        "tasks.task_a.spec_refs[2].revision.kind",
+    ], result
+    assert "omitted_fields" not in result, result
+    assert "verified revisions" in result["next_action"], result
+    assert result["plan"]["spec_refs"][0]["revision"]["content_sha256"] == "b" * 64
+
+
 @pytest.mark.parametrize("value", [None, []])
 def test_mcp_plan_list_drops_host_acceptance_metadata(monkeypatch, tmp_path, value):
     forwarded = {}

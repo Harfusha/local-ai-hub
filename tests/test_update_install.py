@@ -186,10 +186,10 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
 
     real_project_migration = agent_state_migration.migrate_project_state_on_update
 
-    def migrate_project_state(state_dir, repo_root):
-        project_migrations.append((state_dir, repo_root))
+    def migrate_project_state(state_dir, repo_root, **kwargs):
+        project_migrations.append((state_dir, repo_root, kwargs.get("allow_partial")))
         events.append("project-state-migration")
-        return real_project_migration(state_dir, repo_root)
+        return real_project_migration(state_dir, repo_root, **kwargs)
 
     def migrate(path):
         events.append("state-migration")
@@ -251,7 +251,7 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     )
 
     assert events == ["project-state-migration", "state-migration", "embedding-reset", "start-candidate", "start-previous"], result["message"]
-    assert project_migrations == [(state, install)]
+    assert project_migrations == [(state, install, True)]
     manifest = json.loads((install / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
     assert manifest["project_id"] == project_scope_id(install)
     assert result["success"] is False

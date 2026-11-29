@@ -203,6 +203,40 @@ def test_supervisor_status_replaces_stale_hub_pid_with_owned_child(tmp_path):
     assert json.loads(supervisor.status_path.read_text(encoding="utf-8"))["hub_pid"] == os.getpid()
 
 
+def test_supervisor_status_survives_transient_pid_marker_write_failure(tmp_path, monkeypatch):
+    supervisor = Supervisor.__new__(Supervisor)
+    supervisor.state_dir = tmp_path
+    supervisor.status_path = tmp_path / "supervisor.status.json"
+    supervisor.owner_path = tmp_path / "supervisor.owner.json"
+    supervisor.pid_path = tmp_path / "supervisor.pid"
+    supervisor.hub_owner_path = tmp_path / "hub.owner.json"
+    supervisor.hub_pid_path = tmp_path / "hub.pid"
+    supervisor.child = None
+    supervisor.child_owner = None
+    supervisor.child_pidfd = None
+    supervisor.cfg = {}
+    supervisor._lock_fd = None
+    supervisor.config = {"server": {"port": 11435}}
+    supervisor.started_at = 0.0
+    supervisor.restarts = 0
+    supervisor.log = lambda _message: None
+
+    calls = []
+
+    def fail_pid_write(path, _content):
+        calls.append(path)
+        raise OSError(22, "Invalid argument", str(path))
+
+    monkeypatch.setattr(supervisor_module, "atomic_write_file", fail_pid_write)
+
+    supervisor.write_status("starting")
+
+    assert calls == [supervisor.pid_path]
+    status = json.loads(supervisor.status_path.read_text(encoding="utf-8"))
+    assert status["state"] == "starting"
+    assert status["supervisor_owner"]["pid"] == os.getpid()
+
+
 def test_supervisor_does_not_terminate_unverified_orphan_pid(tmp_path, monkeypatch):
     terminated: list[int] = []
     monkeypatch.setattr(

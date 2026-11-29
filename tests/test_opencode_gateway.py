@@ -185,6 +185,77 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
     assert routed_baselines == (["gemma4:12b-128k"] if requested_model == "auto" else [])
 
 
+def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monkeypatch):
+    from types import SimpleNamespace
+
+    from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
+    from local_ai_hub.http_server_proxy import services_module
+
+    dispatched = []
+    model = "gemma4:12b-128k"
+    app = SimpleNamespace(
+        config={"models": {"opencode": model}},
+        runtime=SimpleNamespace(installed_models=lambda: ["other-local-model"]),
+        services=SimpleNamespace(proxy_request=lambda *args, **kwargs: dispatched.append(args)),
+    )
+    monkeypatch.setattr(services_module, "APP", app)
+
+    class Handler(HTTPPostRoutesMixin):
+        response = None
+
+        def _send(self, status, body, **_kwargs):
+            self.response = (status, body)
+
+    handler = Handler()
+    handler._handle_post_opencode_gateway({
+        "model": "auto",
+        "messages": [{"role": "user", "content": "Use only installed local models."}],
+    })
+
+    assert handler.response == (
+        400,
+        {"success": False, "error": "model is not installed locally", "terminal": True, "retryable": False},
+    )
+    assert dispatched == []
+
+
+def test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable(monkeypatch):
+    from types import SimpleNamespace
+
+    from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
+    from local_ai_hub.http_server_proxy import services_module
+
+    def unavailable_inventory():
+        raise RuntimeError("inventory unavailable")
+
+    dispatched = []
+    model = "gemma4:12b-128k"
+    app = SimpleNamespace(
+        config={"models": {"opencode": model}},
+        runtime=SimpleNamespace(installed_models=unavailable_inventory),
+        services=SimpleNamespace(proxy_request=lambda *args, **kwargs: dispatched.append(args)),
+    )
+    monkeypatch.setattr(services_module, "APP", app)
+
+    class Handler(HTTPPostRoutesMixin):
+        response = None
+
+        def _send(self, status, body, **_kwargs):
+            self.response = (status, body)
+
+    handler = Handler()
+    handler._handle_post_opencode_gateway({
+        "model": "auto",
+        "messages": [{"role": "user", "content": "Inventory must be known."}],
+    })
+
+    assert handler.response == (
+        503,
+        {"success": False, "error": "local model inventory unavailable", "terminal": True, "retryable": False},
+    )
+    assert dispatched == []
+
+
 def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):
     from local_ai_hub import http_server
     from local_ai_hub.http_server_proxy import services_module

@@ -61,6 +61,10 @@ def local_ai_coord(
     branch: str = "",
     repository_id: str = "",
     session_id: str = "",
+    expected_binding: dict[str, Any] | None = None,
+    expected_root: str | None = None,
+    expected_criteria: list[str] | None = None,
+    expected_task_revision: float | None = None,
     repository_revision: str = "",
     phase: str = "",
     focus: list[str] | None = None,
@@ -333,22 +337,85 @@ def local_ai_coord(
             if bounded is not None:
                 return bounded
         if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
-            if (final_wire_over_budget or not isinstance(projected, dict) or projected.get("success") is not True or
-                projected.get("plan") != result.get("plan") or
-                projected.get("file_revision") != result.get("file_revision") or
-                not isinstance(result.get("plan"), dict) or
-                not isinstance(result.get("file_revision"), str)):
-                plan = services_module.copy.deepcopy(result.get("plan"))
+            def preserve_plan_identity(source: dict, target: Any) -> Any:
+                if not isinstance(target, dict):
+                    return target
+                for field in (
+                    "plan_id", "file_revision", "rel_path", "partial", "complete",
+                    "next_action", "omitted_fields", "incomplete_fields",
+                ):
+                    if field in source:
+                        target[field] = services_module.copy.deepcopy(source[field])
+                source_plan = source.get("plan")
+                if target.get("plan") != source_plan:
+                    target["truncated"] = True
+                    omitted_fields = target.get("omitted_fields")
+                    omitted_fields = list(omitted_fields) if isinstance(omitted_fields, list) else []
+                    if "plan" not in omitted_fields:
+                        omitted_fields.append("plan")
+                    target["omitted_fields"] = omitted_fields
+                    if "plan" not in target:
+                        incomplete_fields = target.get("incomplete_fields")
+                        incomplete_fields = list(incomplete_fields) if isinstance(incomplete_fields, list) else []
+                        if "plan" not in incomplete_fields:
+                            incomplete_fields.append("plan")
+                        target["incomplete_fields"] = incomplete_fields
+                else:
+                    target["truncated"] = bool(target.get("truncated", False))
+                return target
+
+            source_plan = result.get("plan")
+            incomplete_fields = []
+            incomplete_spec_fields = []
+            if not isinstance(source_plan, dict):
+                incomplete_fields.append("plan")
+            if not isinstance(result.get("file_revision"), str) or not result["file_revision"]:
+                incomplete_fields.append("file_revision")
+            if isinstance(source_plan, dict):
+                spec_groups = [("plan.spec_refs", source_plan.get("spec_refs", []))]
+                source_tasks = source_plan.get("tasks")
+                if isinstance(source_tasks, dict):
+                    spec_groups.extend(
+                        (f"tasks.{task_id}.spec_refs", task.get("spec_refs", []))
+                        for task_id, task in source_tasks.items() if isinstance(task, dict)
+                    )
+                for prefix, refs in spec_groups:
+                    if not isinstance(refs, list):
+                        continue
+                    for index, spec_ref in enumerate(refs):
+                        revision = spec_ref.get("revision") if isinstance(spec_ref, dict) else None
+                        revision_path = f"{prefix}[{index}].revision"
+                        if not isinstance(revision, dict):
+                            incomplete_spec_fields.append(revision_path)
+                        elif revision.get("kind") == "working" and not str(revision.get("content_sha256") or "").strip():
+                            incomplete_spec_fields.append(f"{revision_path}.content_sha256")
+                        elif revision.get("kind") == "git_commit" and not str(revision.get("commit") or "").strip():
+                            incomplete_spec_fields.append(f"{revision_path}.commit")
+                        elif revision.get("kind") not in {"working", "git_commit"}:
+                            incomplete_spec_fields.append(f"{revision_path}.kind")
+            incomplete_fields.extend(incomplete_spec_fields)
+            projection_incomplete = (
+                final_wire_over_budget
+                or not isinstance(projected, dict)
+                or projected.get("success") is not True
+                or projected.get("plan") != result.get("plan")
+                or projected.get("file_revision") != result.get("file_revision")
+                or not isinstance(result.get("plan"), dict)
+                or not isinstance(result.get("file_revision"), str)
+            )
+            if projection_incomplete or incomplete_fields:
+                source_plan = result.get("plan")
+                plan = services_module.copy.deepcopy(source_plan) if isinstance(source_plan, dict) else {}
                 omitted_fields = []
-                if isinstance(plan.get("description"), str):
+                if projection_incomplete and isinstance(plan.get("description"), str):
                     if len(plan["description"]) > 1200:
                         plan["description"] = plan["description"][:1200]
                         omitted_fields.append("long descriptions")
-                if "results" in plan:
+                if projection_incomplete and "results" in plan:
                     plan.pop("results")
                     omitted_fields.append("plan.results")
                 tasks = plan.get("tasks")
-                if isinstance(tasks, dict):
+                if projection_incomplete and isinstance(tasks, dict):
                     for task in tasks.values():
                         if isinstance(task, dict):
                             if isinstance(task.get("description"), str):
@@ -362,11 +429,23 @@ def local_ai_coord(
                 revision = result.get("file_revision")
                 rel_path = result.get("rel_path")
                 resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
+                next_actions = []
+                if incomplete_spec_fields:
+                    next_actions.append("Repair incomplete spec_refs through plan_update/plan_task_edit using verified revisions; do not infer hashes.")
+                if "plan" in incomplete_fields:
+                    next_actions.append("Retry plan_get when source plan data is available.")
+                if "file_revision" in incomplete_fields:
+                    next_actions.append("Get current file_revision before editing the plan.")
+                if projection_incomplete:
+                    next_actions.append("Use plan_board_view for the exact task; read omitted plan details with bounded artifact slices.")
                 partial = {
-                    "success": True, "partial": True, "truncated": True, "complete": False,
+                    "success": True,
+                    "partial": True, "truncated": bool(omitted_fields), "complete": False,
                     "plan": plan, "plan_id": resolved_plan_id,
-                    "next_action": "Use plan_board_view for the exact task; read omitted plan details with bounded artifact slices.",
+                    "next_action": " ".join(next_actions),
                 }
+                if incomplete_fields:
+                    partial["incomplete_fields"] = incomplete_fields
                 if omitted_fields:
                     partial["omitted_fields"] = omitted_fields
                 if isinstance(revision, str) and revision:
@@ -374,10 +453,10 @@ def local_ai_coord(
                 if isinstance(rel_path, str) and rel_path:
                     partial["rel_path"] = rel_path
                 compacted_partial = services_module._compact(
-                    partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
+                    partial, "coord", ["plan", "plan_id", "file_revision", "rel_path", "next_action", "omitted_fields", "incomplete_fields"]
                 )
                 if isinstance(compacted_partial, dict) and compacted_partial.get("success") is True:
-                    return compacted_partial
+                    return preserve_plan_identity(partial, compacted_partial)
 
                 # Keep plan/task identity and current status if descriptive metadata
                 # still fills the response envelope after the first reduction.
@@ -413,14 +492,16 @@ def local_ai_coord(
                 compact_partial = dict(partial)
                 compact_partial["plan"] = summary_plan
                 compact_partial["omitted_fields"] = omitted_fields
-                compact_partial["next_action"] = (
+                compact_partial["truncated"] = bool(omitted_fields)
+                compact_partial["complete"] = False
+                compact_partial["next_action"] = " ".join(next_actions) or (
                     "Use plan_board_view for the exact task; read omitted details from the plan artifact."
                 )
                 bounded_summary = services_module._compact(
-                    compact_partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
+                    compact_partial, "coord", ["plan", "plan_id", "file_revision", "rel_path", "next_action", "incomplete_fields"]
                 )
                 if isinstance(bounded_summary, dict) and bounded_summary.get("success") is True:
-                    return bounded_summary
+                    return preserve_plan_identity(compact_partial, bounded_summary)
 
                 minimal_partial = {
                     "success": True,
@@ -428,15 +509,18 @@ def local_ai_coord(
                     "truncated": True,
                     "complete": False,
                     "plan_id": resolved_plan_id,
-                    "next_action": "plan_board_view or bounded artifact slice",
+                    "next_action": " ".join(next_actions) or "plan_board_view or bounded artifact slice",
                 }
+                if incomplete_fields:
+                    minimal_partial["incomplete_fields"] = incomplete_fields
                 if isinstance(revision, str) and revision:
                     minimal_partial["file_revision"] = revision
                 if isinstance(rel_path, str) and rel_path:
                     minimal_partial["rel_path"] = rel_path
-                return services_module._compact(
-                    minimal_partial, "coord", ["plan_id", "file_revision", "rel_path"]
+                compacted_minimal = services_module._compact(
+                    minimal_partial, "coord", ["plan_id", "file_revision", "rel_path", "next_action", "incomplete_fields"]
                 )
+                return preserve_plan_identity(minimal_partial, compacted_minimal)
         if action in {"plan_list", "plan_board_view"} and isinstance(result, dict) and result.get("success") is True:
             if action == "plan_list":
                 has_plans = "plans" in result
@@ -950,6 +1034,24 @@ def local_ai_coord(
         if action == "task_repair_session":
             task_kwargs = {"action": action, "root": root, "task_id": task_id,
                            "session_id": session_id, "reason": reason}
+        if action in {"task_checkpoint", "task_transition", "task_complete", "task_resume"}:
+            if expected_binding is not None:
+                task_kwargs["expected_binding"] = expected_binding
+            if expected_root is not None:
+                task_kwargs["expected_root"] = expected_root
+            if expected_criteria is not None:
+                task_kwargs["expected_criteria"] = expected_criteria
+        if expected_task_revision is not None:
+            if action != "task_checkpoint":
+                return services_module.contract_error(
+                    "expected_task_revision is supported only for task_checkpoint",
+                    status_code=400,
+                )
+            task_kwargs["expected_revision"] = expected_task_revision
+        if idempotency_key and action in {
+            "task_checkpoint", "task_transition", "task_complete", "task_resume",
+        }:
+            task_kwargs["idempotency_key"] = idempotency_key
         if action in {
             "task_create", "task_checkpoint", "task_fail", "task_transition", "task_complete",
             "task_rollback", "task_resume", "task_heartbeat", "task_budget_increase", "task_repair_session",

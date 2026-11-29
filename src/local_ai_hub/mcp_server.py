@@ -554,7 +554,7 @@ _COORD_PROTECTED_KEYS = (
     "tasks", "task", "records", "matches", "items", "negative_knowledge",
     "receipts", "missing_criteria", "unverified_criteria", "total_count",
     "active_count", "offset", "limit", "has_more", "next_offset",
-    "omitted_fields",
+    "omitted_fields", "incomplete_fields", "next_action",
     "board", "columns", "summary", "checkpoint_sync",
     "plan", "plans", "file_revision", "plan_id", "rel_path", "git_branch", "git_head",
     "project_root", "counts", "total_items", "plan_filter", "plan_task_id",

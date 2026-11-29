@@ -64,6 +64,21 @@ def test_user_memory_settings_and_compiler_diagnostics_remain_intact():
     assert project_agent_response(result, enabled=False) == result
 
 
+def test_plan_documents_preserve_spec_revision_identity():
+    result = {
+        "success": True,
+        "plan": {"spec_refs": [{"path": "docs/spec.md", "revision": {
+            "kind": "working", "content_sha256": "a" * 64,
+        }}]},
+        "content_sha256": "b" * 64,
+    }
+
+    projected = project_agent_response(result, enabled=False)
+
+    assert projected["plan"]["spec_refs"][0]["revision"]["content_sha256"] == "a" * 64
+    assert "content_sha256" not in projected
+
+
 def test_pipeline_failure_and_requested_step_results_are_actionable():
     result = {"pipeline": {"stages": ["rag"], "ollama_calls": 1, "degraded": True,
                            "error": "index unavailable"}}
@@ -191,7 +206,10 @@ def test_http_filters_wire_only_and_keeps_full_local_trace(monkeypatch, enabled)
     import json
     from local_ai_hub import http_server
 
-    app = SimpleNamespace(config={}, debug_traces=SimpleNamespace(enabled=enabled))
+    app = SimpleNamespace(
+        config={"agent_output": {"detailed_diagnostics": enabled}},
+        debug_traces=SimpleNamespace(enabled=enabled),
+    )
     monkeypatch.setattr(http_server, "APP", app)
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/repo/context"

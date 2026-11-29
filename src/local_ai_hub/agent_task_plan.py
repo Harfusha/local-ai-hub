@@ -4,6 +4,7 @@ from contextlib import closing, nullcontext
 from dataclasses import replace
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -664,6 +665,9 @@ class TaskPlanSyncMixin:
         expected_revision: float | None = None,
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
+        if updated.updated_at <= current.updated_at:
+            # updated_at is also the external checkpoint revision; wall-clock ties must not reuse it.
+            updated = replace(updated, updated_at=math.nextafter(current.updated_at, math.inf))
         checkpoint = _preserve_checkpoint_memory_state(
             current.checkpoint.state_data,
             updated.checkpoint,

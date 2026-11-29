@@ -286,6 +286,63 @@ def test_update_migration_rejects_source_change_between_record_kinds(tmp_path: P
     assert not (root / ".local-ai-hub/agent-os/incidents/inc-mig-1.json").exists()
 
 
+def test_update_migration_reports_blocked_task_identity(tmp_path: Path):
+    root, _, state_dir = _setup_migration_env(tmp_path)
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        con.execute(
+            "UPDATE agent_tasks_projection SET contract=? WHERE task_id=?",
+            (json.dumps({"goal": "Incomplete legacy task", "acceptance_criteria": []}), "task-mig-1"),
+        )
+        con.commit()
+
+    with pytest.raises(
+        RepoPlanValidationError,
+        match=r'"task-mig-1"=blocked_invalid_or_oversized_task',
+    ):
+        migrate_project_state_on_update(state_dir, root)
+
+    assert not (state_dir / "project_state_migration_v1.json").exists()
+    assert not (root / ".local-ai-hub/agent-os/tasks/task-mig-1.json").exists()
+
+
+def test_update_migration_can_publish_valid_records_and_resume_blocked_task(tmp_path: Path):
+    root, _, state_dir = _setup_migration_env(tmp_path)
+    db = state_dir / "agent_state.sqlite"
+    with closing(sqlite3.connect(db)) as con:
+        checkpoint = con.execute(
+            "SELECT checkpoint FROM agent_tasks_projection WHERE task_id='task-mig-1'"
+        ).fetchone()[0]
+        bad_contract = json.dumps({"goal": "Incomplete task", "acceptance_criteria": []})
+        con.execute(
+            "INSERT INTO agent_tasks_projection VALUES (?, 'completed', ?, ?, '{}', 'local-user', '', '[]', 100, 200, 0)",
+            ("task-incomplete", bad_contract, checkpoint),
+        )
+        con.commit()
+
+    partial = migrate_project_state_on_update(state_dir, root, allow_partial=True)
+
+    assert partial["status"] == "partial"
+    assert partial["records"] == {"task": 1, "memory": 1, "incident": 1}
+    assert partial["blocked_records"] == [{
+        "kind": "task", "source_id": "task-incomplete", "state": "blocked_invalid_or_oversized_task",
+    }]
+    assert not (state_dir / "project_state_migration_v1.json").exists()
+    assert (root / ".local-ai-hub/agent-os/tasks/task-mig-1.json").is_file()
+    assert not (root / ".local-ai-hub/agent-os/tasks/task-incomplete.json").exists()
+
+    with closing(sqlite3.connect(db)) as con:
+        con.execute(
+            "UPDATE agent_tasks_projection SET contract=? WHERE task_id='task-incomplete'",
+            (json.dumps({"goal": "Incomplete task", "acceptance_criteria": ["criteria supplied"]}),),
+        )
+        con.commit()
+
+    resumed = migrate_project_state_on_update(state_dir, root, allow_partial=True)
+    assert resumed["status"] == "migrated"
+    assert resumed["records"] == {"task": 1, "memory": 0, "incident": 0}
+    assert (root / ".local-ai-hub/agent-os/tasks/task-incomplete.json").is_file()
+
+
 def test_legacy_database_snapshot_hashes_only_bounded_migration_inputs(tmp_path: Path, monkeypatch):
     import local_ai_hub.agent_state_migration as migration
 
@@ -349,7 +406,7 @@ def test_update_migrates_old_runtime_task_scope_once_and_fences_active_attempt(t
     }
 
 
-def test_update_retires_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
+def test_update_blocks_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
     root, _, state_dir = _setup_migration_env(tmp_path)
     old_root = tmp_path / "removed-checkout"
     db = state_dir / "agent_state.sqlite"
@@ -365,16 +422,23 @@ def test_update_retires_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
         con.commit()
 
     result = migrate_runtime_task_scopes_on_update(state_dir)
-    assert result == {"status": "migrated", "converted": 0, "retired": 1}
+    assert result == {
+        "status": "blocked", "converted": 0, "retired": 0,
+        "blocked_task_ids": ["task-mig-1"],
+        "blocked_task_count": 1, "truncated": False,
+        "reason": "repository root cannot be verified; task records were left unchanged",
+    }
     with closing(sqlite3.connect(db)) as con:
         status, lease_id, heartbeat, checkpoint_raw = con.execute(
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='task-mig-1'"
         ).fetchone()
-    retired = json.loads(checkpoint_raw)["state_data"]
-    assert status == "abandoned"
-    assert not lease_id and heartbeat == 0
-    assert "_agent_task_scope" not in retired
-    assert len(retired["_retired_repository_scope"]) == 64
+    preserved = json.loads(checkpoint_raw)["state_data"]
+    assert status == "active"
+    assert lease_id == "old-lease" and heartbeat == 9999999999
+    assert preserved["_agent_task_scope"]["version"] == 3
+    assert preserved["_agent_task_scope"]["repo_root"] == str(old_root)
+    assert "_retired_repository_scope" not in preserved
+    assert not (state_dir / "agent_task_scope_v4_migration.json").exists()
 
 
 def test_update_migration_recognizes_registered_linked_worktree_roots(tmp_path: Path):
@@ -507,6 +571,39 @@ def test_release_update_invokes_project_cutover_once(tmp_path: Path, monkeypatch
     assert result["project_state_migration"]["status"] == "migrated"
     assert (root / ".local-ai-hub/agent-os/tasks/task-mig-1.json").is_file()
     assert (state_dir / "project_state_migration_v1.json").is_file()
+
+
+def test_release_update_continues_schema_migration_with_preserved_blocked_task(tmp_path: Path, monkeypatch):
+    root, _, state_dir = _setup_migration_env(tmp_path)
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        con.execute(
+            "UPDATE agent_tasks_projection SET contract=? WHERE task_id='task-mig-1'",
+            (json.dumps({"goal": "Incomplete legacy task", "acceptance_criteria": []}),),
+        )
+        con.commit()
+    (root / "pyproject.toml").write_text('[project]\nversion = "8.2.1"\n', encoding="utf-8")
+    from tools import setup as setup_module
+
+    migration_calls = []
+    monkeypatch.setattr(setup_module, "SOURCE_ROOT", root)
+    monkeypatch.setattr(
+        setup_module, "run_state_migrations",
+        lambda *args, **kwargs: migration_calls.append((args, kwargs)) or {"status": "migrated", "backups": []},
+    )
+    monkeypatch.setattr(setup_module, "apply_embedding_reset", lambda *args, **kwargs: {"status": "not_required"})
+    monkeypatch.setattr(setup_module, "discard_stale_migration_artifacts", lambda *args, **kwargs: [])
+
+    result = setup_module.migrate_release_state(state_dir)
+
+    assert result["project_state_migration"]["status"] == "partial"
+    assert result["project_state_migration"]["blocked_records"][0]["source_id"] == "task-mig-1"
+    assert migration_calls
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        contract = json.loads(con.execute(
+            "SELECT contract FROM agent_tasks_projection WHERE task_id='task-mig-1'"
+        ).fetchone()[0])
+    assert contract["acceptance_criteria"] == []
+    assert not (state_dir / "project_state_migration_v1.json").exists()
 
 
 def test_release_update_bootstraps_missing_identity_for_old_git_checkout(tmp_path: Path, monkeypatch):

@@ -11,7 +11,7 @@ _DETAIL_FIELDS = frozenset({
     # Telemetry, debug, diagnostic traces and raw outputs
     "telemetry", "debug", "diagnostic_artifacts", "raw", "stdout", "stderr",
     "phase_timings_ms", "token_efficiency", "retrieval", "routing",
-    "response_budget", "request_id", "reused",
+    "reused",
     "model_trace", "trace", "prompt_budget", "net_cloud_token_delta_est", "cache_hits",
     "coalesced_waiters", "context_budget_factor", "path_hint_usage",
     "model_debug", "raw_model_output", "raw_output", "model_response", "full_trace",
@@ -109,7 +109,7 @@ _DETAIL_FIELDS = frozenset({
 # These fields are caller-owned documents, not Hub response metadata. Their keys
 # can legitimately have names such as "debug" or "telemetry".
 _DOCUMENT_FIELDS = frozenset({
-    "value", "state_data", "metadata", "settings", "config", "schema", "inputSchema",
+    "value", "state_data", "metadata", "settings", "config", "schema", "inputSchema", "plan",
     "arguments", "receipt", "contract",
 })
 
@@ -235,6 +235,8 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 pass
             else:
                 continue
+        if not enabled and key == "response_budget" and isinstance(item, dict):
+            item = {name: field for name, field in item.items() if name != "original_tokens"}
         if not enabled and key in {"bypass_reason", "quality_warning"} and item is None:
             continue
         if not enabled and key in {"skipped_files", "skipped_directories", "parse_error_count", "read_error_count", "syntax_error_count"} and (item == 0 or not item):

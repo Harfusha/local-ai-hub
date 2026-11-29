@@ -55,7 +55,7 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
 
 
 def test_context_accepts_common_phase_aliases():
-    for phase in ("plan", "planning", "discover", "discovery", "edit",
+    for phase in ("", "plan", "planning", "discover", "discovery", "edit",
                   "implementation", "review", "test", "testing", "handoff"):
         assert validate_operation_arguments(
             "local_ai_repo", "context", {"query": "Widget", "phase": phase},
@@ -66,11 +66,28 @@ def test_context_accepts_common_phase_aliases():
     error = validate_operation_arguments(
         "local_ai_repo", "context", {"query": "Widget", "phase": "bogus"},
     )
-    assert error is not None and "must be one of plan, planning" in error
-    empty_phase_error = validate_operation_arguments(
-        "local_ai_repo", "context", {"query": "Widget", "phase": ""},
+    assert error is not None and "must be one of empty string, plan, planning" in error
+    assert "must be one of" in error
+
+
+def test_context_dispatch_accepts_empty_phase_as_unspecified(monkeypatch, tmp_path):
+    captured = {}
+
+    class DummyClient:
+        def post(self, url, payload, **kwargs):
+            if url == "/api/context/pack":
+                captured.update(url=url, payload=payload)
+            return {"success": True, "context": "partial context"}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+
+    result = mcp_server.local_ai_repo(
+        action="context", root=str(tmp_path), query="inspect source", phase="",
     )
-    assert empty_phase_error == error
+
+    assert result["success"] is True
+    assert captured["url"] == "/api/context/pack"
+    assert "phase" not in captured["payload"]
 
 
 def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
@@ -153,7 +170,8 @@ def test_registered_task_create_rejects_flat_objective_before_dispatch(monkeypat
     assert called is False
 
 
-def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("phase", "normalized"), [("planning", "plan"), ("", None)])
+def test_registered_context_phase_passes_public_mcp_dispatch(monkeypatch, tmp_path, phase, normalized):
     _use_active_operational_mode(monkeypatch)
     captured = {}
 
@@ -165,12 +183,15 @@ def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, 
     monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
     result = _call_tool("local_ai_repo", {
-        "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": "planning",
+        "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": phase,
     })
 
     assert result[1]["success"] is True, result[1]
     assert captured["url"] == "/api/context/pack"
-    assert captured["payload"]["phase"] == "plan"
+    if normalized is None:
+        assert "phase" not in captured["payload"]
+    else:
+        assert captured["payload"]["phase"] == normalized
 
 
 def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeypatch, tmp_path):
@@ -190,7 +211,7 @@ def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeyp
     })
 
     assert result[1]["success"] is False
-    assert "must be one of plan, planning" in result[1]["error"]
+    assert "must be one of empty string, plan, planning" in result[1]["error"]
     assert called is False
 
 

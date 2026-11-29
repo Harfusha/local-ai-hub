@@ -175,7 +175,7 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         ):
             from local_ai_hub.agent_state_migration import migrate_project_state_on_update
 
-            project_migration = migrate_project_state_on_update(state, install)
+            project_migration = migrate_project_state_on_update(state, install, allow_partial=True)
         try:
             migration = run_state_migrations(state, backup_current=True)
             if project_migration is not None:

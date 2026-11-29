@@ -359,6 +359,16 @@ def _agent_output(
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             if isinstance(value.get(field), str):
                 result[field] = value[field]
+        if tool == "local_ai_coord" and arguments.get("action") == "plan_get":
+            for field in (
+                "file_revision", "rel_path", "partial", "truncated", "complete",
+                "next_action", "omitted_fields", "incomplete_fields",
+            ):
+                if field in value:
+                    result[field] = value[field]
+            plan_id = value.get("plan_id") or arguments.get("plan_id")
+            if isinstance(plan_id, str) and plan_id:
+                result.setdefault("plan_id", plan_id)
         for field in ("evidence_ids", "artifact_ids"):
             items = value.get(field)
             if isinstance(items, list) and all(isinstance(item, str) for item in items):

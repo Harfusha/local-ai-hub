@@ -430,6 +430,16 @@ def test_mcp_boundary_rejects_invalid_operation_before_handler(monkeypatch):
     assert called is False
 
     response = asyncio.run(
+        mcp_server.mcp.call_tool(
+            "local_ai_repo",
+            {"action": "context", "root": "C:/fixture", "query": "fixture", "phase": "bogus"},
+        )
+    )
+    assert response[1]["status_code"] == 400
+    assert "phase" in response[1]["error"]
+    assert called is False
+
+    response = asyncio.run(
         mcp_server.mcp.call_tool("local_ai_status", {"action": "agent_state"})
     )
     assert response[1]["status_code"] == 400
@@ -648,7 +658,7 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "action" not in status
     assert "graph" not in repo["action"]["enum"]
     assert "dry_run" not in repo and "edits" not in repo
-    assert "" not in repo["phase"]["enum"]
+    assert "" in repo["phase"]["enum"]
     assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas

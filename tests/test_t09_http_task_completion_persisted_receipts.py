@@ -16,6 +16,8 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
 ) -> None:
     agent_id = "agent-t09"
     task_id = "task-t09-http-receipts"
+    goal = "complete task through production HTTP route"
+    criteria = ("test",)
     project_root = tmp_path / "repo"
     project_root.mkdir()
     test_dir = project_root / "tests"
@@ -48,8 +50,8 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     session_id = "session-t09-http-receipts"
     app.agent_tasks.create(
         GoalContract(
-            goal="complete task through production HTTP route",
-            acceptance_criteria=("test",),
+            goal=goal,
+            acceptance_criteria=criteria,
         ),
         ScopeContext(
             repository_id=coordination_id,
@@ -154,17 +156,39 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
         ) == task_events_before_wrong_owner
 
         mcp_client.agent = agent_id
+        missing_binding = mcp_server.local_ai_coord(
+            action="task_complete", task_id=task_id, root=str(project_root),
+            reason="missing session binding",
+        )
+        assert missing_binding["success"] is False, missing_binding
+        assert app.agent_tasks.get(task_id).status.value != "completed"
+        missing_key = mcp_server.local_ai_coord(
+            action="task_complete", task_id=task_id, root=str(project_root),
+            reason="missing idempotency key",
+            expected_binding={"goal": goal, "session_id": session_id},
+            expected_root=str(project_root), expected_criteria=list(criteria),
+        )
+        assert missing_key["success"] is False, missing_key
+        assert app.agent_tasks.get(task_id).status.value != "completed"
         payload = mcp_server.local_ai_coord(
             action="task_complete",
             task_id=task_id,
             root=str(project_root),
             reason="persisted project receipts verified through MCP",
+            expected_binding={"goal": goal, "session_id": session_id},
+            expected_root=str(project_root),
+            expected_criteria=list(criteria),
+            idempotency_key="t09-bound-completion",
         )
         replay = mcp_server.local_ai_coord(
             action="task_complete",
             task_id=task_id,
             root=str(project_root),
-            reason="repeat MCP task completion",
+            reason="persisted project receipts verified through MCP",
+            expected_binding={"goal": goal, "session_id": session_id},
+            expected_root=str(project_root),
+            expected_criteria=list(criteria),
+            idempotency_key="t09-bound-completion",
         )
         assert replay["success"] is True, replay
         assert replay["task"]["status"] == "completed"

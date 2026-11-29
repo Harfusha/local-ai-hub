@@ -4,6 +4,25 @@ from typing import Any
 
 from .agent_task_models import ConcurrentTaskUpdateError
 
+def _session_bound_fields_missing(
+    task: Any,
+    payload: dict[str, Any],
+    idempotency_key: str,
+    *,
+    checkpoint: bool = False,
+) -> bool:
+    context = getattr(task, "context", None)
+    if not getattr(context, "session_id", ""):
+        return False
+    required = ("expected_binding", "expected_root", "expected_criteria")
+    if checkpoint:
+        required += ("expected_revision",)
+    return not idempotency_key or any(
+        key not in payload or payload[key] is None or payload[key] == "" or payload[key] == []
+        for key in required
+    )
+
+
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
     if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
@@ -290,6 +309,13 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         expected_binding = payload.get("expected_binding")
         if expected_binding is not None and target_status is not services_module.TaskStatus.CANCELLED:
             self._send(400, {"success": False, "error": "expected_binding is supported only for cancellation", "terminal": True, "retryable": False}); return
+        if target_status is services_module.TaskStatus.CANCELLED:
+            task_state = services_module.APP.agent_tasks.get(str(payload.get("task_id", "")))
+            if _session_bound_fields_missing(task_state, payload, idempotency_key):
+                self._send(409, {
+                    "success": False, "error": "session-bound transition requires exact binding and idempotency_key",
+                    "error_code": "task_binding_required", "terminal": True, "retryable": False,
+                }); return
         checkpoint_data = payload.get("checkpoint")
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return
@@ -361,6 +387,11 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 if "expected_criteria" not in payload:
                     raise services_module.CompletionGateError("expected goal binding requires acceptance criteria")
                 validate_expected_binding(task_state, payload["expected_binding"])
+            if _session_bound_fields_missing(task_state, payload, idempotency_key):
+                self._send(409, {
+                    "success": False, "error": "session-bound completion requires exact binding and idempotency_key",
+                    "error_code": "task_binding_required", "terminal": True, "retryable": False,
+                }); return
             if allow_adopt and task_owner and str(actor or "").strip() != task_owner:
                 task_state = services_module.APP.agent_tasks.claim(task_id, actor, actor=actor)
             task_context = getattr(task_state, "context", None)
@@ -446,9 +477,16 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 "terminal": True, "retryable": False,
             }); return
         checkpoint = services_module.TaskCheckpoint.from_dict(chk_data)
+        task_id = str(payload.get("task_id", ""))
+        task_state = services_module.APP.agent_tasks.get(task_id)
+        if _session_bound_fields_missing(task_state, payload, idempotency_key, checkpoint=True):
+            self._send(409, {
+                "success": False, "error": "session-bound checkpoint requires binding, expected_revision, and idempotency_key",
+                "error_code": "task_binding_required", "terminal": True, "retryable": False,
+            }); return
         try:
             task = services_module.APP.agent_tasks.checkpoint(
-                str(payload.get("task_id", "")),
+                task_id,
                 checkpoint,
                 response_budget_tokens=payload.get("response_budget_tokens"),
                 actor=actor,
@@ -504,9 +542,16 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         except Exception as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "resume":
+        task_id = str(payload.get("task_id", ""))
+        task_state = services_module.APP.agent_tasks.get(task_id)
+        if _session_bound_fields_missing(task_state, payload, idempotency_key):
+            self._send(409, {
+                "success": False, "error": "session-bound resume requires exact binding and idempotency_key",
+                "error_code": "task_binding_required", "terminal": True, "retryable": False,
+            }); return
         try:
             task = services_module.APP.agent_tasks.resume(
-                str(payload.get("task_id", "")),
+                task_id,
                 actor=actor,
                 idempotency_key=idempotency_key,
                 response_budget_tokens=payload.get("response_budget_tokens"),

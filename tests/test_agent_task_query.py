@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 from pathlib import Path
 import threading
 
@@ -9,7 +10,7 @@ import pytest
 import local_ai_hub.agent_tasks as agent_tasks
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskPage, TaskStore
+from local_ai_hub.agent_tasks import ConcurrentTaskUpdateError, GoalContract, TaskCheckpoint, TaskPage, TaskStore
 from local_ai_hub.client import HubClient
 from local_ai_hub import mcp_server
 
@@ -25,6 +26,41 @@ def _create(store: TaskStore, task_id: str, goal: str) -> None:
         ScopeContext(repository_id="repo-1", branch="main", task_id=task_id),
         task_id=task_id,
     )
+
+
+def test_task_checkpoint_rejects_stale_revision_from_independent_store_instances(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import local_ai_hub.agent_task_mutation as task_mutation
+
+    # Exercise the timestamp-collision edge without relying on system clock precision.
+    monkeypatch.setattr(task_mutation.time, "time", lambda: 1_800_000_000.0)
+    database = tmp_path / "shared-agent-state.sqlite3"
+    first = TaskStore(AgentStateStore(database))
+    second = TaskStore(AgentStateStore(database))
+    _create(first, "stale-checkpoint-task", "Protect checkpoint revisions")
+    stale = first.get("stale-checkpoint-task")
+    assert stale is not None
+
+    second.checkpoint(
+        stale.task_id,
+        TaskCheckpoint(phase="newer", next_action="keep this checkpoint"),
+        actor="agent",
+        idempotency_key="newer-checkpoint",
+    )
+
+    with pytest.raises(ConcurrentTaskUpdateError):
+        first.checkpoint(
+            stale.task_id,
+            TaskCheckpoint(phase="stale", next_action="must not overwrite"),
+            actor="agent",
+            idempotency_key="stale-checkpoint",
+            expected_revision=stale.updated_at,
+        )
+
+    current = first.get(stale.task_id)
+    assert current is not None
+    assert current.checkpoint.phase == "newer"
 
 
 def test_task_query_matches_goal_and_checkpoint_fields(store: TaskStore) -> None:
@@ -98,11 +134,12 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     config = tmp_path / "config.toml"
     project_root = Path(__file__).resolve().parents[1]
+    allowed_roots = json.dumps([project_root.as_posix(), tmp_path.as_posix()])
     config.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
-        f'\n[security]\nallowed_roots = ["{project_root.as_posix()}"]\n',
+        f"\n[security]\nallowed_roots = {allowed_roots}\n",
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
@@ -120,14 +157,14 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         app.close()
 
 
-def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(live_api) -> None:
+def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(live_api, tmp_path: Path) -> None:
     from local_ai_hub.agent_identity import ScopeContext
-    from local_ai_hub.project_config import resolve_project_context
-    from local_ai_hub.state_paths import configured_state_dir
     from urllib.parse import urlencode
 
     app, client = live_api
-    root = str(Path(__file__).resolve().parents[1])
+    project_root = tmp_path / "query-project"
+    project_root.mkdir()
+    root = str(project_root.resolve())
     rootless = client.create_task({"goal": "Root is required"}, task_id="query-rootless")
     assert rootless["success"] is False
     assert rootless["error_code"] == "root_required"
@@ -135,24 +172,37 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
         {"goal": "goal-needle", "acceptance_criteria": ["criterion-needle"]}, task_id="query-match", root=root
     )
     assert created["success"], created
-    assert client.post("/api/agent-state/tasks", {
+    checkpoint = client.post("/api/agent-state/tasks", {
         "action": "checkpoint",
         "task_id": "query-match",
         "root": root,
+        "expected_revision": created["task"]["updated_at"],
         "checkpoint": {
             "phase": "phase-needle",
             "next_action": "action-needle",
             "affected_paths": ["path-needle"],
             "blockers": ["blocker-needle"],
         },
-    })["success"]
+    })
+    assert checkpoint["success"], checkpoint
+    stale_checkpoint = client.post("/api/agent-state/tasks", {
+        "action": "checkpoint",
+        "task_id": "query-match",
+        "root": root,
+        "expected_revision": created["task"]["updated_at"],
+        "checkpoint": {
+            "phase": "stale-phase",
+            "next_action": "must not overwrite newer checkpoint",
+            "affected_paths": [],
+            "blockers": [],
+        },
+    })
+    assert stale_checkpoint["success"] is False
+    assert stale_checkpoint["status_code"] == 409
     assert client.create_task({"goal": "Newest unrelated task"}, task_id="query-other", root=root)["success"]
-    repository_id = resolve_project_context(
-        root, configured_state_dir(app.config)
-    ).coordination_id
     app.agent_tasks.create(
         GoalContract(goal="Owner-only task"),
-        ScopeContext(repository_id=repository_id, session_id="session-query-owner"),
+        ScopeContext(repository_id=created["task"]["context"]["repository_id"], session_id="session-query-owner"),
         task_id="query-owner",
         actor="distinct-owner",
         repo_root=root,

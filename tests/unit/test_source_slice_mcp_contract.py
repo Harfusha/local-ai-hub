@@ -118,6 +118,17 @@ def test_source_budget_trimming_returns_partial_page_with_cursor(tmp_path, monke
     assert payload["next_offset"] == len(payload["text"])
 
 
+def test_source_slice_honors_small_page_size_and_advances_offset(tmp_path):
+    source = tmp_path / "small.py"
+    source.write_text("abcdef\n", encoding="utf-8")
+
+    page = read_source_slice(str(tmp_path), "small.py", line_start=1, line_end=1, max_chars=1)
+
+    assert page["success"] is True
+    assert page["text"] == "a"
+    assert page["next_offset"] == 1
+
+
 def test_source_paginates_long_unicode_line_and_fences_revisions(tmp_path, monkeypatch):
     source = tmp_path / "plan.json"
     original = '"' + ("Příliš dlouhý řádek 🐱 " * 700) + '"\n'

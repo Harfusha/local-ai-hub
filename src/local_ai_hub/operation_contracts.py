@@ -2104,7 +2104,7 @@ def _cached_operation_parameters_schema(
             properties.update(deepcopy(conditional_properties))
 
     if tool == "local_ai_repo":
-        properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
+        properties["phase"] = {"type": "string", "enum": list(REPO_PHASES)}
         for field in ("max_tokens", "token_budget"):
             properties[field].update(minimum=0, maximum=100000)
         properties["steps"] = {
@@ -2229,16 +2229,6 @@ def _cached_operation_parameters_schema(
                 "required": [selector_field, "guarded"],
             },
             "then": {"required": ["task_id"]},
-        })
-    if tool == "local_ai_artifact":
-        parameters.setdefault("allOf", []).append({
-            "if": {
-                "properties": {selector_field: {"const": "source"}},
-                "required": [selector_field],
-            },
-            "then": {
-                "properties": {"max_chars": {"minimum": 0}},
-            },
         })
     if tool == "local_ai_coord" and "task_sync" in available_actions:
         parameters.setdefault("allOf", []).extend((
@@ -2631,10 +2621,6 @@ def validate_operation_arguments(
             nested_error = _validate_nested_schema(arguments[field], nested_schema, field, action)
             if nested_error:
                 return nested_error
-    if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
-        max_chars = arguments["max_chars"]
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
-            return "max_chars must be a non-negative integer for action='source'"
     if tool == "local_ai_coord" and action == "task_create":
         task_contract = arguments.get("contract")
         if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():

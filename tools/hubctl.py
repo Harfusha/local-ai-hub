@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.client import HubClient
 from local_ai_hub.config import load_config
 from local_ai_hub.llama_cpp_runtime import llama_cpp_backend_selection
-from local_ai_hub.process_utils import hidden_run_kwargs, terminate_tree
+from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state, terminate_tree
 
 ROOT_CONFIG = ROOT / "config.toml"
 ACTIVITY_MODES = ("active", "gaming", "maintenance", "preprocessing")
@@ -853,8 +853,26 @@ def main() -> int:
     if args.action == "dashboard":
         c = client(); print(c.base_url + "/dashboard"); return 0
     if args.action == "service-status":
-        path = Path(load_config(_config_arg(args.config))["server"]["state_dir"]) / "supervisor.status.json"
-        print(path.read_text(encoding="utf-8") if path.exists() else json.dumps({"running": False}, indent=2)); return 0
+        state_dir = Path(load_config(_config_arg(args.config))["server"]["state_dir"])
+        path = state_dir / "supervisor.status.json"
+        if not path.exists():
+            print(json.dumps({"running": False}, indent=2))
+            return 0
+        raw_status = path.read_text(encoding="utf-8")
+        try:
+            service_status_data = json.loads(raw_status)
+        except (TypeError, ValueError):
+            print(raw_status)
+            return 0
+        if isinstance(service_status_data, dict) and isinstance(service_status_data.get("supervisor_owner"), dict):
+            owner_state = process_owner_state(service_status_data["supervisor_owner"], state_dir, "supervisor")
+            service_status_data["supervisor_owner_state"] = owner_state
+            service_status_data["running"] = owner_state == "owned" if owner_state != "unknown" else None
+            service_status_data["status_stale"] = owner_state == "stale" if owner_state != "unknown" else None
+            print(json.dumps(service_status_data, indent=2, ensure_ascii=False))
+            return 0
+        print(raw_status)
+        return 0
     if args.action == "agent-state":
         if args.sub_arg == "storage-inventory":
             from local_ai_hub.agent_state_inventory import inspect_agent_state_inventory
@@ -920,6 +938,15 @@ def main() -> int:
         target_root = str(args.root.resolve()) if args.root else "."
         if args.task_id:
             res = c.get_plan(args.task_id, root=target_root)
+            if not isinstance(res, dict) or res.get("success") is not True:
+                if args.raw_json:
+                    print(json.dumps(res, indent=2))
+                else:
+                    error = res.get("error", "invalid plan response") if isinstance(res, dict) else "invalid plan response"
+                    print(f"Plan request failed: {error}", file=sys.stderr)
+                    if isinstance(res, dict) and isinstance(res.get("request_id"), str):
+                        print(f"request_id: {res['request_id']}", file=sys.stderr)
+                return 1
             if args.raw_json:
                 print(json.dumps(res, indent=2))
             else:
@@ -931,6 +958,15 @@ def main() -> int:
                     print(f"  [{t.get('work_status'):<12}] {tid:<20} {t.get('title')}")
             return 0
         res = c.list_plans(root=target_root)
+        if not isinstance(res, dict) or res.get("success") is not True:
+            if args.raw_json:
+                print(json.dumps(res, indent=2))
+            else:
+                error = res.get("error", "invalid plan response") if isinstance(res, dict) else "invalid plan response"
+                print(f"Plan request failed: {error}", file=sys.stderr)
+                if isinstance(res, dict) and isinstance(res.get("request_id"), str):
+                    print(f"request_id: {res['request_id']}", file=sys.stderr)
+            return 1
         if args.raw_json:
             print(json.dumps(res, indent=2))
         else:

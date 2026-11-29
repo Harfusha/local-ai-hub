@@ -797,7 +797,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
-            "goal": "wire task",
+            "contract": {"goal": "wire task"},
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
