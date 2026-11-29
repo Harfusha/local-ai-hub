@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Complete integration matrix and historical behavioral parity are not established. Windows/macOS interactive and OS screen-reader acceptance, installed-service/GPU evidence and signed/notarized release installation remain open. The broad Python run was interrupted by automatic approval review; bounded replacement cohorts passed after fixture isolation.",
+      "blocker": "Complete integration matrix and historical behavioral parity are not established. The 30fdd5e native run exposed Windows OpenGL startup and macOS Command+M minimization failures; reviewed fixes require fresh platform runtime evidence. Physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU evidence and signed/notarized installation remain open. Broad local Python run was interrupted by automatic approval review; bounded isolated replacement cohorts passed.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -101,7 +101,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Implementation through 8a6594a is committed: guided workspace, typed task/plan/knowledge workflows, semantic details, draft recovery, compact layout and backend contract fixes. Published source trees exactly match the locally verified trees. Local Rust 216/216, desktop/HTTP/knowledge 370 passed + 1 opt-in skip, event/ergonomics 94, MCP 20, five remaining regressions 5, command policy 38 and crash recovery 25 passed. See the final 2026-11-29 section of docs/DESKTOP_PARITY.md. Inspect fresh candidate CI and retain the draft until the remaining acceptance gates pass.",
+      "next_action": "Implementation and CI follow-up through e1baacd are committed: guided workspace, typed task/plan/knowledge workflows, semantic details, draft recovery, compact layout, backend contracts and macOS Command+M. Local Rust 218/218, desktop/HTTP/knowledge 370 passed + 1 opt-in skip, audit/registry 153, plus documented bounded regressions passed. All four bridge jobs passed at 30fdd5e (Windows 620; Linux and both macOS 619 each), with expected skips; Linux supervisor lifecycle passed separately. Assess fresh full integration and native-window outcomes, complete remaining historical behavioral and platform acceptance, and retain draft until release gates pass.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -143,7 +143,7 @@
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
         "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
       ],
-      "blocker": "Linux native input is available and no longer blocks acceptance. Windows/macOS interactive and OS screen-reader acceptance, candidate-bound performance/GPU measurements and signed release installation receipts remain pending.",
+      "blocker": "Windows software-rendered CI is not physical GPU evidence. macOS actual minimize acceptance needs the new runtime result. Full historical workflows, physical Windows/macOS and OS screen-reader acceptance, GPU and signed release installation receipts remain pending.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Linux native release window interaction passed project selection, command search, plan detail/edit/save/refresh and draft return. Dark/light layouts were checked at 1200x760 and 800x500; all 216 Rust tests include accessible names and compact card geometry. Inspect fresh candidate Windows/macOS/Linux smoke and integration jobs after push; keep OS screen-reader and signed-install evidence explicit.",
+      "next_action": "Linux native release interaction verified project selection, command search, plan detail/edit/save/refresh, draft return and scoped Knowledge task choices. Dark/light layouts were checked at 1200x760 and 800x500. Follow-up Rust 218/218 includes focused macOS minimize and text-preservation regressions. Windows CI now explicitly uses a checksum-pinned temporary software OpenGL runtime with provenance. Complete candidate-bound native-window and full integration checks, then remaining physical platform, OS screen-reader and release installation acceptance.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

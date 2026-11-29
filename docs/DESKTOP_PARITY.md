@@ -5,7 +5,33 @@ requested feature/verification matrix, not a second project plan. The authoritat
 work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
 maintained through the Local AI Hub planner API.
 
-## Current implementation snapshot — 2026-11-29 (code at `ef9c4b8b`)
+## Current verified workspace baseline
+
+The workspace redesign is published in PR #10 through source commit
+`8a6594a4e58fea74832ee9d24e2213eeafa380f2`; the CI follow-up through
+`e1baacd74114d71b6a93e127004afe1d885f06c6` adds native macOS minimization and
+corrects the static/contract checks and Windows runner graphics environment.
+The detailed [workspace evidence](#workspace-ux-and-local-acceptance--2026-11-29)
+records 370 passing focused Python tests with one existing opt-in skip, the
+additional bounded regression cohorts, and actual Linux native-window
+interaction. The follow-up Rust suite passes 218 tests. This supersedes the earlier statements that
+the work was unpushed or that Linux foreground interaction was unavailable.
+
+The final guided Knowledge layout was also inspected against the real isolated
+Hub: its four sections, readable scoped task choices, selected task state,
+preview entry point and scrollable handoff forms were visible and usable.
+Publication/resumption of a handoff was not exercised in that visual session.
+
+Candidate [native CI](https://github.com/Harfusha/local-ai-hub/actions/runs/46323938185)
+and [main CI](https://github.com/Harfusha/local-ai-hub/actions/runs/46323938156)
+provide the platform evidence for that candidate. Its four bridge jobs passed;
+Windows OpenGL startup and both macOS minimize checks failed. The initial main-CI
+lint and surface-audit/route-registry failures are corrected in the follow-up
+and pass locally. These local corrections are not passing platform receipts.
+The latest PR check list identifies subsequent candidates. Earlier
+snapshots below are retained as historical evidence, not current status.
+
+## Historical local implementation snapshot — 2026-11-29 (code at `ef9c4b8b`)
 
 - Local `HEAD` is `ef9c4b8b8fed3ebb45c9037cddb6f4af72c2c033`, contains
   `origin/master` at `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc`, and is
@@ -36,7 +62,7 @@ maintained through the Local AI Hub planner API.
 - Local checks for `50b0752f`: all 44 locked Rust tests, Clippy with warnings denied, `cargo fmt --check`, `git diff --check`, and locked desktop build passed. Focused Python task-create contract tests passed 3/3. These do not replace CI or interactive acceptance.
 - Overview shows queued/running workload counts when reported, labels server totals versus returned rows, and preserves unavailable values. Agent OS task creation serializes the canonical nested contract, line-based arrays, optional session context, and validated SLO object; invalid SLO JSON is rejected before confirmation. The mutation confirmation lists the exact nested contract and session scope. Full UI/CLI parity, platform/runtime and lifecycle acceptance, accessibility, security/performance audit, signed installer and release acceptance remain open. Keep the PR draft; no merge-readiness claim is made.
 
-## Active working snapshot — 2026-11-29 (base `4c6080c3`)
+## Historical local working snapshot — 2026-11-29 (base `4c6080c3`)
 
 - Local branch is `feat/native-desktop-hub`, `HEAD=4c6080c337b65623361888df662096056283e5cb`; local HEAD contains `origin/master` at `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc`. Local branch is 87 commits ahead of the remote feature branch. Remote PR #10 head remains `3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c`; PR is still open and draft. No push or merge has occurred.
 - The working tree contains the UX redesign in native navigation, view screens, local appearance, per-view state, keyed async operations, request-result inspection, tests, the plan and this parity register. The candidate builds; focused Rust tests and formatting/diff checks are recorded in the UX evidence section below. Full suites remain deferred until implementation is complete, per user instruction.
@@ -108,7 +134,7 @@ light Overview refresh for live telemetry samples or a health probe on other
 views. Views
 load explicitly. The searchable response inspector virtualizes visible
 rows, caps at 12,000 flattened fields and 8 MB adapter response, and exposes
-individual detail/copy. Native schema-specific tables, record details and a Kanban with separate declared/verified progress are implemented, alongside bounded trace pages and revision-aware actions. The historical dashboard's three canvases now have native equivalents: request throughput, p95 latency and queue-wait session samples, plus a request-duration chart; endpoint latency/traffic benchmark charts and bounded SSE follow are implemented. Runtime interaction/performance remain unverified; some action-specific presentations remain incomplete. The service
+individual detail/copy. Native schema-specific tables, record details and a Kanban with separate declared/verified progress are implemented, alongside bounded trace pages and revision-aware actions. The historical dashboard's three canvases now have native equivalents: request throughput, p95 latency and queue-wait session samples, plus a request-duration chart; endpoint latency/traffic benchmark charts and bounded SSE follow are implemented. Core Linux interaction is verified in the latest workspace evidence; complete action-specific and cross-platform acceptance remains open. The service
 lifecycle and desktop lifecycle remain separate. Closing during operations
 is blocked to avoid interrupting a mutation.
 
@@ -132,7 +158,7 @@ This is a UX/useability overlay on the historical dashboard and CLI inventories 
 | Keyboard/screen-reader, adaptable layout, long lists/long runs | Labels, wrapped long values, seven-section navigation, reduced cross-view resets | Implemented but unverified | Capture keyboard/accessibility and narrow/large/long-run scenarios; measure resources |
 | Old dashboard web UI and runtime routes | Web UI build/runtime removed by cutover; see architecture and CLI inventory | Not applicable/cancelled | Keep removed; no legacy path or compatibility behavior |
 
-No workflow is marked “implemented and verified” from source presence alone. The migration CI's smoke checks verify application launch/resource sampling only; they do not verify navigation usability, keyboard/screen-reader operation or the cross-screen journeys above. Actual visual screenshots and scenario results remain required before promotion. “Missing” above is limited to the unified onboarding/resume and integrated Home journey; other backend/screen capabilities are present but user experience remains incomplete.
+No workflow is marked “implemented and verified” from source presence alone. The migration CI's smoke checks verify application launch/resource sampling only; they do not verify navigation usability, keyboard/screen-reader operation or the cross-screen journeys above. The later workspace evidence records the verified Linux subset, including Home, project selection, task editing and Knowledge navigation. Broader workflow and platform acceptance remains required before promoting the complete rows above.
 
 ### PR #11/#12 canonicality check
 
@@ -144,14 +170,14 @@ The candidate builds successfully and targeted native tests cover appearance per
 
 | Scenario | Status | Evidence |
 |---|---|---|
-| First launch with no selected repository; online/offline/unknown Hub | NOT VERIFIED | Native window screenshot not captured |
-| Home → Projects → Work; preserve per-view filters and selections | Logic tested; UI NOT VERIFIED | `navigation_preserves_view_state_and_repository_scope`; no screenshot |
+| First launch with no selected repository; online/offline/unknown Hub | Online Linux entry screen visually verified; offline/unknown logic tested | Actual release window showed project onboarding and unavailable metrics without invented zeroes; complete offline first-run interaction remains open |
+| Home → Projects → Work; preserve per-view filters and selections | Core Linux navigation and task-draft return verified | Native project picker and command search were used; a changed plan-task title survived navigation to Plans and back, saved through the real bridge, and remained after F5; complete filter/selection matrix remains open |
 | Change repository while a request is active; no old-scope data displayed | Logic tested; UI NOT VERIFIED | `root_scope_change_discards_cached_view_payloads_and_fences_late_results`; no screenshot |
 | Distinct operations overlap; late result remains inspectable without IDs/raw JSON | Targeted tests passed; UI NOT VERIFIED | `ui_async_*` and `retained_result_tests`; no screenshot |
-| Light/Dark/System selection survives restart and follows system preference | Preference conversion tested; UI NOT VERIFIED | `appearance_round_trips_eframe_theme_preferences`; no screenshot |
-| Keyboard/screen-reader path, resize, large lists, long run and minimized state | NOT VERIFIED | Requires real window interaction and platform measurements |
+| Light/Dark/System selection survives restart and follows system preference | Light/Dark visually verified; preference conversion tested | Both appearances inspected in a real Linux window; full restart/system-preference matrix remains open |
+| Keyboard/screen-reader path, resize, large lists, long run and minimized state | Linux keyboard navigation and resize verified; remaining paths open | Ctrl/Cmd+K view search, project picker, 800×500 and 1200×760 layouts inspected; OS screen readers, large-inventory and candidate-bound long/minimized measurements remain separate gates |
 
-Attempted to launch the exact PR #10 debug executable with Windows Computer Use (`@oai/sky`); the helper returned `GetCursorPos failed: Access is denied. (0x80070005)`, and the refreshed app inventory did not expose the target window. No screenshot or visual-runtime claim is made. Repeat this scenario matrix and capture screenshots when the native window is targetable.
+The earlier Windows Computer Use attempt returned `GetCursorPos failed: Access is denied. (0x80070005)` and did not expose the target window. That remains a limitation of that Windows attempt. Later Linux native input was available and verified the subset recorded above; it does not replace physical Windows/macOS or OS screen-reader acceptance.
 
 ## Page-level parity matrix
 
@@ -932,3 +958,42 @@ The backend corrections include request-local task scope capture with a final li
 Automatic approval review interrupted the broad Python run after an unexpected request to `oraios-software.de`; no complete full-suite pass is claimed. Read-only investigation located matching usage and news GET calls in the separately installed managed Serena environment. The rejection does not establish which call triggered review or whether it completed. Fresh bounded verification used an offline Python socket guard, removed proxy forwarding, disabled Serena usage reporting, and isolated unrelated optional-tool/model startup in the relevant fixtures. The tracked native smoke and HTTP fixtures now disable code intelligence, optional installation, prewarm and model downloads and use a temporary installation root. The final 370-test cohort recorded no Python network denials. The guard is not a kernel sandbox for native programs.
 
 All 16 failures observed before interruption were resolved and passed their bounded regression cohorts. Full Python integration, the fresh Windows/macOS/Linux candidate matrix, OS screen-reader acceptance, installed-service lifecycle, GPU resource evidence, and signed/notarized release installation remain separate gates. The PR stays draft pending those results; the local evidence does not establish complete historical behavioral parity or release readiness.
+
+## Candidate CI follow-up — 2026-11-30
+
+At candidate `30fdd5e2`, all four native targets passed 216 Rust tests, release
+compilation, portable packaging and SBOM generation. The Windows bridge passed
+620 tests with one expected skip; Linux and both macOS bridge jobs each passed
+619 tests with two expected skips. The separate Linux supervisor lifecycle test
+also passed. These are real job results in native run `46323938185`.
+
+The same run exposed two distinct native-window issues. Windows provided an
+insufficient OpenGL implementation before its first window. Both macOS variants
+opened and focused their window, completed idle/active phases, then failed the
+minimized-window assertion. The pinned winit default menu has no Minimize item;
+the application now handles exact Command+M on focused macOS windows before
+text editors and sends the actual platform minimize command. Plain M, Ctrl+M,
+other modifier combinations, unfocused windows and other platforms remain
+unconsumed. The smoke assertion is unchanged.
+
+Windows CI now uses the pinned third-party `mmozeiko/build-mesa` LLVMpipe 26.3.1
+runtime, with its published archive digest checked before extraction. Only a
+copy of the unchanged release executable and app-local OpenGL DLL enter a fresh
+temporary runtime directory. Portable packages and release SBOMs remain separate.
+The job uploads explicit software-renderer provenance and does not present its
+measurements as physical GPU evidence.
+
+The main-CI follow-up restores required dynamic exports, removes undefined stale
+exports, imports the broker annotation type, reviews nine changed and six new
+HTTP audit rows, and updates exact registry/timeline fixtures. A misplaced stale
+job-error fixture now belongs to the metadata-only inventory regression where
+its assertions are meaningful. No audit gate, test exclusion or equality check
+was weakened.
+
+Local follow-up checks: 218 Rust tests, Clippy with warnings denied, formatting
+and the locked release build passed; the audit/registry files passed 153 tests;
+the two affected async-job cases and two existing workflow-contract cases
+passed. Full-repository Pyflakes (`src tools`) and Ruff (`src tools tests`), YAML
+parsing and whitespace checks passed. New platform runtime and full integration
+results must come from the subsequent candidate's checks; previous failures or
+cancelled runs are not counted as passing evidence.
