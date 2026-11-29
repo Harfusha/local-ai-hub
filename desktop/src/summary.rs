@@ -181,8 +181,106 @@ fn detected_capacity(value: &Value) -> String {
     }
 }
 
+fn reported_percent(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => "Unavailable".into(),
+        Some(value) => value
+            .as_f64()
+            .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent))
+            .map(|percent| format!("{percent:.1}%"))
+            .unwrap_or_else(|| "Unknown".into()),
+    }
+}
+
+fn gpu_utilization(gpu: &Value) -> String {
+    if gpu["telemetry_stale"].as_bool() == Some(true) {
+        "Stale".into()
+    } else if gpu["live_metrics"].as_bool() == Some(false) {
+        "Unavailable".into()
+    } else {
+        reported_percent(gpu.get("gpu_utilization_pct"))
+    }
+}
+
+fn gpu_inventory_line(gpu: &Value) -> String {
+    let name = gpu
+        .get("name")
+        .or_else(|| gpu.get("gpu_name"))
+        .unwrap_or(&Value::Null);
+    let shared =
+        gpu["integrated"].as_bool() == Some(true) || gpu["shared_memory"].as_bool() == Some(true);
+    let memory = if shared {
+        gpu.get("unified_memory_mb")
+            .filter(|value| value.as_f64().is_some_and(|number| number > 0.0))
+            .or_else(|| gpu.get("vram_total_mb"))
+    } else {
+        gpu.get("vram_mb")
+            .filter(|value| !value.is_null())
+            .or_else(|| gpu.get("vram_total_mb"))
+    };
+    let memory_label = if shared {
+        "shared/unified memory"
+    } else {
+        "dedicated VRAM"
+    };
+    format!(
+        "GPU: {} · {} MB {memory_label} · utilization {}",
+        crate::records::display(name),
+        memory
+            .map(detected_capacity)
+            .unwrap_or_else(|| "Unknown".into()),
+        gpu_utilization(gpu),
+    )
+}
+
 fn accelerator_memory_line(snapshot: &Value) -> String {
     let memory = &snapshot["vram_balancer"];
+    if !memory.is_object() {
+        let gpu = &snapshot["gpu"];
+        if !gpu.is_object() {
+            return "Accelerator memory telemetry: Unknown".into();
+        }
+        if gpu["telemetry_stale"].as_bool() == Some(true) {
+            return "Accelerator memory telemetry: Stale".into();
+        }
+        if gpu["available"].as_bool() == Some(false) {
+            return "Accelerator memory telemetry: Unavailable".into();
+        }
+        if gpu["live_metrics"].as_bool() != Some(true) {
+            return "GPU telemetry: inventory only; live memory use unavailable".into();
+        }
+        if gpu["available"].as_bool() != Some(true) {
+            return "Accelerator memory telemetry: Unavailable".into();
+        }
+        let shared = gpu["integrated"].as_bool() == Some(true)
+            || gpu["shared_memory"].as_bool() == Some(true);
+        let (label, used, total, utilization) = if shared {
+            (
+                "Shared or unified memory",
+                gpu.get("unified_memory_used_mb")
+                    .or_else(|| gpu.get("shared_memory_used_mb")),
+                gpu.get("unified_memory_mb"),
+                gpu.get("unified_memory_used_pct")
+                    .or_else(|| gpu.get("shared_memory_used_pct")),
+            )
+        } else {
+            (
+                "Dedicated VRAM",
+                gpu.get("vram_used_mb"),
+                gpu.get("vram_total_mb"),
+                gpu.get("vram_used_pct"),
+            )
+        };
+        return format!(
+            "{label}: {} / {} MB used · utilization {}",
+            used.map(crate::records::display)
+                .unwrap_or_else(|| "Unavailable".into()),
+            total
+                .map(detected_capacity)
+                .unwrap_or_else(|| "Unknown".into()),
+            reported_percent(utilization),
+        );
+    }
     if memory["telemetry_stale"].as_bool() == Some(true) {
         return "Accelerator memory telemetry: Stale".into();
     }
@@ -239,48 +337,59 @@ fn accelerator_memory_line(snapshot: &Value) -> String {
 }
 
 fn hardware_lines(snapshot: &Value) -> Vec<String> {
-    let hardware = &snapshot["hardware"];
+    let hardware = snapshot.get("hardware").unwrap_or(snapshot);
     let cpu = &hardware["cpu"];
     let ram = &hardware["ram"];
+    let ram_used = detected_capacity(&ram["used_gb"]);
+    let ram_percent = reported_percent(ram.get("used_pct"));
+    let ram_usage = if detected_capacity(&ram["total_gb"]) == "Unknown" {
+        "Unknown".into()
+    } else {
+        match (ram_used.as_str(), ram_percent.as_str()) {
+            (used, percent) if used != "Unknown" && percent != "Unavailable" => {
+                format!("{used} GB ({percent})")
+            }
+            (used, _) if used != "Unknown" => format!("{used} GB; utilization unavailable"),
+            (_, percent) if percent != "Unavailable" => format!("utilization {percent}"),
+            _ => "Unavailable".into(),
+        }
+    };
     let mut lines = vec![
         format!(
-            "CPU: {} · {} logical cores · live utilization unavailable",
+            "CPU: {} · {} logical cores · utilization {}",
             crate::records::display(&cpu["name"]),
             crate::records::display(&cpu["logical_cores"]),
+            reported_percent(snapshot.get("cpu_utilization_pct")),
         ),
         format!(
-            "RAM: {} GB total · {} GB available at detection · live utilization unavailable",
+            "RAM: {} GB total · {} GB available at detection · estimated use {ram_usage}",
             detected_capacity(&ram["total_gb"]),
             detected_capacity(&ram["available_gb"]),
         ),
     ];
-    if let Some(gpus) = hardware["gpus"].as_array() {
+    if let Some(gpus) = hardware.get("gpus").and_then(Value::as_array) {
         if gpus.is_empty() {
             lines.push("GPU inventory: None detected".into());
         }
         for gpu in gpus.iter().take(8) {
-            let shared = gpu["integrated"].as_bool() == Some(true)
-                || gpu["shared_memory"].as_bool() == Some(true);
-            let memory = if shared {
-                gpu.get("unified_memory_mb")
-                    .filter(|value| !value.is_null())
-                    .map(|value| format!("{} MB unified memory", detected_capacity(value)))
-                    .unwrap_or_else(|| "shared memory capacity unavailable".into())
-            } else {
-                format!("{} MB dedicated VRAM", detected_capacity(&gpu["vram_mb"]))
-            };
-            lines.push(format!(
-                "GPU: {} · {memory}",
-                crate::records::display(&gpu["name"]),
-            ));
+            lines.push(gpu_inventory_line(gpu));
         }
         if gpus.len() > 8 {
             lines.push(format!("{} more GPUs omitted", gpus.len() - 8));
         }
+        if snapshot["gpu"].is_object() {
+            lines.push(format!(
+                "Current GPU sample: {} · utilization {}",
+                crate::records::display(&snapshot["gpu"]["gpu_name"]),
+                gpu_utilization(&snapshot["gpu"]),
+            ));
+        }
+    } else if snapshot["gpu"].is_object() {
+        lines.push(gpu_inventory_line(&snapshot["gpu"]));
     } else {
         lines.push("GPU inventory: Unknown".into());
     }
-    if let Some(npus) = hardware["npus"].as_array() {
+    if let Some(npus) = hardware.get("npus").and_then(Value::as_array) {
         if npus.is_empty() {
             lines.push("NPU inventory: None detected".into());
         }
@@ -300,6 +409,18 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
         }
     } else {
         lines.push("NPU inventory: Unknown".into());
+    }
+    if snapshot.get("npu_utilization_pct").is_some() {
+        lines.push(format!(
+            "NPU utilization: {}",
+            reported_percent(snapshot.get("npu_utilization_pct")),
+        ));
+    }
+    if snapshot.get("igpu_utilization_pct").is_some() {
+        lines.push(format!(
+            "Integrated GPU utilization: {}",
+            reported_percent(snapshot.get("igpu_utilization_pct")),
+        ));
     }
     lines.push(accelerator_memory_line(snapshot));
     lines
@@ -1029,13 +1150,16 @@ mod tests {
         }));
         assert_eq!(
             lines[0],
-            "CPU: CPU · 16 logical cores · live utilization unavailable"
+            "CPU: CPU · 16 logical cores · utilization Unavailable"
         );
         assert_eq!(
             lines[1],
-            "RAM: 32.0 GB total · 12.5 GB available at detection · live utilization unavailable"
+            "RAM: 32.0 GB total · 12.5 GB available at detection · estimated use Unavailable"
         );
-        assert_eq!(lines[2], "GPU: GPU · 8192 MB dedicated VRAM");
+        assert_eq!(
+            lines[2],
+            "GPU: GPU · 8192 MB dedicated VRAM · utilization Unavailable"
+        );
         assert_eq!(lines[3], "NPU inventory: Unknown");
         assert_eq!(lines[4], "Accelerator memory telemetry: Stale");
         assert_eq!(hardware_lines(&json!({}))[2], "GPU inventory: Unknown");
@@ -1043,7 +1167,7 @@ mod tests {
             hardware_lines(
                 &json!({"hardware":{"gpus":[{"name":"iGPU","integrated":true,"unified_memory_mb":16384}]}})
             )[2],
-            "GPU: iGPU · 16384 MB unified memory"
+            "GPU: iGPU · 16384 MB shared/unified memory · utilization Unavailable"
         );
         assert_eq!(
             hardware_lines(&json!({"hardware":{"npus":[{"name":"NPU","runtime_available":true}]}}))
@@ -1055,7 +1179,52 @@ mod tests {
                          "gpus": [{"name": "GPU", "vram_mb": 0}]}
         }));
         assert!(zeros[1].starts_with("RAM: Unknown GB total · Unknown GB available"));
-        assert_eq!(zeros[2], "GPU: GPU · Unknown MB dedicated VRAM");
+        assert_eq!(
+            zeros[2],
+            "GPU: GPU · Unknown MB dedicated VRAM · utilization Unavailable"
+        );
+        let system = hardware_lines(&json!({
+            "cpu": {"name": "System CPU", "logical_cores": 8},
+            "cpu_utilization_pct": 45.2,
+            "ram": {"total_gb": 16.0, "available_gb": 8.0, "used_gb": 8.0, "used_pct": 50.0},
+            "gpus": [{"name": "Detected GPU", "vram_mb": 8192}],
+            "gpu": {"available": true, "live_metrics": true, "gpu_name": "Measured GPU",
+                    "gpu_utilization_pct": 75.0, "vram_used_mb": 4096,
+                    "vram_total_mb": 8192, "vram_used_pct": 50.0,
+                    "integrated": false, "telemetry_stale": false},
+            "npus": [{"name": "NPU"}], "npu_utilization_pct": 12.0
+        }));
+        assert_eq!(
+            system[0],
+            "CPU: System CPU · 8 logical cores · utilization 45.2%"
+        );
+        assert_eq!(
+            system[1],
+            "RAM: 16.0 GB total · 8.0 GB available at detection · estimated use 8.0 GB (50.0%)"
+        );
+        assert!(system[2].starts_with("GPU: Detected GPU · 8192 MB dedicated VRAM"));
+        assert_eq!(
+            system[3],
+            "Current GPU sample: Measured GPU · utilization 75.0%"
+        );
+        assert!(system[4].starts_with("NPU: NPU"));
+        assert_eq!(system[5], "NPU utilization: 12.0%");
+        assert_eq!(
+            system[6],
+            "Dedicated VRAM: 4096 / 8192 MB used · utilization 50.0%"
+        );
+        assert_eq!(
+            gpu_utilization(&json!({"gpu_utilization_pct": 75.0, "live_metrics": false})),
+            "Unavailable"
+        );
+        assert_eq!(
+            gpu_utilization(&json!({"gpu_utilization_pct": 75.0, "telemetry_stale": true})),
+            "Stale"
+        );
+        assert_eq!(
+            accelerator_memory_line(&json!({"gpu":{"available":false,"live_metrics":false}})),
+            "Accelerator memory telemetry: Unavailable"
+        );
         assert_eq!(
             accelerator_memory_line(&json!({"vram_balancer": {
                 "available": true, "telemetry_stale": false,
