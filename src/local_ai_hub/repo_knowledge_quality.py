@@ -101,7 +101,7 @@ def quality_report(catalog: Mapping[str, Any]) -> dict[str, Any]:
     ) -> None:
         item = rows[key]
         finding_id = "f-" + _digest_value([catalog["project_id"], code, *key, discriminator])[:24]
-        subject_fields = [item["revision"], item["freshness"], item.get("dependency_status", ""), discriminator]
+        subject_fields = [_digest_value(item["record"]), item["freshness"], item.get("dependency_status", ""), discriminator]
         if observation is not None:
             subject_fields.append(observation)
         if dependency is not None:

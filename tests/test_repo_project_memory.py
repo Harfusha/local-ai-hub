@@ -9,7 +9,6 @@ from local_ai_hub.repo_project_memory import (
     build_project_memory_record,
     list_project_memory,
     load_project_memory,
-    validate_project_memory_payload,
 )
 from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 
@@ -101,4 +100,27 @@ def test_memory_rejects_confidential_content_from_shared_git_store(tmp_path: Pat
             "key": "private_customer_data",
             "value": "Customer credential details",
             "sensitivity": "confidential",
+        })
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("confidence", True), ("confidence", float("nan")),
+    ("created_at", float("inf")), ("updated_at", -1),
+    ("expires_at", "tomorrow"),
+])
+def test_memory_rejects_invalid_numeric_metadata(tmp_path: Path, field: str, value: object):
+    store = _setup_repo(tmp_path)
+    with pytest.raises(RepoPlanValidationError):
+        build_project_memory_record(store, {
+            "record_id": "mem-invalid-metadata", "kind": "fact", "scope": "project",
+            "key": "safe_key", "value": "safe value", field: value,
+        })
+
+
+def test_memory_rejects_nonportable_evidence(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    with pytest.raises(RepoPlanValidationError, match="portable source references"):
+        build_project_memory_record(store, {
+            "record_id": "mem-invalid-evidence", "kind": "fact", "scope": "project",
+            "key": "safe_key", "value": "safe value", "evidence": [{"path": "README.md"}],
         })

@@ -17,6 +17,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Collection, Iterator, Mapping
 
 from .agent_events import AgentEvent, AgentStateStore
@@ -800,6 +801,32 @@ class MemoryStore:
             if target_record.status not in (MemoryStatus.QUARANTINED, MemoryStatus.REJECTED):
                 target_record = target_record.with_status(MemoryStatus.CANDIDATE)
 
+        effective_idempotency_key = idempotency_key or f"rec_{target_record.record_id}"
+        durable_kinds = (MemoryKind.FACT, MemoryKind.DECISION, MemoryKind.CONVENTION,
+                         MemoryKind.GOTCHA, MemoryKind.PLAYBOOK)
+        if target_record.scope is AgentScope.REPOSITORY and target_record.kind in durable_kinds:
+            if self._canonical_project_memory_root(target_record):
+                raise ValueError("repository memory must be published through canonical Git knowledge")
+        if (
+            effective_idempotency_key and target_record.scope in (AgentScope.TASK, AgentScope.BRANCH)
+            and target_record.status in (MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED)
+            and target_record.kind in durable_kinds
+        ):
+            stable_id = hashlib.sha256(
+                f"{target_record.scope.value}:{target_record.scope_id}:{effective_idempotency_key}".encode()
+            ).hexdigest()[:24]
+            target_record = replace(target_record, record_id=f"mem_{stable_id}")
+
+        project_id = self._publish_canonical_scoped_memory(target_record)
+        if project_id:
+            provenance = dict(target_record.provenance)
+            provenance["_agent_project_scope"] = {
+                "version": 2,
+                "repo_root": str(Path(provenance["root"]).resolve()),
+                "project_id": project_id,
+            }
+            target_record = replace(target_record, provenance=provenance)
+
         saved_record, duplicate, _ = self._record_event_and_save(
             target_record,
             actor=actor,
@@ -809,6 +836,118 @@ class MemoryStore:
         if not duplicate:
             self._auto_link_record(saved_record, actor=actor)
         return saved_record
+
+    @staticmethod
+    def _canonical_project_memory_root(record: MemoryRecord) -> bool:
+        root = record.provenance.get("root")
+        if not isinstance(root, str) or not root:
+            return False
+        try:
+            from .repo_knowledge import RepoKnowledgeStore
+
+            RepoKnowledgeStore(root).manifest()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def _publish_canonical_scoped_memory(self, record: MemoryRecord) -> str | None:
+        """Publish durable task/branch facts to Git before updating the local projection."""
+        if record.scope not in (AgentScope.TASK, AgentScope.BRANCH) or record.status not in (
+            MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED,
+        ):
+            return None
+        kind_map = {
+            MemoryKind.FACT: "fact", MemoryKind.DECISION: "decision",
+            MemoryKind.CONVENTION: "rule", MemoryKind.GOTCHA: "negative_knowledge",
+            MemoryKind.PLAYBOOK: "pattern",
+        }
+        kind = kind_map.get(record.kind)
+        if kind is None:
+            return None
+        root = record.provenance.get("root")
+        if not isinstance(root, str) or not root:
+            raise ValueError("durable task/branch memory requires a repository root")
+        from .evidence import EvidenceStore, _evidence_path_under_root, is_evidence_id
+        from .repo_knowledge import RepoKnowledgeStore
+        from .repo_project_memory import build_project_memory_record
+        from .repo_plan.storage import get_git_context
+
+        repo = RepoKnowledgeStore(root)
+        manifest, _ = repo.manifest()
+        if record.provenance.get("repository_id") not in (None, manifest["project_id"]):
+            raise ValueError("memory repository identity does not match the Git project")
+        scope_id = record.scope_id
+        task_revision = ""
+        if record.scope is AgentScope.TASK:
+            task = repo.get("task", scope_id, verify_sources=False)
+            if task["record"].get("project_id") != manifest["project_id"]:
+                raise ValueError("task memory belongs to another project")
+            task_revision = task["revision"]
+        else:
+            branch, _ = get_git_context(Path(root))
+            if not branch or branch != scope_id:
+                raise ValueError("branch memory must match the current Git checkout")
+
+        evidence = []
+        for ref in record.evidence_ids:
+            if is_evidence_id(ref):
+                state_db = self.state_store.db_path.parent
+                evidence_store = EvidenceStore(state_db) if (state_db / "evidence.sqlite3").is_file() else None
+                locator = evidence_store.export_portable_locator(ref, root=root) if evidence_store else None
+                if locator is None:
+                    raise ValueError("canonical memory evidence ID is unavailable or stale")
+                evidence.append(locator)
+                continue
+            source = _evidence_path_under_root(root, ref, strict=True)
+            if source is None:
+                raise ValueError("canonical memory evidence must resolve to a repository file")
+            digest = EvidenceStore._hash_source_file(source)
+            line_count = len(source.read_text(encoding="utf-8").splitlines())
+            evidence.append({
+                "schema_version": 1, "path": ref.replace("\\", "/"),
+                "content_digest": digest, "start_line": 1,
+                "end_line": max(1, line_count),
+            })
+
+        canonical = build_project_memory_record(repo, {
+            "record_id": record.record_id, "kind": kind,
+            "scope": record.scope.value, "scope_id": scope_id,
+            "key": record.key, "value": record.value,
+            "confidence": record.confidence, "source": record.source,
+            "sensitivity": "internal", "evidence": evidence,
+            "created_at": record.created_at, "updated_at": record.updated_at,
+            "expires_at": record.expires_at,
+        }, provenance={"origin_kind": "human_review"})
+        try:
+            existing = repo.get("memory", record.record_id, verify_sources=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            current = existing["record"]
+            if (
+                current["project_id"] == canonical["project_id"]
+                and current["payload"].get("scope") == canonical["payload"].get("scope")
+                and current["payload"].get("scope_id") == canonical["payload"].get("scope_id")
+                and current["payload"].get("kind") == canonical["payload"].get("kind")
+                and current["payload"].get("key") == canonical["payload"].get("key")
+                and current["payload"].get("value") == canonical["payload"].get("value")
+                and current.get("evidence") == canonical.get("evidence")
+            ):
+                return manifest["project_id"]
+            raise ValueError("canonical memory record already exists with different content")
+
+        def fence() -> bool:
+            if record.scope is AgentScope.TASK:
+                current = repo.get("task", scope_id, verify_sources=False)
+                return current["revision"] == task_revision and current["record"].get("project_id") == manifest["project_id"]
+            branch, _ = get_git_context(Path(root))
+            return branch == scope_id
+
+        repo.save(
+            canonical, expected_revision="", owner=f"memory:{record.record_id}",
+            idempotency_key=f"memory_{record.record_id}", authorize_write=fence,
+        )
+        return manifest["project_id"]
 
     def _record_event_and_save(
         self,
@@ -1068,8 +1207,19 @@ class MemoryStore:
         )
         if not current:
             raise KeyError(f"Memory record {record_id} not found")
+        if target_scope is AgentScope.REPOSITORY and self._canonical_project_memory_root(current):
+            raise ValueError("repository memory must be published through canonical Git knowledge")
 
         promoted = current.with_scope(target_scope, MemoryStatus.CONFIRMED)
+        project_id = self._publish_canonical_scoped_memory(promoted)
+        if project_id:
+            provenance = dict(promoted.provenance)
+            provenance["_agent_project_scope"] = {
+                "version": 2,
+                "repo_root": str(Path(provenance["root"]).resolve()),
+                "project_id": project_id,
+            }
+            promoted = replace(promoted, provenance=provenance)
         event = AgentEvent.create(
             stream_id=f"memory:{target_scope.value}:{promoted.key or promoted.record_id}",
             kind="memory.promoted",

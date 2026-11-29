@@ -34,6 +34,15 @@ _classify("agent_snapshots", "agent_events.py:AgentStateStore", "event replay an
           local="snapshot_id stream_id seq state created_at")
 _classify("agent_event_cursors", "agent_events.py:AgentStateStore", "event append/replay",
           local="stream_id last_seq first_retained_seq")
+_classify("agent_project_projection_records", "repo_agent_state.py:rebuild_agent_state_projection",
+          "canonical project record ownership during local projection rebuild",
+          local="repo_root record_kind record_id")
+_classify("agent_project_projection_snapshots", "repo_agent_state.py:ensure_agent_state_projection_current",
+          "local projection freshness fence",
+          local="repo_root generation")
+_classify("_hub_agent_state_filename_migration", "tools/state_migrations.py:update-only filename migration",
+          "idempotency and rollback-source verification for agent_state.sqlite3 promotion",
+          local="migration_id source_sha256")
 _classify("agent_tasks_projection", "agent_task_questions.py:TaskQuestionMixin; agent_task_plan.py:TaskPlanSyncMixin",
           "TaskStore create/get/list/transition/checkpoint; VerificationStore; HTTP/MCP",
           portable="task_id status contract checkpoint", curated="context owner created_at updated_at",
@@ -45,8 +54,7 @@ _classify("agent_task_search_grams", "agent_task_core.py:TaskCoreMixin", "TaskSt
 _classify("agent_task_search_index_state", "agent_task_core.py:TaskCoreMixin", "TaskStore search backfill",
           derived="task_id source_digest fields_digest grams_digest grams_count")
 _classify("agent_questions", "agent_task_questions.py:TaskQuestionMixin", "TaskStore ask/answer; task HTTP/MCP",
-          portable="question_id task_id status", curated="question answer asked_by answered_by created_at answered_at",
-          local="root session_id")
+          local="question_id root session_id task_id question answer status asked_by answered_by created_at answered_at")
 _classify("agent_memory_records", "agent_memory.py:MemoryStore", "ContextCompiler; TaskStore memory adoption; memory HTTP/MCP",
           portable="record_id kind scope key status contradicts_record_id supersedes_record_id expires_at",
           curated="scope_id value confidence source sensitivity quarantine_reason provenance created_at updated_at",
@@ -62,6 +70,24 @@ _classify("agent_incidents", "agent_incidents.py:IncidentStore", "CommandBroker;
           portable="incident_id operation_class error_class signature_hash resolved ignored expires_at",
           curated="redacted_message root_cause verified_fix confidence affected_paths created_at updated_at",
           local="state_revision attempts evidence_ids repository_key")
+_classify("agent_incidents_fts", "agent_events.py:AgentStateStore schema", "IncidentStore search; derived FTS5 index",
+          derived="operation_class error_class redacted_message root_cause verified_fix affected_paths agent_incidents_fts rank")
+_classify("agent_knowledge_links", "agent_context.py:ContextCompiler", "context link freshness and path queries",
+          derived="link_id source_id target_id relationship path revision valid created_at")
+_classify("laya_candidates", "laya_candidates.py:LayaCandidateStore", "local candidate review and training collection",
+          local="candidate_id repository_scope task_id session_id group_id content_hash status candidate_json created_at updated_at")
+_classify("laya_candidate_events", "laya_candidates.py:LayaCandidateStore", "local candidate review audit trail",
+          local="event_id candidate_id repository_scope task_id action metadata_json created_at")
+_classify("laya_dataset_snapshots", "laya_candidates.py:LayaCandidateStore", "local dataset preparation and export",
+          local="snapshot_id repository_scope snapshot_hash status manifest_json created_at")
+_classify("laya_dataset_assignments", "laya_candidates.py:LayaCandidateStore", "local train/calibration/test split assignment",
+          local="snapshot_id candidate_id group_id split_name content_hash")
+_classify("leases", "leases.py:ScopeLeaseStore", "local path-scoped write coordination",
+          local="lease_id owner root_id root_path path purpose created_at expires_at")
+_classify("lease_waits", "leases.py:ScopeLeaseStore", "local lease contention diagnostics",
+          local="owner blocked_by root_id requested_path updated_at")
+_classify("sqlite_stat1", "SQLite query planner", "local query planner statistics",
+          derived="tbl idx stat")
 _classify("agent_verification_receipts", "agent_verification.py:VerificationStore", "completion gates; CommandBroker; verification HTTP",
           curated="criterion passed observed_at expires_at repository_revision details",
           local="receipt_id task_id change_intent_id evidence_id command_id")
@@ -138,8 +164,11 @@ def inspect_agent_state_inventory(state_dir: Path | str) -> dict[str, Any]:
                 if kind == "shadow" and name in {
                     "agent_memory_fts_data", "agent_memory_fts_idx", "agent_memory_fts_content",
                     "agent_memory_fts_docsize", "agent_memory_fts_config",
+                    "agent_incidents_fts_data", "agent_incidents_fts_idx", "agent_incidents_fts_content",
+                    "agent_incidents_fts_docsize", "agent_incidents_fts_config",
                 }:
-                    rows.append({"table": name, "state": "classified", "owner": "agent_memory.py:MemoryStore",
+                    owner = "agent_memory.py:MemoryStore" if name.startswith("agent_memory_fts_") else "agent_events.py:AgentStateStore schema"
+                    rows.append({"table": name, "state": "classified", "owner": owner,
                                  "classification": "R", "consumer": "FTS5 derived index"})
                     continue
                 definition = _SCHEMA.get(name)

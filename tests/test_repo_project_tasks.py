@@ -7,6 +7,7 @@ import pytest
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_tasks import (
     build_project_task_record,
+    competing_project_task_attempts,
     list_project_tasks,
     load_project_task,
     validate_project_task_payload,
@@ -61,6 +62,17 @@ def test_build_and_validate_canonical_task(tmp_path: Path):
     all_tasks = list_project_tasks(store.root)
     assert len(all_tasks) == 1
     assert all_tasks[0]["id"] == "task-v4-core"
+
+
+def test_sibling_attempts_detected_even_when_started_from_different_parent_revisions():
+    tasks = [{"kind": "task", "payload": {
+        "task_id": task_id,
+        "previous_attempt": {"attempt_id": "task-parent", "parent_revision": revision},
+    }} for task_id, revision in (("attempt-a", "a" * 64), ("attempt-b", "b" * 64))]
+    assert competing_project_task_attempts(tasks) == {
+        "attempt-a": ["attempt-a", "attempt-b"],
+        "attempt-b": ["attempt-a", "attempt-b"],
+    }
 
 
 def test_project_task_inventory_fails_closed_on_invalid_json(tmp_path: Path):

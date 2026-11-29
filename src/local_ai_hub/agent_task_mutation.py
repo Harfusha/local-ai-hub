@@ -40,7 +40,7 @@ class TaskMutationMixin:
             or response_budget_tokens < 1
         ):
             raise ValueError("response_budget_tokens must be a positive integer")
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
 
@@ -190,7 +190,7 @@ class TaskMutationMixin:
                 or lease.attempt_id != attempt.attempt_id or lease.attempt_token != attempt.fencing_token):
             raise ValueError("invalid fenced work identity")
         with fencing_store.commit_guard(lease, paths):
-            current = self.get(task_id)
+            current = self._task_for_mutation(task_id)
             if (current is None or current.status is not TaskStatus.ACTIVE or current.owner != owner
                     or _task_scope_root(current) != _canonical_repository_root(root)):
                 raise PermissionError("task owner, state, or root does not match fenced work")
@@ -226,7 +226,7 @@ class TaskMutationMixin:
                 or lease.attempt_id != attempt.attempt_id or lease.attempt_token != attempt.fencing_token):
             raise ValueError("invalid fenced work identity")
         with fencing_store.commit_guard(lease, paths):
-            current = self.get(task_id)
+            current = self._task_for_mutation(task_id)
             if (current is None or current.owner != owner
                     or _task_scope_root(current) != _canonical_repository_root(root)):
                 raise PermissionError("task owner or root does not match fenced work")
@@ -266,7 +266,7 @@ class TaskMutationMixin:
                 or lease.attempt_id != attempt.attempt_id or lease.attempt_token != attempt.fencing_token):
             raise ValueError("invalid fenced work identity")
         with fencing_store.commit_guard(lease, paths):
-            current = self.get(task_id)
+            current = self._task_for_mutation(task_id)
             if (current is None or current.owner != owner
                     or _task_scope_root(current) != _canonical_repository_root(root)):
                 raise PermissionError("task owner or root does not match fenced work")
@@ -301,7 +301,7 @@ class TaskMutationMixin:
         actor: str = "agent",
     ) -> TaskState:
         """Advance receipt freshness without discarding checkpoint or owned state."""
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if current is None:
             raise KeyError(f"Task {task_id} not found")
         state_data = dict(current.checkpoint.state_data)
@@ -331,7 +331,7 @@ class TaskMutationMixin:
         reason: str = "rolled back to previous checkpoint",
         response_budget_tokens: int | None = None,
     ) -> TaskState:
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
 
@@ -395,7 +395,7 @@ class TaskMutationMixin:
             raise ValueError("session_id must be a nonempty canonical string")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("reason is required")
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if current is None:
             raise KeyError(f"Task {task_id} not found")
         if not isinstance(actor, str) or not actor or actor != current.owner:
@@ -438,7 +438,7 @@ class TaskMutationMixin:
         idempotency_key: str = "",
         response_budget_tokens: int | None = None,
     ) -> TaskState:
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
         resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
@@ -502,7 +502,7 @@ class TaskMutationMixin:
         idempotency_key: str = "",
         response_budget_tokens: int | None = None,
     ) -> TaskState:
-        current = self.get(task_id)
+        current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
 

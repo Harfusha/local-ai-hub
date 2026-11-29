@@ -151,7 +151,7 @@ def build_project_task_record(
         "payload": payload,
         "provenance": provenance or {"origin_kind": "manual"},
         "evidence": [],
-        "relations": [],
+        "relations": list(task.get("relations") or []),
     }
     validate_project_task_payload(record)
     return record
@@ -196,3 +196,18 @@ def list_project_tasks(repo_root: Path | str) -> list[dict[str, Any]]:
             raise _reject("Canonical task filename has an invalid identifier")
         tasks.append(load_project_task(repo_root, task_id))
     return tasks
+
+
+def competing_project_task_attempts(tasks: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Find sibling attempts from one portable task lineage; this is not a lock."""
+    groups: dict[str, list[str]] = {}
+    for record in tasks:
+        payload = record.get("payload", {})
+        previous = payload.get("previous_attempt") if isinstance(payload, dict) else None
+        if isinstance(previous, dict):
+            groups.setdefault(previous["attempt_id"], []).append(payload["task_id"])
+    return {
+        task_id: sorted(siblings)
+        for siblings in groups.values() if len(siblings) > 1
+        for task_id in siblings
+    }

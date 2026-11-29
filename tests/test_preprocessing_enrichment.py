@@ -47,6 +47,32 @@ def test_file_card_output_rejects_unbounded_model_fields():
             assert not valid({**card, field: ["x"] * (items_limit + 1)})
 
 
+def test_file_card_accepts_only_valid_structured_process_candidates():
+    card = {
+        "purpose": "Order rescheduling",
+        "symbols": [], "dependencies": [], "side_effects": [], "risks": [],
+        "tests": [], "keywords": [],
+        "evidence": [{"field": "process_flow", "value": "Paid orders are checked",
+                      "quote": "if not order.paid:"}],
+    }
+    flow = {
+        "entry": "payment",
+        "steps": [
+            {"id": "payment", "title": "Check payment", "kind": "decision"},
+            {"id": "reschedule", "title": "Reschedule order", "kind": "action"},
+            {"id": "reject", "title": "Reject unpaid order", "kind": "terminal"},
+        ],
+        "transitions": [
+            {"from": "payment", "to": "reschedule", "condition": "paid"},
+            {"from": "payment", "to": "reject", "condition": "unpaid"},
+        ],
+    }
+    valid = ProjectPreprocessor._valid_enriched_file_card
+    assert valid({**card, "process_flow": flow})
+    assert not valid({**card, "process_flow": {**flow, "entry": "missing"}})
+    assert not valid({**card, "unexpected": True})
+
+
 class _Noop:
     def __getattr__(self, name):
         return lambda *args, **kwargs: None
@@ -730,10 +756,22 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         **_enriched_card(),
         "purpose": "Payment retry identity",
         "side_effects": ["Payment retries reuse the same idempotency key."],
+        "process_flow": {
+            "entry": "payment_check",
+            "steps": [
+                {"id": "payment_check", "title": "Check payment retry", "kind": "decision"},
+                {"id": "charge", "title": "Charge with same request identity", "kind": "action"},
+            ],
+            "transitions": [{"from": "payment_check", "to": "charge", "condition": "retry is allowed"}],
+        },
         "evidence": [{
             "field": "side_effects",
             "value": "Payment retries reuse the same idempotency key.",
             "quote": "idempotency_key=idempotency_key",
+        }, {
+            "field": "process_flow",
+            "value": "Payment retry passes the same request identity to the gateway.",
+            "quote": "return gateway.charge(order_id, idempotency_key=idempotency_key)",
         }],
     }
     config = {
@@ -755,6 +793,9 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
     try:
         prep.enabled = True
         assert prep.register(str(root))["success"] is True
+        head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
+                                     capture_output=True, text=True).stdout.strip()
+        index_before = (root / ".git" / "index").read_bytes()
         digest = _card_ref(prep, root, "billing.py", (root / "billing.py").read_bytes())
         assert prep._file_card_enrichment_enabled()
         with closing(prep._connect()) as con:
@@ -769,6 +810,13 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         records = RepoKnowledgeStore(root).catalog()["records"]
         observations = [row for row in records if row["record"]["kind"] == "observation"]
         assert len(observations) == 1
+        processes = [row for row in records if row["record"]["kind"] == "process"]
+        assert len(processes) == 1
+        assert processes[0]["record"]["payload"]["flow"] == card["process_flow"]
+        assert processes[0]["record"]["payload"]["layer"] == "interpretation"
+        assert subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip() == head_before
+        assert (root / ".git" / "index").read_bytes() == index_before
         observation = observations[0]["record"]
         assert observation["payload"]["layer"] == "interpretation"
         assert observation["evidence"][0]["content_digest"] == digest
@@ -783,16 +831,23 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert len(business_context) == 1
         assert "unreviewed" in business_context[0].content.casefold()
         assert "idempotency key" in business_context[0].content.casefold()
+        process_context = context.get_elements_by_kind("business_process")
+        assert len(process_context) == 1
+        assert "interpretation" in process_context[0].content.casefold()
+        assert "Check payment retry" in process_context[0].content
+        assert process_context[0].element_id == f"business_process_{processes[0]['record']['id']}"
         unrelated_context = ContextCompiler(AgentStateStore(tmp_path / "context-unrelated.sqlite")).compile(
             ContextRequest(task_id="css-only", root=str(root), changed_paths=("styles.css",)),
         )
         assert not unrelated_context.get_elements_by_kind("business_observation")
+        assert not unrelated_context.get_elements_by_kind("business_process")
         (root / "billing.py").write_text(source.replace("idempotency_key=idempotency_key", "idempotency_key=other_key"),
                                           encoding="utf-8")
         stale_context = ContextCompiler(AgentStateStore(tmp_path / "context-stale.sqlite")).compile(ContextRequest(
             task_id="payment-retry-stale", root=str(root), changed_paths=("billing.py",),
         ))
         assert not stale_context.get_elements_by_kind("business_observation")
+        assert not stale_context.get_elements_by_kind("business_process")
         (root / "billing.py").write_text(source, encoding="utf-8")
         publish_files = subprocess.run(git_args + ["add", "-f", ".local-ai-hub/project.json",
                                                    ".local-ai-hub/knowledge"], capture_output=True)
@@ -809,6 +864,13 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert len(clone_observations) == 1, (clone_context.warnings, RepoKnowledgeStore(clone).catalog(),
                                               hashlib.sha256((clone / "billing.py").read_bytes()).hexdigest(), digest)
         assert clone_observations[0].element_id == business_context[0].element_id
+        clone_processes = [row for row in RepoKnowledgeStore(clone).catalog()["records"]
+                           if row["record"]["kind"] == "process"]
+        assert len(clone_processes) == 1
+        assert clone_processes[0]["record"]["id"] == processes[0]["record"]["id"]
+        clone_process_context = clone_context.get_elements_by_kind("business_process")
+        assert len(clone_process_context) == 1
+        assert clone_process_context[0].element_id == process_context[0].element_id
     finally:
         prep.close()
 

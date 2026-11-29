@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal, TypeAlias
 
 from local_ai_hub.operation_contracts import operation_actions
+from .task_memory_wire import restore_checkpoint_projection_fields
 
 CoordAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_coord", None))
 
@@ -130,7 +131,7 @@ def local_ai_coord(
     spec_content: str = "",
     expected_spec_revision: str = "",
 ) -> dict[str, Any]:
-    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
+    """Coordinate project-scoped task questions, memory, plans, and GPU reservations. Task-bound questions use the shared Git project and task ID; taskless questions stay session-local. Durable knowledge is published through the operator-reviewed Git workflow. Public actions remain limited to the contract enum and native peer agents are coordinated by the host."""
     from . import mcp_server as services_module
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
@@ -768,7 +769,9 @@ def local_ai_coord(
             "question_id": question_id, "task_id": task_id,
         }
         if action == "ask":
-            question_payload.update(session_id=session_id, question=question)
+            question_payload["question"] = question
+            if not task_id:
+                question_payload["session_id"] = session_id
         else:
             question_payload["answer"] = answer
         requested, _, _, budget_enabled = services_module._response_budget(action, {
@@ -853,6 +856,7 @@ def local_ai_coord(
             **task_kwargs,
         )
         task_projection = services_module._compact(task_result, "task_memory")
+        restore_checkpoint_projection_fields(task_result, task_projection)
         if (action == "task_list" and isinstance(task_result, dict)
                 and task_result.get("success") is True and task_result.get("tasks") == []
                 and isinstance(task_projection, dict) and task_projection.get("success") is True):

@@ -736,15 +736,17 @@ def run_live_smoke(root: Path) -> dict[str, object]:
             errors.append("live transcription smoke failed")
 
         smoke_root = str(root.resolve())
-        key = f"release-smoke-{int(time.time())}"
-        memory = client.coord("memory_record", root=smoke_root, key=key, value="ok", scope="repository", kind="fact")
-        record_id = str((memory.get("record") or {}).get("record_id") or "")
-        readback = client.coord("memory_get", root=smoke_root, record_id=record_id, scope="repository")
-        memory_ok = memory.get("success") is True and bool(record_id) and readback.get("success") is True and bool(readback.get("record"))
-        client.coord("memory_delete", root=smoke_root, record_id=record_id, scope="repository")
-        checks.append({"name": "live-agent-state-memory", "ok": memory_ok})
+        memory = client.coord(
+            "memory_record", root=smoke_root, key="release-smoke", value="must use Git",
+            scope="repository", kind="fact",
+        )
+        memory_ok = (
+            memory.get("success") is False
+            and memory.get("error") == "repository memory must be published through /api/repo/knowledge/manage"
+        )
+        checks.append({"name": "live-agent-state-rejects-sqlite-repository-memory", "ok": memory_ok})
         if not memory_ok:
-            errors.append("live Agent OS memory round-trip failed")
+            errors.append("repository memory did not fail closed to the Git publication workflow")
     except Exception as exc:
         errors.append(f"live smoke exception: {type(exc).__name__}")
 

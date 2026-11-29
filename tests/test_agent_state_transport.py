@@ -13,16 +13,28 @@ from local_ai_hub.agent_tasks import GoalContract, TaskStatus
 
 
 def _init_git_project(root: Path, project_id: str) -> None:
-    import json
     import subprocess
+    from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
     control = root / ".local-ai-hub"
     control.mkdir()
-    (control / "project.json").write_text(json.dumps({
-        "schema_version": 1, "project_id": project_id, "mode": "shared",
-    }), encoding="utf-8")
     (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    (root / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "README.md"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initialize"],
+                   check=True, timeout=15)
+    ensure_agent_os_layout(root)
+    RepoKnowledgeStore(root).bootstrap(
+        project_id, mode="shared", owner="transport-test",
+        idempotency_key=f"bootstrap-{project_id}", authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap project"],
+                   check=True, timeout=15)
 
 
 @pytest.fixture
@@ -46,11 +58,12 @@ enabled = true
     client = HubClient(config_path=str(cfg_path), auto_start=False)
 
     # Pre-populate a task
+    _init_git_project(tmp_path, "2a5b3665-75c1-4c2d-b5de-7ee837263b91")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(tmp_path, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Test Task"),
+        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
         ScopeContext(task_id="task-1", repository_id=repository_id),
         task_id="task-1",
         repo_root=str(tmp_path),
@@ -217,7 +230,10 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
     assert not any(call[0] == "STATUS" for call in calls)
 
     # local_ai_coord actions
-    c_res1 = mcp_mod.local_ai_coord(action="task_create", task_id="t1", contract={"goal": "g"})
+    c_res1 = mcp_mod.local_ai_coord(
+        action="task_create", task_id="t1",
+        contract={"goal": "g", "acceptance_criteria": ["task creation is valid"]},
+    )
     assert c_res1["success"] is True
     c_res_contract = mcp_mod.local_ai_coord(
         action="task_create",
@@ -234,7 +250,7 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
 
     c_res2 = mcp_mod.local_ai_coord(
         action="memory_record",
-        root=str(tmp_path), scope="repository",
+        root=str(tmp_path), scope="task", task_id="t1",
         key="k",
         value="v",
         ttl_seconds=3600,
@@ -245,14 +261,31 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
         if call[0] == "COORD" and call[1] == "memory_record"
     )
     assert memory_payload["root"] == str(tmp_path)
-    assert memory_payload["scope"] == "repository"
+    assert memory_payload["scope"] == "task"
     assert memory_payload["key"] == "k"
+
+    rejected_project_memory = mcp_mod.local_ai_coord(
+        action="memory_record", root=str(tmp_path), scope="repository",
+        key="project-fact", value="must use Git publication",
+    )
+    assert rejected_project_memory["success"] is False
+    assert rejected_project_memory["error"] == (
+        "repository memory must be published through /api/repo/knowledge/manage"
+    )
+    from local_ai_hub.operation_contracts import operation_parameters_schema
+    memory_record_rule = next(
+        rule for rule in operation_parameters_schema("local_ai_coord", mcp_mod.FEATURES)["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "memory_record"
+    )
+    assert "repository" not in memory_record_rule["then"]["properties"]["scope"]["enum"]
     assert memory_payload["value"] == "v"
     assert memory_payload["ttl_seconds"] == 3600
 
+    assert "memory_reap" not in mcp_mod.FEATURES.supported_coord_actions()
+
     c_res2_default = mcp_mod.local_ai_coord(
         action="memory_record",
-        root=str(tmp_path), scope="repository",
+        root=str(tmp_path), scope="task", task_id="t1",
         key="no-expiry-by-default",
         value="v",
     )
@@ -525,7 +558,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
             "key": "shared", "value": "repo-one" if root == repo_one else "repo-two",
         })
         memory_path = root / ".local-ai-hub" / "agent-os" / "memory"
-        memory_path.mkdir(parents=True)
+        memory_path.mkdir(parents=True, exist_ok=True)
         (memory_path / f"{canonical['id']}.json").write_text(json.dumps(canonical), encoding="utf-8")
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -885,13 +918,14 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
     app = LocalAIApp(str(cfg_path))
     repo_root = tmp_path / "verification-repo"
     repo_root.mkdir()
+    _init_git_project(repo_root, "f068af0a-f18b-4a89-8226-92c083378710")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Verification receipt fixture"),
+        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="session-route"),
         task_id="route-task",
         repo_root=str(repo_root),
@@ -1023,7 +1057,6 @@ def test_http_memory_delete_requires_verified_worktree_scope(tmp_path: Path):
 
 def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     import json
-    import subprocess
     import threading
     import urllib.request
     import urllib.error
@@ -1042,11 +1075,6 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
     _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
-                   check=True, timeout=15)
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
@@ -1093,7 +1121,6 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
 
 def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypatch):
     import json
-    import subprocess
     import threading
     import urllib.request
     import urllib.error
@@ -1112,11 +1139,6 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
     _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
-    subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
-                   check=True, timeout=15)
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
@@ -1457,11 +1479,12 @@ def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
     app = LocalAIApp(str(cfg_path))
     repo = tmp_path / "repo"
     repo.mkdir()
+    _init_git_project(repo, "2c5c9952-4a8f-4a32-9010-8dc321e0df47")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(repo, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Receipt schema fixture"),
+        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="api-token-default"),
         task_id="route-task",
         repo_root=str(repo),

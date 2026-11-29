@@ -43,9 +43,9 @@ def test_update_migrates_path_scoped_runtime_task_once(tmp_path: Path):
     first = run_state_migrations(state, create_backup=False)
     second = run_state_migrations(state, create_backup=False)
 
-    assert first["version"] == 13
+    assert first["version"] == 14
     assert second["status"] == "current"
-    assert read_state_version(state) == 13
+    assert read_state_version(state) == 14
     with closing(sqlite3.connect(db)) as con:
         status, lease_id, heartbeat, raw = con.execute(
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='legacy-task'"

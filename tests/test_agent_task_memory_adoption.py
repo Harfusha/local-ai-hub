@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import replace
+import hashlib
 import json
 import importlib.util
 import os
@@ -16,7 +17,7 @@ import pytest
 
 _agent_tasks_source = os.environ.get("T08_AGENT_TASKS_SOURCE")
 if _agent_tasks_source:
-    import local_ai_hub
+    importlib.import_module("local_ai_hub")
 
     _agent_tasks_spec = importlib.util.spec_from_file_location(
         "local_ai_hub.agent_tasks", _agent_tasks_source
@@ -113,12 +114,13 @@ def add_memory(
         },
         expires_at=expires_at,
     )
-    saved = memory.record(record, actor="user", idempotency_key=f"memory-{record.record_id}")
-    if (root is not None and scope is AgentScope.REPOSITORY
-            and status in {MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED}
+    if root is None or scope is not AgentScope.REPOSITORY:
+        return memory.record(record, actor="user", idempotency_key=f"memory-{record.record_id}")
+
+    if (status in {MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED, MemoryStatus.STALE}
             and sensitivity == "normal" and expires_at is None):
         from local_ai_hub.repo_knowledge import RepoKnowledgeStore
-        from local_ai_hub.repo_project_memory import build_project_memory_record
+        from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
 
         root.mkdir(parents=True, exist_ok=True)
         if not (root / ".git").exists():
@@ -127,8 +129,7 @@ def add_memory(
         if not gitignore.exists():
             gitignore.write_text(".local-ai-hub/local/\n", encoding="utf-8")
         config_dir = root / ".local-ai-hub"
-        memory_dir = config_dir / "agent-os" / "memory"
-        memory_dir.mkdir(parents=True, exist_ok=True)
+        config_dir.mkdir(parents=True, exist_ok=True)
         manifest_path = config_dir / "project.json"
         if not manifest_path.exists():
             project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, str(root.resolve())))
@@ -144,20 +145,57 @@ def add_memory(
                 "git", "-C", str(root), "-c", "user.name=Test", "-c",
                 "user.email=test@example.invalid", "commit", "--quiet", "-m", "test fixture",
             ], check=True, capture_output=True)
+        evidence = []
+        stale_source = None
+        if status is MemoryStatus.STALE:
+            stale_source = root / "src" / "current.py"
+            stale_source.parent.mkdir(parents=True, exist_ok=True)
+            stale_source.write_text("current = 1\n", encoding="utf-8")
+            evidence = [{
+                "schema_version": 1, "path": "src/current.py",
+                "content_digest": hashlib.sha256(stale_source.read_bytes()).hexdigest(),
+                "start_line": 1, "end_line": 1,
+            }]
         canonical = build_project_memory_record(RepoKnowledgeStore(root), {
-            "record_id": saved.record_id, "kind": "fact", "scope": "project",
+            "record_id": record.record_id, "kind": "fact", "scope": "project",
             "key": text, "value": text, "source": "acceptance_fixture", "sensitivity": "internal",
-        }, provenance={
-            "origin_kind": "acceptance_fixture", "volatile": volatile,
-            "evidence_ids": ["evidence-current"] if volatile else [],
-        })
-        (memory_dir / f"{saved.record_id}.json").write_text(
-            json.dumps(canonical), encoding="utf-8",
+            "evidence": evidence,
+        }, provenance={"origin_kind": "acceptance_fixture", "volatile": volatile})
+        store = RepoKnowledgeStore(root)
+        memory_path = memory_file_path(root, record.record_id)
+        memory_path.parent.mkdir(parents=True, exist_ok=True)
+        memory_path.write_text(json.dumps(canonical), encoding="utf-8")
+        if stale_source is not None:
+            stale_source.write_text("current = 2\n", encoding="utf-8")
+        project_id, _ = store.manifest()
+        return replace(
+            record,
+            scope_id=project_id["project_id"],
+            provenance={
+                **record.provenance,
+                "repository_id": project_id["project_id"],
+                "canonical_project_id": project_id["project_id"],
+            },
         )
-    return saved
+    return record
 
 
 def task_context(root: Path, *, memory: MemoryStore | None = None) -> ScopeContext:
+    root.mkdir(parents=True, exist_ok=True)
+    control = root / ".local-ai-hub"
+    if not (control / "project.json").is_file():
+        control.mkdir(exist_ok=True)
+        (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+        (control / "project.json").write_text(json.dumps({
+            "schema_version": 1,
+            "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+            "mode": "shared",
+        }), encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                       check=True, capture_output=True)
     coordination_id = repository_id(memory, root) if memory is not None else ""
     return ScopeContext(repository_id=coordination_id, branch="main", task_id="task-local")
 
@@ -339,14 +377,14 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
     root_a, root_b = tmp_path / "repo-a", tmp_path / "repo-b"
     root_a.mkdir()
     root_b.mkdir()
-    matching = incidents.capture(ToolOutcome(
+    incidents.capture(ToolOutcome(
         tool_name="command",
         error="scope-related failure",
         exit_code=1,
         repository_root=str(root_a),
         metadata={"root_cause": "scope the command before retry", "verified_fix": "limit scoped retry"},
     ))
-    same_root_other_agent = incidents.capture(ToolOutcome(
+    incidents.capture(ToolOutcome(
         tool_name="command", error="other agent failure", exit_code=1,
         repository_root=str(root_a), metadata={"verified_fix": "other agent only"},
     ))
@@ -363,7 +401,7 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
     try:
         task = tasks.create(
             _task_contract(goal="failure"),
-            ScopeContext(branch="main", task_id="incident-task"),
+            task_context(root_a),
             task_id="incident-context",
             repo_root=str(root_a),
         )
@@ -451,60 +489,26 @@ def test_task_memory_consumer_filters_foreign_root_from_leaky_store_results(
         assert item_ids == {current.record_id}, state.checkpoint.state_data.get("memory_context")
 
 
-def test_task_memory_consumer_requires_matching_coordination_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_task_memory_consumer_isolates_git_project_identity(
+    tmp_path: Path,
 ):
     tasks, memory, _ = build_task_store(tmp_path)
     root_a, root_b = tmp_path / "repo-a", tmp_path / "repo-b"
     root_a.mkdir()
     root_b.mkdir()
-    monkeypatch.setattr(
-        project_config_module,
-        "resolve_project_context",
-        lambda root, state_dir: SimpleNamespace(coordination_id="shared-repository"),
-    )
     same_root = add_memory(memory, root=root_a, text="shared namespace fact one")
     other_root_same_namespace = add_memory(
         memory, root=root_b, text="shared namespace fact two"
     )
-    different_namespace_record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
-        scope=AgentScope.REPOSITORY,
-        scope_id="different-repository",
-        key="different namespace fact",
-        value="different namespace fact",
-        status=MemoryStatus.CONFIRMED,
-        source="user",
-        provenance={
-            "root": str(root_a),
-            "repository_id": "different-repository",
-            },
-    )
-    different_namespace = memory.record(
-        different_namespace_record, actor="user", idempotency_key="different-namespace"
-    )
     same_root_other_record = add_memory(
         memory, root=root_a, text="second repository fact"
     )
-    records = (same_root, other_root_same_namespace, different_namespace, same_root_other_record)
-
-    class LeakyCompiler:
-        def compile(self, request):
-            assert request.coordination_id == "shared-repository"
-            return SimpleNamespace(
-                elements=tuple(
-                    SimpleNamespace(
-                        element_id=record.record_id,
-                        source_kind="memory_record",
-                        content=str(record.value),
-                    )
-                    for record in records
-                ),
-                warnings=(),
-            )
-
-    monkeypatch.setattr(memory, "find_for_context", lambda **kwargs: list(records))
-    tasks.set_memory_adoption(memory_store=memory, context_compiler=LeakyCompiler())
+    tasks.set_memory_adoption(
+        memory_store=memory,
+        context_compiler=ContextCompiler(
+            tasks.state_store, task_store=tasks, memory_store=memory,
+        ),
+    )
     token = with_agent("agent-a")
     try:
         task = tasks.create(
@@ -517,11 +521,8 @@ def test_task_memory_consumer_requires_matching_coordination_id(
         trace_context.reset_context(token)
 
     item_ids = {item["id"] for item in task.checkpoint.state_data["memory_context"]["items"]}
-    assert item_ids == {
-        same_root.record_id,
-        other_root_same_namespace.record_id,
-        same_root_other_record.record_id,
-    }
+    assert item_ids == {same_root.record_id, same_root_other_record.record_id}
+    assert other_root_same_namespace.record_id not in item_ids
 
 def test_resume_refreshes_memory_and_checkpoint_keeps_audit_bundle(tmp_path: Path):
     tasks, memory, _ = build_task_store(tmp_path)
@@ -651,16 +652,31 @@ def test_corrupt_record_and_deadline_fail_open_with_warning(tmp_path: Path, monk
     assert overdue["warnings"] == [{"code": "memory_lookup_deadline_exceeded"}]
 
 
-def test_stale_and_expired_memory_are_skipped_with_bounded_warnings(tmp_path: Path):
+def test_stale_canonical_memory_is_excluded_from_context(tmp_path: Path):
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
-    add_memory(memory, root=root, text="stale fact", status=MemoryStatus.STALE)
+    stale = add_memory(memory, root=root, text="stale fact", status=MemoryStatus.STALE)
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    assert RepoKnowledgeStore(root).get("memory", stale.record_id)["freshness"] == "stale"
+    compiled = ContextCompiler(
+        tasks.state_store, task_store=tasks, memory_store=memory,
+    ).compile(ContextRequest(
+        task_id="stale-memory-task", root=str(root), coordination_id=repository_id(memory, root),
+    ))
+    assert stale.record_id not in {item.element_id for item in compiled.elements}
+
+
+def test_expired_memory_is_skipped_with_bounded_warnings(tmp_path: Path):
+    tasks, memory, _ = build_task_store(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    context = task_context(root, memory=memory)
     add_memory(memory, root=None, text="expired fact", scope=AgentScope.GLOBAL, expires_at=time.time() - 1)
     token = with_agent("agent-a")
     try:
         task = tasks.create(
-            _task_contract(goal="skip stale context"), task_context(root), task_id="memory-stale",
+            _task_contract(goal="skip stale context"), context, task_id="memory-stale",
             repo_root=str(root),
     )
     finally:
@@ -669,7 +685,6 @@ def test_stale_and_expired_memory_are_skipped_with_bounded_warnings(tmp_path: Pa
     bundle = task.checkpoint.state_data["memory_context"]
     warning_codes = {item["code"] for item in bundle["warnings"]}
     assert bundle["items"] == []
-    assert "memory_stale_skipped" in warning_codes
     assert "memory_expired_skipped" in warning_codes
     assert len(bundle["warnings"]) <= 8
 
@@ -744,10 +759,11 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
         trace_context.reset_context(token)
     record_task_receipt(tasks, task.task_id)
 
-    with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
-        tasks.checkpoint(task.task_id, TaskCheckpoint(phase="work", state_data={"progress": 1}), actor="test")
-    stored = tasks.get(task.task_id)
+    stored = tasks.checkpoint(
+        task.task_id, TaskCheckpoint(phase="work", state_data={"progress": 1}), actor="test",
+    )
     assert stored is not None
+    assert stored.checkpoint.state_data["memory_audit_pending"] is True
     with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
         tasks._validate_memory_audit(stored)
     tasks._validate_memory_audit(replace(
@@ -811,13 +827,14 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
+    context = task_context(root, memory=memory)
     record = add_memory(memory, root=root, text="authoritative fact")
     token = with_agent("agent-a")
     task_id = "transition-memory-invariant"
     try:
         task = tasks.create(
             _task_contract(goal="Preserve authoritative fact through transition checkpoints"),
-            task_context(root),
+            context,
             task_id=task_id,
             repo_root=str(root),
     )
@@ -1009,6 +1026,8 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
     root_a, root_b = tmp_path / "repo-a", tmp_path / "repo-b"
     root_a.mkdir()
     root_b.mkdir()
+    context_a = task_context(root_a, memory=memory)
+    task_context(root_b, memory=memory)
     current = add_memory(memory, root=root_a, text="current repository fact")
     foreign_repo = add_memory(memory, root=root_b, text="foreign repository fact")
     same_repository_agent_fact = add_memory(memory, root=root_a, text="another agent's repository fact")
@@ -1030,7 +1049,9 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
     )
     tasks.set_memory_adoption(memory_store=memory, context_compiler=compiler)
     task_id = "blackboard-memory-scope"
-    context = ScopeContext(repository_id=repository_id(memory, root_a), branch="main", task_id=task_id)
+    context = ScopeContext(
+        repository_id=context_a.repository_id, branch="main", task_id=task_id,
+    )
 
     token = with_agent("agent-a")
     try:
