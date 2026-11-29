@@ -258,6 +258,7 @@ def main() -> int:
     parser.add_argument("--model", type=str, default="", help="Model name for caveman compression (defaults to configured model)")
     parser.add_argument("--staging-dir", type=Path, default=None, help="Directory for backups and candidates")
     parser.add_argument("--task-id", type=str, default="", help="Task ID for task lookup")
+    parser.add_argument("--critic-review", action="store_true", help="Run and record the configured independent critic for a verified execution task")
     parser.add_argument("--status", type=str, default="", help="Task status filter (planned, active, verifying, completed, failed, blocked)")
     parser.add_argument("--complete", action="store_true", help="Mark task as completed")
     parser.add_argument("--fail", action="store_true", help="Mark task as failed")
@@ -273,8 +274,6 @@ def main() -> int:
     parser.add_argument("--knowledge-mode", choices=["shared", "review_only", "read_only"], default="shared")
     parser.add_argument("--preview-digest", default="", help="Exact reviewed handoff export digest")
     parser.add_argument("--include-historical-verification", action="store_true", help="Include redacted historical receipt summaries in handoff export")
-    parser.add_argument("--after-task-id", default="", help="Offline migration continuation cursor")
-    parser.add_argument("--snapshot", default="", help="Expected offline task inventory snapshot")
     parser.add_argument("--handoff-id", default="", help="Portable Agent OS handoff ID")
     parser.add_argument("--base", default="", help="Base Git commit/ref for committed knowledge diff")
     parser.add_argument("--head", default="HEAD", help="Head Git commit/ref for committed knowledge diff")
@@ -299,8 +298,8 @@ def main() -> int:
             parser.error(f"Action '{args.action}' takes no arguments")
         requested_mode = None
     elif args.action == "knowledge":
-        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "legacy-task-batch", "legacy-memory-batch", "legacy-incident-batch", "projection-rebuild", "execution-publish"}:
-            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, handoff-preflight, diff, batch-preview, batch-apply, batch-recover, legacy-task-batch, legacy-memory-batch, legacy-incident-batch, projection-rebuild or execution-publish")
+        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild", "execution-publish"}:
+            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, handoff-preflight, diff, batch-preview, batch-apply, batch-recover, projection-rebuild or execution-publish")
         if args.root is None:
             parser.error("knowledge requires an explicit --root")
         if args.sub_arg in {"init", "save", "review"} and (not args.apply or args.dry_run):
@@ -378,11 +377,11 @@ def main() -> int:
                 from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
 
                 root = str(store.root)
-                client = HubClient(config_path=_config_arg(args.config))
+                hub_client = HubClient(config_path=_config_arg(args.config))
                 try:
-                    response = client.get_task(args.task_id, root=root)
+                    response = hub_client.get_task(args.task_id, root=root)
                 finally:
-                    client.close()
+                    hub_client.close()
                 if response.get("success") is not True or not isinstance(response.get("task"), dict):
                     print(json.dumps({"success": False, "error": "Scoped task unavailable"}))
                     return 1
@@ -435,54 +434,6 @@ def main() -> int:
                 result = checkout_sync_status(store.root)
                 print(json.dumps(result, indent=2, ensure_ascii=False))
                 return 0 if result["complete"] and result["state"] == "clean_shared_paths" else 1
-            if args.sub_arg == "legacy-task-batch":
-                from local_ai_hub.agent_state_migration import preview_legacy_task_batch
-                from local_ai_hub.repository_scope import authorized_repository_root
-
-                if args.apply or not 1 <= args.limit <= 16:
-                    parser.error("legacy-task-batch is read-only; use --limit 1 through 16")
-                config = load_config(_config_arg(args.config))
-                authorized_repository_root(config, str(store.root))
-                result = preview_legacy_task_batch(
-                    config["server"]["state_dir"], store, limit=args.limit,
-                    after_task_id=args.after_task_id, expected_snapshot=args.snapshot,
-                )
-                print(json.dumps(result, indent=2, ensure_ascii=False))
-                return 0 if result["inventory_complete"] and all(
-                    row["state"] in {"review_required", "already_published"} for row in result["states"]
-                ) else 1
-            if args.sub_arg == "legacy-memory-batch":
-                from local_ai_hub.agent_state_migration import preview_legacy_memory_batch
-                from local_ai_hub.repository_scope import authorized_repository_root
-
-                if args.apply or not 1 <= args.limit <= 16:
-                    parser.error("legacy-memory-batch is read-only; use --limit 1 through 16")
-                config = load_config(_config_arg(args.config))
-                authorized_repository_root(config, str(store.root))
-                result = preview_legacy_memory_batch(
-                    config["server"]["state_dir"], store, limit=args.limit,
-                    after_record_id=args.after_task_id, expected_snapshot=args.snapshot,
-                )
-                print(json.dumps(result, indent=2, ensure_ascii=False))
-                return 0 if result["inventory_complete"] and all(
-                    row["state"] in {"review_required", "already_published"} for row in result["states"]
-                ) else 1
-            if args.sub_arg == "legacy-incident-batch":
-                from local_ai_hub.agent_state_migration import preview_legacy_incident_batch
-                from local_ai_hub.repository_scope import authorized_repository_root
-
-                if args.apply or not 1 <= args.limit <= 16:
-                    parser.error("legacy-incident-batch is read-only; use --limit 1 through 16")
-                config = load_config(_config_arg(args.config))
-                authorized_repository_root(config, str(store.root))
-                result = preview_legacy_incident_batch(
-                    config["server"]["state_dir"], store, limit=args.limit,
-                    after_incident_id=args.after_task_id, expected_snapshot=args.snapshot,
-                )
-                print(json.dumps(result, indent=2, ensure_ascii=False))
-                return 0 if result["inventory_complete"] and all(
-                    row["state"] in {"review_required", "already_published"} for row in result["states"]
-                ) else 1
             if args.sub_arg == "projection-rebuild":
                 from local_ai_hub.repo_agent_state import rebuild_agent_state_projection
                 from local_ai_hub.repository_scope import authorized_repository_root
@@ -505,7 +456,7 @@ def main() -> int:
                 )
                 tasks = response.get("tasks")
                 if response.get("success") is not True or not isinstance(tasks, list):
-                    print(json.dumps({"success": False, "error": "Scoped legacy task inventory unavailable"}))
+                    print(json.dumps({"success": False, "error": "Scoped task snapshot inventory unavailable"}))
                     return 1
                 result = preflight_task_handoffs(
                     store, tasks[:args.limit],
@@ -1067,15 +1018,26 @@ def main() -> int:
         return 0
     if args.action == "execution":
         if not args.task_id or args.root is None:
-            print("Execution status requires --task-id and --root.", file=sys.stderr)
+            print("Execution requires --task-id and --root.", file=sys.stderr)
             return 1
         if args.complete or args.fail:
-            print("Execution status is read-only; use tasks for lifecycle transitions.", file=sys.stderr)
+            print("Execution is read-only; use tasks for lifecycle transitions.", file=sys.stderr)
             return 1
         c = HubClient(config_path=_config_arg(args.config))
+        critic_result = None
+        if args.critic_review:
+            critic_result = c.coord(
+                "critic_review", root=str(args.root.resolve()), task_id=args.task_id,
+            )
+            if critic_result.get("success") is not True:
+                if args.raw_json:
+                    print(json.dumps(critic_result, indent=2, ensure_ascii=False))
+                else:
+                    print(f"Critic review unavailable: {critic_result.get('error', 'request failed')}", file=sys.stderr)
+                return 1
         result = c.verify_completion(args.task_id, root=str(args.root.resolve()))
         if args.raw_json:
-            print(json.dumps(result, indent=2, ensure_ascii=False))
+            print(json.dumps({**result, **({"critic_review_result": critic_result} if critic_result else {})}, indent=2, ensure_ascii=False))
         if result.get("success") is not True:
             if not args.raw_json:
                 print(f"Execution status unavailable: {result.get('error', 'request failed')}", file=sys.stderr)
@@ -1087,6 +1049,11 @@ def main() -> int:
                 print("Task has no verified execution contract.", file=sys.stderr)
             return 1
         if not args.raw_json:
+            if critic_result:
+                review = critic_result.get("critic_review", {})
+                print(f"Critic review: {review.get('status', 'unknown')} · identity verified: {review.get('identity_verified', False)}")
+                if review.get("reason"):
+                    print(f"  Reason: {review['reason']}")
             from local_ai_hub.verified_execution import execution_resume_summary
 
             print(f"Task: {args.task_id}")

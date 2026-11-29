@@ -352,13 +352,12 @@ def copy_install_tree(
     return success
 
 
-def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dict[str, Any]:
+def migrate_release_state(state_dir: Path) -> dict[str, Any]:
     """Run ordered state migrations and the v8 vector reset for installer paths."""
-    result = run_state_migrations(state_dir, create_backup=create_backup)
+    result = run_state_migrations(state_dir)
     version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     if version_parts(version) >= (8, 0, 0):
-        needs_reset_backup = create_backup and result.get("status") != "initialize"
-        reset = apply_embedding_reset(state_dir, create_backup=needs_reset_backup)
+        reset = apply_embedding_reset(state_dir)
         result["embedding_reset"] = reset["status"]
         result["embedding_reset_backup"] = reset.get("backup")
         for state_backup in result.get("backups", []):
@@ -2217,7 +2216,7 @@ def generate_provider_plugin_skills() -> None:
         bundle = SOURCE_ROOT / "plugins" / provider / "local-ai-hub" / "skills"
         for skill in skills:
             source = SOURCE_ROOT / "skills" / skill
-            if not source.is_dir() and skill == "local-ai-orchestrator":
+            if skill == "local-ai-orchestrator" and not (source / "SKILL.md").is_file():
                 source = SOURCE_ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / skill
             target = bundle / skill
             if not source.is_dir():
@@ -4163,7 +4162,7 @@ def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
 
 def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> None:
     sync_packaged_defaults()
-    if install_dir.resolve() != SOURCE_ROOT.resolve():
+    if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
         sync_packaged_defaults(install_dir)
     write_all_generated(cfg, install_dir, hub_python, serena)
     sync_generated_prompt_policies()

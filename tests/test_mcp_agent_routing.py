@@ -693,7 +693,7 @@ def test_public_action_parameters_are_explicit_literals() -> None:
     expected["local_ai_coord"].update({
         "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
         "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
-        "plan_board_view", "plan_adopt_legacy_board", "plan_bind_task",
+        "plan_board_view", "plan_bind_task",
         "plan_reconcile_steering", "task_claim", "record_native_receipt",
         "task_heartbeat", "task_cleanup_worktree", "task_repair_session",
         "task_zombie_reap", "curate_dataset",
@@ -1412,7 +1412,7 @@ def test_invalid_task_action_excludes_orchestration() -> None:
     assert "peer subagents" in result["error"]
 
 
-def test_eval_suite_requires_dashboard_diagnostics_gate(monkeypatch) -> None:
+def test_eval_suite_requires_diagnostics_gate(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
     def post(path, payload, **kwargs):

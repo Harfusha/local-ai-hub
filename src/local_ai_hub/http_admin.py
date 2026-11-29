@@ -18,7 +18,7 @@ def _installed_hub_version() -> str | None:
 class HTTPAdminMixin:
     def _handle_post_config_update(self, payload: dict[str, Any]) -> None:
         from . import http_server as services_module
-        from .dashboard_contracts import dashboard_settings_patch
+        from .settings_contracts import settings_patch
 
         app = services_module.APP
         action = str(payload.get("action", "update")).strip().lower()
@@ -39,7 +39,7 @@ class HTTPAdminMixin:
             self._send(400, {"success": False, "error": "settings must be an object"})
             return
         try:
-            patch = dashboard_settings_patch(requested)
+            patch = settings_patch(requested)
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc)})
             return
@@ -293,19 +293,31 @@ class HTTPAdminMixin:
     def _handle_get_live(self, query: Mapping[str, list[str]]) -> None:
         from . import http_server as services_module
         after = int((query.get("after") or [0])[0])
+        before_values = query.get("before")
+        before = int(before_values[0]) if before_values else None
+        if not 0 <= after < (1 << 63) or (before is not None and (not 1 <= before < (1 << 63) or after != 0)):
+            self._send(400, {"success": False, "error": "Invalid activity cursor"})
+            return
         limit_param = query.get("limit")
         default_limit = 50 if after == 0 else 200
         limit = int((limit_param or [default_limit])[0])
         compact_param = (query.get("compact") or ["1"])[0].lower() in {"1", "true", "yes"}
         max_batch = int(services_module.APP.config.get("monitoring", {}).get("live_max_batch", 200))
-        self._send(200, services_module.APP.telemetry.live(after, min(limit, max_batch), compact=compact_param))
+        self._send(200, services_module.APP.telemetry.live(after, min(limit, max_batch),
+                                                           compact=compact_param, before=before))
 
     def _handle_get_live_status(self, query: Mapping[str, list[str]]) -> None:
         from . import http_server as services_module
         light = str((query.get("light") or ["0"])[0]).lower() in {"1", "true", "yes"}
         if not services_module.detailed_diagnostics_enabled(getattr(services_module.APP, "config", {}), store=getattr(services_module.APP, "debug_traces", None)):
             light = True
-        scope = str((query.get("scope") or ["process"])[0])
+        scopes = query.get("scope", ["process"])
+        if len(scopes) != 1 or scopes[0] not in {"process", "window"}:
+            self._send(400, {
+                "success": False, "error": "scope must be 'process' or 'window'",
+                "terminal": True, "retryable": False,
+            }); return
+        scope = scopes[0]
         status = services_module.APP.realtime_status(light=light, scope=scope)
         if isinstance(self.server, services_module.LocalAIHTTPServer):
             status["http_concurrency"] = self.server.concurrency_stats()

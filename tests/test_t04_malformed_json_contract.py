@@ -7,8 +7,8 @@ def _client(tmp_path):
     config = tmp_path / "client.toml"
     state = (tmp_path / "state").as_posix()
     config.write_text(
-        f"[server]\nport=39123\nstate_dir='{state}'\n"
-        "[client]\nmax_request_timeout_seconds=5\n",
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f"[server]\nport=39123\nstate_dir='{state}'\n"
+        "[client]\nmax_request_timeout_seconds=5\n")),
         encoding="utf-8",
     )
     return HubClient(config_path=str(config), auto_start=False)

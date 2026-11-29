@@ -507,6 +507,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/delivery"
           }
+        },
+        "verified_execution": {
+          "type": "object",
+          "maxProperties": 8
         }
       }
     }

@@ -730,7 +730,7 @@ def test_embedding_fingerprint_change_is_degraded_and_preserves_rows(tmp_path: P
     assert embedder.calls == 1
 
 
-def test_legacy_embedding_space_recovery_does_not_select_embedding_blobs(
+def test_missing_embedding_space_is_rejected_without_reading_old_vectors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     root = tmp_path / "repo"
@@ -761,13 +761,15 @@ def test_legacy_embedding_space_recovery_does_not_select_embedding_blobs(
         str(root), workspace=workspace, paths=["stable.py"]
     )
 
-    assert result["success"] is True
+    assert result["success"] is False
+    assert result["error"] == "embedding_space_rebuild_required"
+    assert "explicit workspace reindex" in result["recovery_instruction"]
     with closing(connect()) as con:
-        assert store._stored_workspace_embedding_space(con, workspace) == "space-a"
+        assert store._stored_workspace_embedding_space(con, workspace) is None
 
     normalized_statements = [" ".join(statement.upper().split()) for statement in statements]
     assert any(
-        "SELECT DISTINCT COALESCE(TRIM(CAST(EMBEDDING_SPACE AS TEXT)), '')" in statement
+        "SELECT 1 FROM CHUNKS WHERE WORKSPACE=" in statement and "EMBEDDING IS NOT NULL" in statement
         for statement in normalized_statements
     ), normalized_statements
     assert not any(
@@ -776,7 +778,7 @@ def test_legacy_embedding_space_recovery_does_not_select_embedding_blobs(
     ), normalized_statements
 
 
-def test_legacy_vectors_without_space_still_require_rebuild_and_preserve_rows(
+def test_vectors_without_space_require_explicit_rebuild_and_preserve_rows(
     tmp_path: Path,
 ):
     root = tmp_path / "repo"
@@ -808,6 +810,7 @@ def test_legacy_vectors_without_space_still_require_rebuild_and_preserve_rows(
     assert result["success"] is False
     assert result["error"] == "embedding_space_rebuild_required"
     assert result["rebuild_required"] is True
+    assert "explicit workspace reindex" in result["recovery_instruction"]
     with closing(store._connect()) as con:
         after_rows = con.execute(
             "SELECT path,text,embedding,embedding_space FROM chunks WHERE workspace=?",

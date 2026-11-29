@@ -25,7 +25,7 @@ class TestFeatureSetDefaults:
 
     def test_default_model_names(self):
         fs = FeatureSet({})
-        assert fs.fast_model == "qwen2.5-coder:1.5b"
+        assert fs.fast_model == "qwen2.5-coder:3b"
 
     def test_codegraph_is_not_a_feature_toggle(self):
         fs = FeatureSet({"code_intelligence": {"codegraph_enabled": True}})
@@ -337,7 +337,7 @@ enabled = true
         from local_ai_hub.agent_routing import RoutingEngine, RouteRequest
         engine = RoutingEngine()
         dec = engine.select(RouteRequest(needs_model=True))
-        assert dec.target == "qwen2.5-coder:1.5b"
+        assert dec.target == "qwen2.5-coder:3b"
 
     def test_custom_model_from_cfg(self):
         from local_ai_hub.agent_routing import RoutingEngine, RouteRequest
@@ -351,18 +351,13 @@ enabled = true
         dec = engine.select(RouteRequest(has_fresh_cache=True, needs_model=True))
         assert dec.kind == "cache"
 
-    def test_dashboard_toggle(self):
-        assert FeatureSet({}).dashboard is True
-        assert FeatureSet({"features": {"dashboard": False}}).dashboard is False
-        assert FeatureSet({"monitoring": {"dashboard_enabled": False}}).dashboard is False
-
     def test_config_update_allows_feature_toggles(self, tmp_path):
         from local_ai_hub.http_server import Handler
         from local_ai_hub import http_server
         from local_ai_hub.resilience import RecoveryJournal
 
         cfg_file = tmp_path / "config.toml"
-        cfg_file.write_text("[features]\ncommands = true\n", encoding="utf-8")
+        cfg_file.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[features]\ncommands = true\n")), encoding="utf-8")
         journal = RecoveryJournal(tmp_path)
         old_app = http_server.APP
 

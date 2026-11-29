@@ -945,24 +945,6 @@ class LayaRuntimeAdapter:
         finally:
             self._call_lock.release()
 
-    def evaluate_context_source(
-        self,
-        request: DecisionRequest,
-        evidence: ContextSourceEvidence,
-        *,
-        session_lifecycle: Any,
-        outcome_recorder: Callable[[DecisionRequest, ContextSourceEvidence, LayaRuntimeOutcome], Any] | None = None,
-    ) -> LayaRuntimeOutcome:
-        """Compatibility entry point for the ordinary context-source pilot."""
-        if not isinstance(request, DecisionRequest) or request.category is not DecisionCategory.CONTEXT_SOURCE:
-            raise ValueError("only the approved context_source pilot is supported")
-        return self.evaluate_decision(
-            request,
-            evidence,
-            session_lifecycle=session_lifecycle,
-            outcome_recorder=outcome_recorder,
-        )
-
     @staticmethod
     def _decode(request: DecisionRequest, result: Any) -> DecisionResult:
         if not isinstance(result, Mapping):

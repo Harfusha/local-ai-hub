@@ -371,12 +371,8 @@ class PreprocessRegistryMixin:
                    VALUES(?, ?, ?, ?, ?, 'source')""",
                 (resolved, clean_rel, new_hash, text, now),
             )
-            try:
-                self._delete_fts_rows(con, "root=? AND path=?", (resolved, clean_rel))
-                self._insert_fts_rows(con, [(resolved, clean_rel, clean_rel + "\n" + text)])
-            except services_module.sqlite3.OperationalError:
-                if services_module.fts_layout(con) != services_module.LEGACY_FTS:
-                    raise
+            self._delete_fts_rows(con, "root=? AND path=?", (resolved, clean_rel))
+            self._insert_fts_rows(con, [(resolved, clean_rel, clean_rel + "\n" + text)])
 
         self._write_retry(_update_db)
 

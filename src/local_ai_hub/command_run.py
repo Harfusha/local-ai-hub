@@ -604,6 +604,12 @@ class CommandRunMixin:
                     }
             except Exception:
                 pass
+        pre_execution_criterion_input_sha256 = None
+        if task_id and classification.get("class") in {"test", "benchmark"}:
+            pre_execution_criterion_input_sha256 = self._command_criterion_input_sha256(
+                task_id, criterion or f"command:{self._safe_label(command)}", command,
+                str(state.get("root") or cwd),
+            )
         try:
             if (
                 is_mutating
@@ -792,6 +798,7 @@ class CommandRunMixin:
                     caller_arguments_sha256=caller_arguments_sha256,
                     project_alias_required=project_alias_required,
                     repository_root=str(state.get("root") or cwd),
+                    pre_execution_criterion_input_sha256=pre_execution_criterion_input_sha256,
                 )
             if not force and not bypass_cache and not is_mutating and not uncertain_outcome and self._non_retryable_failure(raw):
                 raw.update({"terminal": True, "retryable": False})

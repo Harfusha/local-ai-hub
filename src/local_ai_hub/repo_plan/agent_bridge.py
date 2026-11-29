@@ -416,6 +416,10 @@ def bind_plan_execution(
         raise RepoPlanNotFoundError(f"Task '{plan_task_id}' not found in plan '{plan_id}'")
     if tuple(task_data.get("acceptance_criteria", ())) != tuple(execution.contract.acceptance_criteria):
         raise ValueError("plan task criteria must match the Agent OS contract before binding")
+    plan_graph = task_data.get("verified_execution")
+    contract_graph = execution.contract.slo_profile.get("verified_execution")
+    if plan_graph != contract_graph:
+        raise ValueError("plan task execution graph must match the Agent OS contract before binding")
 
     manager = TaskBindingManager(canonical)
     existing_task = manager.get_binding(task_id)
@@ -462,7 +466,7 @@ def map_agent_status_to_plan_status(
     phase_clean = str(phase or "").lower()
     next_clean = str(next_action or "").lower()
 
-    if status in {"completed", "done"}:
+    if status == "completed":
         # If open deliveries remain, it is source_ready; if all integrated, done.
         return TaskWorkStatus.SOURCE_READY.value if has_open_deliveries else TaskWorkStatus.DONE.value
     if status == "cancelled":
@@ -581,6 +585,7 @@ def reconcile_contract_revision(
     expected_plan_revision: str | None = None,
     expected_spec_revision: str | None = None,
     clarification_id: str | None = None,
+    execution_patch: dict[str, Any] | None = None,
     _existing_pending: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Persist an operator clarification into both the Git plan and real task contract."""
@@ -616,7 +621,24 @@ def reconcile_contract_revision(
         raise ValueError("plan and Agent OS criteria diverged before reconciliation")
     from local_ai_hub.verified_execution import validate_criteria_revision
 
-    validate_criteria_revision(execution.contract, new_acceptance_criteria)
+    revised_contract = None
+    if execution_patch is not None:
+        from local_ai_hub.execution_problems import PROBLEM_STATE_KEY
+        from local_ai_hub.execution_steering import revise_graph
+
+        current_graph = execution.contract.slo_profile.get("verified_execution")
+        if task_data.get("verified_execution") != current_graph:
+            raise ValueError("plan and Agent OS execution graphs diverged before reconciliation")
+        revised_contract, _ = revise_graph(
+            execution.contract, execution_patch,
+            problems=execution.checkpoint.state_data.get(PROBLEM_STATE_KEY, {}),
+        )
+        validate_criteria_revision(
+            execution.contract, new_acceptance_criteria, candidate_contract=revised_contract,
+        )
+        task_data["verified_execution"] = revised_contract.slo_profile["verified_execution"]
+    else:
+        validate_criteria_revision(execution.contract, new_acceptance_criteria)
     current_contract_revision = execution.checkpoint.state_data.get("contract_revision", 1)
     if type(current_contract_revision) is not int or current_contract_revision != binding.contract_revision:
         raise ValueError("binding contract revision is stale; reload before reconciling")
@@ -670,6 +692,8 @@ def reconcile_contract_revision(
     pending_payload = {
         "task_id": binding.task_id, "plan_id": binding.plan_id, "plan_task_id": binding.plan_task_id,
         "contract_revision": current_contract_revision + 1, "acceptance_criteria": new_acceptance_criteria,
+        "execution_patch": execution_patch,
+        "verified_execution": (revised_contract.slo_profile["verified_execution"] if revised_contract else None),
         "reason": reason, "plan_revision": candidate_revision, "error": "reconciliation pending",
         "projection_base_plan": plan_dict, "projected_plan_revision": projected_revision,
         "prior_plan_revision": current_rev, "storage_idempotency_key": storage_key,
@@ -698,12 +722,16 @@ def reconcile_contract_revision(
             idempotency_key=storage_key,
         )
     try:
+        from local_ai_hub.agent_task_lifecycle import _PLAN_RECONCILIATION_AUTHORITY
+
         revised = task_store.revise_contract(
             binding.task_id,
             new_acceptance_criteria,
             actor=execution.owner,
             reason=reason,
             expected_revision=current_contract_revision,
+            execution_patch=execution_patch,
+            _plan_reconciliation_authority=_PLAN_RECONCILIATION_AUTHORITY,
         )
     except Exception as exc:
         raise RuntimeError(
@@ -726,6 +754,7 @@ def reconcile_task_steering(
     task_store: Any, *, root: str, task_id: str, steering_id: str,
     spec_rel_path: str, spec_content: str, acceptance_criteria: list[str],
     expected_revision: str, expected_spec_revision: str, summary: str = "",
+    execution_patch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Reconcile an explicitly revision-bound operator clarification."""
     from local_ai_hub.agent_tasks import _task_scope_root
@@ -756,9 +785,12 @@ def reconcile_task_steering(
         raise KeyError(f"Task '{task_id}' not found in task store")
     if _task_scope_root(execution) != canonical:
         raise ValueError("root does not match the server-managed task scope")
-    from local_ai_hub.verified_execution import validate_criteria_revision
+    if execution_patch is None:
+        from local_ai_hub.verified_execution import validate_criteria_revision
 
-    validate_criteria_revision(execution.contract, acceptance_criteria)
+        validate_criteria_revision(execution.contract, acceptance_criteria)
+        if not set(execution.contract.acceptance_criteria).issubset(acceptance_criteria):
+            raise ValueError("verified execution contract revisions must preserve existing obligations")
     manager = TaskBindingManager(canonical)
     binding = manager.get_binding(task_id)
     if binding is None or not execution.context.session_id or binding.session_id != execution.context.session_id:
@@ -769,22 +801,25 @@ def reconcile_task_steering(
         return _reconcile_task_steering_pinned(
             task_store, canonical, task_id, steering_id, spec_rel_path, spec_content,
             acceptance_criteria, expected_revision, expected_spec_revision, summary,
-            execution, manager, binding,
+            execution, manager, binding, execution_patch,
         )
 
 
 def _reconcile_task_steering_pinned(
     task_store, canonical, task_id, steering_id, spec_rel_path, spec_content,
     acceptance_criteria, expected_revision, expected_spec_revision, summary,
-    execution, manager, binding,
+    execution, manager, binding, execution_patch=None,
 ):
     from .workspace import RepoPlanWorkspace
+    from local_ai_hub.agent_task_lifecycle import _PLAN_RECONCILIATION_AUTHORITY
 
     payload = {"root": canonical, "task_id": task_id, "session_id": binding.session_id,
                "steering_id": steering_id, "spec_rel_path": spec_rel_path,
                "spec_sha256": hashlib.sha256(spec_content.encode("utf-8")).hexdigest(),
                "acceptance_criteria": acceptance_criteria, "expected_revision": expected_revision,
                "expected_spec_revision": expected_spec_revision, "summary": summary}
+    if execution_patch is not None:
+        payload["execution_patch"] = execution_patch
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
                                              separators=(",", ":")).encode("utf-8")).hexdigest()
     prefix = "change_" + hashlib.sha256(steering_id.encode("utf-8")).hexdigest()[:20] + "_"
@@ -874,9 +909,13 @@ def _reconcile_task_steering_pinned(
                 if (pending.get("task_id") != task_id or pending.get("plan_id") != binding.plan_id
                         or pending.get("plan_task_id") != binding.plan_task_id
                         or pending.get("acceptance_criteria") != acceptance_criteria
+                        or pending.get("execution_patch") != execution_patch
                         or pending.get("reason") != reason
                         or type(target_revision) is not int or target_revision != intended_revision):
                     raise RepoPlanConflictError("pending reconciliation record does not match steering")
+                if (execution_patch is not None
+                        and pending.get("verified_execution") != task_data.get("verified_execution")):
+                    raise RepoPlanConflictError("pending execution graph no longer matches the plan")
                 execution = task_store.get(task_id)
                 projected_revision = pending.get("projected_plan_revision")
                 if projected_revision is not None:
@@ -958,10 +997,13 @@ def _reconcile_task_steering_pinned(
                         execution = task_store.revise_contract(
                             task_id, acceptance_criteria, actor=execution.owner,
                             reason=reason, expected_revision=revision,
+                            execution_patch=execution_patch,
+                            _plan_reconciliation_authority=_PLAN_RECONCILIATION_AUTHORITY,
                         )
                         revision = execution.checkpoint.state_data.get("contract_revision")
                     if (revision != target_revision
                             or tuple(execution.contract.acceptance_criteria) != tuple(acceptance_criteria)
+                            or (execution_patch is not None and execution.contract.slo_profile.get("verified_execution") != pending.get("verified_execution"))
                             or binding.contract_revision not in {target_revision - 1, target_revision}):
                         raise RepoPlanConflictError("task contract does not match pending reconciliation")
                     latest_plan, latest_revision = storage.read_plan_file(binding.plan_rel_path)
@@ -993,7 +1035,7 @@ def _reconcile_task_steering_pinned(
         task_store=task_store, spec_rel_path=spec_rel_path, spec_content=spec_content,
         owner=execution.owner, idempotency_key="steering_" + fingerprint,
         expected_plan_revision=expected_revision, expected_spec_revision=expected_spec_revision,
-        clarification_id=change_id,
+        clarification_id=change_id, execution_patch=execution_patch,
     )
     return {"success": True, "reused": False, "file_revision": result.get("plan_revision", result.get("file_revision", "")),
             "task_id": task_id, "contract_revision": revision}

@@ -100,7 +100,7 @@ Convenience methods below call these Hub routes. `body` lists the wrapper's JSON
 | `record_memory`, `find_memory` | `POST /api/agent-state/memory`; action and memory fields come from the method arguments. |
 | `plan_init`, `list_plans`, `get_plan`, `create_plan`, `update_plan` | `POST /api/coord`; initialize and manage repository plans stored in `.local-ai-hub/plans/`. Mutations use `expected_revision` and support idempotency keys. |
 | `edit_plan_task`, `delete_plan_task`, `validate_plan`, `archive_plan` | `POST /api/coord`; edit, validate, or archive a plan and its tasks. |
-| `get_plan_board_view`, `adopt_legacy_board`, `bind_plan_task`, `reconcile_plan_steering` | `POST /api/coord`; view a plan-filtered board, adopt legacy items, bind an Agent OS task to a plan task, or reconcile persisted steering into the plan and specification. |
+| `get_plan_board_view`, `bind_plan_task`, `reconcile_plan_steering` | `POST /api/coord`; view a plan-filtered board, bind an Agent OS task to a plan task, or reconcile persisted steering into the plan and specification. |
 | `submit_async_job` | `POST /api/async-jobs`; body merges the supplied payload with `action=submit` and `job_action`; optional `request_id` is included when supplied. |
 | `async_job_status`, `async_job_result`, `cancel_async_job` | `POST /api/async-jobs`; body contains the corresponding action (`status`, `result`, or `cancel`) and `job_id`. |
 | `wait_async_job` | `POST /api/async-jobs`; body contains `action=wait`, `job_id`, and a bounded `timeout_seconds`. Defaults to a 90-second wait and derives a transport timeout with a 30-second margin, capped by the client's maximum request timeout. |

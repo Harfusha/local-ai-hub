@@ -206,6 +206,7 @@ class WorkExecutorMixin:
         required_evidence_types: dict[str, str] = {}
         task_id = str(payload.get("task_id", "") or "").strip()
         task_store = getattr(self.verification_store, "task_store", None)
+        task_record = None
         if task_store is not None and task_id:
             try:
                 from .agent_tasks import _task_matches_scope, _task_scope_root
@@ -225,6 +226,8 @@ class WorkExecutorMixin:
                 task_owner = ""
         if mode == "bounded" and task_id and (task_store is None or not task_owner):
             raise PermissionError("bounded work task owner or root is unavailable")
+        if task_id and (task_record is None or any(item not in required_evidence_types for item in criteria)):
+            raise PermissionError("work task requires an explicit verified_execution evidence type for every criterion")
         task_guard = (task_store, task_id, task_owner) if mode == "bounded" and task_id else None
         def unresolved_task_barrier() -> bool:
             if task_guard is None:
@@ -264,7 +267,6 @@ class WorkExecutorMixin:
         def run_validations(criterion: str) -> None:
             nonlocal attempt, validated_generation, handoff_revision, commands_run
             from .agent_verification import (
-                DEFAULT_EVIDENCE_TYPE,
                 classify_verification_command,
             )
 
@@ -282,9 +284,9 @@ class WorkExecutorMixin:
                 evidence_type = classify_verification_command(command)
                 applicable = [
                     item for item in criteria
-                    if evidence_type != "source_review" and required_evidence_types.get(item, DEFAULT_EVIDENCE_TYPE) == evidence_type
+                    if evidence_type != "source_review" and required_evidence_types.get(item) == evidence_type
                 ]
-                run_criterion = applicable[0] if applicable else criterion
+                run_criterion = applicable[0] if applicable else ""
                 task_generation = None
                 if mode == "bounded" and task_guard is not None and applicable and mutation_generation > 0:
                     current_task = task_store.get(task_id)
@@ -303,8 +305,8 @@ class WorkExecutorMixin:
                     # Until patch and task generations are durably coupled, do
                     # not publish task receipts for a mutated work order.
                     "criterion": run_criterion,
-                    "record_verification": bool(task_generation is not None or
-                                                (mode != "bounded" and task_id and task_owner and mutation_generation == 0)),
+                    "record_verification": bool(run_criterion and (task_generation is not None or
+                                                (mode != "bounded" and task_id and task_owner and mutation_generation == 0))),
                     "writer_fence": attempt,
                     "work_id": work_id,
                 }
@@ -688,9 +690,8 @@ class WorkExecutorMixin:
 
             # Whole-task final check uses the original request, not the planner summary.
             self._set_state(work_id,"verifying",{"summary":"whole-task verification","plan":plan,"steps":step_results,"changed_files":changed,"validation":validation},attempt=attempt)
-            from .agent_verification import DEFAULT_EVIDENCE_TYPE
             requires_execution_evidence = any(
-                required_evidence_types.get(criterion, DEFAULT_EVIDENCE_TYPE) in {"test", "benchmark"}
+                required_evidence_types.get(criterion) in {"test", "benchmark"}
                 for criterion in criteria
             )
             if (mode == "bounded" or changed or requires_execution_evidence) and validated_generation != mutation_generation:
@@ -743,39 +744,176 @@ class WorkExecutorMixin:
                             for reported, passed in got.items()
                         )
                     }
-                    from .agent_verification import DEFAULT_EVIDENCE_TYPE
                     review_criteria = [
                         criterion for criterion in criteria
-                        if required_evidence_types.get(criterion, DEFAULT_EVIDENCE_TYPE) == "source_review"
+                        if required_evidence_types.get(criterion) == "source_review"
                         and criterion in passed_model_criteria
                     ]
                     if review_criteria and mode != "bounded":
                         if not task_owner:
                             raise RuntimeError("task owner/root scope unavailable for source review receipt")
-                        review_proof = {
-                            "kind": "work_source_review", "passed": True, "task_id": task_id,
-                            "owner": task_owner, "criteria": review_criteria,
-                            "verification": verification, "repository_revision": handoff_revision,
-                            "mutation_generation": mutation_generation, "diff": diff,
-                        }
-                        review_evidence = self.artifacts.put(
-                            json_dumps(review_proof, ensure_ascii=False), kind="source_review"
-                        )
-                        if not review_evidence:
-                            raise RuntimeError("verification receipt gate failed: source review evidence was not persisted")
                         from .agent_verification import VerificationReceipt
+                        from .execution_source_context import (
+                            criterion_input_sha256, criterion_review_paths, obligation_source_context,
+                        )
+
+                        execution_config = (
+                            getattr(getattr(task_record, "contract", None), "slo_profile", {}).get(
+                                "verified_execution", {},
+                            ) if task_record is not None else {}
+                        )
+                        scoped_proofs: dict[str, tuple[dict[str, str], str, dict[str, Any]]] = {}
+                        unscoped_criteria: list[str] = []
                         for review_criterion in review_criteria:
-                            receipt = VerificationReceipt.create(
-                                task_id=task_id, criterion=review_criterion, passed=True,
-                                owner=task_owner, evidence_id=str(review_evidence),
-                                repository_revision=handoff_revision,
-                                mutation_generation=mutation_generation, evidence_type="source_review",
-                                details={"summary": str(verification.get("summary", ""))},
+                            review_paths = criterion_review_paths(
+                                execution_config, review_criterion, root_s,
+                            ) if isinstance(execution_config, dict) else None
+                            before_hashes = (
+                                criterion_input_sha256(root_s, review_paths) if review_paths else None
                             )
-                            with self._state_attempt_guard(work_id, attempt):
-                                if self.verification_store is not None:
-                                    self.verification_store.record(receipt, update_task=False)
-                                verification_receipts.append(receipt)
+                            if not review_paths or before_hashes is None:
+                                unscoped_criteria.append(review_criterion)
+                                continue
+                            context_files = []
+                            scope_ready = True
+                            for source_path in review_paths:
+                                if Path(source_path).name.casefold() in {
+                                    ".local-ai.toml", ".local-ai.worktree.toml", "pyproject.toml",
+                                    "setup.cfg", "setup.py", "requirements.txt", "requirements-dev.txt",
+                                    "uv.lock", "poetry.lock", "pipfile", "pipfile.lock", "package.json",
+                                    "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "cargo.toml",
+                                    "cargo.lock", "go.mod", "go.sum", "makefile", "cmakelists.txt",
+                                    "dockerfile", "go.work", "tsconfig.json", "jsconfig.json", "pom.xml",
+                                    "build.gradle", "build.gradle.kts", "settings.gradle",
+                                    "settings.gradle.kts", "global.json", "package.swift", "composer.json",
+                                    "composer.lock", ".gitignore",
+                                }:
+                                    continue
+                                source_context = obligation_source_context(
+                                    execution_config,
+                                    {"scope_check": {"complete": True}, "next_obligation": {
+                                        "resource": source_path, "evidence_type": "source_review",
+                                    }},
+                                    requested_root=root_s, trusted_root=root_s,
+                                )
+                                source_diff = self.services.repo_diff(
+                                    root_s, "HEAD", False, 1200, path=source_path,
+                                )
+                                if (source_context is None or source_context.get("success") is not True
+                                        or source_context.get("truncated") is True
+                                        or source_context.get("file_sha256") != before_hashes.get(source_path)
+                                        or not isinstance(source_diff, dict)
+                                        or source_diff.get("success") is not True
+                                        or source_diff.get("truncated") is True
+                                        or source_diff.get("paths_complete") is not True):
+                                    scope_ready = False
+                                    break
+                                context_files.append({
+                                    "path": source_path,
+                                    "source_sha256": source_context["file_sha256"],
+                                    "source_preview": source_context["text"],
+                                    "diff": source_diff.get("diff", ""),
+                                })
+                            if not scope_ready or not context_files:
+                                unscoped_criteria.append(review_criterion)
+                                continue
+                            scoped_context = json_dumps(context_files, ensure_ascii=False)
+                            if len(scoped_context) > 24_000:
+                                unscoped_criteria.append(review_criterion)
+                                continue
+                            if not budget_ok():
+                                verification["passed"] = False
+                                verification["summary"] = "work budget exhausted before criterion-scoped source review"
+                                break
+                            review_prompt = (
+                                "Review exactly one acceptance obligation using only listed source inputs and diffs. "
+                                "Return strict JSON with exact fields criterion, passed, summary, risks. "
+                                f"Original goal: {task}\nExact criterion: {review_criterion}\n"
+                                f"Mutation generation: {mutation_generation}\n"
+                                "Do not infer evidence for other criteria."
+                            )
+                            scoped_response = self._ask(
+                                root_s, review_prompt, scoped_context,
+                                800, review=True,
+                            )
+                            llm_calls += 1
+                            assert_active()
+                            scoped_result = _json_object(str(scoped_response.get("text", "")))
+                            if (not _certain_work_model_response(scoped_response)
+                                    or not isinstance(scoped_result, dict)
+                                    or scoped_result.get("criterion") != review_criterion
+                                    or type(scoped_result.get("passed")) is not bool
+                                    or scoped_result.get("passed") is not True):
+                                verification["passed"] = False
+                                verification["summary"] = "criterion-scoped source review did not pass"
+                                break
+                            after_hashes = criterion_input_sha256(root_s, review_paths)
+                            if after_hashes != before_hashes:
+                                verification["passed"] = False
+                                verification["summary"] = "source inputs changed during criterion-scoped review"
+                                break
+                            scoped_proofs[review_criterion] = (
+                                before_hashes, scoped_context, scoped_result,
+                            )
+
+                        if not verification.get("passed"):
+                            if not repair(f"criterion-scoped source review failed: {verification.get('summary', 'unspecified')}"):
+                                raise RuntimeError(
+                                    f"criterion-scoped source review failed: {verification.get('summary', 'unspecified')}"
+                                )
+                            run_validations("replanned repair after criterion-scoped review")
+                            continue
+
+                        if verification.get("passed"):
+                            for review_criterion, (input_hashes, scoped_diff, scoped_result) in scoped_proofs.items():
+                                review_proof = {
+                                    "kind": "work_source_review", "passed": True, "task_id": task_id,
+                                    "owner": task_owner, "criteria": [review_criterion],
+                                    "verification": scoped_result, "repository_revision": handoff_revision,
+                                    "mutation_generation": mutation_generation, "diff": scoped_diff,
+                                    "criterion_input_sha256": {review_criterion: input_hashes},
+                                }
+                                review_evidence = self.artifacts.put(
+                                    json_dumps(review_proof, ensure_ascii=False), kind="source_review"
+                                )
+                                if not review_evidence:
+                                    raise RuntimeError("verification receipt gate failed: scoped source evidence was not persisted")
+                                receipt = VerificationReceipt.create(
+                                    task_id=task_id, criterion=review_criterion, passed=True,
+                                    owner=task_owner, evidence_id=str(review_evidence),
+                                    repository_revision=handoff_revision,
+                                    mutation_generation=mutation_generation, evidence_type="source_review",
+                                    details={"summary": str(scoped_result.get("summary", ""))},
+                                )
+                                with self._state_attempt_guard(work_id, attempt):
+                                    if self.verification_store is not None:
+                                        self.verification_store.record(receipt, update_task=False)
+                                    verification_receipts.append(receipt)
+
+                        if verification.get("passed") and unscoped_criteria:
+                            review_proof = {
+                                "kind": "work_source_review", "passed": True, "task_id": task_id,
+                                "owner": task_owner, "criteria": unscoped_criteria,
+                                "verification": verification, "repository_revision": handoff_revision,
+                                "mutation_generation": mutation_generation, "diff": diff,
+                            }
+                            review_evidence = self.artifacts.put(
+                                json_dumps(review_proof, ensure_ascii=False), kind="source_review"
+                            )
+                            if not review_evidence:
+                                raise RuntimeError("verification receipt gate failed: source review evidence was not persisted")
+                            for review_criterion in unscoped_criteria:
+                                receipt = VerificationReceipt.create(
+                                    task_id=task_id, criterion=review_criterion, passed=True,
+                                    owner=task_owner, evidence_id=str(review_evidence),
+                                    repository_revision=handoff_revision,
+                                    mutation_generation=mutation_generation, evidence_type="source_review",
+                                    details={"summary": str(verification.get("summary", ""))},
+                                )
+                                with self._state_attempt_guard(work_id, attempt):
+                                    if self.verification_store is not None:
+                                        self.verification_store.record(receipt, update_task=False)
+                                    verification_receipts.append(receipt)
 
                     if mode == "bounded" and task_guard is not None and mutation_generation > 0:
                         task_state = getattr(getattr(task_store.get(task_id), "checkpoint", None), "state_data", None)
@@ -812,6 +950,15 @@ class WorkExecutorMixin:
                                 criterion: latest[criterion].receipt_id if criterion in latest else ""
                                 for criterion in gated_criteria
                             },
+                            required_evidence_types={
+                                criterion: required_evidence_types[criterion]
+                                for criterion in gated_criteria
+                            },
+                            execution_config=(
+                                getattr(getattr(task_record, "contract", None), "slo_profile", {}).get(
+                                    "verified_execution", {},
+                                ) if task_record is not None else None
+                            ),
                         )
                         verification["receipt_gate"] = {
                             "complete": receipt_gate.complete and mode != "bounded",

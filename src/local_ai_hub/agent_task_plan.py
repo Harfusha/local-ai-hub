@@ -611,6 +611,7 @@ class TaskPlanSyncMixin:
         allow_server_memory_refresh: bool = False,
         allow_server_work_update: bool = False,
         allow_server_execution_update: bool = False,
+        allow_server_mutation_freshness: bool = False,
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
         checkpoint = _preserve_checkpoint_memory_state(
@@ -619,6 +620,7 @@ class TaskPlanSyncMixin:
             allow_server_memory_refresh=allow_server_memory_refresh,
             allow_server_work_update=allow_server_work_update,
             allow_server_execution_update=allow_server_execution_update,
+            allow_server_mutation_freshness=allow_server_mutation_freshness,
             allow_server_contract_update=event.kind == "task.contract_revised",
         )
         if checkpoint != updated.checkpoint:

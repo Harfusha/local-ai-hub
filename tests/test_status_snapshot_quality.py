@@ -593,7 +593,7 @@ def test_local_ai_status_keeps_telemetry_timeout_visible_without_global_degraded
     assert result["success"] is True
     assert result["degraded"] is False
     # Agent status keeps only the degraded flag; detailed timeout reasons are
-    # available through the dashboard's diagnostics toggle.
+    # available through full telemetry mode.
     assert result["dependency_status"] == {"telemetry.summary": {"degraded": True}}
 
 
@@ -949,7 +949,7 @@ def test_live_status_cache_does_not_requery_agent_state(monkeypatch):
     assert cached["snapshot_cached"] is True
 
 
-def test_live_status_cache_covers_normal_dashboard_poll_interval(monkeypatch):
+def test_live_status_cache_covers_normal_operator_poll_interval(monkeypatch):
     now = [10.0]
     monkeypatch.setattr(app_module.time, "monotonic", lambda: now[0])
     app = make_live_app(monkeypatch)

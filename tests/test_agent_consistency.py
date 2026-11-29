@@ -68,6 +68,13 @@ def test_consistency_request_does_not_silently_truncate_broken_changed_paths() -
         _request(Path.cwd(), changed_paths=BrokenPaths())
 
 
+def test_consistency_focus_preserves_full_acceptance_criterion_identity() -> None:
+    criterion = "review " + "x" * 505
+    request = _request(Path.cwd(), focus=(criterion,))
+
+    assert request.focus == (criterion,)
+
+
 def test_consistency_request_preserves_project_config_digest_identity() -> None:
     first_digest = "a" * 64
     second_digest = "b" * 64
@@ -209,6 +216,17 @@ def test_contract_preserves_non_goals_constraints_and_scope(repository: Path):
     assert json.loads(json.dumps(contract.to_dict()))["non_goals"] == ["no database migration"]
 
 
+@pytest.mark.parametrize("state", [None, SimpleNamespace(contract={"title": "legacy"})])
+def test_bound_consistency_request_never_falls_back_to_synthetic_contract(repository: Path, state):
+    guard = AgentConsistencyGuard(
+        RepositoryTools(_cfg(repository.parent)),
+        task_store=SimpleNamespace(get=lambda _task_id: state),
+    )
+
+    with pytest.raises(ValueError, match="bound task contract"):
+        guard.build_contract(_request(repository))
+
+
 def test_reuse_candidates_are_ranked_before_new_symbols(repository: Path):
     guard = _guard(repository)
     request = _request(repository, query="user endpoint get_user")
@@ -296,6 +314,183 @@ def test_drift_warnings_keep_exact_evidence_ids(repository: Path):
     assert set(candidate.evidence_ids).issubset(by_code["new_public_symbol_despite_reuse"].evidence_ids)
     assert by_code["new_public_symbol_despite_reuse"].evidence_ids
     assert by_code["scope_drift"].evidence_ids == ("diff-evidence",)
+    assert by_code["scope_drift"].requires_approval is True
+
+
+def test_scope_drift_uses_verified_execution_inventory(repository: Path):
+    guard = _guard(repository)
+    request = _request(repository, changed_paths=("frontend/users.ts",))
+    contract = GoalContract(
+        goal="review the backend service",
+        slo_profile={"verified_execution": {"version": 1, "inventory": {
+            "scope": "repository", "resources": ["backend/users.py"],
+            "checks": [{"name": "review", "evidence_type": "source_review"}],
+        }}},
+    )
+    diff = {
+        "success": True, "paths_complete": True,
+        "changed_paths": ["frontend/users.ts"], "diff": "+class NewFrontendThing",
+        "revision": guard.repository_tools.git_snapshot(str(repository)).revision,
+        "evidence": [{"evidence_id": "diff-evidence", "path": "frontend/users.ts"}],
+    }
+
+    warnings = guard.check_drift(request, contract, ("frontend/users.ts",), diff)
+
+    scope_drift = next(warning for warning in warnings if warning.code == "scope_drift")
+    assert scope_drift.affected_paths == ("frontend/users.ts",)
+    assert scope_drift.evidence_ids == ("diff-evidence",)
+    assert scope_drift.requires_approval is True
+
+
+def test_check_drift_rejects_disagreement_with_complete_diff_paths(repository: Path):
+    guard = _guard(repository)
+    request = _request(repository, changed_paths=("backend/users.py",))
+    contract = guard.build_contract(request)
+    diff = {
+        "success": True,
+        "paths_complete": True,
+        "changed_paths": ["frontend/users.ts"],
+        "diff": "+class NewFrontendThing",
+        "revision": guard.repository_tools.git_snapshot(str(repository)).revision,
+    }
+
+    warnings = guard.check_drift(request, contract, ("backend/users.py",), diff, reuse_candidates=())
+
+    assert len(warnings) == 1
+    assert warnings[0].code == "scope_unverified"
+    assert warnings[0].affected_paths == ()
+    assert warnings[0].requires_approval is True
+
+
+def test_check_drift_accepts_snapshot_paths_superset_of_diff_files(repository: Path):
+    guard = _guard(repository)
+    current_paths = ("backend/users.py", "frontend/users.ts")
+    request = _request(repository, changed_paths=current_paths)
+    contract = guard.build_contract(request)
+    diff = {
+        "success": True,
+        "paths_complete": True,
+        "changed_files": ["backend/users.py"],
+        "changed_paths": list(current_paths),
+        "diff": "+class UserServiceUpdate",
+        "revision": guard.repository_tools.git_snapshot(str(repository)).revision,
+    }
+
+    warnings = guard.check_drift(request, contract, current_paths, diff, reuse_candidates=())
+
+    assert not any(warning.code == "scope_unverified" for warning in warnings)
+
+
+def test_check_drift_reports_evidence_verification_failure(repository: Path, monkeypatch):
+    guard = _guard(repository)
+    request = _request(repository, changed_paths=("backend/users.py",))
+    contract = guard.build_contract(request)
+    evidence = [{"evidence_id": "diff-evidence", "path": "backend/users.py", "file_sha256": "a" * 64}]
+    diff = {
+        "success": True,
+        "paths_complete": True,
+        "revision": "verified-revision",
+        "changed_paths": ["backend/users.py"],
+        "diff": "+class UserServiceUpdate",
+        "impact": {"success": True},
+        "evidence": evidence,
+    }
+    monkeypatch.setattr(
+        guard.repository_tools,
+        "verify_evidence",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("verification unavailable")),
+    )
+
+    warnings = guard.check_drift(request, contract, request.changed_paths, diff, reuse_candidates=())
+
+    warning = next(item for item in warnings if item.code == "evidence_unverified")
+    assert warning.evidence_ids == ("diff-evidence",)
+    assert warning.affected_paths == ("backend/users.py",)
+    assert warning.requires_approval is True
+
+
+def test_check_drift_rejects_incomplete_evidence_verification_result(repository: Path, monkeypatch):
+    guard = _guard(repository)
+    request = _request(repository, changed_paths=("backend/users.py",))
+    contract = guard.build_contract(request)
+    diff = {
+        "success": True,
+        "paths_complete": True,
+        "revision": "verified-revision",
+        "changed_paths": ["backend/users.py"],
+        "diff": "+class UserServiceUpdate",
+        "impact": {"success": True},
+        "evidence": [{"evidence_id": "diff-evidence", "path": "backend/users.py", "file_sha256": "a" * 64}],
+    }
+    monkeypatch.setattr(guard.repository_tools, "verify_evidence", lambda *_args, **_kwargs: {"success": True})
+
+    warnings = guard.check_drift(request, contract, request.changed_paths, diff, reuse_candidates=())
+
+    warning = next(item for item in warnings if item.code == "evidence_unverified")
+    assert warning.evidence_ids == ("diff-evidence",)
+
+
+def test_check_drift_rejects_inconsistent_evidence_verification_rows(repository: Path, monkeypatch):
+    guard = _guard(repository)
+    request = _request(repository, changed_paths=("backend/users.py",))
+    contract = guard.build_contract(request)
+    diff = {
+        "success": True,
+        "paths_complete": True,
+        "revision": "verified-revision",
+        "changed_paths": ["backend/users.py"],
+        "diff": "+class UserServiceUpdate",
+        "impact": {"success": True},
+        "evidence": [
+            {"evidence_id": "backend-evidence", "path": "backend/users.py", "file_sha256": "a" * 64},
+            {"evidence_id": "frontend-evidence", "path": "frontend/users.ts", "file_sha256": "b" * 64},
+        ],
+    }
+    invalid_results = (
+        {"success": True, "stale": False, "stale_count": 0, "checked": [
+            {"path": "backend/users.py", "status": "stale"}, {"path": "frontend/users.ts", "status": "current"},
+        ]},
+        {"success": True, "stale": True, "stale_count": 0, "checked": [
+            {"path": "backend/users.py", "status": "stale"}, {"path": "frontend/users.ts", "status": "current"},
+        ]},
+        {"success": True, "stale": True, "stale_count": 1, "checked": [
+            {"path": "backend/users.py", "status": "current"}, {"path": "frontend/users.ts", "status": "current"},
+        ]},
+        {"success": True, "stale": False, "stale_count": 0, "checked": [
+            {"path": "frontend/users.ts", "status": "current"}, {"path": "backend/users.py", "status": "current"},
+        ]},
+    )
+
+    for result in invalid_results:
+        monkeypatch.setattr(guard.repository_tools, "verify_evidence", lambda *_args, _result=result, **_kwargs: _result)
+        warnings = guard.check_drift(request, contract, request.changed_paths, diff, reuse_candidates=())
+        warning = next(item for item in warnings if item.code == "evidence_unverified")
+        assert warning.requires_approval is True
+
+
+def test_check_drift_accepts_complete_current_evidence_result(repository: Path, monkeypatch):
+    guard = _guard(repository)
+    request = _request(repository, changed_paths=("backend/users.py",))
+    contract = guard.build_contract(request)
+    diff = {
+        "success": True,
+        "paths_complete": True,
+        "revision": "verified-revision",
+        "changed_paths": ["backend/users.py"],
+        "diff": "+class UserServiceUpdate",
+        "impact": {"success": True},
+        "evidence": [{"evidence_id": "diff-evidence", "path": "backend/users.py", "file_sha256": "a" * 64}],
+    }
+    monkeypatch.setattr(guard.repository_tools, "verify_evidence", lambda *_args, **_kwargs: {
+        "success": True,
+        "stale": False,
+        "stale_count": 0,
+        "checked": [{"path": "backend/users.py", "status": "current"}],
+    })
+
+    warnings = guard.check_drift(request, contract, request.changed_paths, diff, reuse_candidates=())
+
+    assert not any(item.code in {"evidence_unverified", "stale_evidence"} for item in warnings)
 
 
 def test_drift_without_evidence_gets_stable_synthetic_trace(repository: Path, monkeypatch):
@@ -609,7 +804,13 @@ def test_check_drift_does_not_use_snapshot_after_diff_path_failure(repository: P
     )
     monkeypatch.setattr(guard.repository_tools, "git_snapshot", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("incomplete paths used")))
 
-    assert guard.check_drift(request, contract, (), None) == ()
+    warnings = guard.check_drift(request, contract, (), None)
+
+    assert len(warnings) == 1
+    assert warnings[0].code == "scope_unverified"
+    assert warnings[0].severity == "warning"
+    assert warnings[0].affected_paths == ()
+    assert warnings[0].evidence_ids[0].startswith("synthetic-drift-")
 
 
 def test_check_drift_refuses_incomplete_diff_even_with_supplied_paths(repository: Path):
@@ -623,7 +824,12 @@ def test_check_drift_refuses_incomplete_diff_even_with_supplied_paths(repository
         {"success": True, "incomplete": True},
         {"success": True, "error": "partial evidence"},
     ):
-        assert guard.check_drift(request, contract, ("frontend/users.ts",), diff) == ()
+        warnings = guard.check_drift(request, contract, ("frontend/users.ts",), diff)
+
+        assert len(warnings) == 1
+        assert warnings[0].code == "scope_unverified"
+        assert warnings[0].affected_paths == ()
+        assert warnings[0].evidence_ids[0].startswith("synthetic-drift-")
 
 
 @pytest.mark.parametrize("diff", [
@@ -632,12 +838,16 @@ def test_check_drift_refuses_incomplete_diff_even_with_supplied_paths(repository
     {"success": True, "paths_complete": True, "changed_paths": ["frontend/users.ts"], "diff": "+class NewPublicThing"},
     {"success": True, "paths_complete": "yes", "changed_paths": ["frontend/users.ts"], "diff": "+class NewPublicThing", "revision": "rev-1"},
 ])
-def test_malformed_or_incomplete_diff_mapping_is_unavailable(repository: Path, diff):
+def test_malformed_or_incomplete_diff_mapping_warns_scope_is_unverified(repository: Path, diff):
     guard = _guard(repository)
     request = _request(repository)
     contract = guard.build_contract(request)
 
-    assert guard.check_drift(request, contract, ("frontend/users.ts",), diff) == ()
+    warnings = guard.check_drift(request, contract, ("frontend/users.ts",), diff)
+
+    assert len(warnings) == 1
+    assert warnings[0].code == "scope_unverified"
+    assert warnings[0].affected_paths == ()
 
 
 def test_soft_warning_has_required_fields(repository: Path):
@@ -687,6 +897,48 @@ def test_postprocess_drops_unsupported_claims(repository: Path):
     assert result["unknowns"] == ("PaymentGateway exists",)
     assert result["warnings"][0].code == "unsupported_model_claim"
     assert result["warnings"][0].kind == "unsupported_claim"
+
+
+def test_postprocess_requires_a_source_link_for_cross_file_contract_claims(repository: Path):
+    guard = _guard(repository)
+    backend = repository / "backend" / "users.py"
+    frontend = repository / "frontend" / "users.ts"
+    claim = [{"claim": "backend and frontend endpoints mismatch", "evidence_ids": ["backend", "frontend"]}]
+
+    for path, raw in (
+        (backend, "GET /resource_00/{id} -> Resource00 {id: string}; error RESOURCE_ERROR_547339"),
+        (frontend, "GET /teams/00/{id} -> Team00 {id: string}; handles TEAM_ERROR_547339"),
+    ):
+        path.write_text(raw, encoding="utf-8")
+    unrelated = [
+        {"evidence_id": "backend", "path": "backend/users.py", "raw": backend.read_text(encoding="utf-8"),
+         "file_sha256": hashlib.sha256(backend.read_bytes()).hexdigest()},
+        {"evidence_id": "frontend", "path": "frontend/users.ts", "raw": frontend.read_text(encoding="utf-8"),
+         "file_sha256": hashlib.sha256(frontend.read_bytes()).hexdigest()},
+    ]
+
+    result = guard.postprocess_model_claims(unrelated, claim)
+
+    assert result["claims"] == ()
+    assert result["unknowns"] == ("backend and frontend endpoints mismatch",)
+
+    for path, raw in (
+        (backend, "GET /users/{id} -> User {id: string, name: string}; returns user by id"),
+        (frontend, "GET /users/{id} -> User {id: string}; renders user by id"),
+    ):
+        path.write_text(raw, encoding="utf-8")
+    linked = [
+        {"evidence_id": "backend", "path": "backend/users.py", "raw": backend.read_text(encoding="utf-8"),
+         "file_sha256": hashlib.sha256(backend.read_bytes()).hexdigest()},
+        {"evidence_id": "frontend", "path": "frontend/users.ts", "raw": frontend.read_text(encoding="utf-8"),
+         "file_sha256": hashlib.sha256(frontend.read_bytes()).hexdigest()},
+    ]
+
+    result = guard.postprocess_model_claims(linked, [{
+        "claim": "frontend User omits backend name field", "evidence_ids": ["backend", "frontend"],
+    }])
+
+    assert [item["claim"] for item in result["claims"]] == ["frontend User omits backend name field"]
 
 
 def test_adaptive_context_pack_serializes_relevance_metadata(repository: Path):
@@ -1008,7 +1260,10 @@ def test_raw_string_diff_fails_closed(repository: Path):
     request = _request(repository)
     contract = guard.build_contract(request)
 
-    assert guard.check_drift(request, contract, ("frontend/users.ts",), "+class NewPublicThing") == ()
+    warnings = guard.check_drift(request, contract, ("frontend/users.ts",), "+class NewPublicThing")
+
+    assert len(warnings) == 1
+    assert warnings[0].code == "scope_unverified"
 
 
 def test_telemetry_savings_labels_use_fixed_allowlist():

@@ -46,9 +46,8 @@ class AppStatusMixin:
         }
 
     def realtime_status(self, *, light: bool = False, scope: str = "process") -> dict[str, Any]:
-        scope = str(scope).strip().lower()
-        if scope not in {"process", "window"}:
-            scope = "process"
+        if type(scope) is not str or scope not in {"process", "window"}:
+            raise ValueError("scope must be 'process' or 'window'")
         now = time.monotonic()
         cache_key = f"{'light' if light else 'full'}:{scope}"
         cache_ttl = 5.0 if light else 1.5
@@ -155,7 +154,7 @@ class AppStatusMixin:
             model_policy = getattr(getattr(self, "services", None), "model_policy", None)
             vram_balancer_obj = getattr(self, "vram_balancer", None)
             benchmark_obj = getattr(self, "benchmark_runner", None)
-            # The live endpoint is polled by the dashboard and MCP client. Start
+            # The live endpoint is polled by desktop and MCP clients. Start
             # its health-critical probes together so one slow store cannot make
             # the whole snapshot stale before runtime readiness is reported.
             core_probes = [
@@ -218,7 +217,7 @@ class AppStatusMixin:
                         "root": root,
                         "project": proj_name,
                     }
-                    # The dashboard polls this compact projection. Keep its
+                    # Keep this compact projection's
                     # progress and worktree identity fields, but not arbitrary
                     # project stats or lists of paths, in the frequent response.
                     for key in (
@@ -312,7 +311,6 @@ class AppStatusMixin:
                     "preprocessing": fs.preprocessing,
                     "subagents": fs.subagents,
                     "agent_os": fs.agent_os,
-                    "dashboard": fs.dashboard,
                     "work_orchestrator": fs.work_orchestrator,
                     "laya": fs.laya,
                 },

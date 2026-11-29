@@ -31,11 +31,11 @@ def test_default_bind_is_loopback_no_lan():
 
 
 def test_origin_and_host_validation_rejects_cross_origin():
-    """DoD: Origin and host validation blocks cross-origin dashboard requests."""
+    """Origin and host validation blocks cross-origin requests."""
     handler = object.__new__(Handler)
     handler.headers = {
-        "X-LocalAI-Client": "dashboard",
-        "Sec-Fetch-Site": "cross-site",
+        "Origin": "https://attacker.example",
+        "Host": "127.0.0.1:11435",
     }
     sent_responses = []
     handler._send = lambda code, payload: sent_responses.append((code, payload))

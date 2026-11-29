@@ -164,9 +164,9 @@ def test_prewarm_failure_is_not_reported_as_recovered(monkeypatch, tmp_path) -> 
     config = tmp_path / "config.toml"
     state = (tmp_path / "state").as_posix()
     config.write_text(
-        f'[server]\nstate_dir="{state}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n'
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir="{state}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n'
         '[prewarm]\nenabled=true\ndelay_seconds=0\n[preprocessing]\nenabled=false\n'
-        '[resilience]\nwatchdog_enabled=false\n[code_intelligence]\nenabled=false\n', encoding="utf-8",
+        '[resilience]\nwatchdog_enabled=false\n[code_intelligence]\nenabled=false\n')), encoding="utf-8",
     )
     app = app_module.LocalAIApp(str(config))
     try:

@@ -55,3 +55,18 @@ def test_vision_input_rejects_legacy_tenant_keyword() -> None:
         prepare_vision_inputs(
             args={}, image_path="", prompt="describe", artifacts=None, tenant="legacy"
         )
+
+
+@pytest.mark.parametrize("field,value", [
+    ("html", "<main />"),
+    ("accessibility_snapshot", {}),
+    ("computed_style_data", {}),
+    ("runtime_context", {}),
+])
+def test_vision_input_rejects_retired_inline_aliases(field: str, value: object) -> None:
+    result = prepare_vision_inputs(
+        args={field: value}, image_path="", prompt="describe", artifacts=None,
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "invalid_request"

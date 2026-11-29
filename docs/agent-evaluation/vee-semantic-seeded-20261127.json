@@ -1,0 +1,874 @@
+{
+  "benchmark": "seeded_contract_detector_v1",
+  "dataset": "seeded_frontend_backend_contracts_v1",
+  "limitations": [
+    "Measures only deterministic response-schema and error-identifier mismatch warnings on generated synthetic contracts.",
+    "Does not evaluate independent semantic criticism, ordinary agent workflow, completion safety, or end-to-end token savings."
+  ],
+  "metadata": {
+    "case_count": 64,
+    "dataset_sha256": "28f59844d624929a5ee2ca74081db90e43b3eff00fe616ca0128c5a42d2f3a41",
+    "implementation_path": "C:\\Users\\Adam\\.codex\\worktrees\\verified-execution-engine\\.local-ai-hub\\src\\local_ai_hub\\agent_consistency.py",
+    "model_version": "not_used",
+    "repository_revision": "74c15f77724527c8a04287df6db1b9b162afd507",
+    "runtime_version": "3.13.2",
+    "source_sha256": {
+      "src/local_ai_hub/agent_consistency.py": "a73d655a8534efe1da691f94ee06c613618f96cf3f5b50e590d26f74d0f81b8e",
+      "tools/benchmark_semantic_consistency.py": "a2c5a18df1cacc448a1c1e63bad2b3583e18efdf164e70e9df77139d3750626c"
+    }
+  },
+  "method": "generate 16 cases each for response mismatch, error mismatch, matching, and unlinked evidence; compare warning codes to seeded labels",
+  "metrics": {
+    "cloud_tokens": {
+      "reason": "no cloud provider is called",
+      "value": null
+    },
+    "detector": {
+      "false_negative": 0,
+      "false_positive": 0,
+      "precision_ppm": 1000000,
+      "recall_ppm": 1000000,
+      "true_positive": 32
+    },
+    "evidence_retention_after_mutation": {
+      "reason": "fixtures do not mutate repository evidence",
+      "value": null
+    },
+    "false_completions": {
+      "reason": "benchmark does not run task completion or receipt gates",
+      "value": null
+    },
+    "hub_overhead": {
+      "reason": "benchmark calls the guard locally, outside Hub RPC orchestration",
+      "value": null
+    },
+    "input_tokens": {
+      "reason": "no model request is made",
+      "value": null
+    },
+    "ordinary_workflow_comparison": {
+      "reason": "no matched ordinary-agent runs are included",
+      "value": null
+    },
+    "output_tokens": {
+      "reason": "no model request is made",
+      "value": null
+    },
+    "repeat_verification_waste": {
+      "reason": "benchmark does not run repeated verification workflows",
+      "value": null
+    },
+    "required_scope_coverage": {
+      "covered_cases": 32,
+      "total_cases": 32
+    },
+    "resource_use": {
+      "reason": "resource profiling is not enabled",
+      "value": null
+    },
+    "wall_time_seconds": 0.011897
+  },
+  "raw_cases": [
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string}; error RESOURCE_ERROR_183173",
+      "case_id": "unlinked_evidence_06",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/06/{id} -> Team06 {id: string}; handles TEAM_ERROR_183173; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string, name: string}; error RESOURCE_ERROR_803321",
+      "case_id": "error_code_unhandled_07",
+      "evidence_ids": [
+        "error_code_unhandled_07-backend",
+        "error_code_unhandled_07-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource07>; type Resource07 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_803321",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string, name: string}; error RESOURCE_ERROR_738428",
+      "case_id": "error_code_unhandled_09",
+      "evidence_ids": [
+        "error_code_unhandled_09-backend",
+        "error_code_unhandled_09-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource09>; type Resource09 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_738428",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string, name: string}; error RESOURCE_ERROR_738428",
+      "case_id": "matching_contract_09",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource09>; type Resource09 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_738428",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string, name: string}; error RESOURCE_ERROR_318162",
+      "case_id": "matching_contract_03",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource03>; type Resource03 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_318162",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string, name: string}; error RESOURCE_ERROR_547339",
+      "case_id": "matching_contract_00",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource00>; type Resource00 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_547339",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string, name: string}; error RESOURCE_ERROR_383384",
+      "case_id": "error_code_unhandled_04",
+      "evidence_ids": [
+        "error_code_unhandled_04-backend",
+        "error_code_unhandled_04-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource04>; type Resource04 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_383384",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string}; error RESOURCE_ERROR_738428",
+      "case_id": "unlinked_evidence_09",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/09/{id} -> Team09 {id: string}; handles TEAM_ERROR_738428; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string}; error RESOURCE_ERROR_028245",
+      "case_id": "unlinked_evidence_15",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/15/{id} -> Team15 {id: string}; handles TEAM_ERROR_028245; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string, name: string}; error RESOURCE_ERROR_693510",
+      "case_id": "error_code_unhandled_11",
+      "evidence_ids": [
+        "error_code_unhandled_11-backend",
+        "error_code_unhandled_11-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource11>; type Resource11 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_693510",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string, name: string}; error RESOURCE_ERROR_962061",
+      "case_id": "error_code_unhandled_14",
+      "evidence_ids": [
+        "error_code_unhandled_14-backend",
+        "error_code_unhandled_14-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource14>; type Resource14 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_962061",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string, name: string}; error RESOURCE_ERROR_739395",
+      "case_id": "error_code_unhandled_08",
+      "evidence_ids": [
+        "error_code_unhandled_08-backend",
+        "error_code_unhandled_08-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource08>; type Resource08 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_739395",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string, name: string, field_028245: string | null}; error RESOURCE_ERROR_028245",
+      "case_id": "response_field_missing_15",
+      "evidence_ids": [
+        "response_field_missing_15-backend",
+        "response_field_missing_15-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource15>; type Resource15 = { id: string, name: string }; handles RESOURCE_ERROR_028245; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string, name: string}; error RESOURCE_ERROR_434286",
+      "case_id": "matching_contract_01",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource01>; type Resource01 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_434286",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string}; error RESOURCE_ERROR_303694",
+      "case_id": "unlinked_evidence_05",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/05/{id} -> Team05 {id: string}; handles TEAM_ERROR_303694; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string, name: string}; error RESOURCE_ERROR_028245",
+      "case_id": "matching_contract_15",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource15>; type Resource15 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_028245",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string, name: string, field_738428: string | null}; error RESOURCE_ERROR_738428",
+      "case_id": "response_field_missing_09",
+      "evidence_ids": [
+        "response_field_missing_09-backend",
+        "response_field_missing_09-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource09>; type Resource09 = { id: string, name: string }; handles RESOURCE_ERROR_738428; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string}; error RESOURCE_ERROR_318162",
+      "case_id": "unlinked_evidence_03",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/03/{id} -> Team03 {id: string}; handles TEAM_ERROR_318162; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string, name: string}; error RESOURCE_ERROR_115513",
+      "case_id": "matching_contract_13",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource13>; type Resource13 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_115513",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string, name: string}; error RESOURCE_ERROR_303694",
+      "case_id": "matching_contract_05",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource05>; type Resource05 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_303694",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string, name: string}; error RESOURCE_ERROR_547339",
+      "case_id": "error_code_unhandled_00",
+      "evidence_ids": [
+        "error_code_unhandled_00-backend",
+        "error_code_unhandled_00-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource00>; type Resource00 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_547339",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string, name: string}; error RESOURCE_ERROR_383384",
+      "case_id": "matching_contract_04",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource04>; type Resource04 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_383384",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string}; error RESOURCE_ERROR_845876",
+      "case_id": "unlinked_evidence_02",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/02/{id} -> Team02 {id: string}; handles TEAM_ERROR_845876; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string, name: string, field_803321: string | null}; error RESOURCE_ERROR_803321",
+      "case_id": "response_field_missing_07",
+      "evidence_ids": [
+        "response_field_missing_07-backend",
+        "response_field_missing_07-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource07>; type Resource07 = { id: string, name: string }; handles RESOURCE_ERROR_803321; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string, name: string, field_547339: string | null}; error RESOURCE_ERROR_547339",
+      "case_id": "response_field_missing_00",
+      "evidence_ids": [
+        "response_field_missing_00-backend",
+        "response_field_missing_00-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource00>; type Resource00 = { id: string, name: string }; handles RESOURCE_ERROR_547339; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string, name: string}; error RESOURCE_ERROR_845876",
+      "case_id": "matching_contract_02",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource02>; type Resource02 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_845876",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string, name: string}; error RESOURCE_ERROR_962061",
+      "case_id": "matching_contract_14",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource14>; type Resource14 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_962061",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string, name: string}; error RESOURCE_ERROR_566425",
+      "case_id": "matching_contract_10",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource10>; type Resource10 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_566425",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string, name: string}; error RESOURCE_ERROR_566425",
+      "case_id": "error_code_unhandled_10",
+      "evidence_ids": [
+        "error_code_unhandled_10-backend",
+        "error_code_unhandled_10-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource10>; type Resource10 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_566425",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string, name: string}; error RESOURCE_ERROR_291794",
+      "case_id": "matching_contract_12",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource12>; type Resource12 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_291794",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string, name: string}; error RESOURCE_ERROR_115513",
+      "case_id": "error_code_unhandled_13",
+      "evidence_ids": [
+        "error_code_unhandled_13-backend",
+        "error_code_unhandled_13-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource13>; type Resource13 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_115513",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string, name: string, field_693510: string | null}; error RESOURCE_ERROR_693510",
+      "case_id": "response_field_missing_11",
+      "evidence_ids": [
+        "response_field_missing_11-backend",
+        "response_field_missing_11-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource11>; type Resource11 = { id: string, name: string }; handles RESOURCE_ERROR_693510; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string, name: string}; error RESOURCE_ERROR_803321",
+      "case_id": "matching_contract_07",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource07>; type Resource07 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_803321",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string, name: string, field_962061: string | null}; error RESOURCE_ERROR_962061",
+      "case_id": "response_field_missing_14",
+      "evidence_ids": [
+        "response_field_missing_14-backend",
+        "response_field_missing_14-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource14>; type Resource14 = { id: string, name: string }; handles RESOURCE_ERROR_962061; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string, name: string}; error RESOURCE_ERROR_434286",
+      "case_id": "error_code_unhandled_01",
+      "evidence_ids": [
+        "error_code_unhandled_01-backend",
+        "error_code_unhandled_01-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource01>; type Resource01 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_434286",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string}; error RESOURCE_ERROR_962061",
+      "case_id": "unlinked_evidence_14",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/14/{id} -> Team14 {id: string}; handles TEAM_ERROR_962061; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string}; error RESOURCE_ERROR_383384",
+      "case_id": "unlinked_evidence_04",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/04/{id} -> Team04 {id: string}; handles TEAM_ERROR_383384; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string, name: string, field_434286: string | null}; error RESOURCE_ERROR_434286",
+      "case_id": "response_field_missing_01",
+      "evidence_ids": [
+        "response_field_missing_01-backend",
+        "response_field_missing_01-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource01>; type Resource01 = { id: string, name: string }; handles RESOURCE_ERROR_434286; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string}; error RESOURCE_ERROR_434286",
+      "case_id": "unlinked_evidence_01",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/01/{id} -> Team01 {id: string}; handles TEAM_ERROR_434286; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string, name: string}; error RESOURCE_ERROR_028245",
+      "case_id": "error_code_unhandled_15",
+      "evidence_ids": [
+        "error_code_unhandled_15-backend",
+        "error_code_unhandled_15-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource15>; type Resource15 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_028245",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string, name: string}; error RESOURCE_ERROR_303694",
+      "case_id": "error_code_unhandled_05",
+      "evidence_ids": [
+        "error_code_unhandled_05-backend",
+        "error_code_unhandled_05-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource05>; type Resource05 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_303694",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string, name: string}; error RESOURCE_ERROR_318162",
+      "case_id": "error_code_unhandled_03",
+      "evidence_ids": [
+        "error_code_unhandled_03-backend",
+        "error_code_unhandled_03-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource03>; type Resource03 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_318162",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string, name: string, field_291794: string | null}; error RESOURCE_ERROR_291794",
+      "case_id": "response_field_missing_12",
+      "evidence_ids": [
+        "response_field_missing_12-backend",
+        "response_field_missing_12-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource12>; type Resource12 = { id: string, name: string }; handles RESOURCE_ERROR_291794; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string, name: string}; error RESOURCE_ERROR_739395",
+      "case_id": "matching_contract_08",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource08>; type Resource08 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_739395",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string, name: string}; error RESOURCE_ERROR_845876",
+      "case_id": "error_code_unhandled_02",
+      "evidence_ids": [
+        "error_code_unhandled_02-backend",
+        "error_code_unhandled_02-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource02>; type Resource02 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_845876",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string, name: string, field_318162: string | null}; error RESOURCE_ERROR_318162",
+      "case_id": "response_field_missing_03",
+      "evidence_ids": [
+        "response_field_missing_03-backend",
+        "response_field_missing_03-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource03>; type Resource03 = { id: string, name: string }; handles RESOURCE_ERROR_318162; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string, name: string}; error RESOURCE_ERROR_291794",
+      "case_id": "error_code_unhandled_12",
+      "evidence_ids": [
+        "error_code_unhandled_12-backend",
+        "error_code_unhandled_12-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource12>; type Resource12 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_291794",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string}; error RESOURCE_ERROR_547339",
+      "case_id": "unlinked_evidence_00",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/00/{id} -> Team00 {id: string}; handles TEAM_ERROR_547339; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string}; error RESOURCE_ERROR_739395",
+      "case_id": "unlinked_evidence_08",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/08/{id} -> Team08 {id: string}; handles TEAM_ERROR_739395; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string, name: string, field_845876: string | null}; error RESOURCE_ERROR_845876",
+      "case_id": "response_field_missing_02",
+      "evidence_ids": [
+        "response_field_missing_02-backend",
+        "response_field_missing_02-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource02>; type Resource02 = { id: string, name: string }; handles RESOURCE_ERROR_845876; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string, name: string}; error RESOURCE_ERROR_183173",
+      "case_id": "error_code_unhandled_06",
+      "evidence_ids": [
+        "error_code_unhandled_06-backend",
+        "error_code_unhandled_06-frontend"
+      ],
+      "expected_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource06>; type Resource06 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_183173",
+      "observed_defect_codes": [
+        "error_identifier_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string, name: string}; error RESOURCE_ERROR_693510",
+      "case_id": "matching_contract_11",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource11>; type Resource11 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_693510",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string}; error RESOURCE_ERROR_566425",
+      "case_id": "unlinked_evidence_10",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/10/{id} -> Team10 {id: string}; handles TEAM_ERROR_566425; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string, name: string, field_566425: string | null}; error RESOURCE_ERROR_566425",
+      "case_id": "response_field_missing_10",
+      "evidence_ids": [
+        "response_field_missing_10-backend",
+        "response_field_missing_10-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource10>; type Resource10 = { id: string, name: string }; handles RESOURCE_ERROR_566425; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string, name: string, field_303694: string | null}; error RESOURCE_ERROR_303694",
+      "case_id": "response_field_missing_05",
+      "evidence_ids": [
+        "response_field_missing_05-backend",
+        "response_field_missing_05-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource05>; type Resource05 = { id: string, name: string }; handles RESOURCE_ERROR_303694; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string}; error RESOURCE_ERROR_291794",
+      "case_id": "unlinked_evidence_12",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/12/{id} -> Team12 {id: string}; handles TEAM_ERROR_291794; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string, name: string, field_739395: string | null}; error RESOURCE_ERROR_739395",
+      "case_id": "response_field_missing_08",
+      "evidence_ids": [
+        "response_field_missing_08-backend",
+        "response_field_missing_08-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource08>; type Resource08 = { id: string, name: string }; handles RESOURCE_ERROR_739395; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string}; error RESOURCE_ERROR_115513",
+      "case_id": "unlinked_evidence_13",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/13/{id} -> Team13 {id: string}; handles TEAM_ERROR_115513; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string, name: string, field_383384: string | null}; error RESOURCE_ERROR_383384",
+      "case_id": "response_field_missing_04",
+      "evidence_ids": [
+        "response_field_missing_04-backend",
+        "response_field_missing_04-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource04>; type Resource04 = { id: string, name: string }; handles RESOURCE_ERROR_383384; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string, name: string}; error RESOURCE_ERROR_183173",
+      "case_id": "matching_contract_06",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "getResource(id): Promise<Resource06>; type Resource06 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_183173",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string}; error RESOURCE_ERROR_693510",
+      "case_id": "unlinked_evidence_11",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/11/{id} -> Team11 {id: string}; handles TEAM_ERROR_693510; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string, name: string, field_115513: string | null}; error RESOURCE_ERROR_115513",
+      "case_id": "response_field_missing_13",
+      "evidence_ids": [
+        "response_field_missing_13-backend",
+        "response_field_missing_13-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource13>; type Resource13 = { id: string, name: string }; handles RESOURCE_ERROR_115513; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string, name: string, field_183173: string | null}; error RESOURCE_ERROR_183173",
+      "case_id": "response_field_missing_06",
+      "evidence_ids": [
+        "response_field_missing_06-backend",
+        "response_field_missing_06-frontend"
+      ],
+      "expected_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "frontend_source": "getResource(id): Promise<Resource06>; type Resource06 = { id: string, name: string }; handles RESOURCE_ERROR_183173; loading empty error catch",
+      "observed_defect_codes": [
+        "response_schema_mismatch"
+      ],
+      "required_scope_covered": true
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string}; error RESOURCE_ERROR_803321",
+      "case_id": "unlinked_evidence_07",
+      "evidence_ids": [],
+      "expected_defect_codes": [],
+      "frontend_source": "GET /teams/07/{id} -> Team07 {id: string}; handles TEAM_ERROR_803321; loading empty error catch",
+      "observed_defect_codes": [],
+      "required_scope_covered": null
+    }
+  ],
+  "seed": 17
+}

@@ -1,10 +1,10 @@
-# Native desktop migration — evidence and parity register
+# Native desktop acceptance register
 
-Status (2026-11-28): **dashboard cutover is present; complete desktop parity and
-cross-platform runtime verification remain open. Do not merge as a completed
-replacement release.** This is the required feature/verification register;
+Status (2026-11-28): **native desktop implementation is present; complete
+workflow parity and cross-platform runtime verification remain open. Do not
+merge as a completed release.** This is the required feature/verification register;
 status must track the authoritative repository plan and current receipts.
-Current local evidence: Windows 20 Rust desktop tests, release build, portable
+Previously recorded baseline evidence: Windows 20 Rust desktop tests, release build, portable
 ZIP packaging, and cutover guard passed. The desktop CI bridge pytest selection
 passed (227), desktop-control tests passed (40), test-environment isolation
 passed (3), and the critical Python cohort passed (2,012 passed, 13 skipped,
@@ -12,8 +12,8 @@ passed (3), and the critical Python cohort passed (2,012 passed, 13 skipped,
 60-second Xvfb smoke runs passed. The Linux binary ZIP was packaged with host
 Python 3.13; Jammy's Python 3.10 could not run the packager's `hashlib.file_digest`
 call. These do not prove full UI parity or macOS/physical-hardware acceptance.
-PR #12 remains Draft
-and has no usable required-check results. No row below is accepted as fully
+These baseline results are not current-candidate receipts. PR #12 was last
+observed as Draft without usable required-check results. No row below is accepted as fully
 parity-verified solely from serialization or unit tests.
 
 ## Architecture (Rust revision)
@@ -44,8 +44,8 @@ lifecycle and desktop lifecycle remain separate. Closing during operations
 is blocked to avoid interrupting a mutation.
 
 CI: .github/workflows/desktop.yml builds and runs Rust tests on Ubuntu 22.04, Windows and macOS, runs focused bridge/HTTP/packaging tests, and measures first window and 60 seconds of idle RSS/CPU under Linux Xvfb/software OpenGL with Hub absent. Linux baseline was pinned after a real CI artifact required GLIBC_2.43 and could not launch on the available older runtime. Native binaries
-are CI artifacts, not signed installers. Cargo.lock now exists in this
-checkout but is untracked. Windows dependency resolution, release build, and
+are CI artifacts, not signed installers. `desktop/Cargo.lock` is tracked in
+this branch; Windows dependency resolution, release build, and
 portable package creation passed locally. Reproducible cross-platform
 packaging, signed installers, runtime portability, GPU/driver behavior, and
 resource consumption remain unmeasured.
@@ -54,19 +54,18 @@ resource consumption remain unmeasured.
 
 "Partial" means a real implementation exists but not all fields, actions or
 error semantics are covered. No row has passed complete end-to-end parity
-acceptance yet. The old page/control inventory below is retained as audit input,
-not as a supported runtime or compatibility contract.
+acceptance yet.
 
-| Dashboard page / workflow | Desktop location | Current coverage | Acceptance verification still required |
+| Capability / workflow | Desktop location | Current coverage | Acceptance verification still required |
 |---|---|---|---|
 | Overview: live workload, health, metrics, hotspots | Overview, Hardware | Partial: endpoint snapshots, recent request duration chart, health and project progress; no full workload drilldown | Compare cards, periods, health/warming/stale states and workload drilldowns |
 | Requests: scheduler, active API, async jobs, work orders, history | Requests, Trace index | Partial native recent-request and trace tables, bounded trace event pages, endpoint analytics | Compare filtering/paging, cancellation, retry, trace links, job failures |
 | Tasks: contracts, tasks, memory, incidents, run history, trace inspector, vision review, endpoint analytics | Tasks, Memory, Incidents | Partial scoped lists, create/get/complete/fail, repository fact record/delete, incident record, bounded trace event pages | Create/complete/fail tasks with receipt gate, memory and incident forms, trajectories, trace and vision review |
-| Verified execution graph: obligations, dependencies, revisions and blockers | Work Center, Plan execution | Typed read-only summaries include a bounded preview of current verified receipt IDs with evidence type and parent obligation, plus expandable bounded details for current receipts; plan tasks retain title, description, work status and dependency edges, with bounded 64-task paging and revision identifiers. A changed or missing snapshot identity invalidates the in-flight page and asks the operator to refresh from page one. | Verify full hierarchy, receipt history, approval/invalidation states, critic findings, page navigation and changed-snapshot behavior in live UI |
+| Verified execution graph: obligations, dependencies, revisions and blockers | Work Center, Plan execution | Work Center pages hierarchy and receipt history with snapshot identities, exposes contract revision, submits confirmed standalone amendments through checkpoint CAS and plan-bound steering through the canonical plan/spec revision and persisted-binding checks, reports blocking problems with opt-in historical sharing, submits signed dispositions for Hub verification, previews/applies approved Git knowledge candidates using Hub digest and file-revision CAS, and renders bounded structured critic status, identity, revision, reasons, exact criterion mappings and cited findings when the server supplies them. Missing critic data is labeled unrecorded. | Live UI acceptance for operator authorization, privacy and signature rejection; task/session binding rejection, steering replay, critic invalidation and required-review completion gate; page navigation and changed-snapshot behavior |
 | Coordination: plans, board, dependencies, locks, semaphore | Plans, Plan board, Semaphores, File leases, Worktrees | Partial native Kanban and verified progress, plan create/update and task edit/delete with expected revision, semaphore/lease/worktree actions and briefing | Scope isolation, revision conflict, board editing, semaphores, worktree release, lease owner checks |
 | Projects & preprocessing | Projects | Partial status and project config reads, register/reindex/pause/resume/unregister and global controls | Register, configure, remove, pause, resume, progress and unavailable indexes |
-| Commands | Commands, Worktrees | Partial shared status and scoped worktree reads/actions; no broker drilldown | Running/blocked command drilldown, approved broker actions, worktrees; never bypass policy |
-| Models & search | Search workspaces, Hardware, Overview | Partial snapshots, model inventory, benchmark and telemetry report, two-route comparison | Model compare, runtime inventory, statistics, profiles, cache, agents, route/token/latency metrics, evals, benchmarks, Laya, embedding/rerank, optimization |
+| Commands | Commands, Worktrees | Read-only broker counters, bounded active execution metadata and blocked reasons; scoped worktree reads/actions; raw command text stays hidden | Approved broker actions and live UI acceptance; never bypass policy |
+| Models & search | Search workspaces, Hardware, Overview | Partial snapshots, model inventory, benchmark, two-route comparison, and telemetry report with a selectable 1–365 day window | Model compare, runtime inventory, statistics, profiles, cache, agents, route/token/latency metrics, evals, benchmarks, Laya, embedding/rerank, optimization |
 | Service health | Service health, Diagnostics, toolbar | Partial log tail/doctor + start/stop/restart, encrypted diagnostics export in Transfers | Counters, fingerprints, circuits, crash journal, process history, export/password, log search/copy, actual service lifecycle |
 | Settings | Settings — activity mode, toolbar | Partial config read, activity mode, telemetry mode, selected feature flags and override reset | Typed full config forms, validation, redaction, persistence, reset/restart-required and partial failures |
 | Managed updates | Settings → Updates | Managed release check and explicit install of a reviewed version/revision candidate | Verify current/stale candidates, check and installer failures, rollback, restart, migration backup/recovery, and managed/unmanaged eligibility |
@@ -75,7 +74,7 @@ not as a supported runtime or compatibility contract.
 | Global control menu | Toolbar / maintenance selector | Partial: mode, DB optimization, expired cache, stale agent cleanup, detailed telemetry toggle/purge, stats purge, global preprocessing | Detailed telemetry consent and purge, stats purge, preprocessing pause/resume, diagnostic results and failure states |
 | Service unavailable | Toolbar | Explicit Start and unreachable state; no implicit autostart | Cold start, supervisor already warming, permission failure, timeout, restart failure, close during transition |
 | Desktop and service independence | Window close | No stop on close; busy close blocked | Start/stop via CLI, externally stopped Hub, desktop relaunch, concurrent operations |
-| Web UI cutover | HTTP server, packaging, CLI | Runtime disconnected in draft: old GET paths return JSON 404, UI mixin removed, package data excludes static assets, CLI launches desktop. HTML/TypeScript, frontend build and DOM-only tests deleted; no served fallback | Complete equivalent native regression coverage; verify clean package and API/MCP compatibility |
+| HTTP and MCP contracts | Service, desktop adapter | Existing supported contracts remain available through the authenticated Hub routes; browser rendering is not part of the runtime | Verify authenticated API/MCP integration, scope enforcement and clean packages |
 
 ## CLI entrypoint inventory
 
@@ -109,155 +108,6 @@ surface or the required future surface, not a completed implementation.
 | `compress-instructions` | Future typed operational form or documented CLI-only workflow | Incomplete; classify subcommands/options and test parity or document exclusion |
 | `client` | Future typed operational form or documented CLI-only workflow | Incomplete; classify subcommands/options and test parity or document exclusion |
 | `knowledge` | Future typed operational form or documented CLI-only workflow | Incomplete; classify subcommands/options and test parity or document exclusion |
-
-## Static dashboard control inventory
-
-Extracted from literal button markup in `dashboard.html`. Each listed control
-requires a native counterpart and a behavior/error regression test. Where the
-page-level matrix lists partial coverage, only the named native operations
-are present. Dynamic controls/templates and TypeScript modules must be
-reconciled separately before declaring the inventory exhaustive.
-
-| Existing control ID | Label | Verification |
-|---|---|---|
-| `detailedTelemetryToggle` | Detailed telemetry: Off | Reconcile native control; test handler, cancellation/confirmation and error |
-| `purgeDebugTracesBtn` | Purge detailed traces | Reconcile native control; test handler, cancellation/confirmation and error |
-| `optDbBtn` | Optimize databases | Reconcile native control; test handler, cancellation/confirmation and error |
-| `doctorBtn` | Run diagnostics | Reconcile native control; test handler, cancellation/confirmation and error |
-| `pauseEvents` | Pause live events | Reconcile native control; test handler, cancellation/confirmation and error |
-| `activityModeActive` | Active | Reconcile native control; test handler, cancellation/confirmation and error |
-| `activityModeGaming` | Gaming | Reconcile native control; test handler, cancellation/confirmation and error |
-| `activityModeMaintenance` | Maintenance | Reconcile native control; test handler, cancellation/confirmation and error |
-| `activityModePreprocessing` | Preprocessing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `prepToggle` | Pause preprocessing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `purgeCacheBtn` | Purge expired cache | Reconcile native control; test handler, cancellation/confirmation and error |
-| `purgeStatsBtn` | Purge all statistics | Reconcile native control; test handler, cancellation/confirmation and error |
-| `overviewHealthAction` | Open details | Reconcile native control; test handler, cancellation/confirmation and error |
-| `requestHistoryReset` | Reset | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsRefresh` | ↻ Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsCleanup` | 🧹 Cleanup stale state | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabTasks` | Tasks &amp; Contracts | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabMemory` | Memory &amp; Facts | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabIncidents` | Incidents &amp; lessons | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabTrajectories` | Run history | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabEndpointStatsJump` | 📊 Endpoint &amp; MCP Analytics ↓ | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsCreateTaskBtn` | + Create Task | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsTasksMore` | Load next tasks | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsRecordMemBtn` | + Record Memory | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsRecordIncBtn` | + Record incident | Reconcile native control; test handler, cancellation/confirmation and error |
-| `trajRefreshBtn` | ↻ Refresh Run History | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionReviewOpen` | Frontend vision review | Reconcile native control; test handler, cancellation/confirmation and error |
-| `traceRefresh` | Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epStatsRefreshBtn` | ↻ Obnovit | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epStatsResetBtn` | Resetovat | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epScopeActive` | Aktivní (0) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epScopeAll` | Všechny (0) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epScopeUnused` | Nepoužité (0) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordBoard` | Project Board (Kanban) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordSemaphores` | Resource Semaphores | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordPlanProgress` | Plan Progress | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordBriefing` | Session Briefing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordNewPlanBtn` | + New Plan | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordEditPlanBtn` | Edit Plan | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordNewCardBtn` | + Add Task | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordRefreshBoardBtn` | ↻ Refresh Board | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordCompactBtn` | ▤ Compact (On) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordAcquireSemBtn` | + Acquire Semaphore | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordRefreshSemBtn` | ↻ Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordRefreshPlanProgressBtn` | ↻ Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordGenerateBriefingBtn` | ⚡ Generate Session Briefing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `prepAllToggle` | Pause all projects | Reconcile native control; test handler, cancellation/confirmation and error |
-| `regProjectBtn` | + Register | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cleanMissingBtn` | 🧹 Clean missing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `refreshWorktreesBtn` | ↻ Refresh Worktrees | Reconcile native control; test handler, cancellation/confirmation and error |
-| `pruneWorktreesBtn` | 🧹 Prune Stale Worktrees | Reconcile native control; test handler, cancellation/confirmation and error |
-| `residentInventoryRefresh` | Refresh resident inventory | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagramVisionReviewOpen` | Review raster with vision | Reconcile native control; test handler, cancellation/confirmation and error |
-| `ragWorkspaceReviewBtn` | Review indexes | Reconcile native control; test handler, cancellation/confirmation and error |
-| `arenaRunBtn` | Run comparison | Reconcile native control; test handler, cancellation/confirmation and error |
-| `reliabilityAction` | Open request history | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagnosticsExportBtn` | Download full support ZIP | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagnosticsCopyPassword` | Copy password | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagnosticsClosePassword` | Close | Reconcile native control; test handler, cancellation/confirmation and error |
-| `loadLogs` | Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `copyLogsBtn` | Copy | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cfgSave` | Save overrides (restart required) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cfgReload` | Reload view | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cfgReset` | Reset dashboard overrides | Reconcile native control; test handler, cancellation/confirmation and error |
-| `bundleImport` | Import selected ZIP | Reconcile native control; test handler, cancellation/confirmation and error |
-| `modalClose` | Close | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionReviewClose` | Close | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionCaptureCurrentTab` | Capture current tab | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionReviewSubmit` | Run vision review | Reconcile native control; test handler, cancellation/confirmation and error |
-| `taskCriteriaRefresh` | Refresh status | Reconcile native control; test handler, cancellation/confirmation and error |
-| `trajEventPager` | ${trajectoryPageError?'Retry page':'Load next events'} | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmDeleteProjectBtn` | Confirm Unregister / Purge | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmCleanMissingBtn` | 🧹 Prune Missing Projects | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmConfigReset` | Reset overrides | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmControlAction` | ${esc(details.title)} | Reconcile native control; test handler, cancellation/confirmation and error |
-| `workReset` | Reset | Reconcile native control; test handler, cancellation/confirmation and error |
-| `traceTableReset` | Reset | Reconcile native control; test handler, cancellation/confirmation and error |
-
-Inline handler names found in HTML (including generated templates):
-`$`, `checkTaskCompletionGate`, `completeTaskAction`, `confirmCleanMissing`, `confirmDeleteProject`, `copyText`, `deleteMemoryAction`, `deletePlanTask`, `deleteProjectDialog`, `editPlanTask`, `executeCleanupAction`, `exportBundle`, `openDoctorModal`, `openTaskById`, `openTrace`, `pollStatus`, `projectAction`, `quickAcquireSem`, `releaseLeaseAction`, `releaseSemaphore`, `requestFrontendVisionRepair`, `setEpTableSort`, `setPreprocessing`, `showFailTaskInput`, `submitFailTask`, `toggleCardCompact`, `transitionTaskAction`.
-
-## Literal API references in dashboard HTML
-
-The desktop consumes only fixed/named operations in `VIEWS`,
-`MAINTENANCE`, `dispatch` and `transfer` in `tools/desktop.py`; other API routes must be inventoried
-with their schemas, auth, scope, payload, responses, binary/SSE contracts and
-callers. Preserve the backend routes unless proven presentation-only.
-This list is lexical, not a complete route registry.
-
-- `/api/admin/mode`
-- `/api/agent-state/`
-- `/api/agent-state/cleanup`
-- `/api/agent-state/events`
-- `/api/agent-state/incidents`
-- `/api/agent-state/memory`
-- `/api/agent-state/tasks`
-- `/api/agent-state/verification`
-- `/api/bundle/export`
-- `/api/bundle/import`
-- `/api/command`
-- `/api/config`
-- `/api/config/update`
-- `/api/coord/plan_board_view`
-- `/api/coord/plan_create`
-- `/api/coord/plan_get`
-- `/api/coord/plan_list`
-- `/api/coord/plan_task_delete`
-- `/api/coord/plan_task_edit`
-- `/api/coord/plan_update`
-- `/api/coord/semaphore_acquire`
-- `/api/coord/semaphore_release`
-- `/api/coord/semaphore_status`
-- `/api/coord/session_briefing`
-- `/api/coord/worktree_prune`
-- `/api/coord/worktree_release`
-- `/api/coord/worktrees`
-- `/api/debug-traces`
-- `/api/debug-traces/`
-- `/api/debug-traces/purge`
-- `/api/delegate`
-- `/api/diagnostics/export`
-- `/api/doctor`
-- `/api/hardware/system`
-- `/api/leases`
-- `/api/leases/release`
-- `/api/live`
-- `/api/live/status`
-- `/api/logs/tail`
-- `/api/maintenance/optimize_db`
-- `/api/maintenance/purge_cache`
-- `/api/mode`
-- `/api/preprocess`
-- `/api/preprocess/status`
-- `/api/project/config`
-- `/api/rag/workspaces`
-- `/api/telemetry/endpoint-stats`
-- `/api/telemetry/endpoint-stats/reset`
-- `/api/vision/review`
 
 ## Verification
 
@@ -299,23 +149,39 @@ independently. No threshold claimed.
 
 ## Remaining acceptance gates
 
-- Full parity against HTML, dashboard TypeScript and Python/HTTP routes and CLI
-  registries, including dynamically rendered controls.
+- Complete workflow parity across native screens, supported HTTP/MCP routes and
+  CLI registries.
 - Complete native typed screens, remaining forms, action-specific errors, paging, searches, charts,
   cancellation, config and transfer handling, packaging/launchers.
-- Verify authentication and scope with real configured clients, API/MCP
-  compatibility, offline/online lifecycle, accessibility, and resource usage.
-- Keep the retired HTML dashboard and frontend runtime absent. Implement required user-facing capabilities in the native desktop client; the old browser UI is not a compatibility target. Preserve the supported HTTP API and MCP contracts.
+- Verify authentication and scope with real configured clients, current API/MCP
+  contract conformance, offline/online lifecycle, accessibility, and resource usage.
+- Keep the native desktop client as the only shipped UI. Preserve the supported
+  HTTP API and MCP contracts.
 
 ## Current cutover blockers
 
-- Legacy dashboard sources and frontend build references were physically deleted; DOM-only tests were retired and mixed tests migrated to preserve backend assertions. Native behavior coverage is not yet equivalent to the historical browser suite; this is an open feature-parity gate, not permission to restore browser behavior.
+- Native behavior coverage is not yet complete; this is an open feature-parity
+  gate.
 - Managed update controls now support checking and explicit installation of a reviewed version/revision candidate. Detailed vision review, complete settings/editor flows, full stream/history parity, and advanced command/agent controls remain incomplete. Windows and Linux portable ZIP checks passed locally; signed installers and macOS package acceptance remain open. Existing backend endpoints remain intact; do not weaken auth or remove backend tests to force a green suite.
-- Current local worktree passed the checks listed above, but the final PR head has no current CI receipt. No full desktop/service lifecycle, API/MCP end-to-end regression, Linux/macOS runtime, or three-platform resource verification is available. Draft must not be merged as finished.
+- That recorded worktree passed the listed checks, but it did not prove full desktop/service lifecycle, API/MCP end-to-end regression, or three-platform runtime/resource acceptance.
+
+## Historical implementation evidence
+
+- Remote refs checked 2026-11-28: current `origin/master` (`8fa0dbf`) is an ancestor of local HEAD (`74c15f7`). Local HEAD is 26 commits ahead of the PR branch ref (`653454c`); about 194 paths remain uncommitted, so no current-head CI has run.
+- The desktop cutover guard verifies that the native client and supported service
+  routes are wired without a browser UI runtime.
+- Native controls now include task paging, vision PNG/JPEG review, scoped SSE, typed settings, explicit local update confirmation, revision-aware plan actions, asynchronous work status/results/cancellation, memory/task enums, portable ZIP packaging and SHA-256-verified atomic binary installation.
+- Status views now send the canonical `scope=process`; the HTTP route rejects
+  unknown or repeated scope values instead of silently treating them as process
+  scope. Targeted HTTP and desktop-control tests: 114 passed. This does not close
+  the broader desktop parity or live-UI acceptance gates.
+- Telemetry report exposes a validated 1–365 day reporting window in the native
+  desktop. Bridge tests: 102 passed; the Rust request test passed. Model/runtime
+  inventory parity and live UI acceptance remain open.
 
 ## Latest implementation evidence
 
-- Remote refs checked 2026-11-28: current `origin/master` (`8fa0dbf`) is an ancestor of local HEAD (`74c15f7`). Local HEAD is 26 commits ahead of the PR branch ref (`653454c`); about 194 paths remain uncommitted, so no current-head CI has run.
-- The runtime cutover removes browser routes and the source cutover removes HTML/TypeScript and the frontend compiler. The AST cutover check exposed thirteen additional stale test imports; these were migrated in `747a34f`. Do not interpret this source migration as a passing test run.
-- Native controls now include task paging, vision PNG/JPEG review, scoped SSE, typed settings, explicit local update confirmation, revision-aware plan actions, asynchronous work status/results/cancellation, memory/task enums, portable ZIP packaging and SHA-256-verified atomic binary installation.
-- Current Windows bridge pytest selection passed 227 tests; Windows desktop evidence remains 19 Rust tests, release build, portable ZIP creation, and cutover guard. Desktop-control tests passed 36; test-environment isolation passed 3; the full critical Python run passed 2,012 tests with 13 platform/host skips. Ubuntu 22.04 Linux desktop tests passed 19; release build passed; Xvfb smoke completed three 60-second samples. Current head still requires full parity review, macOS and real-host Windows acceptance, Hub-running and controlled warm/cold metrics, real-host hooks, full package acceptance, and all PR protections. No verified completion claim.
+- On 2026-11-28 the active worktree is at `f89bdb4c` on `feat/verified-execution-engine`; fetched `master` is `8fa0dbf3` and is an ancestor (`231 0` from `git rev-list --left-right --count HEAD...FETCH_HEAD`). The branch is 34 commits ahead of its fetched feature remote and has extensive uncommitted changes. Do not merge or publish this dirty candidate.
+- This continuation added plan-bound steering to the native Work Center through the canonical `plan_reconcile_steering` route. Targeted evidence: desktop bridge tests 79 passed; the new Rust request test 1 passed; plan reconciliation persistence/replay/stale-revision tests 3 passed; desktop cutover guard passed; `git diff --check` passed with existing line-ending warnings.
+- Fresh targeted verification on the current dirty candidate (2026-11-29): `cargo test execution::` from `desktop/` passed 16 Rust execution UI tests; `python -m pytest tests/test_desktop_control.py -q` passed 79 bridge tests. These do not close live UI, authorization/session-binding, cross-platform, or current-head CI gates.
+- Full test suite remains intentionally deferred until implementation is complete. Live desktop authorization, actual task/session binding, cross-platform runtime, current-head CI, semantic review, and PR protection status remain unverified. `gh auth status` reports no authenticated GitHub host; no merge was attempted.

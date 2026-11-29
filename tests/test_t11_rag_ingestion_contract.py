@@ -573,7 +573,7 @@ def test_exhausted_publish_busy_retries_preserve_snapshot_and_report_retryable(
         assert services.calls == 2
 
 
-def test_index_paths_step_recovers_missing_embedding_space_from_existing_chunks(tmp_path):
+def test_index_paths_step_rejects_missing_embedding_space_without_inference(tmp_path):
     store = _store(tmp_path)
     root = tmp_path / "project"
     root.mkdir()
@@ -600,23 +600,17 @@ def test_index_paths_step_recovers_missing_embedding_space_from_existing_chunks(
         con.execute("DELETE FROM rag_meta WHERE key=?", (space_key,))
         con.commit()
 
-    class _UnexpectedEmbed:
-        def embed(self, *_args, **_kwargs):
-            raise AssertionError("legacy embedding should be reused")
-
-    store.services = _UnexpectedEmbed()
+    previous = _rag_snapshot(store, workspace)
     result = store.index_paths_step(root=str(root),  workspace=workspace, paths=["module.py"])
 
-    assert result["success"] is True
-    assert result["embedding_space_id"] == "legacy-inferred-test-space"
-    assert result["embedding_space_resolved"] is True
-    assert result["reused_chunks"] > 0
+    assert result["success"] is False
+    assert result["error"] == "embedding_space_rebuild_required"
+    assert "explicit workspace reindex" in result["recovery_instruction"]
     assert services.calls == 1
-    with closing(store._connect()) as con:
-        assert store._stored_workspace_embedding_space(con, workspace) == "legacy-inferred-test-space"
+    assert _rag_snapshot(store, workspace) == previous
 
 
-def test_index_paths_step_persists_inferred_space_without_paths_to_publish(tmp_path):
+def test_index_paths_step_rejects_unbound_vectors_even_without_pending_paths(tmp_path):
     store = _store(tmp_path)
     root = tmp_path / "project"
     root.mkdir()
@@ -637,17 +631,14 @@ def test_index_paths_step_persists_inferred_space_without_paths_to_publish(tmp_p
     with closing(store._connect()) as con:
         con.execute("DELETE FROM rag_meta WHERE key=?", (space_key,))
         con.commit()
-        generation_before = store._workspace_index_generation(con, workspace)
+    previous = _rag_snapshot(store, workspace)
 
     result = store.index_paths_step(root=str(root),  workspace=workspace, paths=[])
 
-    assert result["success"] is True
-    assert result["processed_paths"] == []
-    assert result["embedding_space_id"] == "legacy-noop-test-space"
-    assert result["embedding_space_resolved"] is True
-    with closing(store._connect()) as con:
-        assert store._stored_workspace_embedding_space(con, workspace) == "legacy-noop-test-space"
-        assert store._workspace_index_generation(con, workspace) > generation_before
+    assert result["success"] is False
+    assert result["error"] == "embedding_space_rebuild_required"
+    assert "explicit workspace reindex" in result["recovery_instruction"]
+    assert _rag_snapshot(store, workspace) == previous
 
 
 def test_index_paths_step_requests_rebuild_for_mixed_legacy_embedding_spaces(tmp_path):
@@ -974,7 +965,7 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
     state_dir = (tmp_path / "state").as_posix()
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        "\n".join((
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("\n".join((
             "[server]",
             f"state_dir = {json.dumps(state_dir)}",
             'ollama_url = "http://127.0.0.1:11434"',
@@ -991,7 +982,7 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
             "[resilience]",
             "watchdog_enabled = false",
             "",
-        )),
+        )))),
         encoding="utf-8",
     )
 

@@ -219,7 +219,11 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                         raise ValueError("repository inventory requires the authorized task repository root")
                     if auto_worktree or "handoff_resume" in payload:
                         raise ValueError("repository inventory must be created in the actual review checkout")
-                    payload = {**payload, "contract": compile_repository_contract(raw_contract, requested)}
+                    payload = {**payload, "contract": compile_repository_contract(
+                        raw_contract, requested, code_index=getattr(services_module.APP, "code_index", None),
+                        reviewer_public_keys=getattr(services_module.APP.agent_tasks, "problem_reviewer_public_keys", {}),
+                        requester_id=actor,
+                    )}
             contract = services_module._task_create_contract(payload)
         except (TypeError, ValueError, OSError, RuntimeError, SubprocessError) as exc:
             self._send(400, {
@@ -387,6 +391,27 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 getattr(services_module.APP, "repo_tools", None),
                 getattr(services_module.APP, "repo_state", None),
             )
+            contract_profile = getattr(getattr(task_state, "contract", None), "slo_profile", {})
+            if "verified_execution" in contract_profile:
+                from .execution_progress import record_completion_attempt
+                try:
+                    audit = record_completion_attempt(
+                        verification_store.task_store.state_store, task_state,
+                        repository_revision=current_revision, actor=str(actor or task_owner),
+                        idempotency_key=idempotency_key,
+                    )
+                except ValueError as exc:
+                    self._send(409, {
+                        "success": False, "error": str(exc),
+                        "error_code": "completion_attempt_idempotency_conflict",
+                        "terminal": True, "retryable": False,
+                    }); return
+                if not audit.succeeded():
+                    self._send(503 if audit.retryable else 500, {
+                        "success": False, "error": "completion attempt audit could not be persisted",
+                        "error_code": "completion_attempt_audit_unavailable",
+                        "terminal": not audit.retryable, "retryable": audit.retryable,
+                    }); return
             if revision_stop:
                 self._send(409, revision_stop); return
             from .verification_rules import complete_task_with_project_rules

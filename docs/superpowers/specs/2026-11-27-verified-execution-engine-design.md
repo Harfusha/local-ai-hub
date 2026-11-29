@@ -41,6 +41,36 @@ docs/VERIFIED_EXECUTION.md and the user's attached goal for PR #12.
    Historical data is converted once by the updater or rejected with a clear
    recovery instruction; the running product never guesses old schemas.
 
+## Expanded attachment scope
+
+The acceptance criteria above cover every requirement in the user's 928-line
+goal. Implementation and evidence must include all of these areas:
+
+- Goal contracts, requirements traceability, dynamic scope steering, work
+  graph, obligations, inventory, partitions, and authoritative coverage.
+- Typed evidence, lifecycle and selective invalidation; problem dispositions,
+  independent review, consistency checks, critic, drift/stagnation detection,
+  next-action selection, and server-authoritative completion.
+- Project learning and Git-backed knowledge sharing with provenance and
+  privacy; bounded per-obligation context, retrieval, cache invalidation, and
+  recovery across compaction, restart, model/agent/branch changes.
+- MCP, HTTP, CLI, supported agent hosts, hooks, automation, and native Rust
+  Work Center parity; remove the web dashboard and its runtime-only assets,
+  routes, aliases, dependencies, and configuration.
+- Security, concurrency, crash/replay/rollback, scale, resource use, seeded
+  defect benchmarks, reproducible baseline comparisons, packaging, docs, and
+  required cross-platform CI.
+- Merge PR #12 only after current-revision checks pass and repository
+  protections permit it; verify post-merge master and CI.
+
+## Test sequencing
+
+During implementation, run only focused tests for changed behavior and direct
+consumers. Run the full test suite once, after all implementation work is
+complete. Keep platform, host-runtime, semantic-evaluation, packaging, and
+external CI evidence distinct; a focused test is not a substitute for those
+acceptance gates.
+
 ## Verification
 
 Each criterion requires focused automated coverage plus current-revision

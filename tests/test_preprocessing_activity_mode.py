@@ -238,9 +238,9 @@ def test_each_profile_resolves_and_restores_user_overridden_project_limit(tmp_pa
         state = tmp_path / profile
         path = tmp_path / f"{profile}.toml"
         path.write_text(
-            f'[server]\nstate_dir = "{state.as_posix()}"\n'
+            ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir = "{state.as_posix()}"\n'
             f'[hardware]\nprofile = "{profile}"\n'
-            '[preprocessing.exclusive]\nmax_projects = 7\nmodel_parallel = 3\n',
+            '[preprocessing.exclusive]\nmax_projects = 7\nmodel_parallel = 3\n')),
             encoding="utf-8",
         )
         config = load_config(path)
@@ -445,9 +445,9 @@ def test_exclusive_config_overrides_selected_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(hardware, "detect_hardware", lambda profile: {"profile": "high"})
     path = tmp_path / "config.toml"
     path.write_text(
-        f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         '[hardware]\nprofile = "high"\n'
-        '[preprocessing.exclusive]\nmax_projects = 4\ncpu_workers = 5\nmodel_parallel = 2\n',
+        '[preprocessing.exclusive]\nmax_projects = 4\ncpu_workers = 5\nmodel_parallel = 2\n')),
         encoding="utf-8",
     )
     config = load_config(path)

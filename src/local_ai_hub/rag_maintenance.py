@@ -192,69 +192,23 @@ class RAGMaintenanceMixin:
             with closing(self._connect()) as con:
                 stored_space = self._stored_workspace_embedding_space(con, workspace)
                 reindex_target = self._stored_workspace_reindex_target(con, workspace)
-                legacy_rows = (
+                unbound_vectors = (
                     con.execute(
-                        "SELECT DISTINCT COALESCE(TRIM(CAST(embedding_space AS TEXT)), '') "
-                        "FROM chunks WHERE workspace=? AND embedding IS NOT NULL "
-                        "AND length(embedding)>0 AND TRIM(CAST(embedding AS TEXT))<>'[]'",
+                        "SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL "
+                        "AND length(embedding)>0 AND TRIM(CAST(embedding AS TEXT))<>'[]' LIMIT 1",
                         (workspace,),
-                    ).fetchall()
-                    if stored_space is None else []
+                    ).fetchone() is not None
+                    if stored_space is None and not reindex_target else False
                 )
-            inferred_spaces: set[str] = set()
-            unresolved_legacy_vectors = False
-            for row in legacy_rows:
-                row_space = str(row[0] or "").strip()
-                if not row_space:
-                    unresolved_legacy_vectors = True
-                else:
-                    inferred_spaces.add(row_space)
-            if stored_space is None and not reindex_target and (unresolved_legacy_vectors or len(inferred_spaces) > 1):
+            if unbound_vectors:
                 return {
                     "success": False, "workspace": workspace,
                     "error": "embedding_space_rebuild_required",
                     "error_code": "embedding_space_rebuild_required",
                     "rebuild_required": True, "retryable": False,
+                    "recovery_instruction": "Run an explicit workspace reindex after verifying the configured embedding model.",
                 }
-            if stored_space is None and inferred_spaces:
-                inferred_space = next(iter(inferred_spaces))
-                recovery_conflict = {"value": False}
-
-                def persist_recovered_space() -> None:
-                    with closing(self._connect()) as con, write_transaction(
-                        con, max_duration_seconds=5.0, rollback_label="RAG embedding space recovery"
-                    ):
-                        current_space = self._stored_workspace_embedding_space(con, workspace)
-                        if current_space is not None and current_space != inferred_space:
-                            recovery_conflict["value"] = True
-                            return
-                        if current_space is None:
-                            self._store_workspace_embedding_space(con, workspace, inferred_space)
-                            self._bump_workspace_index_generation(con, workspace)
-
-                try:
-                    retry_busy(
-                        persist_recovered_space,
-                        retries=self._sqlite_write_retries,
-                        base_delay_seconds=min(0.25, max(0.01, self._sqlite_busy_seconds / 10.0)),
-                    )
-                except Exception as exc:
-                    return {
-                        "success": False, "workspace": workspace,
-                        "error": "embedding_space_recovery_failed",
-                        "error_code": "embedding_space_recovery_failed",
-                        "retryable": is_busy_error(exc),
-                    }
-                if recovery_conflict["value"]:
-                    return {
-                        "success": False, "workspace": workspace,
-                        "error": "embedding_space_rebuild_required",
-                        "error_code": "embedding_space_rebuild_required",
-                        "rebuild_required": True, "retryable": False,
-                    }
-                stored_space = inferred_space
-                embedding_space = inferred_space
-            elif stored_space is not None and not self._embedding_space_is_resolved():
+            if stored_space is not None and not self._embedding_space_is_resolved():
                 embedding_space = stored_space
             embedding_space_resolved = bool(stored_space or self._embedding_space_is_resolved())
             if reindex_target:

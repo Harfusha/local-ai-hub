@@ -1211,5 +1211,5 @@ def test_trace_detail_clamps_forward_cursor_without_replaying_events(tmp_path, s
 def test_removed_browser_paths_are_not_monitor_paths():
     from local_ai_hub.http_server import MONITOR_PATHS
 
-    assert "/dashboard" not in MONITOR_PATHS
+    assert "/" not in MONITOR_PATHS
     assert "/favicon.ico" not in MONITOR_PATHS

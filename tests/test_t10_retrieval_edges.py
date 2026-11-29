@@ -777,7 +777,7 @@ def test_code_index_falls_back_when_tree_sitter_is_unavailable(monkeypatch, tmp_
 
 def test_call_edge_analyzer_version_rejects_stale_parse_blobs(tmp_path) -> None:
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
-    old_version = f"{code_index_module.__version__}:call-edges-v15-native-point-tuples"
+    old_version = f"{code_index_module._PARSER_ANALYZER_VERSION}:stale-test-version"
     with closing(index._connect()) as con:
         con.execute(
             "INSERT INTO parse_blobs(content_hash,analyzer_version,language,payload_json,updated_at) VALUES(?,?,?,?,?)",

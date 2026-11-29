@@ -99,6 +99,23 @@ def test_plan_read_actions_advertise_and_require_plan_identity(action):
     assert error is not None and "plan_id" in error[1]
 
 
+def test_plan_validate_advertises_bounded_execution_pages():
+    features = FeatureSet({"hardware": {"profile": "high"}})
+    schema = operation_tool_input_schema("local_ai_coord", features)
+    assert schema["properties"]["task_offset"]["type"] == "integer"
+    assert schema["properties"]["task_limit"]["maximum"] == 128
+    valid = validate_operation_call("local_ai_coord", {
+        "action": "plan_validate", "root": str(Path.cwd()), "plan_id": "plan",
+        "include": ["execution"], "task_offset": 24, "task_limit": 128,
+    }, features=features)
+    assert valid is None
+    invalid = validate_operation_call("local_ai_coord", {
+        "action": "plan_validate", "root": str(Path.cwd()), "plan_id": "plan",
+        "include": ["execution"], "task_limit": 129,
+    }, features=features)
+    assert invalid is not None
+
+
 @pytest.mark.parametrize("action, required", [
     ("plan_create", {"root", "title"}),
     ("plan_update", {"root", "plan_id", "expected_revision"}),

@@ -55,6 +55,12 @@ class TaskCoreMixin:
             or response_budget_tokens < 1
         ):
             raise ValueError("response_budget_tokens must be a positive integer")
+        from .verified_execution import EXECUTION_KEY, contract_evidence_types
+
+        evidence_types = contract_evidence_types(contract)
+        if (not contract.acceptance_criteria or EXECUTION_KEY not in contract.slo_profile
+                or set(evidence_types) != set(contract.acceptance_criteria)):
+            raise ValueError("new tasks require a nonempty verified_execution contract with explicit evidence types")
         repo_root = repo_root or root
         t_id = task_id or f"task_{uuid.uuid4().hex[:12]}"
         now = time.time()
@@ -80,7 +86,11 @@ class TaskCoreMixin:
         if repository_scope(execution_config):
             if auto_worktree or _handoff_resume is not None:
                 raise ValueError("repository inventory must be created in the actual review checkout")
-            scope_check = check_repository_scope(execution_config, canonical_root)
+            scope_check = check_repository_scope(
+                execution_config, canonical_root, code_index=getattr(self, "code_index", None),
+                reviewer_public_keys=getattr(self, "problem_reviewer_public_keys", {}),
+                requester_id=actor,
+            )
             if scope_check.get("complete") is not True:
                 raise ValueError("repository inventory does not match the current authorized scope")
 

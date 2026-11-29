@@ -24,7 +24,8 @@ def scheduler(tmp_path, monkeypatch):
         con.execute("""CREATE TABLE projects (
             root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER DEFAULT 0,
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
-            updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0
+            updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
+            last_error TEXT
         )""")
         con.execute("""CREATE TABLE file_refs (
             root TEXT, path TEXT, content_hash TEXT DEFAULT '', card_key TEXT, size INTEGER NOT NULL DEFAULT 0,
@@ -104,6 +105,23 @@ def test_active_rag_precedes_files_within_second_layer(scheduler):
     assert instance._next_cpu_project()["root"] == "rag-active"
 
 
+def test_cpu_selection_does_not_auto_unpause_rebuild_required_state(scheduler):
+    instance, connect = scheduler
+    instance.rag = None
+    add(connect, "needs-rebuild", "rag", updated_at=0, last_requested_at=0, status="error")
+    with closing(connect()) as con:
+        con.execute(
+            "UPDATE projects SET paused=1,last_error='embedding_space_rebuild_required' WHERE root=?",
+            ("needs-rebuild",),
+        )
+        con.commit()
+
+    assert instance._next_cpu_project() is None
+    with closing(connect()) as con:
+        row = con.execute("SELECT status,paused,last_error FROM projects WHERE root=?", ("needs-rebuild",)).fetchone()
+    assert tuple(row) == ("error", 1, "embedding_space_rebuild_required")
+
+
 def test_active_files_precede_optional_phases(scheduler):
     instance, connect = scheduler
     now = instance._test_now[0]
@@ -119,11 +137,8 @@ def test_active_files_precede_optional_phases(scheduler):
         ("hash", "code_index"),
         ("code_index", "deterministic"),
         ("deterministic", "lexical"),
-        ("lexical", "serena"),
         ("lexical", "rag"),
         ("rag", "files"),
-        ("files", "serena"),
-        ("serena", "serena_optional"),
         ("files", "serena_optional"),
         ("serena_optional", "modules"),
         ("modules", "project"),
@@ -139,12 +154,14 @@ def test_phase_order_beats_small_timestamp_differences(scheduler, earlier, later
     assert instance._next_cpu_project()["root"] == "earlier-phase"
 
 
-def test_legacy_serena_checkpoint_remains_schedulable(scheduler):
+def test_retired_serena_checkpoint_is_not_schedulable(scheduler):
     instance, connect = scheduler
     now = instance._test_now[0]
-    add(connect, "legacy-serena", "serena", updated_at=now - 10, last_requested_at=now - 5)
+    add(connect, "retired-serena", "serena", updated_at=now - 10, last_requested_at=now - 5)
 
-    assert instance._next_cpu_project()["phase"] == "serena"
+    instance.rag = None
+    assert "serena" not in instance.phases()
+    assert instance._next_cpu_project() is None
 
 
 def test_new_projects_enter_lexical_directly_after_deterministic(scheduler):
@@ -219,15 +236,9 @@ def test_file_phase_enters_optional_serena_checkpoint(scheduler):
     assert transitions[-1][1]["phase"] == "serena_optional"
 
 
-@pytest.mark.parametrize(
-    ("phase", "expected_next", "should_index"),
-    [("serena", "lexical", False), ("serena_optional", "modules", True)],
-)
-def test_serena_checkpoint_routes_preserve_legacy_and_new_flow(
-    scheduler, tmp_path, phase, expected_next, should_index
-):
+def test_optional_serena_checkpoint_routes_to_modules(scheduler, tmp_path):
     instance, _connect = scheduler
-    root = tmp_path / phase
+    root = tmp_path / "serena_optional"
     root.mkdir()
     transitions = []
     instance._background_work_allowed = lambda: True
@@ -236,15 +247,19 @@ def test_serena_checkpoint_routes_preserve_legacy_and_new_flow(
     instance._set_project = lambda root, **values: project_transitions.append((root, values))
     instance._step_external_index = lambda _row, backend, next_phase: transitions.append((backend, next_phase)) or True
 
-    assert instance._step({"root": str(root), "phase": phase, "status": "queued"}) is True
-    assert transitions == ([("serena", expected_next)] if should_index else [])
-    if should_index:
-        assert project_transitions == [(str(root), {"status": "running"})]
-    else:
-        assert project_transitions == [
-            (str(root), {"status": "running"}),
-            (str(root), {"phase": expected_next}),
-        ]
+    assert instance._step({"root": str(root), "phase": "serena_optional", "status": "queued"}) is True
+    assert transitions == [("serena", "modules")]
+    assert project_transitions == [(str(root), {"status": "running"})]
+
+
+@pytest.mark.parametrize("phase", ["unknown", "serena", None, ""])
+def test_invalid_checkpoint_phase_fails_closed(scheduler, tmp_path, phase):
+    instance, _connect = scheduler
+    root = tmp_path / "unknown"
+    root.mkdir()
+    instance._set_project = lambda *_args, **_kwargs: pytest.fail("unsupported phase must not mutate state")
+    with pytest.raises(ValueError, match="unsupported preprocessing phase"):
+        instance._step({"root": str(root), "phase": phase, "status": "queued"})
 
 
 def test_gpu_worker_waits_for_active_cpu_layer(scheduler):

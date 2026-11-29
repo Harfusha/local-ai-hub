@@ -1,8 +1,39 @@
+from dataclasses import replace
 from pathlib import Path
 import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_verification import VerificationStore, VerificationReceipt
+
+
+def test_receipt_history_page_is_bounded_and_newest_first(tmp_path: Path):
+    state_store = AgentStateStore(tmp_path / "state.sqlite")
+    verif = VerificationStore(state_store)
+    for observed_at in (1.0, 2.0, 3.0):
+        receipt = VerificationReceipt.create(
+            task_id="task_history", criterion="tests", evidence_id=f"evidence-{observed_at}",
+            command_id=f"command-{observed_at}", evidence_type="test",
+        )
+        verif.record(replace(receipt, observed_at=observed_at))
+
+    page = verif.receipt_history_page("task_history", offset=1, limit=1)
+
+    assert page["success"] is True
+    assert page["total"] == 3
+    assert page["offset"] == 1
+    assert page["limit"] == 1
+    assert page["has_more"] is True
+    assert page["next_offset"] == 2
+    assert page["receipts"][0]["observed_at"] == 2.0
+    assert page["snapshot_id"]
+
+
+@pytest.mark.parametrize(("offset", "limit"), [(True, 12), (-1, 12), (0, 0), (0, 13)])
+def test_receipt_history_page_rejects_invalid_bounds(tmp_path: Path, offset: int, limit: int):
+    verif = VerificationStore(AgentStateStore(tmp_path / "state.sqlite"))
+
+    with pytest.raises(ValueError, match="receipt history"):
+        verif.receipt_history_page("task_history", offset=offset, limit=limit)
 
 
 def test_export_verification_receipts_markdown(tmp_path: Path):

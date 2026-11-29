@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -275,6 +276,7 @@ class RepoPlanTask:
     scope: TaskScope | None = None
     results: list[ResultRef] = field(default_factory=list)
     deliveries: dict[str, Delivery] = field(default_factory=dict)
+    verified_execution: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -302,11 +304,13 @@ class RepoPlanTask:
             data["results"] = [r.to_dict() for r in self.results]
         if self.deliveries:
             data["deliveries"] = {k: v.to_dict() for k, v in self.deliveries.items()}
+        if self.verified_execution is not None:
+            data["verified_execution"] = copy.deepcopy(self.verified_execution)
         return data
 
     @classmethod
     def from_dict(cls, task_id: str, data: dict[str, Any]) -> RepoPlanTask:
-        data = _require_object(data, "task", required={"title", "description", "kind", "work_status", "depends_on", "clarifications", "acceptance_criteria", "next_action", "blocker"}, allowed={"title", "description", "kind", "work_status", "depends_on", "clarifications", "acceptance_criteria", "next_action", "blocker", "order", "accountable_role", "work_phase", "spec_refs", "scope", "results", "deliveries"})
+        data = _require_object(data, "task", required={"title", "description", "kind", "work_status", "depends_on", "clarifications", "acceptance_criteria", "next_action", "blocker"}, allowed={"title", "description", "kind", "work_status", "depends_on", "clarifications", "acceptance_criteria", "next_action", "blocker", "order", "accountable_role", "work_phase", "spec_refs", "scope", "results", "deliveries", "verified_execution"})
         deliveries_raw = data.get("deliveries", {})
         if not isinstance(deliveries_raw, dict):
             raise ValueError("task.deliveries must be an object")
@@ -316,6 +320,11 @@ class RepoPlanTask:
         }
         scope_data = data.get("scope")
         scope = TaskScope.from_dict(scope_data) if scope_data is not None else None
+        verified_execution = data.get("verified_execution")
+        if verified_execution is not None:
+            from local_ai_hub.verified_execution import normalize_execution
+
+            verified_execution = normalize_execution(data["acceptance_criteria"], verified_execution)
 
         return cls(
             id=task_id,
@@ -335,6 +344,7 @@ class RepoPlanTask:
             scope=scope,
             results=[ResultRef.from_dict(r) for r in _require_list(data.get("results", []), "task.results")],
             deliveries=deliveries,
+            verified_execution=verified_execution,
         )
 
 

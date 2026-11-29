@@ -1,4 +1,4 @@
-"""Shared agent response policy; detailed observations require the dashboard toggle."""
+"""Shared agent response policy; detailed observations require full telemetry mode."""
 from __future__ import annotations
 
 import tomllib
@@ -11,7 +11,7 @@ _DETAIL_FIELDS = frozenset({
     # Telemetry, debug, diagnostic traces and raw outputs
     "telemetry", "debug", "diagnostic_artifacts", "raw", "stdout", "stderr",
     "phase_timings_ms", "token_efficiency", "retrieval", "routing",
-    "response_budget", "request_id", "reused",
+    "reused",
     "model_trace", "trace", "prompt_budget", "net_cloud_token_delta_est", "cache_hits",
     "coalesced_waiters", "context_budget_factor", "path_hint_usage",
     "model_debug", "raw_model_output", "raw_output", "model_response", "full_trace",
@@ -197,10 +197,8 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         # Private accounting is consumed by telemetry, never part of the wire.
         if key == "_token_accounting":
             continue
-        if key == "response_budget" and isinstance(item, dict):
-            # Response budgets are protocol data, not optional diagnostics.
-            item = {name: item[name] for name in ("requested_tokens", "returned_tokens", "minimum_tokens",
-                                                   "required_tokens", "rejected", "truncated") if name in item}
+        if not enabled and key == "response_budget" and isinstance(item, dict):
+            item = {name: detail for name, detail in item.items() if name != "original_tokens"}
         if not enabled and key == "routing":
             if "routing" not in requested_extra or not isinstance(item, dict):
                 continue
@@ -224,18 +222,10 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             "cache_hits", "coalesced_waiters", "net_cloud_token_delta_est", "token_efficiency",
             "p50_duration_ms", "p95_duration_ms", "p99_duration_ms",
         }
-        if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key != "routing")
+        if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key not in {"routing", "response_budget"})
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
-            if key == "response_budget" and isinstance(item, dict):
-                pass
-            elif key == "request_id" and isinstance(item, str) and (
-                value.get("success") is False or value.get("outcome_unknown") is True
-            ):
-                # Preserve bounded correlation for failures and uncertain outcomes.
-                if not (0 < len(item) <= 160 and all(32 <= ord(char) < 127 for char in item)):
-                    continue
-            elif key == "selection_complete" and item is False:
+            if key == "selection_complete" and item is False:
                 pass
             elif key == "stop_reason" and bool(item):
                 pass
@@ -317,11 +307,9 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             continue
         if not enabled and key == "lease_id" and (item == "" or item is None):
             continue
-        if not enabled and key == "stale" and item is False:
-            continue
         if not enabled and key == "instruction" and isinstance(item, str) and item.startswith("Memory is advisory"):
             continue
-        if not enabled and key in {"warnings", "blockers"} and isinstance(item, list) and not item:
+        if not enabled and key == "warnings" and isinstance(item, list) and not item:
             continue
         if not enabled and key == "context" and isinstance(item, dict):
             clean_ctx = {k: v for k, v in item.items() if v not in ("", None, {}, [])}
@@ -406,7 +394,7 @@ def project_aggregate_response(value: Any, *, enabled: bool, **kwargs: Any) -> A
 
 
 def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
-    """Keep operational/dashboard health; component internals are opt-in detail."""
+    """Keep operational health; component internals are opt-in detail."""
     projected = project_agent_response(value, enabled=enabled, **kwargs)
     if enabled or not isinstance(projected, dict):
         return projected

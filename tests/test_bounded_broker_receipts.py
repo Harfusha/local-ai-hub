@@ -24,7 +24,13 @@ def test_bounded_work_returns_real_receipt_without_accepting_task(tmp_path, monk
         # callback delivery has its own fail-closed regression test.
         monkeypatch.setattr(app.services, "agent_state", None)
         store = app.work_orchestrator.verification_store.task_store
-        task = store.create(GoalContract(goal="change", acceptance_criteria=("pytest tests pass",)),
+        task = store.create(GoalContract(
+                                goal="change", acceptance_criteria=("pytest tests pass",),
+                                slo_profile={"verified_execution": {
+                                    "version": 1,
+                                    "units": {"pytest tests pass": {"evidence_type": "test"}},
+                                }},
+                            ),
                             ScopeContext(task_id="task"), task_id="task", actor="owner", repo_root=str(root))
         store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
         finished = threading.Event()
@@ -160,7 +166,13 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
                 return original_put(text, kind=kind, **kwargs)
             monkeypatch.setattr(app.artifacts, "put", no_partial_artifact)
         store = app.work_orchestrator.verification_store.task_store
-        task = store.create(GoalContract(goal="change", acceptance_criteria=("pytest tests pass",)),
+        task = store.create(GoalContract(
+                                goal="change", acceptance_criteria=("pytest tests pass",),
+                                slo_profile={"verified_execution": {
+                                    "version": 1,
+                                    "units": {"pytest tests pass": {"evidence_type": "test"}},
+                                }},
+                            ),
                             ScopeContext(task_id="task"), task_id="task", actor="owner", repo_root=str(root))
         store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
         rollback_calls = []
@@ -424,7 +436,12 @@ def test_task_bound_validation_without_patch_does_not_require_barrier(tmp_path, 
     try:
         monkeypatch.setattr(app.services, "agent_state", None)
         store = app.work_orchestrator.verification_store.task_store
-        task = store.create(GoalContract(goal="validate"), ScopeContext(task_id="task"),
+        task = store.create(GoalContract(
+                                goal="validate", acceptance_criteria=("pytest tests pass",),
+                                slo_profile={"verified_execution": {"version": 1, "units": {
+                                    "pytest tests pass": {"evidence_type": "test"},
+                                }}},
+                            ), ScopeContext(task_id="task"),
                             task_id="task", actor="owner", repo_root=str(root))
         store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
         monkeypatch.setattr(app.services, "delegate_repo", lambda *_a, **_k: {"success": True, "text": json.dumps({

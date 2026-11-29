@@ -33,7 +33,6 @@ _FIELDS = {
     "save_review": {"action", "root", "finding_id", "subject_digest", "decision", "note", "expected_revision", "preview_digest", "operation_id", "apply"},
     "preview_remediation": {"action", "root", "finding_id", "subject_digest"},
     "rebuild_projection": {"action", "root"},
-    "publish_legacy_record": {"action", "root", "kind", "record_id", "expected_snapshot", "operation_id", "apply"},
 }
 
 
@@ -68,7 +67,7 @@ def manage_repository_knowledge(
             from pathlib import Path
             from .agent_task_models import _task_scope_root
             from .execution_problems import PROBLEM_STATE_KEY, _validated_records
-            from .execution_portable import build_publication_candidate
+            from .execution_portable import build_publication_candidate, publication_approval_reference
 
             if task_store is None or not all(
                 isinstance(payload[key], str) and 0 < len(payload[key]) <= 200
@@ -82,7 +81,12 @@ def manage_repository_knowledge(
             entry = registry.get(payload["problem_id"])
             if entry is None or entry["report"].get("share_repository") is not True:
                 return _error(404, "Execution problem unavailable for publication")
-            record = build_publication_candidate(entry["report"], store.manifest()[0]["project_id"])
+            review_ref = publication_approval_reference(entry)
+            if not review_ref:
+                return _error(403, "Execution problem publication requires an independent signed reviewer approval")
+            record = build_publication_candidate(
+                entry["report"], store.manifest()[0]["project_id"], review_ref=review_ref,
+            )
             # Reuse the exact existing preview digest, file CAS, privacy and
             # operator authorization protocol; no second write mechanism.
             action = "save_edit" if writing else "preview_edit"
@@ -106,14 +110,6 @@ def manage_repository_knowledge(
             from .repo_agent_state import rebuild_agent_state_projection
 
             return rebuild_agent_state_projection(store.root, config["server"]["state_dir"])
-        if action == "publish_legacy_record":
-            from .agent_state_migration import publish_legacy_record
-
-            return publish_legacy_record(
-                config["server"]["state_dir"], store, kind=payload["kind"],
-                record_id=payload["record_id"], expected_snapshot=payload["expected_snapshot"],
-                operation_id=payload["operation_id"], authorize_write=authorize_operator_write,
-            )
         if action in {"preview_batch", "save_batch", "save_batch_recovery"}:
             from .repo_knowledge_batch import apply_knowledge_batch, preview_knowledge_batch
 

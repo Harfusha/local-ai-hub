@@ -26,9 +26,9 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
     assert isinstance(coordination_id, str) and coordination_id
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{state_dir.as_posix()}"\n'
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
-        "\n[telemetry]\nmode = \"full\"\n",
+        "\n[telemetry]\nmode = \"full\"\n")),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -205,6 +205,7 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
             app.agent_verification.record(VerificationReceipt.create(
                 task_id=task_id,
                 criterion="context pack",
+                evidence_type="source_review",
                 evidence_id=evidence_id,
                 repository_revision="revision-1",
                 owner=task.owner,

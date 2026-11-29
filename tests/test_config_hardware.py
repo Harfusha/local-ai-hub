@@ -7,6 +7,12 @@ from local_ai_hub.config import ConfigError, load_config, validate_config
 from local_ai_hub.hardware import PROFILE_OVERRIDES, choose_profile, profile_overrides
 
 
+@pytest.mark.parametrize("config", [{}, {"local_ai_hub": {}}])
+def test_config_validation_rejects_missing_schema_version(config):
+    with pytest.raises(ConfigError, match="config_schema_version.*updater"):
+        validate_config(config)
+
+
 @pytest.mark.parametrize("probe_hardware,auto_tune", [(False, False), (True, False), (False, True), (True, True)])
 def test_hardware_inventory_is_deferred_for_all_transport_configs(
     tmp_path: Path, monkeypatch, probe_hardware: bool, auto_tune: bool,
@@ -189,7 +195,7 @@ def test_16gb_nvidia_profiles_bound_parallelism_and_keep_auto_retrieval(profile:
 @pytest.mark.parametrize("key", ("cache_type_k", "cache_type_v"))
 def test_config_rejects_unknown_llama_cpp_kv_cache_type(key: str):
     with pytest.raises(ConfigError, match=f"llama_cpp\\.{key}"):
-        validate_config({"llama_cpp": {key: "q9_0"}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "llama_cpp": {key: "q9_0"}})
 
 
 def test_high_profile_without_nvidia_does_not_force_cuda_retrieval():
@@ -211,7 +217,7 @@ def test_health_probe_timeout_rejects_absurd_values(tmp_path: Path):
 def test_default_health_probe_timeout_matches_supervisor_fallback(tmp_path: Path):
     path = tmp_path / "config.toml"
     state_dir = (tmp_path / "state").as_posix()
-    path.write_text(f'[server]\nstate_dir = "{state_dir}"\n', encoding="utf-8")
+    path.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir = "{state_dir}"\n')), encoding="utf-8")
 
     config = load_config(path, probe_hardware=False)
 

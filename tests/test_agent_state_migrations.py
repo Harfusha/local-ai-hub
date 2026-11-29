@@ -19,7 +19,14 @@ def _seed_durable_rows(db_path: Path, artifact_dir: Path):
     state = AgentStateStore(db_path)
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="preserve migration state", acceptance_criteria=("tests",)),
+        GoalContract(
+            goal="preserve migration state",
+            acceptance_criteria=("tests",),
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"tests": {"evidence_type": "source_review"}},
+            }},
+        ),
         ScopeContext(task_id="migration-task"),
         task_id="migration-task",
         actor="test-owner",

@@ -73,6 +73,32 @@ def test_hubctl_rejects_retired_dashboard_alias(monkeypatch, capsys):
     assert "invalid choice" in capsys.readouterr().err
 
 
+def test_hubctl_execution_can_run_server_critic(monkeypatch, tmp_path, capsys):
+    calls = []
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def coord(self, action, **kwargs):
+            calls.append((action, kwargs))
+            return {"success": True, "critic_review": {"status": "unavailable", "reason": "no route"}}
+
+        def verify_completion(self, task_id, *, root):
+            calls.append(("verify_completion", {"task_id": task_id, "root": root}))
+            return {"success": True, "completion": {"complete": False, "execution": {
+                "critic_review_required": True, "critic_review_blocker": "no route",
+                "ready_for_completion_attempt": False, "coverage": {"verified": 0, "total": 1},
+            }}}
+
+    monkeypatch.setattr(hubctl, "HubClient", Client)
+    assert _invoke(monkeypatch, "execution", "--task-id", "task-1", "--root", str(tmp_path), "--critic-review") == 2
+    assert calls[0] == ("critic_review", {"root": str(tmp_path), "task_id": "task-1"})
+    assert calls[1][0] == "verify_completion"
+    output = capsys.readouterr().out
+    assert "Critic review: unavailable" in output
+
+
 def test_hubctl_service_status_dispatch_reads_status_file(monkeypatch, tmp_path, capsys):
     state_dir = tmp_path / "state"
     state_dir.mkdir()

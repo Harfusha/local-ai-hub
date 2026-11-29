@@ -99,7 +99,7 @@ def test_runtime_reset_does_not_restore_a_stale_startup_true(tmp_path):
 
 
 @pytest.mark.parametrize("enabled", [False, None, "true", 1])
-def test_dashboard_gate_requires_explicit_boolean_true(enabled):
+def test_diagnostics_gate_requires_explicit_boolean_true(enabled):
     assert detailed_diagnostics_enabled({}, store=SimpleNamespace(enabled=enabled)) is False
 
 
@@ -113,7 +113,7 @@ def test_live_store_is_authoritative_over_startup_config():
     {}, {"response_profile": "debug"}, {"extra_fields": ["telemetry", "raw_model_output"]},
     {"action": "diagnostics"},
 ])
-def test_mcp_callers_cannot_override_disabled_dashboard_diagnostics(monkeypatch, arguments):
+def test_mcp_callers_cannot_override_disabled_diagnostics(monkeypatch, arguments):
     from local_ai_hub import mcp_server
 
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})

@@ -13,7 +13,7 @@ def _fixture(tmp_path, monkeypatch):
     task = {
         "task_id": "task_1", "status": "active", "stale": False, "repo_root": str(tmp_path),
         "context": {"session_id": "session_1"},
-        "contract": {"slo_profile": {"verified_execution": {"host_continuation": True}}},
+        "contract": {"slo_profile": {"verified_execution": {"version": 1, "host_continuation": True}}},
         "checkpoint": {"blockers": []},
     }
     execution = {
@@ -41,7 +41,20 @@ def test_verified_execution_host_stop_continues_once_for_exact_session(tmp_path,
     transport.close.assert_called_once()
 
 
-@pytest.mark.parametrize("case", ["other_session", "opt_out", "blocked", "scope", "stagnation", "repeated_failure", "checkpoint_loop", "knowledge_conflict", "knowledge_missing", "owner_handoff", "offline", "background"])
+def test_verified_execution_host_stop_names_open_problem_recovery(tmp_path, monkeypatch):
+    transport, _, execution, payload = _fixture(tmp_path, monkeypatch)
+    execution["progress"] = {
+        "status": "open_blocking_problem",
+        "recommended_action": "untrusted task text must not enter the host prompt",
+    }
+    decision = _verified_execution_stop(tmp_path, payload)
+    assert decision["decision"] == "block"
+    assert "authorized signed disposition" in decision["reason"]
+    assert "untrusted task text" not in decision["reason"]
+    assert transport.post.call_count == 2
+
+
+@pytest.mark.parametrize("case", ["other_session", "opt_out", "blocked", "scope", "stagnation", "repeated_failure", "checkpoint_loop", "checkpoint_cycle", "checkpoint_churn", "knowledge_conflict", "knowledge_missing", "owner_handoff", "offline", "background"])
 def test_verified_execution_host_stop_does_not_prevent_exit(tmp_path, monkeypatch, case):
     transport, task, execution, payload = _fixture(tmp_path, monkeypatch)
     if case == "other_session":
@@ -58,6 +71,10 @@ def test_verified_execution_host_stop_does_not_prevent_exit(tmp_path, monkeypatc
         execution["progress"] = {"status": "repeated_failed_verification"}
     elif case == "checkpoint_loop":
         execution["progress"] = {"status": "repeated_checkpoint_pattern"}
+    elif case == "checkpoint_cycle":
+        execution["progress"] = {"status": "checkpoint_cycle"}
+    elif case == "checkpoint_churn":
+        execution["progress"] = {"status": "checkpoint_churn_without_evidence"}
     elif case in {"knowledge_conflict", "knowledge_missing"}:
         task["contract"]["slo_profile"]["verified_execution"]["knowledge_guard"] = True
         if case == "knowledge_conflict":

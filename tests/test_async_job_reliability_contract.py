@@ -149,10 +149,10 @@ def test_shutdown_report_requires_async_worker_to_drain(manager_factory, shared_
 
         release.set()
         if isinstance(worker, threading.Thread):
-            worker.join(timeout=4)
+            worker.join(timeout=8)
             assert not worker.is_alive()
         else:
-            worker.result(timeout=4)
+            worker.result(timeout=8)
         drained = coordinator.close(timeout=4)
         assert drained["success"], drained
         assert manager._row(submitted["job_id"])["state"] == "cancelled"

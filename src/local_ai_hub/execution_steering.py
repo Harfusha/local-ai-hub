@@ -15,11 +15,11 @@ GRAPH_REVISION_KEY = "execution_graph_revision"
 def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[str]]:
     """Return a normalized candidate and criteria whose old proofs must retire.
 
-    Inventory membership, checks, evidence kinds and existing prerequisites are
-    immutable. Additional obligations and prerequisites can only strengthen work.
-    Priority changes do not change the meaning of an existing obligation.
+    Inventory membership and existing prerequisites are immutable. Check and
+    obligation metadata can change, but affected proofs and dependent proofs
+    retire. Additional obligations and prerequisites only strengthen work.
     """
-    if type(patch) is not dict or set(patch) - {"add_criteria", "units", "required_dimensions"}:
+    if type(patch) is not dict or set(patch) - {"add_criteria", "units", "checks", "required_dimensions"}:
         raise ValueError("invalid execution graph amendment")
     old = contract.slo_profile.get(EXECUTION_KEY)
     if not isinstance(old, Mapping):
@@ -33,17 +33,48 @@ def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[
     if len(set(added)) != len(added) or set(added) & set(existing):
         raise ValueError("added criteria must be unique and new")
     criteria = (*existing, *added)
+    raw_check_updates = patch.get("checks", {})
+    if type(raw_check_updates) is not dict:
+        raise ValueError("checks amendment must be an object")
+    old_inventory = old.get("inventory")
+    candidate_inventory = dict(old_inventory) if isinstance(old_inventory, Mapping) else None
+    if raw_check_updates and candidate_inventory is None:
+        raise ValueError("check metadata amendments require an inventory")
+    if raw_check_updates:
+        checks = candidate_inventory.get("checks")
+        if type(checks) is not list:
+            raise ValueError("inventory checks are invalid")
+        known = {check.get("name") for check in checks if isinstance(check, Mapping)}
+        if set(raw_check_updates) - known:
+            raise ValueError("check amendments must refer to exact inventory checks")
+        amended_checks = []
+        for check in checks:
+            update = raw_check_updates.get(check["name"])
+            if update is None:
+                amended_checks.append(dict(check))
+                continue
+            if type(update) is not dict or set(update) - {"dimension", "evidence_type", "priority"}:
+                raise ValueError("invalid inventory check metadata amendment")
+            amended_checks.append({**check, **update})
+        candidate_inventory["checks"] = amended_checks
     raw_units = patch.get("units", {})
     if type(raw_units) is not dict or set(raw_units) - set(criteria):
         raise ValueError("amendment units must refer to exact criteria")
     units = {name: dict(metadata) for name, metadata in old.get("units", {}).items()}
+    if raw_check_updates:
+        for check in candidate_inventory["checks"]:
+            name = check["name"]
+            update = raw_check_updates.get(name)
+            if update is None:
+                continue
+            for resource in candidate_inventory["resources"]:
+                criterion = f"{name}: {resource}"
+                units[criterion] = {**units.get(criterion, {}), **update}
     for name, amendment in raw_units.items():
         if type(amendment) is not dict or set(amendment) - {"dimension", "evidence_type", "priority", "depends_on"}:
             raise ValueError("invalid graph amendment unit")
         previous = units.get(name, {})
         if name in existing:
-            if set(amendment) & {"dimension", "evidence_type"}:
-                raise ValueError("existing obligation dimension and evidence kind cannot change")
             if "depends_on" in amendment:
                 deps = amendment["depends_on"]
                 if type(deps) is not list or any(type(dep) is not str for dep in deps):
@@ -57,10 +88,16 @@ def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[
         raise ValueError("required dimensions cannot be removed")
     candidate = replace(contract, acceptance_criteria=criteria, slo_profile={
         **contract.slo_profile,
-        EXECUTION_KEY: {**old, "units": units, "required_dimensions": dimensions},
+        EXECUTION_KEY: {**old, "units": units, "required_dimensions": dimensions,
+                        **({"inventory": candidate_inventory} if raw_check_updates else {})},
     })
     new = candidate.slo_profile[EXECUTION_KEY]
-    if tuple(candidate.acceptance_criteria) != criteria or new.get("inventory") != old.get("inventory"):
+    new_inventory = new.get("inventory")
+    if (tuple(candidate.acceptance_criteria) != criteria
+            or (isinstance(old_inventory, Mapping) and isinstance(new_inventory, Mapping)
+                and {key: value for key, value in new_inventory.items() if key != "checks"}
+                != {key: value for key, value in old_inventory.items() if key != "checks"})
+            or ((old_inventory is None) != (new_inventory is None))):
         raise ValueError("graph amendment cannot modify inventory")
     if candidate == contract:
         raise ValueError("graph amendment has no effect")
@@ -72,9 +109,16 @@ def revise_graph(contract: Any, patch: Any, *, problems: Any) -> tuple[Any, set[
     order = _order(criteria, combined)
     retired = set(added)
     for name in order:
-        previous_deps = set(old["units"].get(name, {}).get("depends_on", []))
-        current_deps = set(new["units"].get(name, {}).get("depends_on", []))
-        if previous_deps != current_deps or retired.intersection(combined[name].get("depends_on", [])):
+        previous = old["units"].get(name, {})
+        current = new["units"].get(name, {})
+        previous_deps = set(previous.get("depends_on", []))
+        current_deps = set(current.get("depends_on", []))
+        metadata_changed = any(
+            previous.get(field) != current.get(field)
+            for field in ("dimension", "evidence_type")
+        )
+        if (metadata_changed or previous_deps != current_deps
+                or retired.intersection(combined[name].get("depends_on", []))):
             retired.add(name)
     return candidate, retired
 

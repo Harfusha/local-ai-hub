@@ -1306,7 +1306,7 @@ class HubClient:
         """Fail closed: only known read-only or explicitly idempotent POSTs replay."""
         path = path.lower().split("?", 1)[0]
         if path == "/api/async-jobs":
-            action = str((payload or {}).get("action", "")).strip().lower().replace("-", "_")
+            action = str((payload or {}).get("action", "")).strip().lower()
             if action in {"status", "wait", "result", "cancel"}:
                 return True
             request_id = (payload or {}).get("request_id")
@@ -1474,7 +1474,7 @@ class HubClient:
                     raise RepositoryScopeError("record cannot override root", "invalid_incident_root")
             except RepositoryScopeError as exc:
                 return self._identity_preflight(str(exc), exc.code)
-        if act in {"context_compile", "verify_receipt", "verify_completion", "verify_export", "memory_record", "memory_delete", "memory_promote"}:
+        if act in {"context_compile", "verify_receipt", "verify_completion", "critic_review", "verify_export", "memory_record", "memory_delete", "memory_promote"}:
             validation_error = validate_operation_arguments("local_ai_coord", act, dict(kwargs))
             if validation_error:
                 return {
@@ -1570,6 +1570,11 @@ class HubClient:
             if "repository_revision" in kwargs:
                 payload["repository_revision"] = kwargs["repository_revision"]
             return self.post("/api/agent-state/verification", payload)
+        if act == "critic_review":
+            return self.post("/api/agent-state/verification", {
+                "action": "critic_review", "task_id": kwargs["task_id"],
+                "root": kwargs.get("root", "."),
+            })
         if act == "verify_export":
             return self.post("/api/agent-state/verification", {
                 "action": "export",
@@ -1804,8 +1809,13 @@ class HubClient:
         return self.coord(action="plan_task_delete", root=root, plan_id=plan_id, task_id=task_id,
                           expected_revision=expected_revision, idempotency_key=idempotency_key, owner=owner)
 
-    def validate_plan(self, plan_id: str, *, root: str) -> dict[str, Any]:
-        return self.coord(action="plan_validate", plan_id=plan_id, root=root)
+    def validate_plan(self, plan_id: str, *, root: str, include: list[str] | None = None,
+                      task_offset: int = 0, task_limit: int = 64) -> dict[str, Any]:
+        arguments = {"action": "plan_validate", "plan_id": plan_id, "root": root,
+                     "task_offset": task_offset, "task_limit": task_limit}
+        if include is not None:
+            arguments["include"] = include
+        return self.coord(**arguments)
 
     def archive_plan(self, plan_id: str, *, root: str, expected_revision: str,
                      idempotency_key: str = "", owner: str = "agent") -> dict[str, Any]:
@@ -1816,11 +1826,6 @@ class HubClient:
                             worktree_id: str = "") -> dict[str, Any]:
         return self.coord(action="plan_board_view", root=root, plan_id=plan_id,
                           query=query, worktree_id=worktree_id)
-
-    def adopt_legacy_board(self, plan_id: str, *, root: str, title: str = "",
-                           owner: str = "agent", idempotency_key: str = "") -> dict[str, Any]:
-        return self.coord(action="plan_adopt_legacy_board", root=root, plan_id=plan_id,
-                          title=title, owner=owner, idempotency_key=idempotency_key)
 
     def bind_plan_task(self, task_id: str, plan_id: str, plan_task_id: str, *, root: str,
                        expected_revision: str | None = None, session_id: str = "") -> dict[str, Any]:
@@ -1833,11 +1838,13 @@ class HubClient:
     def reconcile_plan_steering(self, task_id: str, steering_id: str, *, root: str,
                                 spec_rel_path: str, spec_content: str, acceptance_criteria: list[str],
                                 expected_revision: str, expected_spec_revision: str,
-                                summary: str = "") -> dict[str, Any]:
+                                summary: str = "",
+                                execution_patch: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.coord(action="plan_reconcile_steering", root=root, task_id=task_id,
                           steering_id=steering_id, spec_rel_path=spec_rel_path, spec_content=spec_content,
                           acceptance_criteria=acceptance_criteria, expected_revision=expected_revision,
-                          expected_spec_revision=expected_spec_revision, summary=summary)
+                          expected_spec_revision=expected_spec_revision, summary=summary,
+                          execution_patch=execution_patch)
 
     def context_compile(self, task_id: str, token_budget: int = 4000, changed_paths: list[str] | None = None, since_hash: str = "", compact: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {

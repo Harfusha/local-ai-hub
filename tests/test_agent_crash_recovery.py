@@ -32,6 +32,17 @@ from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.swarm import SwarmCoordinator, SwarmState
 
 
+def _task_contract(goal: str) -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=("task state persists",),
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "units": {"task state persists": {"evidence_type": "source_review"}},
+        }},
+    )
+
+
 def _interrupt_before_publish(*_args, **_kwargs):
     raise SystemExit("simulated process interruption after commit")
 
@@ -88,7 +99,12 @@ def test_committed_task_creation_survives_restart_before_publish(tmp_path, monke
     db_path = tmp_path / "agent_state.sqlite3"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
-    contract = GoalContract(goal="restart task", acceptance_criteria=("durable",))
+    contract = GoalContract(
+        goal="restart task", acceptance_criteria=("durable",),
+        slo_profile={"verified_execution": {
+            "version": 1, "units": {"durable": {"evidence_type": "source_review"}},
+        }},
+    )
     context = ScopeContext(task_id="task-restart-create")
 
     monkeypatch.setattr(state_store, "_publish", _interrupt_before_publish)
@@ -116,7 +132,13 @@ def test_committed_task_transition_survives_restart_before_publish(tmp_path, mon
     tasks = TaskStore(state_store)
     task_id = "task-restart-transition"
     tasks.create(
-        GoalContract(goal="restart transition"),
+        GoalContract(
+            goal="restart transition", acceptance_criteria=("transition is durable",),
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"transition is durable": {"evidence_type": "source_review"}},
+            }},
+        ),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )
@@ -148,7 +170,7 @@ def test_crash_after_task_event_append_before_commit_rolls_back_projection_and_e
     tasks = TaskStore(state_store)
     task_id = "task-crash-before-commit"
     tasks.create(
-        GoalContract(goal="rollback interrupted transition"),
+        _task_contract("rollback interrupted transition"),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )
@@ -185,7 +207,7 @@ def test_os_exit_after_task_event_insert_rolls_back_projection_and_event(tmp_pat
     task_id = "task-os-exit-before-commit"
     state_store = AgentStateStore(db_path)
     TaskStore(state_store).create(
-        GoalContract(goal="rollback on process death"),
+        _task_contract("rollback on process death"),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )
@@ -239,7 +261,7 @@ def test_committed_task_checkpoint_survives_restart_before_publish(tmp_path, mon
     tasks = TaskStore(state_store)
     task_id = "task-restart-checkpoint"
     tasks.create(
-        GoalContract(goal="restart checkpoint"),
+        _task_contract("restart checkpoint"),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )
@@ -276,7 +298,16 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
     task_id = "task-restart-completion"
     repo_root, revision = _make_trusted_repository(tmp_path)
     task = tasks.create(
-        GoalContract(goal="restart completion", acceptance_criteria=("pytest suite passes",)),
+        GoalContract(
+            goal="restart completion",
+            acceptance_criteria=("pytest suite passes",),
+            slo_profile={
+                "verified_execution": {
+                    "version": 1,
+                    "units": {"pytest suite passes": {"evidence_type": "test"}}
+                }
+            },
+        ),
         ScopeContext(repository_id="crash-recovery-coordination", task_id=task_id),
         task_id=task_id,
         actor="test",
@@ -406,7 +437,7 @@ def test_committed_task_failure_survives_restart_before_publish(tmp_path, monkey
     tasks = TaskStore(state_store)
     task_id = "task-restart-failure"
     tasks.create(
-        GoalContract(goal="restart failure"),
+        _task_contract("restart failure"),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )
@@ -467,7 +498,16 @@ def test_committed_receipt_and_task_projection_survive_restart_before_publish(
         "def test_receipt_command():\n    assert True\n", encoding="utf-8"
     )
     tasks.create(
-        GoalContract(goal="verify after restart", acceptance_criteria=("pytest suite passes",)),
+        GoalContract(
+            goal="verify after restart",
+            acceptance_criteria=("pytest suite passes",),
+            slo_profile={
+                "verified_execution": {
+                    "version": 1,
+                    "units": {"pytest suite passes": {"evidence_type": "test"}}
+                }
+            },
+        ),
         ScopeContext(repository_id="receipt-coordination", task_id="task-restart-receipt"),
         task_id="task-restart-receipt",
         actor="receipt-owner",

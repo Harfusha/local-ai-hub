@@ -1,4 +1,4 @@
-"""Fail CI when the retired dashboard is reintroduced or old modules remain imported."""
+"""Fail CI when a retired UI is reintroduced or old modules remain imported."""
 from __future__ import annotations
 
 import ast
@@ -10,12 +10,15 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 RETIRED = {
     "local_ai_hub.dashboard", "local_ai_hub.dashboard_html",
+    "local_ai_hub.dashboard_contracts", "local_ai_hub.dashboard_updates",
     "local_ai_hub.dashboard_status_poller", "local_ai_hub.http_routes_ui",
     "tools.check_dashboard", "check_dashboard",
 }
 FORBIDDEN_FILES = {
     "package.json", "package-lock.json", "tsconfig.json", "tools/build_dashboard.mjs",
     "tools/check_dashboard.py", "src/local_ai_hub/dashboard.py",
+    "tools/ui.py",
+    "src/local_ai_hub/dashboard_contracts.py", "src/local_ai_hub/dashboard_updates.py",
     "src/local_ai_hub/dashboard_html.py", "src/local_ai_hub/dashboard_status_poller.py",
     "src/local_ai_hub/http_routes_ui.py",
 }
@@ -26,11 +29,13 @@ def violations(root: Path = ROOT) -> list[str]:
     paths = tracked.decode("utf-8", errors="surrogateescape").split("\0")
     problems = []
     for name in paths:
-        if name in FORBIDDEN_FILES or name.startswith("src/local_ai_hub/ui_static/"):
+        working_path = root / name
+        if ((name in FORBIDDEN_FILES or name.startswith("src/local_ai_hub/ui_static/"))
+                and working_path.exists()):
             problems.append(f"Retired frontend source: {name}")
         if not name.endswith(".py") or not name.startswith(("src/", "tools/", "tests/")):
             continue
-        path = root / name
+        path = working_path
         if not path.is_file():
             continue
         source = path.read_text(encoding="utf-8")

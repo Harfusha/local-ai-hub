@@ -234,29 +234,10 @@ class PreprocessCardStoreMixin:
         try:
             queries = tuple(learner.hot_queries(root, 4)[:4])
             with self._db_lock, services_module.closing(self._connect()) as con:
-                has_revision_tracking = con.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_refs_revision'"
-                ).fetchone() is not None
-                if has_revision_tracking:
-                    revision = con.execute(
-                        "SELECT revision FROM file_refs_revision WHERE root=?", (root,)
-                    ).fetchone()
-                    index_signature = (int(revision[0]) if revision else 0,)
-                else:
-                    # Minimal legacy/test schemas lack startup-installed triggers.
-                    columns = {str(row[1]) for row in con.execute("PRAGMA table_info(file_refs)").fetchall()}
-                    aggregates = ["COUNT(*)"]
-                    for column in ("generation", "updated_at", "size", "needs_hash", "last_accessed_at"):
-                        if column in columns:
-                            aggregates.append(f"COALESCE(SUM(CAST({column} AS REAL)), 0)")
-                    for column in ("content_hash", "rag_hash", "card_key"):
-                        if column in columns:
-                            aggregates.append(f"COALESCE(SUM(LENGTH(COALESCE({column}, ''))), 0)")
-                            aggregates.append(f"COUNT(DISTINCT {column})")
-                    revision = con.execute(
-                        f"SELECT {', '.join(aggregates)} FROM file_refs WHERE root=?", (root,)
-                    ).fetchone()
-                    index_signature = tuple(revision)
+                revision = con.execute(
+                    "SELECT revision FROM file_refs_revision WHERE root=?", (root,)
+                ).fetchone()
+                index_signature = (int(revision[0]) if revision else 0,)
             if cache is not None and lock is not None:
                 with lock:
                     cached = cache.get(root)

@@ -154,7 +154,7 @@ def get_registered_surface_catalog() -> list[dict[str, str]]:
         "/api/rag/workspaces", "/api/telemetry/report", "/api/telemetry/endpoint-stats",
         "/api/doctor", "/api/hardware/gpu", "/api/hardware/system", "/api/db/query",
         "/api/audit/tail", "/api/logs/tail", "/api/benchmark/summary",
-        "/health", "/ready", "/dashboard"
+        "/health", "/ready"
     )
     try:
         from .http_route_registry import TELEMETRY_SAFE_GET_ROUTE_LABELS

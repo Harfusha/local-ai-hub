@@ -115,7 +115,16 @@ def test_passing_task_test_command_records_verification_receipt(tmp_path: Path):
     task_store = TaskStore(state_store)
     revision = _init_test_repo(tmp_path)
     task = task_store.create(
-        GoalContract(goal="Pass tests", acceptance_criteria=["Tests must pass"]),
+        GoalContract(
+            goal="Pass tests",
+            acceptance_criteria=["Tests must pass"],
+            slo_profile={
+                "verified_execution": {
+                    "version": 1,
+                    "units": {"Tests must pass": {"evidence_type": "test"}}
+                }
+            },
+        ),
         ScopeContext(repository_id="receipt-test-coordination", task_id="task-test-1"),
         task_id="task-test-1",
         repo_root=str(tmp_path), repository_revision=revision,
@@ -195,6 +204,9 @@ def test_http_server_flat_payload_fallbacks(tmp_path: Path):
     state_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(f"""
+[local_ai_hub]
+config_schema_version = 1
+
 [server]
 bind = "127.0.0.1"
 port = 11498
@@ -252,7 +264,16 @@ allowed_roots = ["{tmp_path.as_posix()}"]
 
     try:
         # 1. Canonical task contract
-        r1 = post_json("/api/agent-state/tasks", {"action": "create", "task_id": "flat-1", "contract": {"goal": "Fix everything"}})
+        contract = {
+            "goal": "Fix everything",
+            "acceptance_criteria": ["task checkpoint is stored"],
+            "slo_profile": {"verified_execution": {"version": 1, "units": {
+                "task checkpoint is stored": {"evidence_type": "source_review"},
+            }}},
+        }
+        r1 = post_json("/api/agent-state/tasks", {
+            "action": "create", "task_id": "flat-1", "contract": contract,
+        })
         assert r1["success"] is True
         assert r1["task"]["task_id"] == "flat-1"
 
@@ -261,7 +282,13 @@ allowed_roots = ["{tmp_path.as_posix()}"]
             {
                 "action": "create",
                 "task_id": "budget-too-small",
-                "contract": {"goal": "Budget preflight"},
+                "contract": {
+                    "goal": "Budget preflight",
+                    "acceptance_criteria": ["task is not created"],
+                    "slo_profile": {"verified_execution": {"version": 1, "units": {
+                        "task is not created": {"evidence_type": "source_review"},
+                    }}},
+                },
                 "response_budget_tokens": 1,
             },
         )
@@ -377,21 +404,23 @@ def test_task_store_auto_complete_and_fail(tmp_path: Path):
     verif_store = VerificationStore(state_store, task_store=task_store)
     mem_store = MemoryStore(state_store)
 
-    # 1. Auto complete without criteria: PLANNED -> ACTIVE -> VERIFYING -> COMPLETED
-    t1 = task_store.create(GoalContract(goal="Do quick task"), ScopeContext(task_id="t-1"), task_id="t-1")
-    assert t1.status == TaskStatus.PLANNED
-    assert task_store.count() == 1
-    assert task_store.count(TaskStatus.PLANNED) == 1
+    def contract(goal: str, criterion: str) -> GoalContract:
+        return GoalContract(
+            goal=goal,
+            acceptance_criteria=(criterion,),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                criterion: {"evidence_type": "test"},
+            }}},
+        )
 
-    c1 = task_store.complete("t-1", reason="done quickly")
-    assert c1.status == TaskStatus.COMPLETED
-    assert task_store.count(TaskStatus.COMPLETED) == 1
-    # Idempotent call
-    assert task_store.complete("t-1").status == TaskStatus.COMPLETED
+    # Empty task contracts are rejected; VEE requires an explicit typed criterion.
+    with pytest.raises(ValueError, match="nonempty verified_execution contract"):
+        task_store.create(GoalContract(goal="Do quick task"), ScopeContext(task_id="t-1"), task_id="t-1")
+    assert task_store.count() == 0
 
     # 2. Auto complete with criteria gates
     t2 = task_store.create(
-        GoalContract(goal="Guarded task", acceptance_criteria=["criterion 1"]),
+        contract("Guarded task", "criterion 1"),
         ScopeContext(task_id="t-2"),
         task_id="t-2",
     )
@@ -409,7 +438,7 @@ def test_task_store_auto_complete_and_fail(tmp_path: Path):
     assert task_store.fail("t-2", reason="required evidence was not produced").status == TaskStatus.FAILED
 
     # 3. Direct fail from PLANNED and ACTIVE
-    t3 = task_store.create(GoalContract(goal="Failing task"), ScopeContext(task_id="t-3"), task_id="t-3")
+    t3 = task_store.create(contract("Failing task", "criterion 3"), ScopeContext(task_id="t-3"), task_id="t-3")
     f3 = task_store.fail("t-3", reason="abandoned before start")
     assert f3.status == TaskStatus.FAILED
     assert task_store.fail("t-3").status == TaskStatus.FAILED
@@ -419,7 +448,7 @@ def test_task_store_auto_complete_and_fail(tmp_path: Path):
         task_store.complete("t-3")
 
     # 4. Fail from WAITING and BLOCKED
-    t4 = task_store.create(GoalContract(goal="Wait task"), ScopeContext(task_id="t-4"), task_id="t-4")
+    t4 = task_store.create(contract("Wait task", "criterion 4"), ScopeContext(task_id="t-4"), task_id="t-4")
     task_store.transition("t-4", TaskStatus.ACTIVE, reason="activate", actor="agent", idempotency_key="act-4")
     task_store.transition("t-4", TaskStatus.WAITING, reason="waiting", actor="agent", idempotency_key="wait-4")
     f4 = task_store.fail("t-4", reason="timed out waiting")
@@ -427,8 +456,8 @@ def test_task_store_auto_complete_and_fail(tmp_path: Path):
 
     # 5. Counts
     assert task_store.count(TaskStatus.FAILED) == 3
-    assert task_store.count(TaskStatus.COMPLETED) == 1
-    assert task_store.count() == 4
+    assert task_store.count(TaskStatus.COMPLETED) == 0
+    assert task_store.count() == 3
 
     # 6. MemoryStore count
     assert mem_store.count() == 0

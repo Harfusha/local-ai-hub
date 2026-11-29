@@ -21,7 +21,7 @@ def test_release_metadata_and_documentation_are_current():
     assert f'placeholder: "{__version__}"' in (ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").read_text(encoding="utf-8")
     required = {
         "ARCHITECTURE.md", "INSTALLATION.md", "CONFIGURATION.md", "MCP_AND_AGENTS.md",
-        "HTTP_API.md", "DASHBOARD.md", "OPERATIONS.md", "SECURITY_MODEL.md",
+        "HTTP_API.md", "OPERATIONS.md", "SECURITY_MODEL.md",
         "TESTING.md", "TROUBLESHOOTING.md",
     }
     assert required <= {p.name for p in (ROOT / "docs").glob("*.md")}
@@ -145,9 +145,8 @@ def test_canonical_prompts_share_profile_and_installation_docs_own_standalone_se
 
 def test_active_docs_do_not_claim_codegraph_as_hub_backend():
     architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
-    dashboard = (ROOT / "docs" / "DASHBOARD.md").read_text(encoding="utf-8")
     mcp = (ROOT / "docs" / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
-    assert "CodeGraphContext/KuzuDB are not Hub backends" in architecture + dashboard + mcp
+    assert "CodeGraphContext/KuzuDB are not Hub backends" in architecture + mcp
 
 
 def test_python_sdk_documents_seven_common_workflows():
@@ -254,7 +253,7 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
     assert "Intel GPU is detected with the `integrated` profile" in readme
 
     testing = (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8")
-    for step in ("release_check.py", "release_check.py --post-test", "git clean -fdX", "check_dashboard.py"):
+    for step in ("release_check.py", "release_check.py --post-test", "git clean -fdX", "check_desktop_cutover.py"):
         assert step in testing
 
 

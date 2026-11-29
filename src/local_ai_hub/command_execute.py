@@ -49,6 +49,11 @@ from .command_jobs import (
     terminate_and_confirm_windows_job_empty as _terminate_and_confirm_windows_job_empty,
 )
 from .command_policy import (
+    MUTATING_WORDS,
+    PURE_VALIDATORS,
+    READ_ONLY,
+    VALIDATORS,
+    VOLATILE_READS,
     _classification_result,
     classify_dangerous_or_whitelisted_tool,
     command_executable_identity,
@@ -103,8 +108,8 @@ class CommandExecuteMixin:
             exe_base,
             lower,
             cfg,
-            read_only=self.READ_ONLY,
-            volatile_reads=self.VOLATILE_READS,
+            read_only=READ_ONLY,
+            volatile_reads=VOLATILE_READS,
         )
         if read_only_result is not None:
             return read_only_result
@@ -129,7 +134,7 @@ class CommandExecuteMixin:
             return formatter_result
 
         validation_result = classify_validation_tool(
-            exe_base, self.PURE_VALIDATORS, cfg, f"{exe_base} validation tool"
+            exe_base, PURE_VALIDATORS, cfg, f"{exe_base} validation tool"
         )
         if validation_result is not None:
             return validation_result
@@ -139,8 +144,8 @@ class CommandExecuteMixin:
             tokens,
             lower,
             cfg,
-            mutating_words=self.MUTATING_WORDS,
-            validators=self.VALIDATORS,
+            mutating_words=MUTATING_WORDS,
+            validators=VALIDATORS,
         )
         if build_result is not None:
             return build_result
@@ -726,7 +731,9 @@ class CommandExecuteMixin:
             "exit_code": -9 if (timed_out or cancelled or aborted_interactive) else int(process.returncode or 0),
             "timed_out": timed_out, "cancelled": cancelled, "aborted_interactive": aborted_interactive,
             "cleanup_unconfirmed": cleanup_unconfirmed,
-            **({"outcome_unknown": True, "fail_closed": True, "retryable": False} if cleanup_unconfirmed else {}),
+            "outcome_unknown": cleanup_unconfirmed,
+            "in_progress": False,
+            **({"fail_closed": True, "retryable": False} if cleanup_unconfirmed else {}),
             "output_capture_unconfirmed": capture_unconfirmed,
             "stdout": stdout, "stderr": stderr,
             "duration_ms": round((capture_finished - started) * 1000, 1),
@@ -737,7 +744,7 @@ class CommandExecuteMixin:
             },
             "log_chunks_dropped": callback_chunks_dropped,
             **({"log_callback_dropped_chars": callback_dropped_chars} if callback_dropped_chars else {}),
-            **({"log_callback_delivery_unconfirmed": True} if callback_delivery_unconfirmed else {}),
+            "log_callback_delivery_unconfirmed": callback_delivery_unconfirmed,
             **(
                 {"error": "interactive_prompt_detected: command aborted because it requested interactive input"} if aborted_interactive
                 else {"error": "command cancelled"} if cancelled

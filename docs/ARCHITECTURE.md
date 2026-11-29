@@ -5,7 +5,7 @@ Local AI Hub is a local deterministic-first service between coding agents and re
 ## Layers
 
 1. **Compact MCP surface** — seven public tools in `src/local_ai_hub/mcp_server.py` (`local_ai_status`, `local_ai_task`, `local_ai_repo`, `local_ai_rag`, `local_ai_coord`, `local_ai_work`, `local_ai_artifact`); agent-specific projection and result compaction happen before responses leave the hub.
-2. **HTTP service** — authenticated local API, request limits, recovery journal, telemetry and dashboard.
+2. **HTTP service** — authenticated local API, request limits, recovery journal and telemetry.
 3. **Deterministic repository layer** — inventory/search, code index, AST/facts, dependency/security/test/git analysis, evidence and artifacts.
 4. **Code intelligence** — the built-in Tree-sitter/SQLite index provides deterministic symbols and call relationships; optional Serena adds semantic navigation. Serena runs in timeout-bounded per-project sessions with LRU/TTL eviction and circuit failure handling. CodeGraphContext/KuzuDB are not Hub backends.
 5. **Retrieval** — lexical search, semantic cache, embeddings/reranking and RAG; deterministic sources are preferred before semantic retrieval.
@@ -14,7 +14,7 @@ Local AI Hub is a local deterministic-first service between coding agents and re
 
 ## Local-only control boundary
 
-Local AI Hub has no remote-use or remote-control mode. The HTTP daemon binds only to `127.0.0.1`; `HubClient` and supervisor probes target that address directly. The dashboard and stdio MCP adapter use loopback HTTP only as same-machine internal transport. `server.client_host`, `security.allow_remote`, and non-empty `security.allowed_hosts` or `security.allowed_origins` are removed and rejected. Credentials do not enable remote access. Same-machine Browser Bridge support is separate from remote Hub access.
+Local AI Hub has no remote-use or remote-control mode. The HTTP daemon binds only to `127.0.0.1`; `HubClient`, desktop, CLI and supervisor probes target that address directly. The stdio MCP adapter uses loopback HTTP only as same-machine internal transport. `server.client_host`, `security.allow_remote`, and non-empty `security.allowed_hosts` or `security.allowed_origins` are removed and rejected. Credentials do not enable remote access. Same-machine Browser Bridge support is separate from remote Hub access.
 
 ## Task context and model boundary
 

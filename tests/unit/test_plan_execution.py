@@ -110,7 +110,7 @@ def test_plan_preview_aggregates_only_available_obligation_coverage(tmp_path, mo
                 "rel_path": "plan.json"}
     workspace = SimpleNamespace(repo_root=tmp_path, get_plan=lambda _: snapshot)
     task = SimpleNamespace(
-        contract=SimpleNamespace(acceptance_criteria=("inspect",), slo_profile={"verified_execution": {}}),
+        contract=SimpleNamespace(acceptance_criteria=("inspect",), slo_profile={"verified_execution": {"version": 1, }}),
         context=SimpleNamespace(session_id="session"), checkpoint=SimpleNamespace(state_data={}),
         status=SimpleNamespace(value="completed"),
     )
@@ -160,7 +160,7 @@ def test_plan_preview_aggregates_beyond_64_tasks(tmp_path, monkeypatch):
     for plan_task_id in specs:
         task_id = f"bound-{plan_task_id}"
         tasks[task_id] = SimpleNamespace(
-            contract=SimpleNamespace(acceptance_criteria=("inspect",), slo_profile={"verified_execution": {}}),
+            contract=SimpleNamespace(acceptance_criteria=("inspect",), slo_profile={"verified_execution": {"version": 1, }}),
             context=SimpleNamespace(session_id="session"), checkpoint=SimpleNamespace(state_data={}),
             status=SimpleNamespace(value="completed"),
         )
@@ -208,6 +208,38 @@ def test_plan_preview_aggregates_beyond_64_tasks(tmp_path, monkeypatch):
         f"task-{index:03}" for index in range(48)
     ]
     assert next_page["task_page"]["next_offset"] == 48
+
+
+def test_verified_dependency_closure_scales_linearly_for_large_graphs():
+    from local_ai_hub.plan_execution import verified_dependency_closure
+
+    class CountedSpecs(dict):
+        lookups = 0
+
+        def get(self, key, default=None):
+            self.lookups += 1
+            return super().get(key, default)
+
+        def __contains__(self, key):
+            self.lookups += 1
+            return super().__contains__(key)
+
+        def __getitem__(self, key):
+            self.lookups += 1
+            return super().__getitem__(key)
+
+    size = 512
+    candidates = {("plan", f"task-{index}") for index in range(size)}
+    specs = CountedSpecs({
+        ("plan", f"task-{index}"): {
+            "depends_on": ([{"plan_id": "plan", "task_id": f"task-{index - 1}"}]
+                           if index else []),
+        }
+        for index in range(size)
+    })
+
+    assert verified_dependency_closure(specs, candidates) == candidates
+    assert specs.lookups <= 3 * size
 
 
 def test_plan_actionability_requires_verified_local_dependencies_and_defers_external():
@@ -296,7 +328,7 @@ def test_cross_plan_preview_resolves_only_current_canonical_prerequisites(tmp_pa
         key = f"{plan}-{task}"
         tasks[key] = SimpleNamespace(
             contract=SimpleNamespace(acceptance_criteria=("inspect",),
-                                     slo_profile={"verified_execution": {}}),
+                                     slo_profile={"verified_execution": {"version": 1, }}),
             context=SimpleNamespace(session_id="session"), checkpoint=SimpleNamespace(state_data={}),
             status=SimpleNamespace(value="completed"),
         )

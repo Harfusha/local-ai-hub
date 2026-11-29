@@ -30,7 +30,11 @@ def compiler(tmp_path: Path) -> ContextCompiler:
     verif_store = VerificationStore(state_store, task_store=task_store)
 
     task_store.create(
-        GoalContract(goal="Compile feature", acceptance_criteria=("tests",)),
+        GoalContract(goal="Compile feature", acceptance_criteria=("tests",),
+                     slo_profile={"verified_execution": {
+                         "version": 1,
+                         "units": {"tests": {"evidence_type": "test"}},
+                     }}),
         ScopeContext(task_id="task-1"),
         task_id="task-1",
     )
@@ -41,6 +45,7 @@ def compiler(tmp_path: Path) -> ContextCompiler:
             passed=True,
             evidence_id="E_agent_context_fixture",
             command_id="cmd-agent-context-fixture",
+            evidence_type="test",
             details={"output": "all passed"},
         )
     )
@@ -65,11 +70,11 @@ def compiler(tmp_path: Path) -> ContextCompiler:
     return comp
 
 
-def test_compiler_prefers_fresh_task_evidence_within_budget(compiler: ContextCompiler):
+def test_compiler_excludes_receipts_without_verified_execution_provenance(compiler: ContextCompiler):
     result = compiler.compile(ContextRequest(task_id="task-1", token_budget=80))
     assert result.estimated_tokens <= 80
     assert len(result.elements) > 0
-    assert result.elements[0].source_kind == "verification_receipt"
+    assert all(element.source_kind != "verification_receipt" for element in result.elements)
 
 
 def test_context_request_accepts_phase_focus_and_preload_profile():
@@ -999,11 +1004,15 @@ def test_verified_execution_context_contains_next_action_not_all_criteria(tmp_pa
     state = AgentStateStore(tmp_path / "state.sqlite3")
     tasks = TaskStore(state)
     verifier = VerificationStore(state, task_store=tasks)
+    criteria = tuple(f"review item {i:04}" for i in range(100))
     task = tasks.create(
         GoalContract(
             goal="review every unit",
-            acceptance_criteria=tuple(f"review item {i:04}" for i in range(100)),
-            slo_profile={"verified_execution": {}},
+            acceptance_criteria=criteria,
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {criterion: {"evidence_type": "source_review"} for criterion in criteria},
+            }},
         ),
         ScopeContext(task_id="execution-context"), task_id="execution-context",
     )
@@ -1015,3 +1024,103 @@ def test_verified_execution_context_contains_next_action_not_all_criteria(tmp_pa
     assert "Next obligation: review item 0000" in text
     assert "review item 0099" not in text
     assert "verify_completion" in text
+
+
+def test_verified_execution_context_adds_bounded_related_retrieval(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import execution_source_context
+
+    state = AgentStateStore(tmp_path / "state.sqlite3")
+    tasks = TaskStore(state)
+    verifier = VerificationStore(state, task_store=tasks)
+    task = tasks.create(
+        GoalContract(
+            goal="review module", acceptance_criteria=("review module",),
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"review module": {"evidence_type": "source_review"}},
+            }},
+        ),
+        ScopeContext(task_id="related-context"), task_id="related-context",
+        repo_root=str(tmp_path),
+    )
+    monkeypatch.setattr(verifier, "completion", lambda *_args, **_kwargs: SimpleNamespace(
+        execution={"scope_check": {"complete": True}, "next_obligation": {
+            "criterion": "review module", "resource": "module.py",
+            "evidence_type": "source_review",
+        }},
+        receipts=[],
+    ))
+    monkeypatch.setattr(execution_source_context, "obligation_source_context", lambda *_args, **_kwargs: None)
+    related_calls = []
+    monkeypatch.setattr(execution_source_context, "obligation_related_context", lambda *_args, **_kwargs: related_calls.append(True) or {
+        "context": "--- consumer.py:12-18 ---\ncaller and mapped test excerpts",
+        "evidence": [{"path": "consumer.py", "start_line": 12, "end_line": 18,
+                      "file_sha256": "a" * 64}],
+        "estimated_tokens": 20, "scanned_files": 3,
+        "relation_coverage": "unavailable", "lexical_coverage": "incomplete",
+    })
+    compiler = ContextCompiler(
+        state, task_store=tasks, verification_store=verifier,
+        repository_tools=object(),
+    )
+
+    context = compiler.compile(ContextRequest(
+        task_id=task.task_id, root=str(tmp_path), include_kinds=("execution_source",),
+        token_budget=2000,
+    ))
+
+    related_items = [item for item in context.elements
+                     if item.source_kind == "execution_source" and "caller and mapped test excerpts" in item.content]
+    assert related_calls
+    related = related_items[0]
+    assert "caller and mapped test excerpts" in related.content
+    assert "Indexed dependency relations are unavailable" in related.content
+    assert "Bounded lexical inventory retrieval is incomplete" in related.content
+    assert related.confidence == 0.0
+    assert related.provenance["evidence"][0]["path"] == "consumer.py"
+    assert related.provenance["relation_coverage"] == "unavailable"
+    assert related.provenance["lexical_coverage"] == "incomplete"
+
+
+def test_verified_execution_context_surfaces_unavailable_related_retrieval(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import execution_source_context
+
+    state = AgentStateStore(tmp_path / "state.sqlite3")
+    tasks = TaskStore(state)
+    verifier = VerificationStore(state, task_store=tasks)
+    task = tasks.create(
+        GoalContract(
+            goal="review module", acceptance_criteria=("review module",),
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"review module": {"evidence_type": "source_review"}},
+            }},
+        ),
+        ScopeContext(task_id="related-context-unavailable"),
+        task_id="related-context-unavailable", repo_root=str(tmp_path),
+    )
+    monkeypatch.setattr(verifier, "completion", lambda *_args, **_kwargs: SimpleNamespace(
+        execution={"scope_check": {"complete": True}, "next_obligation": {
+            "criterion": "review module", "resource": "module.py",
+            "evidence_type": "source_review",
+        }},
+        receipts=[],
+    ))
+    monkeypatch.setattr(execution_source_context, "obligation_source_context", lambda *_args, **_kwargs: {
+        "relative_path": "module.py", "line_start": 1, "line_end": 1, "total_lines": 1,
+        "text": "def module(): pass", "file_sha256": "b" * 64,
+        "requested_line_end": 40, "next_offset": None, "truncated": False,
+    })
+    monkeypatch.setattr(execution_source_context, "obligation_related_context", lambda *_args, **_kwargs: None)
+    compiler = ContextCompiler(
+        state, task_store=tasks, verification_store=verifier, repository_tools=object(),
+    )
+
+    context = compiler.compile(ContextRequest(
+        task_id=task.task_id, root=str(tmp_path), include_kinds=("execution_source",),
+        token_budget=2000,
+    ))
+
+    assert any(warning["code"] == "execution_related_unavailable" for warning in context.warnings)

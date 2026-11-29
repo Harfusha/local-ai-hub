@@ -194,6 +194,12 @@ class GoalContract:
     def from_dict(cls, data: Mapping[str, Any]) -> GoalContract:
         if not isinstance(data, Mapping):
             raise ValueError("goal contract data must be a mapping")
+        canonical_fields = {
+            "goal", "description", "acceptance_criteria", "scope", "non_goals",
+            "constraints", "risk_profile", "slo_profile",
+        }
+        if set(data) - canonical_fields or "goal" not in data:
+            raise ValueError("goal contract fields are not canonical")
         criteria = data.get("acceptance_criteria", ())
         non_goals = data.get("non_goals", ())
         constraints = data.get("constraints", ())
@@ -203,7 +209,7 @@ class GoalContract:
         if type(slo_profile) is not dict:
             raise ValueError("slo_profile must be a mapping")
         return cls(
-            goal=data.get("goal", ""),
+            goal=data["goal"],
             description=data.get("description", ""),
             acceptance_criteria=tuple(criteria),
             scope=data.get("scope", AgentScope.TASK),
@@ -266,8 +272,11 @@ class TaskCheckpoint:
     @classmethod
     def from_dict(cls, data: Any) -> TaskCheckpoint:
         if not isinstance(data, Mapping):
-            return cls()
-        state_data = dict(data["state_data"]) if isinstance(data.get("state_data"), Mapping) else {}
+            raise ValueError("checkpoint must be a mapping")
+        raw_state_data = data.get("state_data", {})
+        if not isinstance(raw_state_data, Mapping):
+            raise ValueError("checkpoint state_data must be a mapping")
+        state_data = dict(raw_state_data)
         return cls(
             phase=str(data.get("phase") or ""),
             next_action=str(data.get("next_action") or ""),
@@ -404,6 +413,10 @@ class TaskState:
 
         checkpoint_data = data["checkpoint"]
         if isinstance(checkpoint_data, Mapping):
+            if set(checkpoint_data) != {
+                "phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data",
+            }:
+                raise ValueError("task checkpoint fields are not canonical")
             checkpoint = TaskCheckpoint.from_dict(checkpoint_data)
         elif isinstance(checkpoint_data, TaskCheckpoint):
             checkpoint = checkpoint_data
@@ -473,6 +486,7 @@ def _preserve_checkpoint_memory_state(
     allow_server_work_update: bool = False,
     allow_server_execution_update: bool = False,
     allow_server_contract_update: bool = False,
+    allow_server_mutation_freshness: bool = False,
 ) -> TaskCheckpoint:
     if not allow_server_memory_refresh:
         _validate_checkpoint_memory_context(current_state_data, checkpoint.state_data)
@@ -492,6 +506,17 @@ def _preserve_checkpoint_memory_state(
                 raise ValueError("contract history is server-managed")
             if key in current_state_data:
                 merged_state_data[key] = current_state_data[key]
+
+    from .verified_execution import MUTATION_FRESHNESS_KEY
+
+    if not allow_server_mutation_freshness:
+        if MUTATION_FRESHNESS_KEY in merged_state_data and (
+            MUTATION_FRESHNESS_KEY not in current_state_data
+            or merged_state_data[MUTATION_FRESHNESS_KEY] != current_state_data[MUTATION_FRESHNESS_KEY]
+        ):
+            raise ValueError("criterion mutation freshness is server-managed")
+        if MUTATION_FRESHNESS_KEY in current_state_data:
+            merged_state_data[MUTATION_FRESHNESS_KEY] = current_state_data[MUTATION_FRESHNESS_KEY]
 
     if not allow_server_execution_update:
         for key in (PROBLEM_STATE_KEY, PROGRESS_STATE_KEY):

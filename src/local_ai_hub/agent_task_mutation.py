@@ -33,6 +33,8 @@ class TaskMutationMixin:
         idempotency_key: str = "",
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
+        _allow_server_mutation_freshness_refresh: bool = False,
+        _allow_server_critic_review: bool = False,
     ) -> TaskState:
         if response_budget_tokens is not None and (
             isinstance(response_budget_tokens, bool)
@@ -46,7 +48,59 @@ class TaskMutationMixin:
 
         from .execution_problems import (PROBLEM_DISPOSITION_KEY, PROBLEM_REPORT_KEY, PROBLEM_STATE_KEY,
                                          record_disposition, record_problem, validate_resolution_order)
+        from .execution_critic import CRITIC_REVIEW_STATE_KEY, normalize_critic_review
         from .verified_execution import EXECUTION_KEY
+
+        has_critic_review = CRITIC_REVIEW_STATE_KEY in checkpoint.state_data
+        if has_critic_review:
+            if not _allow_server_critic_review:
+                raise ValueError("critic review state is server-managed")
+            if (EXECUTION_KEY not in current.contract.slo_profile
+                    or actor != current.owner or current.is_terminal()):
+                raise ValueError("critic review requires an owned nonterminal verified execution")
+            incoming = dict(checkpoint.state_data)
+            incoming[CRITIC_REVIEW_STATE_KEY] = normalize_critic_review(
+                incoming[CRITIC_REVIEW_STATE_KEY], task_id=task_id,
+            )
+            review = incoming[CRITIC_REVIEW_STATE_KEY]
+            if review["findings"]:
+                import hashlib
+                import json
+
+                problem_state = current.checkpoint.state_data.get(PROBLEM_STATE_KEY, {})
+                identity_prefix = ("semantic-critic:" if review["identity_verified"]
+                                   else "semantic-critic-unverified:")
+                reporter = identity_prefix + (review["reviewer_identity"] or "unknown")[:160]
+                execution = current.contract.slo_profile.get(EXECUTION_KEY, {})
+                require_critic = isinstance(execution, Mapping) and execution.get("require_independent_critic") is True
+                for finding in review["findings"]:
+                    criterion = finding["criterion"]
+                    if criterion and criterion not in current.contract.acceptance_criteria:
+                        raise ValueError("critic finding references an unknown acceptance criterion")
+                    identity = json.dumps(
+                        [task_id, criterion, finding["claim"].casefold(), sorted(finding["evidence_ids"])],
+                        ensure_ascii=True, separators=(",", ":"),
+                    )
+                    problem_id = "critic-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:48]
+                    problem_state = record_problem(
+                        problem_state,
+                        {"id": problem_id,
+                         "title": "Independent critic finding: " + finding["claim"][:200],
+                         "criterion": criterion,
+                         "blocking": bool(require_critic and review["identity_verified"] and criterion),
+                         "evidence_ids": finding["evidence_ids"]},
+                        criteria=current.contract.acceptance_criteria,
+                        receipt_ids=current.verification_receipts, reporter=reporter,
+                        now=review["observed_at"],
+                    )
+                incoming[PROBLEM_STATE_KEY] = problem_state
+            checkpoint = replace(checkpoint, state_data=incoming)
+        else:
+            existing_critic_review = current.checkpoint.state_data.get(CRITIC_REVIEW_STATE_KEY)
+            if existing_critic_review is not None:
+                incoming = dict(checkpoint.state_data)
+                incoming[CRITIC_REVIEW_STATE_KEY] = existing_critic_review
+                checkpoint = replace(checkpoint, state_data=incoming)
 
         from .execution_steering import GRAPH_REVISION_KEY
 
@@ -67,11 +121,28 @@ class TaskMutationMixin:
 
         if EXECUTION_KEY in current.contract.slo_profile:
             incoming = dict(checkpoint.state_data)
-            for key in ("contract_revision", "contract_history"):
+            from .verified_execution import MUTATION_FRESHNESS_KEY
+
+            managed_keys = ("contract_revision", "contract_history", MUTATION_FRESHNESS_KEY)
+            for key in managed_keys:
+                if key == MUTATION_FRESHNESS_KEY and _allow_server_mutation_freshness_refresh:
+                    continue
                 if key in incoming and incoming[key] != current.checkpoint.state_data.get(key):
-                    raise ValueError("execution contract history is server-managed")
+                    label = "criterion mutation freshness" if key == MUTATION_FRESHNESS_KEY else "execution contract history"
+                    raise ValueError(f"{label} is server-managed")
                 if key in current.checkpoint.state_data:
                     incoming[key] = current.checkpoint.state_data[key]
+            if _allow_server_mutation_freshness_refresh:
+                old_generation = current.checkpoint.state_data.get("mutation_generation", 0)
+                new_generation = incoming.get("mutation_generation")
+                freshness = incoming.get(MUTATION_FRESHNESS_KEY)
+                if (type(old_generation) is not int or old_generation < 0
+                        or type(new_generation) is not int or new_generation != old_generation + 1
+                        or type(freshness) is not dict
+                        or freshness.get("generation") != new_generation
+                        or type(freshness.get("criteria")) is not dict
+                        or set(freshness["criteria"]) != set(current.contract.acceptance_criteria)):
+                    raise ValueError("selective mutation freshness update is stale or malformed")
             checkpoint = replace(checkpoint, state_data=incoming)
 
         has_problem_report = PROBLEM_REPORT_KEY in checkpoint.state_data
@@ -79,10 +150,12 @@ class TaskMutationMixin:
         if has_disposition and has_problem_report:
             raise ValueError("report and disposition require separate checkpoints")
         disposition = None
+        reviewer_public_keys: dict[str, str] = {}
         if has_disposition:
             if (EXECUTION_KEY not in current.contract.slo_profile
-                    or actor != current.owner or current.is_terminal()):
-                raise ValueError("execution problem disposition requires an owned nonterminal verified execution")
+                    or current.is_terminal()):
+                raise ValueError("execution problem disposition requires a nonterminal verified execution")
+            reviewer_public_keys = getattr(self, "problem_reviewer_public_keys", {})
             incoming = dict(checkpoint.state_data)
             disposition = incoming.pop(PROBLEM_DISPOSITION_KEY)
             checkpoint = replace(checkpoint, state_data=incoming)
@@ -103,6 +176,8 @@ class TaskMutationMixin:
             current.checkpoint.state_data,
             checkpoint,
             allow_server_memory_refresh=_allow_server_memory_refresh,
+            allow_server_execution_update=has_critic_review or has_problem_report or has_disposition,
+            allow_server_mutation_freshness=_allow_server_mutation_freshness_refresh,
         )
         if has_problem_report:
             updated_data = dict(checkpoint.state_data)
@@ -116,14 +191,17 @@ class TaskMutationMixin:
             updated_data = dict(checkpoint.state_data)
             updated_data[PROBLEM_STATE_KEY] = record_disposition(
                 current.checkpoint.state_data.get(PROBLEM_STATE_KEY, {}),
-                disposition, actor=actor, now=time.time(),
+                disposition, task_id=task_id,
+                repository_id=current.context.repository_id,
+                reviewer_public_keys=reviewer_public_keys, now=time.time(),
             )
             checkpoint = replace(checkpoint, state_data=updated_data)
+            actor = disposition["reviewer_id"]
         from .execution_progress import PROGRESS_STATE_KEY, observe_checkpoint
 
         track_progress = (EXECUTION_KEY in current.contract.slo_profile and actor == current.owner
                           and current.status in {TaskStatus.ACTIVE, TaskStatus.VERIFYING}
-                          and not _allow_server_memory_refresh)
+                          and not _allow_server_memory_refresh and not _allow_server_critic_review)
         if track_progress:
             updated_data = dict(checkpoint.state_data)
             updated_data[PROGRESS_STATE_KEY] = observe_checkpoint(
@@ -139,7 +217,38 @@ class TaskMutationMixin:
             response_budget_tokens=response_budget_tokens,
             _prepared_updated_at=_prepared_updated_at,
             _allow_server_memory_refresh=_allow_server_memory_refresh,
-            _allow_server_execution_update=has_problem_report or has_disposition or track_progress,
+            _allow_server_execution_update=(has_problem_report or has_disposition or has_critic_review
+                                            or track_progress),
+            _allow_server_mutation_freshness_refresh=_allow_server_mutation_freshness_refresh,
+        )
+
+    def record_execution_critic_review(
+        self, task_id: str, review: Mapping[str, Any], *, actor: str,
+        current_repository_revision: str,
+    ) -> TaskState:
+        from .execution_critic import CRITIC_REVIEW_STATE_KEY, normalize_critic_review
+        from .verified_execution import EXECUTION_KEY
+
+        current = self.get(task_id)
+        if (current is None or EXECUTION_KEY not in current.contract.slo_profile
+                or current.is_terminal() or actor != current.owner):
+            raise ValueError("critic review requires an owned nonterminal verified execution")
+        normalized = normalize_critic_review(review, task_id=task_id)
+        state = current.checkpoint.state_data
+        if normalized["repository_revision"] != current_repository_revision:
+            raise ValueError("critic review repository revision is stale")
+        if normalized["session_id"] != current.context.session_id:
+            raise ValueError("critic review session binding mismatch")
+        if normalized["mutation_generation"] != state.get("mutation_generation", 0):
+            raise ValueError("critic review mutation generation is stale")
+        if normalized["contract_revision"] != state.get("contract_revision", 1):
+            raise ValueError("critic review contract revision is stale")
+        updated = dict(state)
+        updated[CRITIC_REVIEW_STATE_KEY] = normalized
+        return self.checkpoint(
+            task_id, replace(current.checkpoint, state_data=updated), actor=actor,
+            idempotency_key=f"critic-review:{normalized['review_id']}",
+            _allow_server_critic_review=True,
         )
 
     def _persist_checkpoint(
@@ -154,6 +263,7 @@ class TaskMutationMixin:
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
         _allow_server_execution_update: bool = False,
+        _allow_server_mutation_freshness_refresh: bool = False,
     ) -> TaskState:
         """Persist a validated agent checkpoint or server-owned bookkeeping."""
         task_id = current.task_id
@@ -230,6 +340,7 @@ class TaskMutationMixin:
             event,
             allow_server_memory_refresh=_allow_server_memory_refresh,
             allow_server_execution_update=_allow_server_execution_update,
+            allow_server_mutation_freshness=_allow_server_mutation_freshness_refresh,
         )
         try:
             from .repo_plan.host_adapters import (
@@ -433,8 +544,10 @@ class TaskMutationMixin:
         restored_data.pop(PROBLEM_REPORT_KEY, None)
         restored_data.pop(PROBLEM_DISPOSITION_KEY, None)
         from .execution_progress import PROGRESS_STATE_KEY
+        from .verified_execution import MUTATION_FRESHNESS_KEY
 
-        for key in (PROBLEM_STATE_KEY, PROGRESS_STATE_KEY, "contract_revision", "contract_history"):
+        for key in (PROBLEM_STATE_KEY, PROGRESS_STATE_KEY, "contract_revision", "contract_history",
+                    MUTATION_FRESHNESS_KEY):
             restored_data.pop(key, None)
             if key in current.checkpoint.state_data:
                 restored_data[key] = current.checkpoint.state_data[key]

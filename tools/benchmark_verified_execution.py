@@ -4,8 +4,13 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import sys
 import time
+from pathlib import Path
 from typing import Any
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_REPOSITORY_ROOT / "src"))
 
 from local_ai_hub.token_accounting import json_tokens
 from local_ai_hub.verified_execution import execution_projection, execution_resume_summary
@@ -24,7 +29,8 @@ def run_benchmark(*, seed: int = 17, trials: int = 32, obligations: int = 128) -
         parents: dict[str, list[str]] = {}
         for index, name in enumerate(criteria):
             parents[name] = rng.sample(criteria[:index], k=min(index, rng.randrange(4)))
-        config = {"units": {name: {"depends_on": deps} for name, deps in parents.items()}}
+        config = {"version": 1, "units": {name: {"depends_on": deps, "evidence_type": "source_review"}
+                            for name, deps in parents.items()}}
         missing = set(rng.sample(criteria, k=max(1, obligations // 16)))
         observed = {name: float(index + 1) for index, name in enumerate(criteria)}
         for name in rng.sample(criteria, k=max(1, obligations // 20)):

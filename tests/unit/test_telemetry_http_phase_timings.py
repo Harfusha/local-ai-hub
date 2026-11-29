@@ -42,6 +42,21 @@ def test_response_phase_latency_omits_unmeasured_phases():
     assert actual == {"queue_wait_ms": 1.5, "service_ms": 4.0}
 
 
+def test_live_activity_endpoint_forwards_bounded_before_cursor(monkeypatch):
+    calls = []
+    telemetry = SimpleNamespace(live=lambda *args, **kwargs: calls.append((args, kwargs)) or {"success": True, "events": []})
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={"monitoring": {"live_max_batch": 200}}, telemetry=telemetry))
+    handler = object.__new__(Handler)
+    sent = []
+    handler._send = lambda status, data: sent.append((status, data))
+
+    handler._handle_get_live({"before": ["41"], "limit": ["25"]})
+
+    assert calls == [((0, 25), {"compact": True, "before": 41})]
+    assert sent == [(200, {"success": True, "events": []})]
+
+
 def test_http_handler_records_measured_execution_and_serialization_on_success_and_error(monkeypatch, tmp_path):
     source_root = Path(__file__).resolve().parents[2] / "src"
     assert Path(http_server.__file__).resolve().is_relative_to(source_root.resolve())

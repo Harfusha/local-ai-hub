@@ -303,7 +303,7 @@ def postprocess_model_output(
     thinking: str | None = "\n\n".join(thinking_parts) if thinking_parts else None
 
     # Some runtimes prepend BOM/zero-width format characters. They are invisible
-    # in the dashboard but can break strict response-header validators.
+    # in clients but can break strict response-header validators.
     cleaned = _strip_leading_format_chars(cleaned)
 
     # 2. Preserve stop-token-shaped payloads in structured content; strip only a trailing runtime marker.

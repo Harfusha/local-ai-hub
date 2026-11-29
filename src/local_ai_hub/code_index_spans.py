@@ -647,7 +647,10 @@ def _call_edge_source(
 
 def _edge_endpoint_name(endpoint: str) -> str:
     """Return the searchable terminal name for a qualified edge endpoint."""
-    return str(endpoint).replace("\\", "/").rsplit("/", 1)[-1].rsplit("::", 1)[-1]
+    return (
+        str(endpoint).replace("\\", "/").rsplit("/", 1)[-1]
+        .rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    )
 
 
 def _mask_non_code(text: str, language: str, *, mask_literals: bool = True) -> str:

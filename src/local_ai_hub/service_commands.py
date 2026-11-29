@@ -645,6 +645,9 @@ class ServiceCommandMixin:
                     {key: value for key, value in item.items() if key in item_fields}
                     for item in safe_result["results"]
                 ]
+                for original, projected in zip(batch_result["results"], safe_result["results"]):
+                    if isinstance(original, dict) and isinstance(original.get("text"), str):
+                        projected["text"] = original["text"]
                 if json_tokens(safe_result) * 2 + 256 > response_limit:
                     batch_result["output_artifact_id"] = self.artifacts.put_json(
                         safe_result, kind="batch-result",

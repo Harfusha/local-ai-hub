@@ -106,7 +106,14 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     if result.structuredContent is None:
                         wire.pop("structuredContent")
                     assert json_tokens(wire) <= budget, value
-                    assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(value)
+                    response_budget = value.get("response_budget")
+                    if response_budget is not None:
+                        assert isinstance(response_budget, dict)
+                        assert response_budget.get("requested_tokens") == budget
+                        assert response_budget.get("returned_tokens", budget + 1) <= budget
+                    if "request_id" in value:
+                        assert isinstance(value["request_id"], str) and value["request_id"]
+                    assert "token_efficiency" not in value and "reused" not in value
                     artifact_id = value.get("task_context_artifact_id")
                     if not artifact_id:
                         artifact_id = (value.get("task_context") or {}).get("artifact_id")

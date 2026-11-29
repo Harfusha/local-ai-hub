@@ -705,7 +705,10 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_get_live",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "success"
+        ],
         "response_producers": [
           "APP.telemetry.live"
         ],
@@ -756,48 +759,6 @@
           "terminal"
         ],
         "response_producers": [],
-        "action_literals": []
-      }
-    },
-    "GET /api/updates": {
-      "decision": "retain",
-      "role": "readiness_or_control",
-      "reason": "Local dashboard reads verified release availability and installation results.",
-      "response_policy": "Preserve release identity, status and errors for the local operator.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_server.py",
-        "handler": "do_GET",
-        "literal_response_fields": [
-          "error",
-          "success"
-        ],
-        "response_producers": [
-          "controller.install",
-          "controller.status",
-          "local:result",
-          "self._handle_dashboard_updates"
-        ],
-        "action_literals": []
-      }
-    },
-    "POST /api/updates": {
-      "decision": "retain",
-      "role": "readiness_or_control",
-      "reason": "The local dashboard can refresh release availability or confirm an exact update and restart.",
-      "response_policy": "Preserve the launch result and errors. Release and target are confined by the managed updater.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_route_registry.py",
-        "handler": "post_updates_1",
-        "literal_response_fields": [
-          "error",
-          "success"
-        ],
-        "response_producers": [
-          "controller.install",
-          "controller.status",
-          "local:result",
-          "self._handle_dashboard_updates"
-        ],
         "action_literals": []
       }
     },
@@ -1626,6 +1587,28 @@
         ]
       }
     },
+    "MCP local_ai_coord.critic_review": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Task-bound independent critic review supplies criterion-mapped findings and model identity to the verified-execution completion gate.",
+      "response_policy": "Preserve task and repository identity, review status, model provenance, criterion mappings, cited evidence, errors and retryability; critic output never substitutes for source evidence or receipts.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
     "MCP local_ai_coord.curate_dataset": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
@@ -1935,28 +1918,6 @@
       }
     },
     "MCP local_ai_coord.negative_knowledge_record": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Scoped durable task/memory/verification/lease/board/event coordination; these are agent working state and safety controls, not operator profiling.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside dashboard detail; caller documents remain opaque.",
-      "source_contract": {
-        "source": "src/local_ai_hub/operation_contracts.py",
-        "selector": "action",
-        "output_schema_fields": [
-          "cancel_reason",
-          "cancel_requested",
-          "cancelled",
-          "degraded",
-          "error",
-          "evidence_ids",
-          "retryable",
-          "stale",
-          "success",
-          "terminal"
-        ]
-      }
-    },
-    "MCP local_ai_coord.plan_adopt_legacy_board": {
       "decision": "retain",
       "role": "agent",
       "reason": "Scoped durable task/memory/verification/lease/board/event coordination; these are agent working state and safety controls, not operator profiling.",
@@ -5950,7 +5911,7 @@
         "handler": "do_OPTIONS"
       }
     },
-    "OPTIONS /api/vision/review": {
+    "OPTIONS /api/task/vision": {
       "decision": "protocol_boundary",
       "role": "browser_protocol",
       "reason": "Host/origin-validated browser bridge preflight; no diagnostic or application payload.",
@@ -6816,19 +6777,6 @@
           "_invoke_cancellable_request",
           "local:result"
         ],
-        "action_literals": []
-      }
-    },
-    "POST /api/coord/plan_adopt_legacy_board": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Project-scoped file-backed plan and task execution state; retain actionable lifecycle, revision, evidence, and recovery fields.",
-      "response_policy": "Preserve work results, errors, retry/cancellation, identities, evidence, and pagination; project_agent_response removes internal observations outside dashboard detail; caller documents remain opaque.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_route_registry.py",
-        "handler": "post_coord_plan_adopt_legacy_board_1",
-        "literal_response_fields": [],
-        "response_producers": [],
         "action_literals": []
       }
     },
@@ -9339,40 +9287,6 @@
         "action_literals": []
       }
     },
-    "POST /api/vision": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Explicit semantic/media/browser work or retrieval primitive; generated content, captures and result artifacts are essential task outputs.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside dashboard detail; caller documents remain opaque.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_route_registry.py",
-        "handler": "post_task_vision_1",
-        "literal_response_fields": [],
-        "response_producers": [
-          "APP.services.vision",
-          "_invoke_cancellable_request",
-          "local:result"
-        ],
-        "action_literals": []
-      }
-    },
-    "POST /api/vision/review": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Explicit semantic/media/browser work or retrieval primitive; generated content, captures and result artifacts are essential task outputs.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside dashboard detail; caller documents remain opaque.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_route_registry.py",
-        "handler": "post_task_vision_1",
-        "literal_response_fields": [],
-        "response_producers": [
-          "APP.services.vision",
-          "_invoke_cancellable_request",
-          "local:result"
-        ],
-        "action_literals": []
-      }
-    },
     "POST /api/work-orders": {
       "decision": "retain",
       "role": "agent",
@@ -9526,6 +9440,48 @@
         "response_producers": [
           "local:result",
           "query_repository_knowledge"
+        ],
+        "action_literals": []
+      }
+    },
+    "GET /api/managed-updates": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Canonical managed updater checks and applies signed, scoped updates; it is the sole supported path for one-time update migration.",
+      "response_policy": "Preserve updater result, status, and errors; enforce managed-update target and signature checks before installation.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "do_GET",
+        "literal_response_fields": [
+          "error",
+          "success"
+        ],
+        "response_producers": [
+          "controller.install",
+          "controller.status",
+          "local:result",
+          "self._handle_managed_updates"
+        ],
+        "action_literals": []
+      }
+    },
+    "POST /api/managed-updates": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Canonical managed updater checks and applies signed, scoped updates; it is the sole supported path for one-time update migration.",
+      "response_policy": "Preserve updater result, status, and errors; enforce managed-update target and signature checks before installation.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_managed_updates_1",
+        "literal_response_fields": [
+          "error",
+          "success"
+        ],
+        "response_producers": [
+          "controller.install",
+          "controller.status",
+          "local:result",
+          "self._handle_managed_updates"
         ],
         "action_literals": []
       }

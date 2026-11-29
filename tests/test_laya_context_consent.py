@@ -54,7 +54,7 @@ def test_evaluate_context_source_keeps_memory_ids_out_of_model_input(tmp_path, m
     )
 
     class Adapter:
-        def evaluate_context_source(self, request, evidence, **_kwargs):
+        def evaluate_decision(self, request, evidence, **_kwargs):
             observed["model_input"] = evidence.model_input()
             return SimpleNamespace(
                 decision=DecisionResult(

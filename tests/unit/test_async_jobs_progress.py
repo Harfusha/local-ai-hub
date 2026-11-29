@@ -71,6 +71,39 @@ def test_progress_survives_reopen_without_changing_durable_job_columns(tmp_path)
         reopened.close()
 
 
+def test_active_task_operation_count_is_task_bound_and_only_includes_queued_or_running(tmp_path):
+    manager = _manager(tmp_path)
+    try:
+        _seed(manager, state="running")
+        assert manager.active_task_operation_count("task-progress") == 1
+        assert manager.active_task_operation_count("other-task") == 0
+        with closing(manager._connect()) as con:
+            con.execute("UPDATE async_jobs SET state='queued' WHERE job_id='job-progress'")
+            con.commit()
+        assert manager.active_task_operation_count("task-progress") == 1
+        with closing(manager._connect()) as con:
+            con.execute("UPDATE async_jobs SET state='done' WHERE job_id='job-progress'")
+            con.commit()
+        assert manager.active_task_operation_count("task-progress") == 0
+    finally:
+        manager.close()
+
+
+def test_active_task_operation_count_is_unknown_when_registry_read_fails(tmp_path, monkeypatch):
+    import sqlite3
+
+    manager = _manager(tmp_path)
+    try:
+        def fail_connect():
+            raise sqlite3.OperationalError("registry unavailable")
+
+        monkeypatch.setattr(manager, "_connect", fail_connect)
+        assert manager.active_task_operation_count("task-progress") is None
+        monkeypatch.undo()
+    finally:
+        manager.close()
+
+
 def test_executor_context_callback_is_reset_and_done_requires_artifact(tmp_path, monkeypatch):
     observed = []
 

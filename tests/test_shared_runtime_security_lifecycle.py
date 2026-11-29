@@ -1993,7 +1993,6 @@ def test_config_update_reset_exposes_file_label_without_host_path(monkeypatch, t
     app = SimpleNamespace(
         config={
             "security": {},
-            "features": {"dashboard": True},
             "_config_path": str(tmp_path / "hub.toml"),
         },
         recovery=None,
@@ -2023,7 +2022,7 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     responses = _dispatch_post(
         monkeypatch,
         "/api/config/update",
-        {"settings": {"features.dashboard": False}},
+        {"settings": {"features.status": False}},
         app,
     )
 
@@ -2099,6 +2098,14 @@ def test_cross_project_graph_get_requires_explicit_roots(monkeypatch):
     assert responses[0][0] == 400
     assert "explicit roots are required" in responses[0][1]["error"]
     assert calls == []
+
+
+def test_hotspots_legacy_get_alias_is_not_dispatched(monkeypatch):
+    app = SimpleNamespace(config={"security": {}}, recovery=None)
+
+    responses = _dispatch_get(monkeypatch, "/api/hotspots", app)
+
+    assert responses[0][0] == 404
 
 
 def test_cross_project_graph_get_forwards_bound_roots(monkeypatch):
@@ -2451,7 +2458,7 @@ def test_managed_service_start_does_not_duplicate_existing_supervisor(tmp_path, 
 def test_service_fallback_spawn_preserves_active_config(tmp_path, monkeypatch):
     service = _load_service_for_test(monkeypatch, tmp_path)
     active_config = tmp_path / "selected-config.toml"
-    active_config.write_text("[server]\n", encoding="utf-8")
+    active_config.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[server]\n")), encoding="utf-8")
     service._ACTIVE_CONFIG_ARG = str(active_config)
     monkeypatch.setattr(service, "supervisor_pid", lambda: 0)
     monkeypatch.setattr(service.shutil, "which", lambda _name: None)

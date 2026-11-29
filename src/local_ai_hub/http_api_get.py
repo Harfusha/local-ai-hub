@@ -10,6 +10,11 @@ class HttpGetMixin:
         path = parsed.path
         if not self._reject_identity_fields(query_params := services_module.parse_qs(parsed.query, keep_blank_values=True)):
             return
+        try:
+            self._reject_retired_http_fields(path, query_params)
+        except services_module.RequestBodyError as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
+            return
         if "root" in query_params and query_params["root"]:
             self._request_root = str(query_params["root"][0])
         if path == "/health":
@@ -17,9 +22,6 @@ class HttpGetMixin:
             return
         if path == "/ready":
             self._handle_health_route(path)
-            return
-        if path.rstrip("/") in {"", "/dashboard", "/favicon.ico"}:
-            self._send(404, {"success": False, "error": "Web UI removed; use Local AI Hub Desktop."})
             return
         if services_module.APP is None:
             self._send(503, {"success": False, "error": "hub starting up; please retry", "status_code": 503, "retryable": True})
@@ -34,8 +36,8 @@ class HttpGetMixin:
                 return
         elif not self._require_authorized():
             return
-        if path == "/api/updates":
-            self._handle_dashboard_updates()
+        if path == "/api/managed-updates":
+            self._handle_managed_updates()
             return
         mode_error = services_module._http_mode_gate_error("GET", path)
         if mode_error is not None:
@@ -99,7 +101,7 @@ class HttpGetMixin:
                 return
         root_scoped_repo_get_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search", "/api/git/synthesize_commit",
-            "/api/hotspots", "/api/symbol_callgraph", "/api/audit_dependencies", "/api/refactor_impact", "/api/test_matrix",
+            "/api/symbol_callgraph", "/api/audit_dependencies", "/api/refactor_impact", "/api/test_matrix",
             "/api/resolve_imports", "/api/security_audit", "/api/search",
             "/api/preprocess", "/api/preprocess/status", "/api/coord/worktrees", "/api/project/config",
         }
@@ -456,7 +458,7 @@ class HttpGetMixin:
             if path == "/api/agent-state/blackboard":
                 if not getattr(services_module.APP, "agent_blackboard", None):
                     self._send(503, {"success": False, "error": "blackboard unavailable"}); return
-                board_id = (query.get("board_id") or query.get("task_id") or [""])[0]
+                board_id = (query.get("board_id") or [""])[0]
                 section = (query.get("section") or [None])[0]
                 self._send(200, services_module.APP.agent_blackboard.get(board_id, section=section)); return
             if path == "/api/agent-state/swarm":
@@ -530,7 +532,7 @@ class HttpGetMixin:
                     }); return
                 scope = str((query.get("scope") or ["window"])[0])
                 try:
-                    recent_errors = int((query.get("recent_errors") or query.get("error_limit") or [25])[0])
+                    recent_errors = int((query.get("error_limit") or [25])[0])
                     query_values = services_module.parse_qs(parsed.query, keep_blank_values=True)
                     if "error_offset" in query_values:
                         raise ValueError("error_offset is retired; use error_cursor")
@@ -766,7 +768,7 @@ class HttpGetMixin:
                 return
             if path in {"/api/repo/affected_tests"}:
                 root = (query.get("root") or ["."])[0]
-                paths = query.get("path") or query.get("paths") or None
+                paths = query.get("paths") or None
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.affected_tests(root, changed_paths=paths))
                 else:
@@ -834,24 +836,24 @@ class HttpGetMixin:
                 return
             if path == "/api/code/find_symbol":
                 root = (query.get("root") or ["."])[0]
-                pat = (query.get("pattern") or query.get("name_path_pattern") or [""])[0]
+                pat = (query.get("pattern") or [""])[0]
                 depth = int((query.get("depth") or [0])[0])
                 include_body = services_module._parse_include_body((query.get("include_body") or [None])[0], query=True)
                 if include_body is None:
                     self._send(400, {"success": False, "error": "include_body must be a boolean"})
                     return
-                rel_path = (query.get("path") or query.get("relative_path") or [None])[0]
+                rel_path = (query.get("path") or [None])[0]
                 self._send(200, services_module.APP.services.code_find_symbol(root, pat, depth=depth, include_body=include_body, relative_path=rel_path))
                 return
             if path == "/api/code/find_implementations":
                 root = (query.get("root") or ["."])[0]
-                sym = (query.get("symbol") or query.get("name") or [""])[0]
+                sym = (query.get("symbol") or [""])[0]
                 rel_path = (query.get("path") or [None])[0]
                 self._send(200, services_module.APP.services.code_find_implementations(root, sym, path=rel_path))
                 return
             if path == "/api/code/find_referencing_symbols":
                 root = (query.get("root") or ["."])[0]
-                sym = (query.get("symbol") or query.get("name") or [""])[0]
+                sym = (query.get("symbol") or [""])[0]
                 rel_path = (query.get("path") or [None])[0]
                 self._send(200, services_module.APP.services.code_find_referencing_symbols(root, sym, path=rel_path))
                 return
@@ -869,7 +871,7 @@ class HttpGetMixin:
             if path == "/api/resolve_imports":
                 root = (query.get("root") or ["."])[0]
                 lang = (query.get("language") or ["auto"])[0]
-                symbols = [s for s in (query.get("symbols") or (query.get("symbol") or [])) if s]
+                symbols = [s for s in query.get("symbols", []) if s]
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.resolve_imports(root, symbols, lang))
                 else:
@@ -1013,17 +1015,12 @@ class HttpGetMixin:
             except Exception:
                 pass
 
-    def _handle_dashboard_updates(self, *, mutate: bool = False) -> None:
-        # Existing dashboard callers remain compatible until cutover; native callers
-        # must be loopback, authenticated by normal host/origin checks, and not a browser.
-        marker = self.headers.get("X-LocalAI-Client", "")
-        desktop = marker == "desktop" and not self.headers.get("Origin") and not any(
-            self.headers.get(name) for name in ("Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest")
-        )
-        if not services_module._is_loopback_peer(self) or not (marker == "dashboard" or desktop):
-            self._send(403, {"success": False, "error": "Update controls require the local desktop."})
+    def _handle_managed_updates(self, *, mutate: bool = False) -> None:
+        if (not services_module._is_loopback_peer(self)
+                or getattr(self, "_authorization_actor", "") != "local"):
+            self._send(403, {"success": False, "error": "Managed updates require canonical local authorization."})
             return
-        controller = getattr(services_module.APP, "dashboard_updates", None)
+        controller = getattr(services_module.APP, "release_updates", None)
         if controller is None:
             self._send(503, {"success": False, "error": "Update controls are unavailable."})
             return

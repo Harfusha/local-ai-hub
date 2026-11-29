@@ -51,7 +51,7 @@ from .sqlite_support import (
 )
 from .worktrees import discover_worktree_roots  # noqa: F401
 from .preprocess_lexical import (
-    LEGACY_FTS, SHARED_FTS_ROWS, advance_fts_migration, delete_fts_rows, fts_layout, has_retired_fts,  # noqa: F401
+    SHARED_FTS_ROWS, delete_fts_rows,  # noqa: F401
     has_canonical_shared_fts as has_canonical_shared_fts,
     initialize_fts_rows, insert_fts_rows, writable_fts_layout,  # noqa: F401
 )
@@ -129,7 +129,9 @@ def _safe_int(val: Any, default: int, min_val: int = 0) -> int:
         return default
 
 
-def _ensure_file_refs_revision_tracking(con: sqlite3.Connection) -> None:
+def _ensure_file_refs_revision_tracking(
+    con: sqlite3.Connection, *, allow_create: bool = False,
+) -> None:
     """Track source-identity changes without rescanning file_refs per batch."""
     columns = {str(row[1]) for row in con.execute("PRAGMA table_info(file_refs)").fetchall()}
     update_columns = [
@@ -137,7 +139,9 @@ def _ensure_file_refs_revision_tracking(con: sqlite3.Connection) -> None:
         if column in columns
     ]
     if not {"root", "path"}.issubset(columns):
-        return
+        if allow_create:
+            return
+        raise RuntimeError("preprocessing update migration required: unsupported file_refs schema")
     update_fields = ", ".join(update_columns)
     update_condition = " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in update_columns)
     trigger_row = con.execute(
@@ -146,9 +150,28 @@ def _ensure_file_refs_revision_tracking(con: sqlite3.Connection) -> None:
     if trigger_row is not None:
         trigger_sql = str(trigger_row[0] or "")
         if any(f"OLD.{column} IS NOT NEW.{column}" not in trigger_sql for column in update_columns):
-            # Upgrade only an outdated derived trigger; avoid schema writes on
-            # every Hub start when the stored invalidation contract is current.
+            if not allow_create:
+                raise RuntimeError("preprocessing update migration required: outdated revision trigger")
             con.execute("DROP TRIGGER file_refs_revision_update")
+    required = {"file_refs_revision_insert", "file_refs_revision_delete", "file_refs_revision_update"}
+    existing = {str(row[0]) for row in con.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name IN (?,?,?)", tuple(required),
+    )}
+    revision_table_exists = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_refs_revision'"
+    ).fetchone() is not None
+    if not allow_create:
+        revision_columns = {
+            (str(row[1]), str(row[2]).upper(), int(row[3]), int(row[5]))
+            for row in con.execute('PRAGMA table_info("file_refs_revision")')
+        } if revision_table_exists else set()
+        if (
+            not revision_table_exists
+            or revision_columns != {("root", "TEXT", 0, 1), ("revision", "INTEGER", 1, 0)}
+            or existing != required
+            or trigger_row is None
+        ):
+            raise RuntimeError("preprocessing update migration required: missing revision tracking schema")
     con.executescript(
         """
         CREATE TABLE IF NOT EXISTS file_refs_revision (
@@ -351,12 +374,11 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
     """
 
     # Fresh projects complete deterministic and lexical indexing before retrieval
-    # and file cards. Optional Serena then runs after file cards. The legacy
-    # "serena" phase remains resumable for projects already checkpointed there.
-    PHASES = ("inventory", "hash", "code_index", "deterministic", "serena", "lexical", "rag", "files", "serena_optional", "modules", "project", "hot_queries", "file_card_enrichment", "diagnostics", "complete")
+    # and file cards. Optional Serena then runs after file cards.
+    PHASES = ("inventory", "hash", "code_index", "deterministic", "lexical", "rag", "files", "serena_optional", "modules", "project", "hot_queries", "file_card_enrichment", "diagnostics", "complete")
     PHASE_WEIGHTS = {
         "inventory": 2.0, "hash": 3.0, "code_index": 10.0, "deterministic": 5.0,
-        "serena": 5.0, "lexical": 5.0, "rag": 40.0, "files": 20.0,
+        "lexical": 5.0, "rag": 40.0, "files": 20.0,
         "serena_optional": 5.0,
         "modules": 4.0, "project": 3.0, "hot_queries": 2.0, "diagnostics": 1.0,
     }
@@ -398,6 +420,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
 
         self.state_dir = configured_state_dir(config)
         self.db_path = self.state_dir / "preprocess.sqlite3"
+        self._preprocess_db_preexisting = self.db_path.exists()
         if not ensure_incremental_vacuum(self.db_path).get("success"):
             logger.warning("preprocessing database incremental vacuum setup incomplete")
         self._db_lock = threading.RLock()
@@ -647,7 +670,6 @@ __all__ = [
     'Any',
     'CARD_SCHEMA',
     'FILE_CARD_PROMPT_VERSION',
-    'LEGACY_FTS',
     'MODULE_SCHEMA',
     'NamedTuple',
     'PREPROCESS_ANALYZER_VERSION',
@@ -684,7 +706,6 @@ __all__ = [
     '_resolve_preprocess_path_policy',
     '_safe_float',
     '_safe_int',
-    'advance_fts_migration',
     'annotations',
     'canonical_root',
     'checked_relative_source',
@@ -696,9 +717,7 @@ __all__ = [
     'derive_preprocess_status',
     'discover_worktree_roots',
     'ensure_incremental_vacuum',
-    'fts_layout',
     'has_canonical_shared_fts',
-    'has_retired_fts',
     'incremental_vacuum',
     'initialize_fts_rows',
     'initialize_wal',

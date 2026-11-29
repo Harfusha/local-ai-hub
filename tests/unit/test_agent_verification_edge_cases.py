@@ -11,7 +11,7 @@ from local_ai_hub.agent_verification import (
     OutcomeRecord,
     VerificationReceipt,
     classify_verification_command,
-    DEFAULT_EVIDENCE_TYPE,
+    evaluate_completion_receipts,
 )
 
 
@@ -39,7 +39,8 @@ def test_verification_receipt_helpers_require_canonical_strings() -> None:
     assert rcpt.repository_revision == "rev-1"
     with pytest.raises(ValueError, match="canonical string"):
         VerificationReceipt(
-            receipt_id="bad\x00id", task_id="task-1", criterion="tests", observed_at=100.0,
+            receipt_id="bad\x00id", task_id="task-1", criterion="tests",
+            evidence_type="source_review", observed_at=100.0,
         )
 
     # Helpers
@@ -56,12 +57,22 @@ def test_verification_receipt_snapshots_direct_details_mapping() -> None:
         receipt_id="rcpt-snapshot",
         task_id="task-1",
         criterion="tests",
+        evidence_type="source_review",
         details=details,
     )
 
     details["source"] = "mutated"
 
     assert receipt.details == {"source": "tests"}
+
+
+def test_direct_receipt_construction_requires_explicit_evidence_type() -> None:
+    with pytest.raises(TypeError, match="evidence_type"):
+        VerificationReceipt(
+            receipt_id="rcpt-missing-type",
+            task_id="task-1",
+            criterion="inspect",
+        )
 
 
 def test_change_intent_preserves_canonical_values() -> None:
@@ -240,7 +251,7 @@ def test_completion_result_requires_matching_successful_receipts(receipt_fields)
     receipts = ()
     if receipt_fields is not None:
         fields = dict(receipt_id="rcpt-1", task_id="task-1", criterion="criterion",
-                      passed=True, evidence_id="evidence-1")
+                      passed=True, evidence_id="evidence-1", evidence_type="source_review")
         fields.update(receipt_fields)
         receipts = (VerificationReceipt(**fields),)
     with pytest.raises(ValueError, match="passing evidence receipts"):
@@ -250,14 +261,16 @@ def test_completion_result_requires_matching_successful_receipts(receipt_fields)
 
 def test_completion_result_accepts_structurally_backed_success() -> None:
     receipt = VerificationReceipt(receipt_id="rcpt-1", task_id="task-1", criterion="criterion",
-                                  passed=True, evidence_id="evidence-1")
+                                  passed=True, evidence_id="evidence-1", evidence_type="source_review")
     result = CompletionResult(task_id="task-1", complete=True, satisfied_criteria=("criterion",),
                               unsatisfied_criteria=(), stale_criteria=(), receipts=(receipt,))
     assert result.complete is True
 
 
-def test_default_evidence_type_is_canonical_and_independent_of_criterion_text() -> None:
-    assert DEFAULT_EVIDENCE_TYPE == "source_review"
+def test_evidence_type_must_be_declared_per_criterion() -> None:
+    result = evaluate_completion_receipts("task-1", ["criterion"], [], owner="owner")
+    assert result.complete is False
+    assert result.unsatisfied_criteria == ("criterion",)
 
 
 def test_classify_verification_command_defensive() -> None:

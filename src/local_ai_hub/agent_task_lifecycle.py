@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+_PLAN_RECONCILIATION_AUTHORITY = object()
+
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import replace
@@ -158,6 +160,11 @@ class TaskLifecycleMixin:
 
     def _verify_completion(self, task: TaskState, *, current_revision: str = "", _waive_receipts: bool = False) -> None:
         completion_started_at = time.monotonic()
+        migration_state = task.checkpoint.state_data.get("vee_migration")
+        if isinstance(migration_state, Mapping) and migration_state.get("requires_recontract") is True:
+            raise CompletionGateError(
+                "Cannot transition to COMPLETED: migrated task requires explicit evidence-type recontracting"
+            )
         if "_pending_fenced_work" in task.checkpoint.state_data:
             raise CompletionGateError("Cannot transition to COMPLETED: fenced work mutation is pending")
         from .verified_execution import EXECUTION_KEY
@@ -168,7 +175,9 @@ class TaskLifecycleMixin:
         if callable(memory_audit_validator):
             memory_audit_validator(task)
         if not task.contract.acceptance_criteria:
-            return
+            raise CompletionGateError("Cannot transition to COMPLETED: acceptance criteria are required")
+        if EXECUTION_KEY not in task.contract.slo_profile:
+            raise CompletionGateError("Cannot transition to COMPLETED: verified_execution contract is required")
 
         state_data = task.checkpoint.state_data
         try:
@@ -276,6 +285,14 @@ class TaskLifecycleMixin:
             if (task.contract.slo_profile[EXECUTION_KEY].get("knowledge_guard")
                     and execution.get("knowledge_check", {}).get("complete") is not True):
                 raise CompletionGateError("Cannot transition to COMPLETED: required repository knowledge consistency check failed")
+            if task.contract.slo_profile[EXECUTION_KEY].get("require_independent_critic"):
+                from .execution_critic import critic_review_gate
+
+                critic_ready, _ = critic_review_gate(True, execution.get("critic_review"))
+                if not critic_ready:
+                    raise CompletionGateError(
+                        "Cannot transition to COMPLETED: required independent critic review is missing, stale, or unverified"
+                    )
             problems = execution.get("problems", {})
             if problems.get("blocking_open", 0):
                 raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved blocking problems")
@@ -1051,6 +1068,7 @@ class TaskLifecycleMixin:
         expected_revision: int,
         execution_patch: dict[str, Any] | None = None,
         response_budget_tokens: int | None = None,
+        _plan_reconciliation_authority: object | None = None,
     ) -> TaskState:
         """Persist a requirements revision and invalidate prior receipt mappings by CAS."""
         if type(expected_revision) is not int or expected_revision < 1:
@@ -1093,12 +1111,16 @@ class TaskLifecycleMixin:
             from .repo_plan.agent_bridge import TaskBindingManager
 
             root = _task_scope_root(current)
-            if root and TaskBindingManager(root).get_binding(task_id) is not None:
+            if (root and TaskBindingManager(root).get_binding(task_id) is not None
+                    and _plan_reconciliation_authority is not _PLAN_RECONCILIATION_AUTHORITY):
                 raise ValueError("plan-bound graph amendments require plan reconciliation")
-            if criteria != current.contract.acceptance_criteria:
-                raise ValueError("graph amendment must use add_criteria")
             contract, retired = revise_graph(current.contract, execution_patch,
                                              problems=state_data.get(PROBLEM_STATE_KEY, {}))
+            if criteria not in (current.contract.acceptance_criteria, tuple(contract.acceptance_criteria)):
+                raise ValueError("graph amendment must use add_criteria")
+            validate_criteria_revision(
+                current.contract, contract.acceptance_criteria, candidate_contract=contract,
+            )
             retained = {name: receipt for name, receipt in current.verification_receipts.items()
                         if name in current.contract.acceptance_criteria and name not in retired}
         else:
@@ -1108,9 +1130,29 @@ class TaskLifecycleMixin:
         if execution_patch is not None:
             history[-1]["retired_criteria"] = sorted(retired)
             history[-1]["recorded_at"] = revised_at
+            migration_state = state_data.get("vee_migration")
+            if isinstance(migration_state, Mapping) and migration_state.get("requires_recontract") is True:
+                from .verified_execution import EVIDENCE_TYPES
+
+                unit_patch = execution_patch.get("units")
+                if type(unit_patch) is not dict or any(
+                    type(unit_patch.get(criterion)) is not dict
+                    or unit_patch[criterion].get("evidence_type") not in EVIDENCE_TYPES
+                    for criterion in contract.acceptance_criteria
+                ):
+                    raise ValueError("migration recovery must explicitly set evidence_type for every criterion")
+                state_data.pop("vee_migration", None)
+                checkpoint_blockers = tuple(
+                    blocker for blocker in current.checkpoint.blockers
+                    if blocker != "vee_migration_review_required"
+                )
+            else:
+                checkpoint_blockers = current.checkpoint.blockers
+        else:
+            checkpoint_blockers = current.checkpoint.blockers
         state_data["contract_history"] = history
         state_data["contract_revision"] = revision + 1
-        checkpoint = replace(current.checkpoint, state_data=state_data)
+        checkpoint = replace(current.checkpoint, state_data=state_data, blockers=checkpoint_blockers)
         status = TaskStatus.VERIFYING if current.status == TaskStatus.COMPLETED else current.status
         updated = replace(current, contract=contract, checkpoint=checkpoint,
                           verification_receipts=retained, status=status, updated_at=revised_at)

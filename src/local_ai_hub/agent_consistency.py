@@ -47,6 +47,7 @@ _METRIC_KEYS = (
 _IDENTIFIER = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 _PUBLIC_SYMBOL = re.compile(r"^\+\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|const|let|type|interface)\s+([A-Za-z_]\w*)")
 _HTTP_ENDPOINT = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+([/A-Za-z0-9_{}:$.-]+)")
+_HTTP_METHOD_NAMES = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _OPENAPI_OPERATION_ID = re.compile(
     r"(?i)\boperation[_ ]?id\s*[:=]\s*[\"']?([A-Za-z_][A-Za-z0-9_.-]*)"
 )
@@ -108,9 +109,9 @@ def _text(value: Any, limit: int = _MAX_TEXT) -> str:
     return rendered[:cap]
 
 
-def _tuple(value: Any, limit: int = _MAX_ITEMS) -> tuple[str, ...]:
+def _tuple(value: Any, limit: int = _MAX_ITEMS, *, item_limit: int = 240) -> tuple[str, ...]:
     if isinstance(value, str):
-        cleaned = _text(value, 240).strip()
+        cleaned = _text(value, item_limit).strip()
         return (cleaned,) if cleaned else ()
     else:
         try:
@@ -120,7 +121,7 @@ def _tuple(value: Any, limit: int = _MAX_ITEMS) -> tuple[str, ...]:
     output: list[str] = []
     for item in values:
         if item is not None:
-            cleaned = _text(item, 240).strip()
+            cleaned = _text(item, item_limit).strip()
             if cleaned:
                 output.append(cleaned)
     return tuple(output[:limit])
@@ -387,7 +388,7 @@ class ConsistencyRequest:
         object.__setattr__(self, "task_id", _text(self.task_id, 160))
         object.__setattr__(self, "query", _text(self.query, 800))
         object.__setattr__(self, "phase", normalize_context_phase(self.phase))
-        object.__setattr__(self, "focus", _tuple(self.focus, 16))
+        object.__setattr__(self, "focus", _tuple(self.focus, 16, item_limit=512))
         object.__setattr__(self, "workspace", _text(self.workspace, 160))
         object.__setattr__(self, "preload_profile", _text(self.preload_profile, 120))
         object.__setattr__(self, "token_budget", max(128, min(_safe_int(self.token_budget, 2400), 20000)))
@@ -593,6 +594,7 @@ class GuardWarning:
     recommended_action: str = ""
     requires_approval: bool = False
     kind: str = ""
+    criterion: str = ""
 
     def __post_init__(self) -> None:
         code = _text(self.code or self.kind, 100)
@@ -604,6 +606,7 @@ class GuardWarning:
         object.__setattr__(self, "affected_paths", _tuple(self.affected_paths))
         object.__setattr__(self, "recommended_action", _text(self.recommended_action, 500))
         object.__setattr__(self, "requires_approval", _safe_bool(self.requires_approval))
+        object.__setattr__(self, "criterion", _text(self.criterion, 512))
 
     def is_blocking(self) -> bool:
         return self.requires_approval or self.severity in {"boundary", "high", "critical"}
@@ -612,11 +615,14 @@ class GuardWarning:
         return bool(self.evidence_ids)
 
     def to_dict(self) -> dict[str, Any]:
-        return _json_value({
+        value = {
             "severity": self.severity, "code": self.code, "kind": self.kind, "message": self.message,
             "evidence_ids": list(self.evidence_ids), "affected_paths": list(self.affected_paths),
             "recommended_action": self.recommended_action, "requires_approval": self.requires_approval,
-        })
+        }
+        if self.criterion:
+            value["criterion"] = self.criterion
+        return _json_value(value)
 
     @classmethod
     def from_dict(cls, data: Any) -> GuardWarning:
@@ -1091,6 +1097,7 @@ class AgentConsistencyGuard:
                 request_obj.task_id, _text(criterion, 200), passed=passed,
                 evidence_id=next(iter(evidence_ids), ""), command_id=command_id,
                 repository_revision=self._revision(request_obj, repository_revision),
+                evidence_type="test" if verifier is not None else "source_review",
                 details={"kind": "consistency_validation"},
             )
             self.verification_store.record(receipt)
@@ -1133,22 +1140,23 @@ class AgentConsistencyGuard:
     get_metrics = metrics_snapshot
 
     def build_contract(self, request: ConsistencyRequest) -> GoalContract:
-        contract: Any = None
         if self.task_store is not None and request.task_id:
+            getter = getattr(self.task_store, "get", None) or getattr(self.task_store, "get_task", None)
+            if not callable(getter):
+                raise ValueError("bound task contract cannot be loaded")
             try:
-                getter = getattr(self.task_store, "get", None) or getattr(self.task_store, "get_task", None)
-                if getter:
-                    state = getter(request.task_id)
-                    contract = state.get("contract") if isinstance(state, Mapping) else getattr(state, "contract", None)
-            except Exception:
-                contract = None
-        if isinstance(contract, GoalContract):
-            return contract
-        if isinstance(contract, Mapping):
+                state = getter(request.task_id)
+            except Exception as exc:
+                raise ValueError("bound task contract cannot be loaded") from exc
+            contract = state.get("contract") if isinstance(state, Mapping) else getattr(state, "contract", None)
+            if isinstance(contract, GoalContract):
+                return contract
+            if not isinstance(contract, Mapping):
+                raise ValueError("bound task contract is unavailable")
             try:
                 return GoalContract.from_dict(contract)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError("bound task contract is not canonical") from exc
         # Guarded context can be requested for a lifecycle phase before a
         # durable task exists.  Keep that request valid without inventing
         # repository facts; derive a bounded synthetic goal from caller intent.
@@ -1232,7 +1240,32 @@ class AgentConsistencyGuard:
                 text, ids = _text(claim.get("claim") or claim.get("text"), 400), _tuple(claim.get("evidence_ids"))
             valid = bool(text and ids and all(evidence_id in authoritative for evidence_id in ids))
             if valid:
-                accepted.append({"claim": text, "evidence_ids": list(ids)})
+                cited = [authoritative[evidence_id] for evidence_id in dict.fromkeys(ids)]
+                paths = tuple(_text(item.get("path"), 400).casefold() for item in cited)
+                if len(set(paths)) > 1:
+                    valid = all(paths) and any(
+                        self._contract_association(
+                            left,
+                            right,
+                            _text(left.get("raw") or left.get("text") or left.get("content"), 12000),
+                            _text(right.get("raw") or right.get("text") or right.get("content"), 12000),
+                        )
+                        or self._contract_association(
+                            right,
+                            left,
+                            _text(right.get("raw") or right.get("text") or right.get("content"), 12000),
+                            _text(left.get("raw") or left.get("text") or left.get("content"), 12000),
+                        )
+                        for index, left in enumerate(cited)
+                        for right in cited[index + 1:]
+                    )
+            if valid:
+                accepted_claim = {"claim": text, "evidence_ids": list(ids)}
+                criterion = claim.get("criterion") if isinstance(claim, Mapping) else None
+                focus = getattr(request, "focus", ()) if request else ()
+                if isinstance(criterion, str) and criterion in focus:
+                    accepted_claim["criterion"] = criterion
+                accepted.append(accepted_claim)
                 continue
             unknowns.append(text or "<empty model claim>")
             self.record_metric("unknown_claims")
@@ -1397,8 +1430,8 @@ class AgentConsistencyGuard:
         endpoint = association_value if association_kind == "endpoint" else ""
         bfields = tuple(sorted(set(name for name, _ in _FIELD.findall(braw))))
         ffields = tuple(sorted(set(name for name, _ in _FIELD.findall(fraw))))
-        berr = tuple(sorted(set(_IDENTIFIER.findall(braw))))
-        ferr = tuple(sorted(set(_IDENTIFIER.findall(fraw))))
+        berr = tuple(sorted(set(_IDENTIFIER.findall(braw)) - _HTTP_METHOD_NAMES))
+        ferr = tuple(sorted(set(_IDENTIFIER.findall(fraw)) - _HTTP_METHOD_NAMES))
         mappings: list[ContractMapping] = []
         warnings: list[GuardWarning] = []
         pair_ids = (be_id, fe_id)
@@ -1586,6 +1619,7 @@ class AgentConsistencyGuard:
                     criterion=f"consistency claim:{key_digest}",
                     evidence_id=evidence_ids[0],
                     repository_revision=revision,
+                    evidence_type="source_review",
                     details={"kind": "claim", "evidence_ids": list(evidence_ids)},
                 )
                 self.verification_store.record(receipt)
@@ -1597,33 +1631,61 @@ class AgentConsistencyGuard:
         request: ConsistencyRequest,
         contract: GoalContract,
         changed_paths: Iterable[str],
-        diff: Mapping[str, Any] | str | None,
+        diff: Mapping[str, Any] | None,
         *,
         reuse_candidates: Iterable[ReuseCandidate] | None = None,
     ) -> tuple[GuardWarning, ...]:
         warnings: list[GuardWarning] = []
-        if isinstance(diff, str):
-            return ()
         paths = list(_bounded_sequence(_tuple(changed_paths), _MAX_ITEMS))
         if diff is None:
             try:
                 diff = self.repository_tools.git_diff(request.root, base=request.base, staged=request.staged, max_tokens=request.token_budget)
             except Exception as exc:
                 diff = {"success": False, "paths_complete": False, "error": _text(exc, 240)}
-        if not self._valid_diff_mapping(diff):
-            return ()
         diff_data: Mapping[str, Any] = diff if isinstance(diff, Mapping) else {}
-        diff_unavailable = (
-            diff_data.get("success") is False
-            or diff_data.get("paths_complete") is False
-            or diff_data.get("truncated") is True
-            or diff_data.get("incomplete") is True
-            or "error" in diff_data
-        )
+        diff_unavailable = not self._valid_diff_mapping(diff)
         if diff_unavailable:
-            return ()
+            evidence_id = self._synthetic_drift_evidence_id(
+                request, (), "", "scope-unavailable",
+            )
+            return (GuardWarning(
+                "warning",
+                "scope_unverified",
+                "repository change scope is unavailable or incomplete",
+                (evidence_id,),
+                (),
+                "capture a complete repository diff before assessing change scope",
+            ),)
+        reported_path_lists = [
+            tuple(diff_data[key])
+            for key in ("changed_paths", "changed_files")
+            if key in diff_data
+        ]
+        diff_paths = reported_path_lists[0] if reported_path_lists else ()
+        paths_conflict = (
+            len(diff_paths) > _MAX_ITEMS
+            or len(set(diff_paths)) != len(diff_paths)
+            or any(not set(items).issubset(diff_paths) or len(items) != len(set(items))
+                   for items in reported_path_lists[1:])
+            or (bool(paths) and (set(paths) != set(diff_paths) or len(paths) != len(set(paths))))
+        )
+        if paths_conflict:
+            revision = _text(diff_data.get("revision") or diff_data.get("repository_revision"), 200)
+            diff_fingerprint = hashlib.sha256(
+                _text(diff_data.get("diff"), 12000).encode("utf-8")
+            ).hexdigest()
+            evidence_id = self._synthetic_drift_evidence_id(request, (), revision, diff_fingerprint)
+            return (GuardWarning(
+                "warning",
+                "scope_unverified",
+                "supplied changed paths disagree with the complete repository diff",
+                (evidence_id,),
+                (),
+                "reconcile the supplied paths with the complete repository diff",
+                True,
+            ),)
         if not paths:
-            paths = list(_tuple(diff_data.get("changed_paths") or diff_data.get("changed_files")))
+            paths = list(diff_paths)
         if not paths:
             try:
                 paths = list(_bounded_sequence(self.repository_tools.git_snapshot(request.root).changed_paths, _MAX_ITEMS))
@@ -1642,7 +1704,7 @@ class AgentConsistencyGuard:
                 revision = _text(self.repository_tools.git_snapshot(request.root).revision, 200)
         except Exception:
             revision = ""
-        raw_diff = diff if isinstance(diff, str) else diff_data.get("diff", "")
+        raw_diff = diff_data.get("diff", "")
         content_hash = hashlib.sha256(_text(raw_diff, 12000).encode("utf-8")).hexdigest()
         supplied_hash = _text(diff_data.get("diff_sha256"), 200)
         diff_fingerprint = f"{supplied_hash}:{content_hash}" if supplied_hash else content_hash
@@ -1708,19 +1770,50 @@ class AgentConsistencyGuard:
         if added_symbols and any(candidate.suitable for candidate in candidates):
             candidate_evidence_ids = tuple(evidence_id for candidate in candidates if candidate.suitable for evidence_id in candidate.evidence_ids)
             warnings.append(GuardWarning("boundary", "new_public_symbol_despite_reuse", "new public symbol added while a suitable reuse candidate exists", candidate_evidence_ids or diff_evidence_ids or drift_trace_ids, tuple(paths), "approve the boundary or reuse the existing symbol", True))
-        if request.changed_paths:
-            requested = set(request.changed_paths)
-            outside = tuple(path for path in paths if path not in requested)
+        approved_paths = set(request.changed_paths) if request.changed_paths else None
+        execution = contract.slo_profile.get("verified_execution")
+        inventory = execution.get("inventory") if isinstance(execution, Mapping) else None
+        if (isinstance(inventory, Mapping)
+                and inventory.get("scope") in {"repository", "changes"}
+                and isinstance(inventory.get("resources"), list)):
+            inventory_paths = set(inventory["resources"])
+            approved_paths = inventory_paths if approved_paths is None else approved_paths & inventory_paths
+        if approved_paths is not None:
+            outside = tuple(path for path in paths if path not in approved_paths)
             if outside:
-                warnings.append(GuardWarning("warning", "scope_drift", "changed paths exceed the request scope", diff_evidence_ids or drift_trace_ids, outside, "explain the scope expansion or narrow the change"))
+                warnings.append(GuardWarning("warning", "scope_drift", "changed paths exceed the approved scope", diff_evidence_ids or drift_trace_ids, outside, "explain the scope expansion or narrow the change", True))
         evidence = bounded_evidence
         if evidence:
             try:
                 checked = self.repository_tools.verify_evidence(request.root, list(_bounded_sequence(evidence, _MAX_ITEMS)))
-                if checked.get("stale"):
-                    warnings.append(GuardWarning("warning", "stale_evidence", "one or more evidence slices are stale", diff_evidence_ids or drift_trace_ids, tuple(paths), "refresh evidence at the current repository revision"))
             except Exception:
-                pass
+                checked = None
+            checked_rows = checked.get("checked") if isinstance(checked, Mapping) else None
+            expected_paths = tuple(str(item.get("path", "")) for item in evidence)
+            valid_rows = (
+                isinstance(checked_rows, (list, tuple))
+                and len(checked_rows) == len(evidence)
+                and all(
+                    isinstance(row, Mapping) and row.get("status") in {"current", "stale", "missing", "invalid-path"}
+                    for row in checked_rows
+                )
+            )
+            stale_count = checked.get("stale_count") if isinstance(checked, Mapping) else None
+            observed_stale_count = sum(row["status"] != "current" for row in checked_rows) if valid_rows else -1
+            complete = (
+                isinstance(checked, Mapping)
+                and checked.get("success") is True
+                and type(checked.get("stale")) is bool
+                and valid_rows
+                and tuple(row.get("path") for row in checked_rows) == expected_paths
+                and type(stale_count) is int
+                and stale_count == observed_stale_count
+                and checked.get("stale") is (stale_count > 0)
+            )
+            if not complete:
+                warnings.append(GuardWarning("warning", "evidence_unverified", "evidence freshness could not be verified", diff_evidence_ids or drift_trace_ids, tuple(paths), "retry evidence verification before relying on drift findings", True))
+            elif isinstance(checked, Mapping) and checked["stale"]:
+                warnings.append(GuardWarning("warning", "stale_evidence", "one or more evidence slices are stale", diff_evidence_ids or drift_trace_ids, tuple(paths), "refresh evidence at the current repository revision"))
         normalized_warnings = tuple(
             warning if warning.evidence_ids else GuardWarning(
                 warning.severity,
@@ -1745,6 +1838,8 @@ class AgentConsistencyGuard:
         if not isinstance(diff, Mapping):
             return False
         if diff.get("success") is not True or diff.get("paths_complete") is not True:
+            return False
+        if diff.get("truncated") is True or diff.get("incomplete") is True or "error" in diff:
             return False
         if not isinstance(diff.get("diff"), str):
             return False
@@ -1777,11 +1872,9 @@ class AgentConsistencyGuard:
         return True
 
     @classmethod
-    def diff_analysis_status(cls, diff: Any) -> str:
+    def diff_analysis_status(cls, diff: Mapping[str, Any] | None) -> str:
         if cls._valid_diff_mapping(diff):
             return "complete"
-        if isinstance(diff, str):
-            return "partial" if diff.strip() else "unavailable"
         if isinstance(diff, Mapping):
             if diff.get("success") is True or diff.get("truncated") is True or diff.get("incomplete") is True:
                 return "partial"

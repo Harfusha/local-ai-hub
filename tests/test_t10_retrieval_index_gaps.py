@@ -28,7 +28,7 @@ def test_typescript_named_arrow_call_edges_are_indexed(tmp_path: Path) -> None:
 
 def test_parser_analyzer_version_rejects_old_parse_blobs(tmp_path: Path) -> None:
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
-    old_version = f"{code_index_module.__version__}:call-edges-v15-native-point-tuples"
+    old_version = f"{code_index_module._PARSER_ANALYZER_VERSION}:stale-test-version"
     with closing(index._connect()) as con:
         con.execute(
             "INSERT INTO parse_blobs(content_hash,analyzer_version,language,payload_json,updated_at) VALUES(?,?,?,?,?)",

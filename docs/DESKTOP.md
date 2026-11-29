@@ -11,7 +11,7 @@ cargo build --manifest-path desktop/Cargo.toml --release
 python tools/hubctl.py desktop
 ```
 
-No web dashboard is served. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
+Hub control surface is native desktop, CLI and MCP. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
 
 ## Portable build
 
@@ -23,8 +23,8 @@ Select a repository for scoped operations. Refresh views explicitly; focus-only 
 
 ## Release status
 
-The current PR is a draft. See [parity and evidence](DESKTOP_PARITY.md) for gaps and verification requirements. Passing builds do not establish complete behavioral parity.
+Release acceptance requires full feature coverage, supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish behavioral acceptance.
 
 ## Verified execution
 
-Tasks → Work Center shows the canonical verification preview for a scoped Agent OS task. Tasks → Plan execution retrieves the bounded plan-level execution validation. Both are read-only; completion remains gated by Agent OS. See [Verified execution](VERIFIED_EXECUTION.md).
+Tasks → Create task requires each acceptance criterion on its own line with an explicit `source_review:`, `test:`, or `benchmark:` evidence type. Session-scoped tasks also require a session ID and bind it to task context. Tasks → Work Center shows the canonical verification projection for a scoped Agent OS task, pages the full obligation hierarchy and newest-first receipt history separately, opens that task's event history in Activity, and runs its independent critic review. Receipt history classifies current verified, stale or failed receipts and marks older evidence superseded. Required critic review blocks completion until current reviewer identity and task binding are verified. Tasks → Plan execution retrieves the bounded plan-level execution validation. Completion remains gated by Agent OS. See [Verified execution](VERIFIED_EXECUTION.md).

@@ -138,7 +138,7 @@ _TRACE_DETAIL_MAX_BYTES = 128 * 1024 * 1024
 
 
 class DebugTraceStore:
-    """Bounded, dashboard-only execution traces kept apart from telemetry."""
+    """Bounded execution traces kept apart from aggregate telemetry."""
 
     TERMINAL_STATES = {"done", "failed", "cancelled", "expired"}
     JSON_FIELDS = {"request", "effective_payload", "response"}

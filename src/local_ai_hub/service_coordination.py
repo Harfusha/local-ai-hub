@@ -218,10 +218,12 @@ class ServiceCoordinationMixin:
         return self._plan_workspace(root, "plan_task_delete", arguments).delete_task(**arguments)
 
     def plan_validate(self, root: str = "", plan_id: str = "",
-                      include: list[str] | None = None) -> dict[str, Any]:
+                      include: list[str] | None = None, task_offset: int = 0,
+                      task_limit: int = 64) -> dict[str, Any]:
         arguments: dict[str, Any] = {"plan_id": plan_id}
         if include is not None:
             arguments["include"] = include
+        arguments.update(task_offset=task_offset, task_limit=task_limit)
         ws = self._plan_workspace(root, "plan_validate", arguments)
         result = ws.validate_plan(plan_id)
         if result.get("valid") and include and "execution" in include:
@@ -230,6 +232,7 @@ class ServiceCoordinationMixin:
             try:
                 result["execution"] = plan_execution_preview(
                     ws, plan_id, self.task_store, self.verification_store, self.repo_state,
+                    task_offset=task_offset, task_limit=task_limit,
                 )
             except (OSError, RuntimeError, ValueError, KeyError):
                 result["execution"] = {"complete": False, "status": "verification_unavailable"}
@@ -246,24 +249,6 @@ class ServiceCoordinationMixin:
         arguments = dict(plan_id=plan_id, query=query, worktree_id=worktree_id)
         return self._plan_workspace(root, "plan_board_view", arguments).get_board_view(**arguments)
 
-    def plan_adopt_legacy_board(self, root: str = "", plan_id: str = "", title: str = "",
-                               owner: str = "agent", idempotency_key: str = "") -> dict[str, Any]:
-        arguments = dict(plan_id=plan_id, title=title, owner=owner, idempotency_key=idempotency_key)
-        ws = self._plan_workspace(root, "plan_adopt_legacy_board", arguments)
-        from .legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
-        from .repo_plan.schema_validation import RepoPlanConflictError
-
-        state_dir = Path(self.config.get("server", {}).get("state_dir", "~/.local-ai-hub/state")).expanduser()
-        if not (state_dir / ARCHIVE_NAME).is_file():
-            raise RepoPlanConflictError("no update-migrated global board archive is available")
-        try:
-            items = read_legacy_board_archive(state_dir)
-        except (OSError, ValueError) as exc:
-            raise RepoPlanConflictError(f"global board archive cannot be imported: {exc}") from exc
-        if len(items) > 1000:
-            raise RepoPlanConflictError("legacy board exceeds the 1000-item plan capacity")
-        return ws.adopt_legacy_board_items(board_items=items, **arguments)
-
     def plan_bind_task(self, root: str = "", task_id: str = "", plan_id: str = "",
                        plan_task_id: str = "", expected_revision: str | None = None,
                        session_id: str = "") -> dict[str, Any]:
@@ -278,12 +263,13 @@ class ServiceCoordinationMixin:
                                 spec_rel_path: str = "", spec_content: str = "",
                                 acceptance_criteria: list[str] | None = None,
                                 expected_revision: str = "", expected_spec_revision: str = "",
-                                summary: str = "") -> dict[str, Any]:
+                                summary: str = "",
+                                execution_patch: dict[str, Any] | None = None) -> dict[str, Any]:
         from .repo_plan.agent_bridge import reconcile_task_steering
         arguments = dict(task_id=task_id, steering_id=steering_id, spec_rel_path=spec_rel_path,
                          spec_content=spec_content, acceptance_criteria=acceptance_criteria,
                          expected_revision=expected_revision, expected_spec_revision=expected_spec_revision,
-                         summary=summary)
+                         summary=summary, execution_patch=execution_patch)
         ws = self._plan_workspace(root, "plan_reconcile_steering", arguments)
         return reconcile_task_steering(self.task_store, root=str(ws.repo_root), **arguments)
 

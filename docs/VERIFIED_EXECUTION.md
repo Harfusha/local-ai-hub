@@ -3,6 +3,8 @@
 Verified execution is an opt-in extension of Agent OS, not a separate task
 store or orchestration service. It supports audits, implementation, refactoring,
 migrations, debugging and other tasks with explicit evidence-backed criteria.
+VEE contracts require explicit `version: 1`; older persisted tasks receive one
+updater migration, and runtime rejects missing or unsupported versions.
 
 Use the existing `local_ai_coord(action="task_create")` with a goal contract
 containing `slo_profile.verified_execution`:
@@ -15,6 +17,7 @@ containing `slo_profile.verified_execution`:
     "verified_execution": {
       "version": 1,
       "profile": "change_review",
+      "require_independent_critic": true,
       "required_dimensions": ["contract", "integration", "documentation"],
       "units": {
         "review API contract": {"dimension": "contract", "priority": 80},
@@ -35,6 +38,8 @@ not assurances that the agent has exhaustively planned the task.
 
 Use existing checkpoints and verification receipts, then call
 `local_ai_coord(action="verify_completion", root=..., task_id=...)`.
+Run the configured critic explicitly with
+`python tools/hubctl.py execution --task-id <id> --root <repo> --critic-review`.
 The completion result includes `execution` with exact coverage counts,
 per-dimension counts, a bounded remaining preview and the highest-priority
 unblocked next obligation. Status comes from the persisted receipt evaluator,
@@ -51,6 +56,18 @@ refer to removed criteria. Existing task state, receipts and Git plan bindings
 remain authoritative. Unresolved checkpoint blockers stop opted-in completion,
 including through the receipt-waiver path. Preview is not authorization:
 the lifecycle gate rechecks conditions before transition.
+
+`require_independent_critic` is opt-in per task. When true, completion also
+requires a current reviewer invocation with a Hub-verified local model digest
+and bound task session. Missing model identity, missing session, stale review,
+or unavailable critic blocks completion. The reviewer receives task criteria
+and cited source evidence and has no mutation tools. Each grounded finding carries
+an exact criterion when it matches the bounded focus. On tasks requiring the
+critic, a verified finding mapped to a current criterion opens a blocking
+problem; only a fresh canonical receipt after that finding resolves it. Unmapped
+findings and findings from optional reviews remain advisory.
+Configure the dedicated `models.semantic_critic_model` explicitly; the critic
+does not fall back to the reasoning or general model routes.
 
 ## Generic declared inventory compiler
 
@@ -114,9 +131,15 @@ repository plan, then call `local_ai_coord(action="plan_validate", root=...,
 plan_id=..., include=["execution"])` for a read-only plan-wide preview.
 It checks current task bindings, criteria, receipt gates, completed status,
 pending deliveries and missing or duplicate partitions of each manifest/check
-matrix. A changed snapshot, missing binding, ambiguous attempt, or scan limit
-prevents an all-complete claim. The preview is bounded to 64 tasks and a
-15-second scan budget; it does not mutate plan or task state.
+matrix. A changed snapshot, missing binding, or ambiguous attempt prevents an
+all-complete claim. The preview scans the full validated task graph and
+aggregates coverage across all local tasks and recursively referenced
+dependencies. Task detail rows are returned in bounded pages (`task_offset`,
+`task_limit`; maximum page size 128). Every page includes full-scan totals plus
+`task_page` metadata. Detail pages include the root plan and all recursively
+referenced dependency tasks. Compare `execution_snapshot_id` while reading
+successive pages; restart at offset zero if it changes. The preview does not
+mutate plan or task state.
 Partition presence and verified completion are reported separately. The
 `obligation_coverage` projection sums the observed canonical task coverage
 and dimensions; `partial` is true if any task lacks coverage, the scan is
@@ -143,18 +166,45 @@ generation and authorized owner lineage (bounded to the newest 128 receipts).
 A passing receipt breaks the sequence. This is advisory and may miss older
 attempts; the Stop hook permits exit rather than repeating the same failure.
 
+For Verified Execution tasks, the authoritative completion endpoint records a
+metadata-only attempt event before running the completion gate. Three attempts
+within 15 minutes against the same owner, contract revision, receipt mapping,
+repository revision and mutation generation raise an advisory
+`repeated_completion_attempts` status. New evidence or a changed revision starts
+a new epoch. The count reads at most the newest 128 task events; incomplete event
+history is reported as `completion_attempt_history_unavailable`, and the Stop
+hook permits exit for either status. These warnings do not change completion
+authority.
+
 An inventory check or explicit unit can declare `evidence_type` as
 `source_review`, `test`, or `benchmark`. This is persisted in the contract
 and used by the canonical receipt gate, avoiding accidental classification
 from a resource path such as `tests/test_file.py`. Test and benchmark kinds
 still require command evidence. Project-mandated command rules retain their
-existing classification and proof requirements. An omitted kind uses the fixed
-`source_review` default; test and benchmark obligations must declare their kind
-in the structured contract. Criterion wording never changes evidence policy.
-Updater state migration 11→12 preserves canonical serialized receipts and
-invalidates noncanonical handoff receipts; a completed work order depending on
-one becomes `needs_agent` until it is verified again. Runtime startup never
-converts old receipt shapes.
+classification and proof requirements. A requirement without a declared kind
+uses the fixed `source_review` policy, but every receipt creator and HTTP
+receipt payload must explicitly provide `evidence_type`; the server never fills
+it from criterion text or the contract. The receipt gate rejects a type that
+does not match the contract. Criterion wording never changes evidence policy.
+When `include_kinds` requests `execution_source`, context includes a bounded
+preview of the next obligation's resource and targeted repository search across
+its declared dependencies, indexed consumers, and suggested tests. The related
+search is capped at 64 candidate paths, 12 excerpts, and 1,600 estimated tokens;
+the repository policy rechecks each read. Excerpts carry path, line range, and
+content hash, remain untrusted context, and never count as verification evidence.
+Adaptive context delivery also requires a complete repository diff at the
+current revision. An unavailable, truncated or explicitly incomplete diff stops
+the request with `context_diff_incomplete`; no context or evidence is returned.
+The caller must obtain a complete diff before proceeding.
+The updater's one-time state migration preserves canonical receipts and their
+recorded history, then removes noncanonical receipts from the active receipt
+table. Task receipt mappings are scrubbed; completed tasks that depended on
+invalidated evidence reopen as `active` and receive an audit event. Migration
+fails with the original state intact when receipt history cannot be preserved.
+Runtime startup never converts old receipt shapes.
+The same updater-only migration converts old preprocessing FTS tables to the
+canonical shared schema before service startup; runtime readers and writers
+reject noncanonical layouts and do not dual-read or dual-write.
 
 Reusable versioned examples are in `docs/examples/verified-execution-profiles.json`.
 
@@ -174,19 +224,25 @@ are not expanded; submodule entries are obligations at their own path.
 
 Server-checked repository and changes inventories accept an optional
 `"exclusions": [{"path": "generated/example.py", "reason": "Generated fixture; reviewed generator separately"}]`
-in the inventory object. Every entry must be an exact current inventory path
-with a nonempty rationale. Globs, directory prefixes, duplicate paths, absent
-paths and exclusions that remove the entire inventory are rejected. Exclusions
-are persisted in the goal contract; verification reports their count and a
-bounded preview. The original inventory must still be available and complete
-before exclusions are applied. If an excluded path disappears, the scope
-recheck fails rather than silently treating the exception as obsolete.
-Partition coverage never combines different exclusion lists or rationales.
-
-These are explicit task-scope choices, not independent approval of the
-rationale. Review them when agreeing the goal contract. Completion attests
-only to included resources, not to excluded resources or default inventory
-ignores. Existing tasks cannot remove obligations by ordinary criteria steering.
+in the inventory object. Each path and reason must exactly match a signed
+`verified_execution_exclusions` entry in the tracked, unchanged root
+`.local-ai.toml`: `{path, reason, approved_by, signature}`. The reviewer ID must
+name a distinct authenticated reviewer configured in Hub's
+`[agent_state.problem_reviewers]` as a base64 raw 32-byte Ed25519 public key.
+The base64 64-byte signature covers the canonical UTF-8 JSON payload produced
+by `execution_exclusion_signing_payload(root, path=..., reason=...,
+reviewer_id=...)`: domain `local-ai-hub.verified-execution-exclusion.v1`,
+canonical repository identity, exact path, reason and reviewer ID. The private
+key stays outside Hub and the repository. The server verifies approval at task
+creation and scope recheck, and binds the resolved policy digest to the task;
+policy edits require a newly reviewed task. Old unsigned `{path, reason}`
+entries are rejected. Globs, directory prefixes, duplicate or absent paths,
+policy-file exclusions, and exclusions that remove the entire inventory are
+rejected. The original inventory must be complete before exclusions apply;
+disappearing excluded paths fail scope recheck. Partition coverage never
+combines different exclusion lists or rationales. Completion attests only to
+included resources, not exclusions or default inventory ignores. Existing
+tasks cannot remove obligations by ordinary criteria steering.
 
 ### Static Python import impact
 
@@ -202,12 +258,43 @@ identity; it is never a client-supplied list of impacted files.
 
 The scan uses the existing bounded repository inventory and rejects
 unreadable, changed-during-read, oversized, lossy or syntactically invalid
-Python sources. Additional limits: 512,000 bytes per source, 32 MB overall,
-250,000 import edges and a five-second expansion deadline after inventory.
-The scanner does not import or execute project code. Dynamic imports, custom
-module roots, generated code, runtime dispatch, other languages and excluded
-files are not modeled. This is a conservative static import approximation,
-not an exhaustive semantic dependency analysis.
+Python sources. Dynamic import APIs (`__import__`, `importlib.import_module`,
+and `find_spec`) and dynamic execution (`eval` / `exec`) require
+whole-repository scope. Additional limits: 512,000 bytes per source, 32 MB
+overall, 250,000 import edges and a five-second expansion deadline after
+inventory. The scanner does not import or execute project code. Custom module
+roots, generated code, runtime dispatch, other languages and excluded files
+are not modeled. This is a conservative static import approximation, not an
+exhaustive semantic dependency analysis.
+
+For broader static imports, Git changes scope may set
+`"include_language_imports": true`. The bounded scanner resolves literal local
+imports for JavaScript/TypeScript, Go module packages, Rust `mod` declarations
+and local `crate` paths, Java/Kotlin package imports, C# namespaces, PHP literal
+includes, Ruby literal `require`/`require_relative`, and C/C++ quoted includes.
+Strict-JSON `tsconfig.json`/`jsconfig.json` baseUrl and paths mappings resolve
+within the repository; extended or conflicting projects fail closed.
+Ruby `load`, autoloading, dynamic evaluation/requires and unresolved local imports require
+whole-repository scope; Ruby Gemfile/lockfile, gemspec, Rakefile and version
+inputs are bound in source-review closures. It never executes repository code.
+Dynamic or unresolved local references, ambiguous targets, unreadable files,
+or scan-limit failures expand the obligation set to the whole repository.
+Package aliases and runtime-loaded
+modules trigger whole-repository scope; use that scope when other dynamic
+resolution applies.
+The flag and resulting resource set are rechecked before completion.
+
+### Semantic impact candidates
+
+When a changes inventory requests `include_semantic_impact`, the existing
+CodeIndex contributes bounded candidate paths and typed static edge evidence
+for calls, imports, inheritance and interface implementation. Each edge record
+contains the indexed source, target and source line. These records are candidate
+provenance only: partial index coverage, dynamic dispatch and unindexed sources
+prevent a completeness claim. The contract therefore records the graph as
+incomplete and inventories the entire repository. Completion rechecks both the
+candidate evidence and complete resource set; candidate counts never replace
+resource coverage or test receipts.
 
 ### Git-managed impact policy
 
@@ -314,20 +401,43 @@ slice action for further ranges. Context budget selection may omit the preview.
 In the desktop application choose Tasks → Work Center, select the explicit
 repository and enter an Agent OS task ID. Load / refresh queries the same
 verification endpoint as the CLI. The view shows verified coverage,
-dimensions, stale and dependent obligations, scope, next action and problem
-reports. Tasks → Plan execution requests the existing read-only plan
+dimensions, and the complete obligation hierarchy in bounded 12-item pages,
+including verified receipt IDs, required evidence types, parent obligations
+and dependencies. A changed or missing snapshot identity rejects a continuation
+page and asks for a refresh from page one. The view also shows stale and
+dependent obligations, scope, next action and problem reports. Tasks → Plan execution requests the existing read-only plan
 validation projection. The plan preview reports observed obligation totals and
 verified partition coverage, separately from partition presence. On stable,
 exhaustive snapshots it recommends a next actionable task only when local
 plan dependencies are currently verified. Referenced tasks in other plans of
 this same repository are resolved transitively using current canonical receipts,
-not plan status alone. The scan is shared across at most 64 tasks, 16 plans and
-a 15-second evaluation deadline; missing references, cycles, binding conflicts,
-blocked tasks and incomplete scans cannot authorize completion. All observed
-plan revisions, bindings, task states and repository revision are rechecked.
+not plan status alone. Dependency closure traverses every reachable same-repository
+plan task without a total plan or task count cap. Each plan still obeys the plan
+validator's 1 MiB file and 1,000 task limits. Detail rows are paged in groups of
+at most 128 while aggregate coverage uses the full graph. Missing references,
+cycles, binding conflicts, blocked tasks and incomplete scans cannot authorize
+completion. All observed plan revisions, bindings, task states and repository
+revision are rechecked.
 Only the requested plan contributes to its aggregate obligation denominator;
-referenced task coverage is separate. The preview does not authorize execution. Neither view changes task state or treats a ready
-preview as a completed task. The retired web dashboard is not required.
+referenced task coverage is separate. The preview does not authorize execution.
+Repository-plan creation and edits reject `done` or `completed` for tasks with
+a Verified Execution contract, and plan APIs cannot delete those obligations;
+only the receipt-gated Agent OS projection may publish terminal plan states.
+Checkpoint projection accepts only the canonical Agent OS terminal status
+`completed`. Workspace, binding and execution regressions: 64 passed, 1 Windows
+symlink skip.
+Work Center also offers a confirmed additive graph amendment for standalone
+tasks. It uses the displayed contract revision as a compare-and-swap guard; the
+Hub validates the patch and invalidates affected receipts. Plan-bound tasks
+must use plan reconciliation. The desktop form submits the complete updated
+specification, criteria, stable steering ID and current plan/spec SHA-256 values
+to the canonical reconciliation route; the Hub enforces persisted task/session
+binding, replay idempotency and both revision checks. The form does not create
+or repair task bindings. The view supports owner problem reports, optional
+historical sharing, and signed reviewer dispositions. Git knowledge publication
+requires an explicit Hub preview, reviewer approval, operator-authorized apply,
+privacy checks and digest/revision CAS; the Hub never commits it. A ready preview
+never marks a task complete.
 
 ## Opt-in host continuation
 
@@ -367,81 +477,451 @@ reports invalid-obligation precision/recall (parts per million), graph projectio
 runtime and estimated full-contract versus compact-resume payload tokens.
 This is a deterministic synthetic graph correctness benchmark, not a test of
 LLM semantic defect detection or actual end-to-end agent token savings.
+The separate seeded semantic critic benchmark runs with
+`python tools/benchmark_semantic_consistency.py --critic-model <installed-model>`.
+It scores findings only when the Hub verifies the reviewer model digest and
+reports generation success separately from identity-verified critic cases.
 
 ## Scope and follow-up
 
 Implemented: bounded repository and Git change inventories, configured affected
-test mapping (bound to policy digest), explicit reasoned scope exclusions, partition manifests, per-resource check
+test mapping (bound to policy digest), Ed25519-signed reasoned scope exclusions,
+partition manifests, per-resource check
 dependencies, explicit evidence types, receipt-derived coverage, deterministic
-next action, durable problem reports, additive steering, compact context recovery,
-CLI, native Work Center and bounded plan previews. Opt-in Codex and Claude Stop
-hooks request one follow-up when the same active task has an actionable obligation;
-evidence age is advisory. The web dashboard is retired.
+next action, durable problem reports, additive and plan-bound steering, compact context recovery,
+CLI, native Work Center and bounded plan previews. Signed reject/defer/resume
+decisions, separate reviewer approval, and opt-in privacy-redacted cross-task/Git
+knowledge sharing are implemented. Opt-in Codex and Claude Stop hooks request one
+follow-up when the same active task has an actionable obligation; evidence age is
+advisory. A configured local reasoning-model critic now reviews bounded,
+secret-redacted evidence during guarded review and emits citation-checked
+findings. On critic-required tasks, findings mapped to exact current criteria
+become blocking problem reports until fresh receipts resolve them.
+Reviews page criteria in groups of 16; every page must succeed under the same
+server-verified reviewer digest. A failed page discards partial findings and
+stops later requests, discards partial findings and leaves the review blocked,
+so later criteria cannot be silently skipped.
+More than 12 total findings also degrades the review rather than dropping
+excess findings.
+Stored critic records that fail the current schema are rejected with an
+completion blocker that instructs the operator to request a fresh independent
+review.
+
 
 Remaining acceptance work (not claimed complete):
 
-1. Semantic dependency expansion beyond explicit affected-test rules and static Python imports, independently approved exclusion policy and hierarchical plan aggregation beyond current bounds (bounded same-repository cross-plan prerequisite evaluation implemented).
-2. Authorized rejection/defer dispositions, independent reviewer authentication and
-   cross-task/Git knowledge sharing for problem reports (separate ordered
-   confirmation evidence and distinct authorized receipt owner are implemented).
-3. Full graph metadata steering and replay beyond additive criteria.
-4. Dependency-selective receipt invalidation across repository mutations (prerequisite
-   receipt ordering is implemented) with conservative fallback and
-   broader obligation-specific retrieval (explicit bounded source previews for
-   server-inventoried code reviews are implemented).
-5. Semantic consistency guard, independent critic and representative seeded-defect
-   evaluations. Deterministic projection regression tests do not measure model recall.
-6. Real-host acceptance of continuation hooks and broader no-progress detection
-   beyond evidence age and repeated failed verification.
-7. Full desktop parity and green CI on every supported platform.
-8. Measure recall, precision, net tokens and runtime against a baseline.
+1. Semantic dependency edges beyond static/project analysis remain open.
+   CodeIndex dependents/tests persist as typed, inventory-scoped candidate links
+   with symbols, counts and scan coverage; the Work Center shows a bounded
+   preview labeled unverified. A bounded content-hash check now records whether
+   the changed and candidate source files match the current CodeIndex (64 paths
+   maximum); stale, unknown and over-budget results remain explicit. Freshness
+   proves only that the indexed source bytes are current, not that the relation
+   is complete or semantically correct. Candidates therefore remain unverified
+   and force full-repository receipts because the dependency graph is incomplete.
+   The desktop Work Center shows freshness counts while stating that the
+   dependency relation remains unverified.
+   A live TypeScript import/call edge regression confirms a fresh candidate is
+   added while every repository resource remains in the inventory. Affected-test
+   selection now accepts CodeIndex expansion only with explicit complete-graph,
+   complete-coverage, non-truncated, verified-current hash evidence; current
+   `not_checked` results fall back to the complete test matrix. Focused impact
+   and fallback regressions: 27 passed.
+   Exclusions require exact committed `{path, reason, approved_by, signature}`
+   entries in `.local-ai.toml`. `approved_by` resolves to an authenticated
+   reviewer key under Hub config `[agent_state.problem_reviewers]`; reviewer
+   signs the canonical payload from `execution_exclusion_signing_payload` with
+   an Ed25519 private key held outside Hub. The signer must differ from task
+   requester. Hub verifies signature at creation/recheck and pins policy digest.
+   Hierarchical aggregation covers paged plans beyond 64 tasks, partition
+   manifests and transitive cross-plan dependencies. Focused tests cover 150
+   tasks, an 18-plan dependency chain, duplicate/missing partitions and policy
+   changes: 49 passed, 1 symlink test skipped because creation was unavailable.
+   Verified dependency closure now walks reverse edges in O(V+E); the focused
+   512-task lookup-count regression and complete plan-execution file passed
+   (18 tests).
+2. The native Work Center now submits full plan-bound graph metadata through
+   revision-checked steering with stable replay identity. Live desktop acceptance
+   still needs to verify persisted task/session binding, replay, and stale CAS
+   rejection in the configured Hub. `tests/test_plan_reconcile_steering.py`:
+   50 passed, 1 POSIX FIFO skip; this is source-level server coverage, not live
+   desktop acceptance.
+3. For supported repository/change inventory reviews, source-review receipts now
+   retain exact input hashes per obligation. An unchanged obligation may remain
+   valid across a repository revision change only when its explicit obligation
+   dependencies, supported static import closure, Markdown links, and global
+   impact configuration inputs are all resolved and unchanged. Directly changed
+   inputs and every unresolved or unsupported scope fail closed. Test and
+   benchmark command receipts use the same exact input closure only when the
+   executed command explicitly names that inventory resource and the closure's
+   pre-run and post-run hashes match; broad commands, concurrent input changes
+   and unresolved scopes remain revision-bound. This does not prove semantic
+   dependency edges.
+   Related-context retrieval also includes prerequisite source files when the
+   execution graph maps them exactly to declared inventory resources, including
+   inventories whose wider static closure is unsupported. Unlisted paths remain
+   excluded. Source and related-context retrieval covers all receipt kinds and
+   mapped-test scopes also admit declared project-rule and dependency-manifest
+   paths (including extensionless manifests); explicit exclusions and project
+   path policy still apply. These candidates remain bounded context, not evidence.
+   rejects project-policy exclusions; targeted retrieval tests passed 11 cases.
+   Related context now labels CodeIndex relation coverage incomplete or
+   unavailable and tells the agent to retrieve missing relations before relying
+   on the preview. CodeIndex paths and dependent symbols are restricted to the
+   verified inventory; returned excerpt provenance is checked against that
+   same list. Related-context retrieval also searches a bounded, query-ranked
+   candidate set from that inventory under project path policy; it reports
+   lexical coverage as complete, incomplete, or unavailable. Excerpts remain
+   untrusted and do not prove coverage. Broader semantic relationship recall
+   beyond static relations and lexical candidates remains open.
+  4. Seeded-defect evaluation has historical measurements but is not accepted
+     as complete. The Qwen 3.5 9B NVFP4 run (seed 17, recorded repository
+     revision `f89bdb4ca44e7901d8f49db67cff29c181dac8bd`, model digest
+     `646b3c2dbeba660702268ce7fd9033a8d6756ddbbdc9889b1dca6c1d6d2e581f`,
+     artifact `docs/agent-evaluation/vee-semantic-live-20261128-v2.json`) measured
+    28 true positives, 13 false positives and 4 false negatives: precision
+    682,927 ppm, recall 875,000 ppm. All 13 false positives came from cases
+    without an explicit source relationship. The critic returned valid output
+    for 56/64 cases; eight returned `invalid_model_output`. Those 56 paired
+    cases used 25,793 baseline tokens and 27,122 critic tokens, adding 27,122
+    tokens to the ordinary workflow; baseline review took 302.25 seconds, critic
+    calls 272.66 seconds, and the combined workflow 574.91 seconds. This measures
+    synthetic detection and overhead, not end-to-end agent rework or completion
+    safety. The artifact's recorded source hashes do not match current `HEAD`
+     or this worktree, so they do not prove which exact implementation produced
+     those results. The prompt/critic contract is now version 10. Cross-file
+     findings require a source-linked route, operation ID, DTO, type reference,
+     or import before claim postprocessing; unrelated evidence pairs are dropped.
+     A focused regression rejects mismatched unlinked routes while retaining a
+     linked contract finding. The operator reports that
+     the FP4 model is installed, but no current server-verified digest is
+     available. No fresh version-10 seeded-defect benchmark is recorded. Do not treat v2
+     results as current-contract acceptance. No current-contract live quality result
+     is available. The v2 benchmark harness now defines 24 synthetic cases
+     across 12 required defect families with a positive and negative control
+     per family; its focused file tests pass, but it has not been run against a
+     model and provides no measured critic quality. Exact criterion-bound findings now block required reviews;
+     unmapped findings and optional reviews remain advisory.
+     A 2026-11-29 attempt to run the prior version-9 benchmark with
+     `qwen3.5:9b-nvfp4` stopped before inference because the configured Hub
+     runtime returned no verified installed digest. The local `ollama list`
+     command then timed out while starting its server. No benchmark artifact
+     was produced; current model availability and live critic quality remain
+     unverified. A subsequent version-10 attempt on 2026-11-29 also stopped
+     before inference: the runtime could not obtain a verified digest for
+     `qwen3.5:9b-nvfp4`. The `ollama serve` process later began listening on
+     port 11434, but that endpoint and `ollama list` returned no installed
+     models. The reported model may belong to another endpoint; no pull was
+     attempted and no artifact was written.
+     A 2026-11-29 attempt using the configured baseline name `qwen3.5:9b`
+     also stopped before inference: the isolated Hub runtime returned no
+     verified installed digest. No output artifact was written and no pull was
+     attempted.
+5. Real-host acceptance of continuation hooks and broader drift detection. The
+   advisory progress projection now reports checkpoint blockers as an explicit
+   waiting state even when they make a task non-active, repeated checkpoint
+   cycles, open blocking problems, actual repository inventory changes (`scope_drift`),
+   and changes outside the intersection of the request path scope and the
+   verified execution inventory when both scopes are present,
+   repeated checkpoint churn without new verified evidence (six varied
+   checkpoints among the latest eight within 15 minutes),
+   unavailable or incomplete scope, and incomplete knowledge checks with a
+   recovery action. Compact context explicitly tells agents to resolve or wait
+   on recorded checkpoint blockers. Repeated completion attempts are now counted from durable
+   task events for the same evidence epoch; the counter and hook guard have
+   focused coverage, but real-host acceptance remains open. The consistency
+   guard now checks changed paths against both the request scope and declared
+   VEE inventory. Raw string diffs are rejected; an unavailable, malformed, or
+   incomplete diff emits `scope_unverified` with no asserted changed paths
+   instead of looking like a clean drift check. Caller-supplied paths must
+   match complete `changed_paths`; narrower `changed_files` may only be a
+   subset. Disagreement emits approval-required `scope_unverified` with no
+   asserted paths. `tests/test_agent_consistency.py`: 75 passed, including
+   regressions for conflicting and valid superset path sets; context-delivery
+   approval transition passed. Prior context
+   delivery and audit regressions: 74 passed. The drift
+   guard reports `evidence_unverified` when verification fails, omits rows,
+   disagrees with row freshness/count, or returns paths out of order. Boundary
+   warnings now move the task to waiting and withhold context before relevance
+   and critic calls; explicit approval resumes delivery. `tests/test_context_delivery.py`:
+   56 passed. Progress projection consults the server-owned async job registry
+   by task ID and reports `active_operation` while a bound job is queued or
+   running, ahead of checkpoint churn and evidence-age warnings. The owner is
+   directed to inspect or wait for that job; checkpoint text alone cannot claim
+   an operation exists. Targeted progress and task-bound integration
+   regressions passed. Compact task context now names server-projected blocking
+   problem IDs and criteria and withholds the next-obligation recommendation
+   until those blockers are resolved; the focused progress/context selection
+   passed 68 tests. Broader semantic goal drift and unnecessary edits inside
+   an allowed file remain unclassified: the contract maps inventory resources
+   to check obligations, but not changed hunks or symbols to those obligations;
+   CodeIndex edges remain incomplete candidates. Model text is not authoritative
+   proof of relevance, so no deterministic relevance predicate is available
+   without an explicit contract mapping. A detected `scope_drift`
+   now requires approval, stopping guarded context delivery until the scope is
+   reconciled; two focused regressions passed. No fresh host session with a
+   bound VEE task was available for live Stop acceptance. The mocked Stop tests
+   are unit evidence only. Close this gate from a fresh Codex session using
+   this checkout's configured Stop hook, an online Hub, and a task uniquely
+   bound to that session with `host_continuation=true`, no blockers, and a
+   pending obligation. Capture the actual host's one-time continuation, then
+   verify that a repeated Stop does not loop and that Hub uncertainty allows
+   exit; retain host output and Hub task/session identity as the receipt.
+   Runtime config validation now rejects a missing schema version; only the
+   installer/updater migrates unversioned config. Config validation passed 50
+   tests and config migration passed 12. State version 19 added an updater-only
+   v18→v19 blackboard migration: old plain-text content becomes a JSON string;
+   invalid vector clocks stop migration with the verified backup and offline
+   repair instruction. Runtime rejects malformed persisted JSON. State
+   registry/blackboard edge tests passed 40, updater/state-path tests 15, and
+   blackboard CRDT/contract tests 31. The current AST surface inventory found
+   zero MCP action aliases with no surface drift; canonical-action and retired
+   route regressions passed 9 tests. Provider skill bundles no longer advertise
+   the retired `plan_adopt_legacy_board` action; the generator falls back to the
+   canonical Codex skill when the shared skill directory has no `SKILL.md`.
+   Focused provider, canonical MCP/HTTP, and updater migration checks passed 435
+   tests. Repository-wide legacy audit remains open.
+   Fresh state initializes directly at the current version; runtime version
+   mismatch is read-only and fails closed. VEE task conversion stays in the
+   installer/update migration chain. Lifecycle and VEE recontract regressions:
+   5 passed.
+6. Full desktop parity and green CI on every supported platform.
+7. Measure recall, precision, net tokens and runtime against a baseline.
+
+The focused no-legacy audit found no VEE HTTP/MCP/CLI compatibility path: unknown
+HTTP routes are rejected before body parsing, retired MCP fields are rejected,
+and the removed dashboard paths/CLI alias are absent. Unextracted POST operations
+still execute their canonical operation branch in the same handler; this is an
+incomplete handler extraction, not an old request format fallback. Runtime
+preprocessing rejects a preexisting retired FTS schema; conversion runs through
+the installer/update migration. Targeted route/MCP alias, dashboard-route, and
+FTS rejection checks passed. This source audit does not replace live host or
+cross-platform acceptance.
+
+The two vision POST aliases (`/api/vision` and `/api/vision/review`) are removed;
+the browser preflight, auth/body validation, desktop upload client and inventory
+now use `/api/task/vision`. Old paths are unregistered. Route, vision-origin and
+route-registry regressions: 487 passed; generated API registry/client checks: 8
+passed. The audit artifact classifies `local_ai_coord.critic_review`; its check
+still reports preexisting unrelated response-contract drift for live status and
+code-intelligence control.
+
+The Work Center now explicitly labels task-bound active operations and counts
+repeated completion attempts, and surfaces unavailable attempt history. Focused
+Rust progress and freshness projection tests passed; host-session acceptance
+remains separate. It now withholds a next obligation unrelated to an open
+blocking problem while preserving an obligation that resolves that problem;
+the focused `execution::tests` module passed 13 tests.
 
 The canonical completion gate does not prove that user intent was translated
 into complete criteria or that a model found every defect. No external host
 can be forced to continue indefinitely through MCP.
 
+### Current targeted verification snapshot (2026-11-29)
+
+- Synthetic graph benchmark (seed 17, 32 trials × 128 obligations): graph
+  projection 1,856 TP, 0 FP, 0 FN (1,000,000 ppm precision/recall) in 0.058924 s;
+  receipt-only baseline 256 TP, 1,600 FN (137,931 ppm recall). Estimated full
+  contract 155,709 tokens versus compact resume 2,307. Synthetic invalidity
+  results do not establish semantic-defect detection or end-to-end savings. The
+  documented CLI command also runs from an uninstalled source checkout without
+  `PYTHONPATH`; focused CLI and graph benchmark checks passed.
+- Obligation context and inventory/plan consumers: 159 passed, 1 Windows
+  symlink skip. Declared `AGENTS.md` project rules, manifests (including
+  extensionless files and `.gemspec`), and `.rst` resources are retrieved within
+  the bounded inventory; explicit exclusions still apply. This is bounded
+  retrieval coverage, not semantic dependency proof.
+- Current deterministic contract detector (seed 17, 64 synthetic cases): 32 TP,
+  0 FP, 0 FN, 32/32 required-scope cases covered; 1,000,000 ppm precision and
+  recall in 0.011928 s. Source SHA-256 for `agent_consistency.py`:
+  `125f1c457116ba9d05bd01529bb452e3160ee175b5da9ef02060d1fa472c2221`.
+  No model call; this does not verify independent critic quality, token savings,
+  completion safety, or ordinary workflow performance.
+- Current worktree revalidation: consistency 66 passed; context delivery and
+  audit regressions 74 passed; inventory/import/VEE contract tests 125 passed,
+  1 symlink test skipped (Windows privilege). This includes Ruby local
+  `require`/`require_relative`, dynamic-loader fail-closed behavior and source
+  previews for additional supported language suffixes, TypeScript paths aliases,
+  selective Ruby importer invalidation and Ruby manifest/config closure. Config migration 12,
+  blackboard/state migration registry 40, updater/state-path migrations 15,
+  and blackboard CRDT/contract tests 31 passed; retired CLI/MCP aliases and web
+  routes 8 passed; Rust unknown-progress and plan-steering tests 4 passed.
+  Desktop cutover source/import guard passed. The V18→V19 failure-path test
+  confirms a verified backup remains and the original version/data stay intact.
+- Import-graph and inventory regression suite after adding literal TypeScript
+  dynamic-import edges: 81 passed, 1 symlink test skipped (Windows privilege).
+- VEE contract and critic API/endpoint unit tests: 65 passed.
+- Cross-file semantic critic source-link regressions and benchmark contract tests:
+  22 passed. Live Qwen 3.5 quality remains unmeasured against contract version 10.
+- Canonical Laya decision dispatch and source-provenance regressions: 46 passed;
+  removed the private context-source compatibility wrapper. External candidate
+  path extraction regressions: 2 passed; callers use the canonical parser.
+- Signed disposition/authentication unit tests: 17 passed; signed reviewer
+  lifecycle recovery: 1 passed; Git knowledge privacy/CAS/recovery focus:
+  4 passed.
+- Plan execution and completion/critic focused tests: 46 passed, 92 deselected.
+- Problem lifecycle and completion revision pin tests: 35 passed.
+- Update state and embedding migrations now always create a verified backup
+  before changing existing state; the unbacked operator path was removed.
+  Focused migration/setup/reset regressions: 62 passed, 129 deselected.
+- Goal, active finding, and scoped project-memory context regressions: 9 passed.
+- Rust Work Center execution tests: 15 passed.
+- Native desktop task creation now requires explicit evidence types and binds
+  session-scoped tasks to the entered session ID; `tests/test_desktop_control.py`
+  passed 88 tests and the desktop Rust target passed `cargo check`.
+- Continuation host-hook/Stop contract tests: 69 passed, 1 symlink test skipped
+  (Windows privilege); real-host acceptance remains separate and open.
+- Current progress/drift focus: progress contract 4 passed; repository inventory
+  and checkpoint churn 2 passed; consistency drift 5 passed. These checks cover
+  recorded scope and checkpoint patterns, not subtle semantic goal drift.
+- Plan execution hierarchy and schema checks: 39 passed, including paged task
+  totals and transitive cross-plan prerequisite verification.
+- Canonical MCP actions, retired HTTP aliases and removed web routes: 9 passed.
+- Dashboard cutover source/import guard passed.
+- State 19→20 now migrates retired preprocessing `serena` checkpoints to
+  `lexical` in the updater only; scheduler and runtime reject unsupported phases.
+- Learned preprocessing priority now requires migrated `file_refs_revision`
+  tracking; the runtime aggregate-signature fallback is removed. Current-schema
+  FTS fixtures and demand benchmark: 103 focused scheduler, freshness,
+  migration, and demand-priority tests passed.
+- Missing FTS storage is created only for a fresh preprocessing database or
+  inside the updater migration. Runtime open of an existing database now fails
+  closed. Focused FTS and migration-registry tests: 42 passed.
+- Runtime FTS writes now allocate canonical row IDs only; old row-ID preservation
+  exists only in the updater migration copier. `tests/unit/test_preprocess_shared_fts.py`:
+  8 passed, including multi-batch migration and legacy-layout rejection.
+- Live-status scope now accepts only `process|window`; the desktop requests
+  `process` explicitly. Invalid scopes no longer silently fall back. HTTP,
+  desktop bridge, and scope regressions: 114 passed.
+- Native telemetry reporting now selects a validated 1–365 day window.
+  Desktop bridge tests: 102 passed; the Rust request test passed.
+- The native Commands view requests full status for broker details and displays
+  bounded execution IDs, classes, ages and blocked counts without raw command
+  labels. Desktop bridge tests: 102 passed; the Rust summary test passed. This
+  does not verify live UI behavior or broker actions.
+- 2026-11-29 remote merge-state check: `origin/master` at
+  `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc` is an ancestor of local `HEAD`
+  `f89bdb4ca44e7901d8f49db67cff29c181dac8bd` (231 commits ahead). The remote
+  PR branch remains at `653454ce497c25e9a6e50655f3894a45c7804426`; local HEAD
+  is 34 commits ahead, with 368 tracked paths changed and additional
+  untracked files. GitHub reports no checks, reviews, or review threads for
+  that PR head. No push or merge was attempted.
+
+After the criterion-bound critic gate and source-prompt-injection guard were
+added, focused critic/context checks passed (16), completion/benchmark checks
+passed (8), long criterion identity passed (1), and the Rust Work Center checks
+passed again (15). Criterion paging, partial-page rejection, and reviewer
+identity consistency, strict prior-schema rejection, finding overflow, and
+invalid stored-review recovery passed in 16 focused critic API/gate tests.
+
+These targeted checks do not close live runtime, full desktop parity,
+cross-platform acceptance, current-head CI, or the full-suite gates.
+The retired dashboard/compatibility alias checks passed 6 targeted cases, the
+web-route removal tests passed 2, and the desktop cutover source/import guard
+passed. This is targeted evidence only; the repository-wide no-legacy audit
+remains open.
+
+Identified POST/GET payload and query aliases across repository analysis,
+code-symbol, benchmark, embedding, RAG, coordination and code-intelligence
+routes now fail closed; dispatch uses canonical fields only. A targeted scan
+found no nested request-field fallback in the HTTP auth/GET/POST dispatch files.
+Canonical input and retired-alias tests, route tests, backend action checks, and
+adjacent authorization/search checks passed 453 tests. Full HTTP/API and repository-wide
+legacy audits remain open.
+
+The current continuation also rejects the nested incident-record aliases
+`paths`, `description`, `reason`, `fix`, and `error_class` at MCP, SDK, and HTTP
+boundaries, and rejects the vision inline aliases `html`,
+`accessibility_snapshot`, `computed_style_data`, and `runtime_context` before
+dispatch. Verified Execution previews and related context now include declared
+JSON API schemas, SQL schemas, reStructuredText, and TOML/YAML/XML/INI/properties resources under
+the same inventory, path-policy, and output bounds. The focused incident,
+vision, and execution-inventory checks passed 264 tests; one symlink test was
+skipped because Windows denied symlink creation. This does not close the
+repository-wide no-legacy audit or broader retrieval acceptance.
+
+Current continuation removed stale legacy route references from repository
+scope guards and telemetry, corrected the API coverage row to the canonical
+rename endpoint, and added explicit rejection coverage for the retired
+`/api/hotspots` GET path. Canonical-route and API-documentation tests passed
+422 cases; state migration registry, resilience, update-path, and agent-state
+migration tests passed 55 cases after updating the durable-state fixture to a
+typed VEE contract. `surface_inventory.py --check` reported 675 rows with no
+drift, and the desktop cutover guard passed. Live `hubctl status` reports the
+Hub offline; `service.py status` reports a degraded supervisor with `hub failed
+health check`, and the bounded `hubctl start` attempt failed. No model digest
+or critic benchmark is available from this runtime.
+
+The Work Center execution snapshot now exposes `migration_recovery` when the
+one-time updater had to assign placeholder evidence types. It tells the owner
+to review every criterion and set an explicit `source_review`, `test`, or
+`benchmark` type through revision-checked graph steering; the placeholder is
+not treated as proof. Compact context carries the same recovery instruction.
+The migration/recontract API and resume tests passed 2 cases, and the focused
+Rust Work Center recovery label test passed 1 case. This does not replace live
+Work Center acceptance.
+
 
 ### Audited problem dispositions
 
-Use `task_checkpoint` with `state_data.execution_problem_disposition`:
+Use `task_checkpoint` with `state_data.execution_problem_disposition` and a
+reviewer signature:
 
 ```json
-{"id":"issue-1","decision_id":"review-1","action":"defer","reason":"Awaiting reproduction"}
+{"id":"issue-1","decision_id":"review-1","action":"defer","reason":"Awaiting reproduction","reviewer_id":"reviewer-1","signature":"BASE64_ED25519_SIGNATURE"}
 ```
 
-Allowed actions are `defer`, `reject` and `resume`. The current authorized
-owner of a nonterminal task must submit the decision; rejection requires an
-owner different from the report author. The server stores up to 16 decisions
-per report, with server timestamps, identity, reasons and idempotent decision
-IDs. Report history survives ordinary checkpoints and checkpoint rollback.
+Allowed actions are `defer`, `reject`, `resume` and `publish`. A valid configured reviewer
+may submit the signed decision for a nonterminal task. The reviewer ID
+must be configured in `[agent_state.problem_reviewers]`; the Ed25519 signature
+binds the task, repository, problem, action, reason, reviewer and decision ID.
+The reporter cannot review their own report. A caller-supplied actor name alone
+does not authorize a decision. The server stores up to 16 decisions per report,
+with server timestamps, signature verification evidence and idempotent decision
+IDs. `publish` approves only a repository knowledge candidate; it does not
+change defer, reject or completion state. Git publication also requires the
+explicit repository privacy flag and a separate authorized preview/apply. The
+Git record carries only a stable hash reference to the signed reviewer receipt;
+it omits task identity, session metadata, private evidence IDs and the signature.
+Historical unsigned decisions are retained as unverified audit history by the
+one-time updater migration and never affect execution state.
 A disposition is not a waiver and does not remove mandatory graph nodes.
 Rejection is only classified as verified when the original resolution gate
 is satisfied and the relevant fresh receipt belongs to the deciding owner
 and postdates the rejection decision. Later stale evidence reopens the report.
 A deferred blocking report remains blocking. A rejection without proof remains
 pending; a repaired issue can still resolve independently of its rejection
-classification. The Hub identity mechanism is not separate authentication of
-the human reviewer. Inspect the full task registry for the decision history.
+classification. Inspect the full task registry for the decision history.
+
+The signer constructs the canonical UTF-8 JSON payload with sorted keys and
+compact separators using domain `local-ai-hub.execution-problem-disposition.v1`,
+then signs those bytes with the reviewer's Ed25519 private key. The matching
+raw 32-byte public key is base64-encoded in `[agent_state.problem_reviewers]`.
+Keep private keys outside Hub configuration and task state; rotate by changing
+the configured reviewer key and use a new reviewer ID for a new identity.
 
 
 ### Repeated checkpoint patterns
 
 For active or verifying structured tasks, owned checkpoints maintain a
 server-managed trace of the last eight checkpoint signatures within 15 minutes.
-The signature hashes phase, next action, affected paths, blockers and evidence
-references; it stores no source or checkpoint prose. The epoch includes the
-owner, contract revision and current receipt mapping. Duplicate idempotency
-keys do not add samples. Four occurrences of the latest pattern trigger an
-advisory warning, including alternating patterns, without waiving any
-obligation or changing completion authority. Receipt mapping changes, owner
-handoff and contract revision changes reset the epoch. The host Stop hook
-allows exit on this signal rather than forcing another automatic iteration.
-This is a bounded heuristic, not proof of stalled execution: changing
-checkpoint text may conceal repetition, and repeated checkpoints can be
-legitimate.
+The signature hashes phase, next action, affected paths and blockers; claimed
+checkpoint evidence IDs are excluded because they are not verified receipts.
+It stores no source or checkpoint prose. The epoch includes owner, contract
+revision, repository revision, mutation generation and current receipt mapping.
+Duplicate idempotency keys do not add samples. Four occurrences of the latest
+pattern, an alternating pattern, or six varied checkpoint updates without new
+verified evidence trigger an advisory warning. Long-running operations and
+approval waits remain valid; the recommendation asks agents to check for them
+before changing strategy. None of these signals waive obligations or change
+completion authority. Receipt, owner, contract or repository mutation changes
+reset the epoch. Trace version 2 discards old fingerprint samples instead of
+reinterpreting them under the new digest rules. The host Stop hook allows exit
+rather than forcing another automatic iteration. This bounded heuristic can
+still miss subtle semantic goal drift and does not prove stalled execution.
 
 
-### Additive graph steering
+### Graph steering and receipt retirement
 
 An owned, nonterminal task that is not bound to a repository plan supports a
 standalone `task_checkpoint` command with these checkpoint fields:
@@ -478,10 +958,15 @@ standalone `task_checkpoint` command with these checkpoint fields:
 Use the exact current criterion names and revision. The complete prerequisites
 of an existing criterion must be retained. The server checks the normalized
 graph including problem-confirmation edges, rejects cycles, validates bounded
-metadata and preserves inventory membership and check semantics. Existing
-dimension and evidence kind cannot change; priorities may change where the
-inventory contract does not pin them. New required dimensions must retain all
-old required dimensions and be represented by obligations.
+metadata, and preserves inventory membership and repository policy. A `units`
+amendment may change an obligation's `dimension` or `evidence_type`; its receipt
+and receipts for downstream obligations are retired. Priority changes do not
+retire receipts. For inventory-generated obligations, a `checks` amendment maps
+an existing check name to `dimension`, `evidence_type`, or `priority` updates
+applied to each resource for that check. Check names, resources, scope,
+exclusions, policy digests, and semantic impact manifests cannot change through
+graph steering. New required dimensions must retain all old required dimensions
+and be represented by obligations.
 
 The revision is committed by CAS with the prior full contract and receipt
 mapping in durable history. The event contains the resulting full contract,
@@ -492,8 +977,9 @@ expiry, repository revision and mutation generation checks. Freshness floors
 prevent remapping a pre-revision receipt to satisfy a retired criterion.
 Priority-only changes preserve evidence. A stale revision is rejected; reload
 the current task before retrying. Contract history cannot be overwritten through
-ordinary checkpoints or rollback. Graph edits are not yet reconciled with
-repository-plan bindings and cannot bypass their normal steering mechanism.
+ordinary checkpoints or rollback. Plan-bound graph edits go through revision-
+checked plan reconciliation with replay and pending-operation recovery; direct
+task-level amendments are rejected without plan-reconciliation authority.
 Repository mutations still use the existing strict global revision gate.
 
 Explicit source previews now also support Git change inventories, provided the
@@ -513,8 +999,9 @@ clone, worktree and branch identities; task-only context never includes these
 leads. Only overlapping obligation names are selected. Artifact references,
 disposition reasons and private checkpoint data are not shared. Leads are
 explicitly marked historical and unverified and never count as receipts or
-alter the completion gate. Publication is local to the Hub state store;
-Git-backed team publication is not implemented by this mechanism.
+alter the completion gate. This local lead view reads only the Hub state store.
+The next section documents the separate opt-in workflow for publishing
+redacted observations through the existing repository knowledge project.
 
 
 ### Git-backed historical problem publication
@@ -567,5 +1054,7 @@ receipt waiver. Native Work Center and host continuation expose the status.
 The implementation uses the default repository fingerprint configuration;
 a differently configured tracker can fail closed on a revision mismatch.
 It performs two bounded knowledge catalog reads when enabled, and is therefore
-opt-in. It is a deterministic check of the declared model, not a general
-semantic proof, an independent authenticated reviewer or an LLM critic.
+opt-in. It is a deterministic check of the declared model, not a general semantic
+proof. A separate local reasoning-model critic runs during guarded review.
+Criterion-bound findings block when the task requires that critic; unmapped
+findings remain advisory. Representative seeded-defect evaluation remains open.

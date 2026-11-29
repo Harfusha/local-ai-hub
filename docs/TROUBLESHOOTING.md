@@ -9,7 +9,7 @@ Check `python tools/hubctl.py status` and `/health` first. Start or restart the 
 If the daemon is offline, MCP requests return a structured error (`request_not_sent` or `outcome_unknown`). The per-user supervisor owns managed restart and recovery; MCP proxies must not start a competing daemon. `HubClient` may use only bounded, lock-guarded autostart when no managed supervisor or listener owns the installation. If setup reports `detached-fallback`, reboot persistence is unverified; do not launch another Hub. Use the platform service identity and acceptance checks in [Operations](OPERATIONS.md).
 
 ## Serena unavailable
-Check the code-intelligence status in the dashboard, rediscover executables, then reset sessions. Setup can reinstall isolated tool environments. Deterministic/code-index/search operations should continue while these backends are degraded.
+Check code-intelligence status in desktop or CLI, rediscover executables, then reset sessions. Setup can reinstall isolated tool environments. Deterministic/code-index/search operations should continue while these backends are degraded.
 
 ## Context references a deleted temp repository
 Use a stable project root. The API returns a structured stale/degraded result rather than crashing; callers should discard the obsolete root.
@@ -17,8 +17,8 @@ Use a stable project root. The API returns a structured stale/degraded result ra
 ## Commands are blocked
 Validation and test commands should be run using the agent host's native command execution. For Hub work orchestration, unknown, mutating, install/deploy/publish/clean and unsafe formatter commands are denied by default. Run intentional mutation directly under user control rather than weakening the hub policy.
 
-## Dashboard authentication
-Run `python tools/hubctl.py dashboard` to print the dashboard URL (default `http://127.0.0.1:11435/dashboard`). The dashboard needs no API token and loopback HTTP/MCP calls are tokenless. No remote Hub access/control mode exists. HTTP and HubClient use only `127.0.0.1`; remote host, client-host, and origin overrides are rejected. Non-loopback binds are unsupported. `/health` and `/ready` provide liveness and readiness checks.
+## Local operator access
+Use native desktop or CLI controls. Loopback HTTP/MCP calls use canonical local authorization. No remote Hub access/control mode exists. HTTP and HubClient use only `127.0.0.1`; remote host and client-host overrides are rejected. Non-loopback binds are unsupported. `/health` and `/ready` provide liveness and readiness checks.
 # Frontend vision review
 
 ## Offline fixture test fails

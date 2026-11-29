@@ -59,7 +59,7 @@ def test_completion_rejects_invalid_checkpoint_after_receipt_verification(tmp_pa
                 receipt_id="checkpoint-tests", task_id=key, criterion="tests",
                 owner="owner", evidence_id="checkpoint-test-evidence",
                 repository_revision="rev-1", mutation_generation=1,
-                passed=True,
+                evidence_type="test", passed=True,
             )
             return CompletionResult(key, True, ("tests",), (), (), (receipt,))
 

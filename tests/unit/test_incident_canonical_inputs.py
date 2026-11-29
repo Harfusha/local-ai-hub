@@ -48,6 +48,10 @@ def test_http_incident_aliases_rejected_even_with_canonical_fields():
     payloads = [
         {"action": "decision", "fingerprint": FINGERPRINT, "state_revision": "r1", "revision": "old"},
         {"action": "record", "operation_class": "command", "root_cause": "cause", "reason": "old"},
+        {"action": "record", "operation_class": "command", "description": "old"},
+        {"action": "record", "operation_class": "command", "fix": "old"},
+        {"action": "record", "error_class": "old"},
+        {"action": "record", "paths": ["src/a.py"]},
         {"action": "find", "query": "timeout", "limit": 10, "key": "old"},
     ]
     for payload in payloads:
@@ -188,6 +192,33 @@ def test_mcp_negative_knowledge_rejects_legacy_fields(monkeypatch, tmp_path):
     assert client.calls == []
 
 
+def test_mcp_negative_knowledge_rejects_nested_record_aliases(monkeypatch, tmp_path):
+    _activate_coord(monkeypatch)
+    client = _FakeClient()
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+
+    aliases = {
+        "paths": ["src/a.py"],
+        "description": "failure",
+        "reason": "cause",
+        "fix": "repair",
+        "error_class": "ValueError",
+    }
+    for field, value in aliases.items():
+        result = _implementation()(
+            action="negative_knowledge_record", root=str(tmp_path),
+            record={field: value},
+        )
+        assert result["success"] is False, field
+
+    top_level_paths = _implementation()(
+        action="negative_knowledge_record", root=str(tmp_path),
+        record={"message": "failed"}, paths=["src/a.py"],
+    )
+    assert top_level_paths["success"] is False
+    assert client.calls == []
+
+
 def test_sdk_coord_forwards_canonical_incident_scope_and_revision():
     client = object.__new__(HubClient)
     calls = []
@@ -242,6 +273,11 @@ def test_sdk_incident_actions_reject_ignored_aliases_before_dispatch():
         {"action": "incident_decision", "fingerprint": FINGERPRINT, "state_revision": "r1", "revision": "old"},
         {"action": "negative_knowledge_find", "query": "timeout", "key": "old"},
         {"action": "negative_knowledge_record", "record": {"message": "x", "reason": "old"}},
+        {"action": "negative_knowledge_record", "record": {"description": "old"}},
+        {"action": "negative_knowledge_record", "record": {"fix": "old"}},
+        {"action": "negative_knowledge_record", "record": {"error_class": "old"}},
+        {"action": "negative_knowledge_record", "record": {"paths": ["src/a.py"]}},
+        {"action": "negative_knowledge_record", "record": {"message": "x"}, "paths": ["src/a.py"]},
     ]
     for arguments in invalid:
         result = HubClient.coord(client, **arguments)

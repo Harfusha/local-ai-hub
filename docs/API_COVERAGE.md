@@ -13,7 +13,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | MCP tool | local_ai_status | confirmed | src/local_ai_hub/mcp_server.py | op-0faf51b51ecf |
 | MCP tool | local_ai_task | confirmed | src/local_ai_hub/mcp_server.py | op-7a23fcfac359 |
 | MCP tool | local_ai_work | confirmed | src/local_ai_hub/mcp_server.py | op-03c0d96ee7cf |
-| HTTP GET | / | confirmed | src/local_ai_hub/http_api_get.py | op-800251923dac |
 | HTTP GET | /api/adoption | confirmed | src/local_ai_hub/http_api_get.py | op-d7a085a0f07e |
 | HTTP GET | /api/agent-state/ | confirmed | src/local_ai_hub/http_api_get.py | op-d736c2ec2b2e |
 | HTTP GET | /api/agent-state/blackboard | confirmed | src/local_ai_hub/http_api_get.py | op-66a4a6771935 |
@@ -56,6 +55,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP GET | /api/maintenance/optimize_db | confirmed | src/local_ai_hub/http_admin.py | op-621bdf023080 |
 | HTTP GET | /api/maintenance/purge_cache | confirmed | src/local_ai_hub/http_admin.py | op-eb140867f439 |
 | HTTP GET | /api/maintenance/resolve_errors | confirmed | src/local_ai_hub/http_admin.py | op-89e99c8cb7f8 |
+| HTTP GET | /api/managed-updates | confirmed | src/local_ai_hub/http_api_get.py | op-571dbfdbea6c |
 | HTTP GET | /api/metrics | confirmed | src/local_ai_hub/http_api_get.py | op-f940fc355dba |
 | HTTP GET | /api/mode | confirmed | src/local_ai_hub/http_api_get.py | op-c34698465c20 |
 | HTTP GET | /api/models | confirmed | src/local_ai_hub/http_api_get.py | op-1f2893c21fba |
@@ -79,13 +79,10 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP GET | /api/telemetry/report | confirmed | src/local_ai_hub/http_api_get.py | op-ff27e5f93735 |
 | HTTP GET | /api/telemetry/timeline | confirmed | src/local_ai_hub/http_api_get.py | op-d7ed59a7d1a4 |
 | HTTP GET | /api/test_matrix | confirmed | src/local_ai_hub/http_api_get.py | op-7e21dfa39869 |
-| HTTP GET | /api/updates | confirmed | src/local_ai_hub/http_api_get.py | op-8550411fe905 |
-| HTTP GET | /dashboard | confirmed | src/local_ai_hub/http_api_get.py | op-f5f8517aa982 |
-| HTTP GET | /favicon.ico | confirmed | src/local_ai_hub/http_api_get.py | op-85e915b2262e |
 | HTTP GET | /health | confirmed | src/local_ai_hub/http_api_get.py | op-fdaca5a0d036 |
 | HTTP GET | /ready | confirmed | src/local_ai_hub/http_api_get.py | op-a5f57d02a8dd |
 | HTTP OPTIONS | /api/browser/ | conditional | tools/surface_inventory.py | op-e354e9379c82 |
-| HTTP OPTIONS | /api/vision/review | conditional | tools/surface_inventory.py | op-498bfb3d062d |
+| HTTP OPTIONS | /api/task/vision | conditional | tools/surface_inventory.py | op-6470cd237910 |
 | HTTP POST | /api/admin/mode | confirmed | src/local_ai_hub/http_route_registry.py | op-8bf1bb5e54e6 |
 | HTTP POST | /api/agent-state/ | confirmed | src/local_ai_hub/http_routes_post.py | op-ce9f5c2d1c47 |
 | HTTP POST | /api/agent-state/blackboard | confirmed | src/local_ai_hub/http_route_registry.py | op-cba9a800cd60 |
@@ -102,7 +99,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/agent-state/verification | confirmed | src/local_ai_hub/http_route_registry.py | op-c1d17599d3d9 |
 | HTTP POST | /api/artifact/get | confirmed | src/local_ai_hub/http_route_registry.py | op-4208c4f95ada |
 | HTTP POST | /api/artifact/list | confirmed | src/local_ai_hub/http_route_registry.py | op-5f24013f1564 |
-| HTTP POST | /api/ast_rename | confirmed | src/local_ai_hub/http_routes_post.py | op-5e1bd42312ad |
 | HTTP POST | /api/async-jobs | confirmed | src/local_ai_hub/http_route_registry.py | op-9c908d8a47ec |
 | HTTP POST | /api/audit_dependencies | confirmed | src/local_ai_hub/http_route_registry.py | op-b52980d206d4 |
 | HTTP POST | /api/benchmark | confirmed | src/local_ai_hub/http_route_registry.py | op-d2c3b35b0f60 |
@@ -133,14 +129,12 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/code/implementations | confirmed | src/local_ai_hub/http_route_registry.py | op-899e8619ee36 |
 | HTTP POST | /api/code/symbol | confirmed | src/local_ai_hub/http_route_registry.py | op-ebdc3e262b0d |
 | HTTP POST | /api/code/symbols_overview | confirmed | src/local_ai_hub/http_route_registry.py | op-5baa502b7efb |
-| HTTP POST | /api/code_invariants | confirmed | src/local_ai_hub/http_routes_post.py | op-1fcdb085e7a7 |
 | HTTP POST | /api/complete | confirmed | src/local_ai_hub/http_route_registry.py | op-236704d6d750 |
 | HTTP POST | /api/compress | confirmed | src/local_ai_hub/http_route_registry.py | op-26dfb66d8890 |
 | HTTP POST | /api/config/update | confirmed | src/local_ai_hub/http_route_registry.py | op-ff52947bcad7 |
 | HTTP POST | /api/context/pack | conditional | tools/surface_inventory.py | op-bc749f02b288 |
 | HTTP POST | /api/conversations/continue | confirmed | src/local_ai_hub/http_route_registry.py | op-39cb63957f93 |
 | HTTP POST | /api/coord/plan_ | confirmed | src/local_ai_hub/http_routes_post.py | op-0be3b71c9a73 |
-| HTTP POST | /api/coord/plan_adopt_legacy_board | confirmed | src/local_ai_hub/http_route_registry.py | op-45c9226f9570 |
 | HTTP POST | /api/coord/plan_archive | confirmed | src/local_ai_hub/http_route_registry.py | op-bb950955847d |
 | HTTP POST | /api/coord/plan_bind_task | confirmed | src/local_ai_hub/http_route_registry.py | op-592b47089a48 |
 | HTTP POST | /api/coord/plan_board_view | confirmed | src/local_ai_hub/http_route_registry.py | op-cc4751eaaedc |
@@ -169,7 +163,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/cross_project_graph | confirmed | src/local_ai_hub/http_route_registry.py | op-a61cf80dee38 |
 | HTTP POST | /api/cross_project_impact | confirmed | src/local_ai_hub/http_route_registry.py | op-d9106a2518d1 |
 | HTTP POST | /api/cross_project_symbols | confirmed | src/local_ai_hub/http_route_registry.py | op-c7dc72b3b4cb |
-| HTTP POST | /api/cross_repo_contract | confirmed | src/local_ai_hub/http_routes_post.py | op-740fe3ca36c6 |
 | HTTP POST | /api/db/query | confirmed | src/local_ai_hub/http_route_registry.py | op-6de9fa7594c4 |
 | HTTP POST | /api/debug-traces/purge | confirmed | src/local_ai_hub/http_route_registry.py | op-53316f7e53ab |
 | HTTP POST | /api/delegate | confirmed | src/local_ai_hub/http_route_registry.py | op-d5d8bbdc9bea |
@@ -195,6 +188,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/maintenance/optimize_db | confirmed | src/local_ai_hub/http_route_registry.py | op-8974a873ebe3 |
 | HTTP POST | /api/maintenance/purge_cache | confirmed | src/local_ai_hub/http_route_registry.py | op-0d0d6f0e1bd8 |
 | HTTP POST | /api/maintenance/resolve_errors | confirmed | src/local_ai_hub/http_route_registry.py | op-b5d302dc5a8c |
+| HTTP POST | /api/managed-updates | confirmed | src/local_ai_hub/http_route_registry.py | op-a821b050f340 |
 | HTTP POST | /api/memory/ | confirmed | src/local_ai_hub/http_routes_post.py | op-ebab65c87315 |
 | HTTP POST | /api/memory/delete | confirmed | src/local_ai_hub/http_route_registry.py | op-26b47beb3268 |
 | HTTP POST | /api/memory/get | confirmed | src/local_ai_hub/http_route_registry.py | op-4b6bcb3a0737 |
@@ -215,7 +209,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/repo/ | confirmed | src/local_ai_hub/http_routes_post.py | op-2c2f653e5c18 |
 | HTTP POST | /api/repo/affected_tests | confirmed | src/local_ai_hub/http_route_registry.py | op-4d9d7656cce3 |
 | HTTP POST | /api/repo/api_spec | confirmed | src/local_ai_hub/http_route_registry.py | op-25f1bcf44587 |
-| HTTP POST | /api/repo/batch_replace | confirmed | src/local_ai_hub/http_routes_post.py | op-751f0b413fb2 |
 | HTTP POST | /api/repo/briefing | confirmed | src/local_ai_hub/http_route_registry.py | op-2901610d221a |
 | HTTP POST | /api/repo/call_graph | confirmed | src/local_ai_hub/http_route_registry.py | op-f1646b64e9ab |
 | HTTP POST | /api/repo/call_graph_diff | confirmed | src/local_ai_hub/http_route_registry.py | op-90212203ef29 |
@@ -284,9 +277,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/telemetry/timeline | confirmed | src/local_ai_hub/http_route_registry.py | op-e7c38a4c7425 |
 | HTTP POST | /api/telemetry/tool-accounting | confirmed | src/local_ai_hub/http_route_registry.py | op-04438ec90d60 |
 | HTTP POST | /api/test_matrix | confirmed | src/local_ai_hub/http_route_registry.py | op-1321702d7984 |
-| HTTP POST | /api/updates | confirmed | src/local_ai_hub/http_route_registry.py | op-f05f0b3792b9 |
-| HTTP POST | /api/vision | confirmed | src/local_ai_hub/http_route_registry.py | op-8a27267bb6c5 |
-| HTTP POST | /api/vision/review | confirmed | src/local_ai_hub/http_route_registry.py | op-e81bbd33a8df |
 | HTTP POST | /api/work-orders | confirmed | src/local_ai_hub/http_route_registry.py | op-44a15019a847 |
 | MCP action local_ai_artifact | get | confirmed | src/local_ai_hub/generator.py | op-9d00ab4f0eec |
 | MCP action local_ai_artifact | list | confirmed | src/local_ai_hub/generator.py | op-901c14322762 |
@@ -302,6 +292,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | MCP action local_ai_coord | claim | confirmed | src/local_ai_hub/generator.py | op-d75292991551 |
 | MCP action local_ai_coord | client_status | confirmed | src/local_ai_hub/generator.py | op-3c07b9aa3543 |
 | MCP action local_ai_coord | context_compile | confirmed | src/local_ai_hub/generator.py | op-145b6332056b |
+| MCP action local_ai_coord | critic_review | confirmed | src/local_ai_hub/generator.py | op-3997e66c4409 |
 | MCP action local_ai_coord | curate_dataset | confirmed | src/local_ai_hub/generator.py | op-26aa09a9ccbf |
 | MCP action local_ai_coord | gpu_capacity_lease_release | confirmed | src/local_ai_hub/generator.py | op-9cf2b40ff94a |
 | MCP action local_ai_coord | gpu_reservation_release | confirmed | src/local_ai_hub/generator.py | op-1fdbae158826 |
@@ -318,7 +309,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | MCP action local_ai_coord | memory_record | confirmed | src/local_ai_hub/generator.py | op-90b617e52e5c |
 | MCP action local_ai_coord | negative_knowledge_find | confirmed | src/local_ai_hub/generator.py | op-d40ecfa5c1c9 |
 | MCP action local_ai_coord | negative_knowledge_record | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
-| MCP action local_ai_coord | plan_adopt_legacy_board | confirmed | src/local_ai_hub/generator.py | op-14bb9ab09b15 |
 | MCP action local_ai_coord | plan_archive | confirmed | src/local_ai_hub/generator.py | op-cab729821b3e |
 | MCP action local_ai_coord | plan_bind_task | confirmed | src/local_ai_hub/generator.py | op-f722d32ece3d |
 | MCP action local_ai_coord | plan_board_view | confirmed | src/local_ai_hub/generator.py | op-89489a592e6d |
@@ -553,7 +543,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HubClient method | validate_plan | confirmed | src/local_ai_hub/client.py | op-c97b42877aa6 |
 | HubClient method | archive_plan | confirmed | src/local_ai_hub/client.py | op-6d04ed7d5f3e |
 | HubClient method | get_plan_board_view | confirmed | src/local_ai_hub/client.py | op-800a3ce9f149 |
-| HubClient method | adopt_legacy_board | confirmed | src/local_ai_hub/client.py | op-5571ff121b64 |
 | HubClient method | bind_plan_task | confirmed | src/local_ai_hub/client.py | op-9b3b7aa206a0 |
 | HubClient method | reconcile_plan_steering | confirmed | src/local_ai_hub/client.py | op-92f52f234946 |
 | HubClient method | context_compile | confirmed | src/local_ai_hub/client.py | op-8d57b4edf360 |
@@ -608,6 +597,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-8739b57533bb |
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-12dc510c404b |
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-f6c028a3851b |
+| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-466dbe2eb62a |
 | HubClient target | POST /api/laya/decision | confirmed | src/local_ai_hub/client.py | op-8652b51fe3f3 |
 | HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-50bb1678de07 |
 | HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-90d40a71354f |
@@ -671,9 +661,11 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | CLI operation | cleanup | confirmed | tools/hubctl.py | op-78d6f8c8a97e |
 | CLI operation | client | confirmed | tools/hubctl.py | op-da36ff18484a |
 | CLI operation | compress-instructions | confirmed | tools/hubctl.py | op-6b0bff11e28a |
-| CLI operation | dashboard | confirmed | tools/hubctl.py | op-a7abef5e4884 |
+| CLI operation | desktop | confirmed | tools/hubctl.py | op-d26711f6577b |
 | CLI operation | doctor | confirmed | tools/hubctl.py | op-b33c959eab65 |
+| CLI operation | execution | confirmed | tools/hubctl.py | op-5ea90c4e3d3e |
 | CLI operation | generate | confirmed | tools/hubctl.py | op-53d2882e6404 |
+| CLI operation | knowledge | confirmed | tools/hubctl.py | op-32c5a41228d0 |
 | CLI operation | logs | confirmed | tools/hubctl.py | op-7a6e42f71891 |
 | CLI operation | memory | confirmed | tools/hubctl.py | op-ee8a4e3836f2 |
 | CLI operation | mode | confirmed | tools/hubctl.py | op-9dc37e51eae5 |

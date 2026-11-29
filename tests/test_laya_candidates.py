@@ -74,6 +74,22 @@ def test_runtime_baseline_registry_accepts_pipeline_delegation_method():
     )
 
 
+def test_candidate_hash_requires_current_task_and_session_binding():
+    candidate_json = json.dumps({"state": "captured", "targets": {}, "label_status": "pending",
+                                 "label_provenance": {"events": []}})
+    legacy_hash = candidates_module._captured_candidate_hash(candidate_json)
+    current_hash = candidates_module._candidate_content_hash(
+        "repo-scope", "task-1", "session-1", candidate_json,
+    )
+
+    assert not candidates_module._candidate_hash_matches(
+        legacy_hash, "repo-scope", "task-1", "session-1", candidate_json,
+    )
+    assert candidates_module._candidate_hash_matches(
+        current_hash, "repo-scope", "task-1", "session-1", candidate_json,
+    )
+
+
 def test_candidate_store_initializes_laya_schema_once_per_database(candidate_env, monkeypatch):
     _repo, _state, task_store, store = candidate_env
     original_connect = candidates_module.connect_sqlite

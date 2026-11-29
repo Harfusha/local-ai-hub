@@ -75,8 +75,28 @@ def test_shared_fts_rolls_back_and_retries_after_a_later_batch_fails(tmp_path, m
             con.execute("INSERT INTO source_fts(source_fts,rank) VALUES('integrity-check',1)")
 
 
+def test_runtime_fts_creation_requires_explicit_new_state_permission():
+    with closing(sqlite3.connect(":memory:")) as con:
+        with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
+            preprocess_lexical.initialize_fts_rows(con)
+        assert preprocess_lexical.initialize_fts_rows(con, allow_create=True) == preprocess_lexical.SHARED_FTS_ROWS
+
+
+def test_legacy_fts_migrator_is_not_exposed_by_runtime_module():
+    from local_ai_hub import preprocess
+    from tools import preprocess_fts_migration
+
+    assert not hasattr(preprocess_lexical, "advance_fts_migration")
+    assert not hasattr(preprocess_lexical, "LEGACY_FTS")
+    assert not hasattr(preprocess_lexical, "fts_layout")
+    assert not hasattr(preprocess, "fts_layout")
+    assert hasattr(preprocess_fts_migration, "advance_fts_migration")
+
+
 def test_legacy_fts_is_migrated_offline_before_runtime_open(tmp_path, monkeypatch):
-    monkeypatch.setattr(preprocess_lexical, "_MIGRATION_BATCH_ROWS", 1, raising=False)
+    from tools import preprocess_fts_migration
+
+    monkeypatch.setattr(preprocess_fts_migration, "_MIGRATION_BATCH_ROWS", 1)
     write_state_version(tmp_path, version=6)
     db_path = tmp_path / "preprocess.sqlite3"
     with closing(sqlite3.connect(db_path)) as con, con:
@@ -93,8 +113,8 @@ def test_legacy_fts_is_migrated_offline_before_runtime_open(tmp_path, monkeypatc
     assert result["status"] == "migrated"
     pre = _open_preprocessor(tmp_path)
     with closing(pre._connect()) as con:
-        assert preprocess_lexical.fts_layout(con) == preprocess_lexical.SHARED_FTS_ROWS
-        assert not preprocess_lexical.has_retired_fts(con)
+        assert preprocess_lexical.has_canonical_shared_fts(con)
+        assert not preprocess_fts_migration.has_retired_fts(con)
         assert con.execute("SELECT rowid,root,path,content FROM source_fts WHERE rowid=-2").fetchone()[:] == (-2, None, None, None)
         assert con.execute("SELECT COUNT(*) FROM source_fts WHERE source_fts MATCH 'needle'").fetchone()[0] == 5
         assert con.execute("SELECT COUNT(*) FROM source_fts_documents").fetchone()[0] == 3
@@ -102,12 +122,31 @@ def test_legacy_fts_is_migrated_offline_before_runtime_open(tmp_path, monkeypatc
 
 
 def test_runtime_start_rejects_legacy_fts_before_migration(tmp_path):
+    from local_ai_hub import preprocess
+
     write_state_version(tmp_path, version=6)
     with closing(sqlite3.connect(tmp_path / "preprocess.sqlite3")) as con, con:
         con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
         con.execute("INSERT INTO source_fts VALUES('a','kept.py','needle')")
     with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
         _open_preprocessor(tmp_path)
+    assert not hasattr(preprocess, "advance_fts_migration")
     with closing(sqlite3.connect(tmp_path / "preprocess.sqlite3")) as con:
         assert con.execute("SELECT path FROM source_fts WHERE source_fts MATCH 'needle'").fetchone() == ("kept.py",)
         assert con.execute("SELECT name FROM sqlite_master WHERE name='source_fts_migration'").fetchone() is None
+
+
+def test_runtime_writer_rejects_legacy_fts_layout(tmp_path):
+    db_path = tmp_path / "preprocess.sqlite3"
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
+        with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
+            preprocess_lexical.insert_fts_rows(con, [("root", "a.py", "text")])
+
+
+def test_runtime_writer_temp_schema_has_no_migration_row_identity(tmp_path):
+    pre = _open_preprocessor(tmp_path)
+    with closing(pre._connect()) as con, con:
+        pre._insert_fts_rows(con, [("root", "a.py", "text")])
+        columns = tuple(row[1] for row in con.execute("PRAGMA temp.table_info(source_fts_pending)"))
+    assert columns == ("seq", "root", "path", "digest", "content")

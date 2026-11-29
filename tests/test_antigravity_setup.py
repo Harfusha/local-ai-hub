@@ -743,17 +743,38 @@ def test_provider_plugin_skills_are_generated_from_canonical_sources(tmp_path, m
         manifest = tmp_path / "plugins" / provider / "local-ai-hub" / relative_manifest
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({"name": "local-ai-hub"}), encoding="utf-8")
-    for skill in ("local-ai-orchestrator", "plan-led-work", "token-economizer"):
+    for skill in ("plan-led-work", "token-economizer"):
         source = tmp_path / "skills" / skill / "references" / "generated.md"
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text(f"canonical {skill}\n", encoding="utf-8")
+    partial = tmp_path / "skills" / "local-ai-orchestrator" / "agents" / "openai.yaml"
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    partial.write_text("partial metadata\n", encoding="utf-8")
+    orchestrator = (
+        tmp_path / "plugins" / "codex" / "local-ai-hub" / "skills"
+        / "local-ai-orchestrator"
+    )
+    (orchestrator / "references").mkdir(parents=True, exist_ok=True)
+    (orchestrator / "SKILL.md").write_text("canonical orchestrator\n", encoding="utf-8")
+    (orchestrator / "references" / "generated.md").write_text(
+        "canonical local-ai-orchestrator\n", encoding="utf-8",
+    )
 
     setup.generate_provider_plugin_skills()
 
     for provider in providers:
-        for skill in ("local-ai-orchestrator", "plan-led-work", "token-economizer"):
+        for skill in ("plan-led-work", "token-economizer"):
             generated = tmp_path / "plugins" / provider / "local-ai-hub" / "skills" / skill / "references" / "generated.md"
             assert generated.read_text(encoding="utf-8") == f"canonical {skill}\n"
+        generated_orchestrator = (
+            tmp_path / "plugins" / provider / "local-ai-hub" / "skills"
+            / "local-ai-orchestrator"
+        )
+        assert (generated_orchestrator / "SKILL.md").read_text(encoding="utf-8") == "canonical orchestrator\n"
+        assert (generated_orchestrator / "references" / "generated.md").read_text(encoding="utf-8") == (
+            "canonical local-ai-orchestrator\n"
+        )
+        assert not (generated_orchestrator / "agents" / "openai.yaml").exists()
 
 
 def test_antigravity_schema_copy_drops_non_schema_contract_metadata(tmp_path):

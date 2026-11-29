@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -29,12 +28,12 @@ def scenario_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state_dir = tmp_path / "state"
     config = tmp_path / "config.toml"
     config.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{state_dir.as_posix()}"\n'
         "\n[hardware]\nprofile = \"balanced\"\n"
         "\n[features]\nlocal_semantic_analysis = true\n"
         "\n[agent_state]\nenabled = true\n"
-        f'allowed_roots = ["{tmp_path.as_posix()}"]\n',
+        f'allowed_roots = ["{tmp_path.as_posix()}"]\n')),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
@@ -105,6 +104,11 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
         "from sample import target\n\ndef test_target():\n    assert target() == 1\n",
         encoding="utf-8",
     )
+    (workspace / ".local-ai.toml").write_text(
+        f'[commands.test]\nargv = [{json.dumps(sys.executable)}, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"]\n'
+        '[verification_rules]\nrequired_commands = ["test"]\n',
+        encoding="utf-8",
+    )
     measurements: dict[str, dict[str, object]] = {}
 
     callers = client.callers(str(workspace), "target", limit=10)
@@ -143,7 +147,7 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     assert "def target()" in context_payload
 
     calls.clear()
-    criterion = "focused pytest check passes"
+    criterion = "test"
     created = client.create_task(
         {"goal": "Verify sample change", "acceptance_criteria": [criterion]},
         task_id="t19-change-check",
@@ -169,12 +173,9 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
         },
     )
     assert evidence_id
-    command = subprocess.list2cmdline(
-        [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_sample.py"]
-    )
-    execution = app.commands.run(
-        command, str(workspace), task_id="t19-change-check", criterion=criterion,
-        timeout=30, bypass_cache=True,
+    execution = app.commands.run_project_command(
+        "test", str(workspace), task_id="t19-change-check", criterion=criterion,
+        args=["test_sample.py"], timeout=30, force=True,
     )
     assert execution.get("success") is True, execution
     broker_receipt = execution.get("verification_receipt")

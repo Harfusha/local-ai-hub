@@ -48,6 +48,14 @@ def test_goal_contract_canonical_fields_and_helpers() -> None:
         GoalContract(goal="valid goal", description="bad\x00description")
 
 
+def test_goal_contract_from_dict_rejects_unknown_alias_fields() -> None:
+    expected = GoalContract(goal="exact task")
+    canonical = expected.to_dict()
+    assert GoalContract.from_dict(canonical) == expected
+    with pytest.raises(ValueError, match="fields are not canonical"):
+        GoalContract.from_dict({"goal": "exact task", "title": "legacy alias"})
+
+
 def test_task_checkpoint_sanitization_and_helpers() -> None:
     chk = TaskCheckpoint(
         phase=" plan\x00 ",
@@ -144,5 +152,10 @@ def test_task_store_has_task(tmp_path: Path) -> None:
     assert store.has_task("nonexistent") is False
     assert store.has_task("") is False
 
-    created = store.create(GoalContract(goal="test_task"), ScopeContext(task_id="test_task"))
+    created = store.create(GoalContract(
+        goal="test_task", acceptance_criteria=("task is stored",),
+        slo_profile={"verified_execution": {
+            "version": 1, "units": {"task is stored": {"evidence_type": "test"}},
+        }},
+    ), ScopeContext(task_id="test_task"))
     assert store.has_task(created.task_id) is True

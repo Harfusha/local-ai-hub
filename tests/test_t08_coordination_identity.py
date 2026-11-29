@@ -298,10 +298,10 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
     root_b.mkdir()
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[security]\n"
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n'
-        "\n[agent_state]\nenabled = true\n",
+        "\n[agent_state]\nenabled = true\n")),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

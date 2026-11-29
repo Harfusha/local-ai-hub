@@ -122,22 +122,48 @@ def test_invalid_distinct_owner_confirmation(fields):
 
 
 def test_execution_problem_dispositions_never_waive_evidence():
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from local_ai_hub.execution_problems import record_disposition
+
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw,
+    )
+    keys = {"reviewer": base64.b64encode(public).decode("ascii")}
+    from local_ai_hub.execution_problems import disposition_signing_payload, record_disposition
+
+    def signed(raw):
+        unsigned = {**raw, "reviewer_id": "reviewer"}
+        signature = base64.b64encode(private.sign(disposition_signing_payload(
+            task_id="task-1", repository_id="project-1", decision=unsigned,
+        ))).decode("ascii")
+        return {**unsigned, "signature": signature}
 
     state = record_problem({}, {"id": "issue", "title": "issue", "criterion": "review"},
                            criteria=("review",), receipt_ids={}, reporter="author", now=10)
     defer = {"id": "issue", "decision_id": "d1", "action": "defer", "reason": "needs input"}
-    deferred = record_disposition(state, defer, actor="author", now=11)
+    signed_defer = signed(defer)
+    deferred = record_disposition(state, signed_defer, task_id="task-1", repository_id="project-1",
+                                  reviewer_public_keys=keys, now=11)
     assert "dispositions" not in state["issue"]
     result = project_problems(deferred, satisfied=(), receipts={})
     assert result["deferred_open"] == result["blocking_open"] == 1
-    assert record_disposition(deferred, defer, actor="author", now=12) == deferred
+    published = record_disposition(
+        deferred, signed({"id": "issue", "decision_id": "share-1", "action": "publish",
+                          "reason": "independent knowledge review"}),
+        task_id="task-1", repository_id="project-1", reviewer_public_keys=keys, now=11.5,
+    )
+    assert project_problems(published, satisfied=(), receipts={})["deferred_open"] == 1
+    assert record_disposition(deferred, signed_defer, task_id="task-1", repository_id="project-1",
+                              reviewer_public_keys=keys, now=12) == deferred
     with pytest.raises(ValueError, match="already used"):
-        record_disposition(deferred, {**defer, "reason": "different"}, actor="author", now=12)
+        record_disposition(deferred, signed({**defer, "reason": "different"}), task_id="task-1",
+                           repository_id="project-1", reviewer_public_keys=keys, now=12)
     reject = {"id": "issue", "decision_id": "d2", "action": "reject", "reason": "false positive"}
-    with pytest.raises(ValueError, match="different authorized"):
-        record_disposition(deferred, reject, actor="author", now=13)
-    rejected = record_disposition(deferred, reject, actor="reviewer", now=13)
+    rejected = record_disposition(deferred, signed(reject), task_id="task-1", repository_id="project-1",
+                                  reviewer_public_keys=keys, now=13)
     assert project_problems(rejected, satisfied=(), receipts={})["blocking_open"] == 1
     for owner, observed in (("author", 14), ("reviewer", 12)):
         proof = SimpleNamespace(receipt_id="proof", observed_at=observed, owner=owner)
@@ -148,10 +174,65 @@ def test_execution_problem_dispositions_never_waive_evidence():
     result = project_problems(rejected, satisfied=("review",), receipts={"review": proof})
     assert result["rejected_verified"] == result["resolved"] == 1
     assert project_problems(rejected, satisfied=(), receipts={"review": proof})["blocking_open"] == 1
-    resumed = record_disposition(rejected, {**defer, "decision_id": "d3", "action": "resume"},
-                                 actor="reviewer", now=15)
+    resumed = record_disposition(rejected, signed({**defer, "decision_id": "d3", "action": "resume"}),
+                                 task_id="task-1", repository_id="project-1",
+                                 reviewer_public_keys=keys, now=15)
     assert len(resumed["issue"]["dispositions"]) == 3
     assert project_problems(resumed, satisfied=(), receipts={})["deferred_open"] == 0
+
+
+def test_problem_disposition_requires_independent_ed25519_reviewer_authentication():
+    import base64
+    import hashlib
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from local_ai_hub.execution_problems import disposition_signing_payload, record_disposition
+
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw,
+    )
+    keys = {"reviewer-2": base64.b64encode(public).decode("ascii")}
+    state = record_problem({}, {"id": "issue", "title": "issue", "criterion": "review"},
+                           criteria=("review",), receipt_ids={}, reporter="author", now=10)
+    unsigned = {"id": "issue", "decision_id": "decision-1", "action": "reject",
+                "reason": "reviewed false positive", "reviewer_id": "reviewer-2"}
+    signature = base64.b64encode(private.sign(disposition_signing_payload(
+        task_id="task-1", repository_id="project-1", decision=unsigned,
+    ))).decode("ascii")
+    decision = {**unsigned, "signature": signature}
+
+    rejected = record_disposition(
+        state, decision, task_id="task-1", repository_id="project-1",
+        reviewer_public_keys=keys, now=11,
+    )
+
+    entry = rejected["issue"]["dispositions"][0]
+    assert entry["actor"] == "reviewer-2"
+    assert entry["authentication"]["scheme"] == "ed25519"
+    assert entry["authentication"]["signature_sha256"]
+    forged_signature = base64.b64encode(bytes(64)).decode("ascii")
+    forged_auth = {**entry["authentication"], "signature": forged_signature,
+                   "signature_sha256": hashlib.sha256(base64.b64decode(forged_signature)).hexdigest()}
+    tampered_state = {"issue": {**rejected["issue"], "dispositions": [
+        {**entry, "authentication": forged_auth}
+    ]}}
+    with pytest.raises(ValueError, match="authentication"):
+        project_problems(tampered_state, satisfied=(), receipts={})
+    with pytest.raises(ValueError, match="authentication"):
+        record_disposition(state, {**unsigned}, task_id="task-1", repository_id="project-1",
+                           reviewer_public_keys=keys, now=11)
+    with pytest.raises(ValueError, match="authentication failed"):
+        record_disposition(state, {**decision, "reason": "tampered"}, task_id="task-1",
+                           repository_id="project-1", reviewer_public_keys=keys, now=11)
+    with pytest.raises(ValueError, match="authentication failed"):
+        record_disposition(state, decision, task_id="task-2", repository_id="project-1",
+                           reviewer_public_keys=keys, now=11)
+    self_report = record_problem({}, {"id": "issue", "title": "self review", "criterion": "review"},
+                                 criteria=("review",), receipt_ids={}, reporter="reviewer-2", now=10)
+    with pytest.raises(ValueError, match="independent reviewer"):
+        record_disposition(self_report, decision, task_id="task-1", repository_id="project-1",
+                           reviewer_public_keys=keys, now=11)
 
 
 def test_related_execution_problem_leads_require_explicit_publication_and_checkout_scope(tmp_path):
@@ -206,13 +287,18 @@ def test_related_execution_problem_leads_require_explicit_publication_and_checko
 
 
 def test_execution_portable_problem_preview_apply_and_clone_retrieval(tmp_path):
+    import base64
     import json
     import subprocess
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     from local_ai_hub.execution_portable import (
         build_publication_candidate, portable_leads, publication_candidates,
     )
-    from local_ai_hub.execution_problems import PROBLEM_STATE_KEY
+    from local_ai_hub.execution_problems import (
+        PROBLEM_STATE_KEY, disposition_signing_payload, record_disposition,
+    )
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
 
@@ -224,6 +310,7 @@ def test_execution_portable_problem_preview_apply_and_clone_retrieval(tmp_path):
         "schema_version": 1, "project_id": project, "mode": "shared",
     }), encoding="utf-8")
     (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    (root / ".gitattributes").write_text("*.json text eol=lf\n", encoding="utf-8")
 
     def git(path, *args):
         return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
@@ -231,6 +318,8 @@ def test_execution_portable_problem_preview_apply_and_clone_retrieval(tmp_path):
     git(root, "init")
     git(root, "config", "user.email", "fixture@example.invalid")
     git(root, "config", "user.name", "Fixture")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "initialize knowledge project")
     shared = {"id": "issue", "title": "Unexpected mismatch", "criterion": "review",
               "share_repository": True, "evidence_ids": ["private-artifact"]}
     registry = record_problem({}, shared, criteria=("review",), receipt_ids={},
@@ -251,10 +340,26 @@ def test_execution_portable_problem_preview_apply_and_clone_retrieval(tmp_path):
     task = fixture_task(root, identity, registry)
     request = SimpleNamespace(root=str(root), scoped_task_only=False, **identity)
     store = SimpleNamespace(get=lambda task_id: task if task_id == task.task_id else None)
+    assert publication_candidates(task, request) == []
+    reviewer = Ed25519PrivateKey.generate()
+    public = reviewer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    approval = {"id": "issue", "decision_id": "share-approval", "action": "publish",
+                "reason": "Reviewed and approved for this repository", "reviewer_id": "reviewer"}
+    approval["signature"] = base64.b64encode(reviewer.sign(disposition_signing_payload(
+        task_id=task.task_id, repository_id=project, decision=approval,
+    ))).decode("ascii")
+    registry = record_disposition(
+        registry, approval, task_id=task.task_id, repository_id=project,
+        reviewer_public_keys={"reviewer": base64.b64encode(public).decode("ascii")}, now=3,
+    )
+    task.checkpoint.state_data[PROBLEM_STATE_KEY] = registry
     candidates = publication_candidates(task, request)
     assert len(candidates) == 1
     assert "private-artifact" not in json.dumps(candidates)
     assert "local-task" not in json.dumps(candidates)
+    assert candidates[0]["provenance"]["origin_kind"] == "human_review"
+    assert candidates[0]["provenance"]["review_ref"].startswith("review-")
+    assert "reviewer" not in json.dumps(candidates)
     with pytest.raises(ValueError, match="private data"):
         build_publication_candidate({**shared, "title": "password=very-secret-value"}, project)
     preview_request = {"action": "preview_execution_problem", "root": str(root),
@@ -271,8 +376,9 @@ def test_execution_portable_problem_preview_apply_and_clone_retrieval(tmp_path):
                                        task_store=store)["status_code"] == 403
     assert manage_repository_knowledge({}, {**apply, "preview_digest": "0" * 64},
                                        authorize_operator_write=lambda: True, task_store=store)["status_code"] == 409
-    assert manage_repository_knowledge({}, apply, authorize_operator_write=lambda: True,
-                                       task_store=store)["success"]
+    applied = manage_repository_knowledge({}, apply, authorize_operator_write=lambda: True,
+                                          task_store=store)
+    assert applied["success"], applied
     record = RepoKnowledgeStore(root).get("observation", candidates[0]["id"])
     assert record["freshness"] == "unknown"
     git(root, "add", ".")

@@ -130,7 +130,7 @@ def local_ai_coord(
     spec_content: str = "",
     expected_spec_revision: str = "",
 ) -> dict[str, Any]:
-    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool. For substantial work, use task_create contract.slo_profile.verified_execution to define evidence-backed obligations and declared inventory checks. verify_completion returns coverage, next obligation and open problem counts; task_checkpoint state_data.execution_problem_report records an issue; share_repository=true explicitly publishes a historical lead for same-checkout execution_related context. execution_problem_disposition records a decision without waiving evidence. Standalone execution_graph_revision checkpoint commands use phase=graph_revision, next_action=reload_contract, expected_revision, reason and additive patch for non-plan-bound tasks. Do not claim completion without current evidence."""
+    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool. For substantial work, use task_create contract.slo_profile.verified_execution to define evidence-backed obligations and declared inventory checks. verify_completion returns coverage, next obligation and open problem counts. critic_review runs the task-bound read-only reviewer, persists server-verified model identity and cited findings, and blocks completion when require_independent_critic is true but no current verified review exists. task_checkpoint state_data.execution_problem_report records an issue; share_repository=true explicitly publishes a historical lead for same-checkout execution_related context. execution_problem_disposition records a decision without waiving evidence. Standalone execution_graph_revision checkpoint commands use phase=graph_revision, next_action=reload_contract, expected_revision, reason and additive patch for non-plan-bound tasks. Do not claim completion without current evidence."""
     from . import mcp_server as services_module
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
@@ -203,7 +203,7 @@ def local_ai_coord(
                     "task_id": task_id,
                 }
         result = services_module.CLIENT.coord(action=action, **arguments)
-        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_adopt_legacy_board"} and isinstance(result, dict) and result.get("success") is True:
+        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive"} and isinstance(result, dict) and result.get("success") is True:
             no_op = result.get("no_op")
             if isinstance(no_op, bool):
                 result = {**result, "mutation_applied": not no_op}
@@ -411,7 +411,7 @@ def local_ai_coord(
         }, timeout=services_module._timeout("quick")), "status")
     incident_legacy_values: dict[str, dict[str, services_module.Any]] = {
         "negative_knowledge_record": {
-            "key": key, "value": value, "query": query, "reason": reason, "status": status,
+            "key": key, "value": value, "query": query, "reason": reason, "paths": paths, "status": status,
             "record_id": record_id, "tool_outcome": tool_outcome, "fingerprint": fingerprint,
             "state_revision": state_revision, "limit": limit,
         },
@@ -625,6 +625,7 @@ def local_ai_coord(
         },
         "verify_receipt": {"root": root, "receipt": receipt},
         "verify_completion": {"root": root, "task_id": task_id, "repository_revision": repository_revision},
+        "critic_review": {"root": root, "task_id": task_id},
         "verify_export": {"root": root, "task_id": task_id, "format": "markdown" if format is None else format},
         "swarm_dispatch": {
             "root": root, "goal": goal,
@@ -966,6 +967,10 @@ def local_ai_coord(
             "action": "completion", "task_id": task_id, "root": root,
             "repository_revision": repository_revision,
         }, timeout=services_module._timeout("quick")), "verify")
+    if action == "critic_review":
+        return services_module._compact(services_module.CLIENT.post("/api/agent-state/verification", {
+            "action": "critic_review", "task_id": task_id, "root": root,
+        }, timeout=services_module._timeout("quick")), "verify")
     if action == "verify_export":
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/verification", {
             "action": "export", "task_id": task_id, "root": root,
@@ -973,20 +978,6 @@ def local_ai_coord(
         }, timeout=services_module._timeout("quick")), "verify")
     if action == "negative_knowledge_record":
         rec = dict(record) if isinstance(record, dict) else {}
-        if "paths" in rec and "affected_paths" not in rec:
-            rec["affected_paths"] = rec.pop("paths")
-        if "description" in rec and "message" not in rec:
-            rec["message"] = rec.pop("description")
-        if "reason" in rec and "root_cause" not in rec:
-            rec["root_cause"] = rec.pop("reason")
-        if "fix" in rec and "verified_fix" not in rec:
-            rec["verified_fix"] = rec.pop("fix")
-        if "error_class" in rec and "operation_class" not in rec:
-            rec["operation_class"] = rec.pop("error_class")
-        if paths and "affected_paths" not in rec:
-            rec["affected_paths"] = paths
-        if reason and "root_cause" not in rec:
-            rec["root_cause"] = reason
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {
             **rec, "action": "record", "root": root,
         }, timeout=services_module._timeout("quick")), "task_memory")

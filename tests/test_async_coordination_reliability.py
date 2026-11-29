@@ -201,7 +201,7 @@ def test_unchanged_context_delta_reuses_revision_and_keeps_pack_useful(tmp_path)
 
         def git_diff(self, _root, base="HEAD", staged=False, max_tokens=10000):
             assert base == "HEAD" and staged is False and max_tokens > 0
-            return {"success": True, "revision": "rev-1", "changed_paths": ["src/routes.py"], "diff": ""}
+            return {"success": True, "paths_complete": True, "revision": "rev-1", "changed_paths": ["src/routes.py"], "diff": ""}
 
         def context_pack(self, _root, _query, *, max_tokens, top_k):
             assert max_tokens > 0 and top_k > 0
@@ -236,7 +236,7 @@ def test_unchanged_context_delta_reuses_revision_and_keeps_pack_useful(tmp_path)
             return ()
 
         def diff_analysis_status(self, diff):
-            return "partial" if diff.get("success") is True else "unavailable"
+            return "complete" if diff.get("paths_complete") is True else "partial" if diff.get("success") is True else "unavailable"
 
     services = LocalAIServices.__new__(LocalAIServices)
     root = tmp_path / "repo"

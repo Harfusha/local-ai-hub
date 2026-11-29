@@ -119,7 +119,7 @@ def test_http_adoption_endpoint_returns_aggregates_only(tmp_path):
 
     state_dir = tmp_path / "state"
     cfg = tmp_path / "config.toml"
-    cfg.write_text(f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n', encoding="utf-8")
+    cfg.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n', encoding="utf-8")
     app = LocalAIApp(str(cfg))
     app.services.adoption_metrics.record("local_ai_repo", "search", "repository", "used")
     previous = http_server.APP

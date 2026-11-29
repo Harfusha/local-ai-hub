@@ -147,6 +147,43 @@ jobs:
           or custom_model_refuses_symlink or explicit_cuda_provision
           or cuda_provision_omits_cpu_variants or managed_server_discovery"
 
+  vee-cross-platform:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev]"
+      - name: Verify semantic consistency and critic contracts
+        run: >-
+          python -m pytest -q -ra
+          --junitxml=${{ runner.temp }}/vee-junit.xml
+          tests/test_agent_consistency.py
+          tests/test_context_delivery.py
+          tests/test_agent_verification.py::test_verified_execution_progress_uses_task_bound_active_operation
+          tests/unit/test_execution_inventory.py
+          tests/unit/test_code_index_freshness_check.py
+          tests/unit/test_agent_consistency_hardening_wave21.py
+          tests/unit/test_semantic_consistency_benchmark.py
+          tests/unit/test_execution_critic.py
+          tests/unit/test_execution_critic_api.py
+          tests/unit/test_execution_critic_endpoint.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: vee-${{ matrix.os }}-py3.13
+          path: ${{ runner.temp }}/vee-junit.xml
+          if-no-files-found: error
+
   platform-smoke:
     timeout-minutes: 90
     strategy:
@@ -244,6 +281,14 @@ jobs:
           tests/test_scheduler_status_external_reservation.py
           tests/test_command_rollback.py::test_rollback_snapshot_and_restore_accept_nested_paths
           tests/test_command_rollback.py::test_command_rollback_preserves_filesystem_security_metadata
+          tests/unit/test_verified_execution.py
+          tests/unit/test_verified_execution_host_stop.py
+          tests/unit/test_execution_inventory.py
+          tests/unit/test_execution_problems.py
+          tests/unit/test_plan_execution.py
+          tests/unit/test_execution_imports.py
+          tests/test_state_migration_registry.py
+          tests/unit/test_single_owner_memory_context.py
       - name: Preserve per-platform test outcomes
         if: ${{ always() && env.RUN_FULL_SUITE != 'true' }}
         uses: actions/upload-artifact@v7
@@ -369,7 +414,7 @@ jobs:
           tests/test_audit_remediation.py
           tests/test_audit_protocol_remediation.py
           tests/test_audit_transport_remediation.py
-          tests/test_audit_dashboard_remediation.py
+          tests/test_audit_telemetry_mode.py
           tests/test_audit_reliability_remediation.py
           tests/test_audit_context_delivery_remediation.py
           tests/test_audit_action_guide_remediation.py
@@ -452,7 +497,7 @@ jobs:
           if-no-files-found: error
 
   package:
-    needs: [lint, typing, fast-contract, platform-smoke, integration, critical-coverage]
+    needs: [lint, typing, fast-contract, vee-cross-platform, platform-smoke, integration, critical-coverage]
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:

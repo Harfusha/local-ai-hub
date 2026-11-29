@@ -226,7 +226,7 @@ def test_migrate_release_state_creates_backup_on_existing_state(tmp_path: Path):
     state = tmp_path / "state"
     _state_with_v6_agent_schema(state)
 
-    result = migrate_release_state(state, create_backup=True)
+    result = migrate_release_state(state)
 
     assert result["status"] == "migrated"
     assert len(result["backups"]) == 1
@@ -235,13 +235,13 @@ def test_migrate_release_state_creates_backup_on_existing_state(tmp_path: Path):
     assert (backup_path / "manifest.json").is_file()
 
 
-def test_migrate_release_state_unbacked_mode_skips_backup_when_requested(tmp_path: Path):
+def test_migrate_release_state_always_backs_up_existing_state(tmp_path: Path):
     state = tmp_path / "state"
     _state_with_v6_agent_schema(state)
 
-    result = migrate_release_state(state, create_backup=False)
+    result = migrate_release_state(state)
 
     assert result["status"] == "migrated"
-    assert result["backups"] == []
-    assert not list(tmp_path.glob("state.backup-v*"))
+    assert len(result["backups"]) == 1
+    assert Path(result["backups"][0]).is_dir()
 

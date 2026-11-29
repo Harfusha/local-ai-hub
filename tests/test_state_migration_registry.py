@@ -216,8 +216,8 @@ def test_v11_to_v12_invalidates_only_noncanonical_work_order_receipts(tmp_path: 
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert result["version"] == 13
-    assert read_state_version(state) == 13
+    assert result["version"] == CURRENT_STATE_VERSION
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     assert result["backups"]
     with closing(sqlite3.connect(database)) as con:
         rows = {
@@ -330,7 +330,7 @@ def test_v9_to_v10_migrates_exact_legacy_laya_snapshot_and_preserves_values(tmp_
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 13
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
         stored = json.loads(con.execute("SELECT metrics_json FROM snapshots WHERE name='laya_decision'").fetchone()[0])
     assert stored == {
@@ -378,9 +378,9 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 13
+    assert CURRENT_STATE_VERSION == 20
     assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 13
+    assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
         relation = con.execute(
             "SELECT relation_id,source_entity,relation,target_entity,weight,metadata,created_at,updated_at,repository_id "
@@ -397,6 +397,67 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
         assert [row[1] for row in con.execute("PRAGMA table_info(agent_memory_embeddings)")] == [
             "record_id", "embedding", "created_at", "embedding_space_id", "model_name", "dimension",
         ]
+
+
+def test_v15_to_v16_migration_binds_laya_candidate_hash_to_task_identity(tmp_path: Path):
+    from local_ai_hub.laya_candidates import _candidate_content_hash, _captured_candidate_hash
+    from tools.state_migrations import _migrate_laya_candidate_hashes_15_to_16
+
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "agent_state.sqlite"
+    candidate_json = json.dumps({"state": "captured", "targets": {}, "label_status": "pending",
+                                 "label_provenance": {"events": []}})
+    legacy_hash = _captured_candidate_hash(candidate_json)
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("""CREATE TABLE laya_candidates (
+            candidate_id TEXT PRIMARY KEY, repository_scope TEXT NOT NULL, task_id TEXT NOT NULL,
+            session_id TEXT NOT NULL, group_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+            status TEXT NOT NULL, candidate_json TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL, UNIQUE(repository_scope, content_hash))""")
+        con.execute("INSERT INTO laya_candidates VALUES(?,?,?,?,?,?,?,?,?,?)", (
+            "candidate-1", "repo-scope", "task-1", "session-1", "group-1", legacy_hash,
+            "pending", candidate_json, 1.0, 1.0,
+        ))
+        con.commit()
+
+    _migrate_laya_candidate_hashes_15_to_16(state)
+
+    with closing(sqlite3.connect(database)) as con:
+        row = con.execute(
+            "SELECT candidate_id,content_hash,candidate_json FROM laya_candidates"
+        ).fetchone()
+    assert row == (
+        "candidate-1",
+        _candidate_content_hash("repo-scope", "task-1", "session-1", candidate_json),
+        candidate_json,
+    )
+
+
+def test_v15_to_v16_migration_preserves_unknown_candidate_hash_on_failure(tmp_path: Path):
+    from tools.state_migrations import _migrate_laya_candidate_hashes_15_to_16
+
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "agent_state.sqlite"
+    candidate_json = json.dumps({"state": "captured"})
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("""CREATE TABLE laya_candidates (
+            candidate_id TEXT PRIMARY KEY, repository_scope TEXT NOT NULL, task_id TEXT NOT NULL,
+            session_id TEXT NOT NULL, group_id TEXT NOT NULL, content_hash TEXT NOT NULL,
+            status TEXT NOT NULL, candidate_json TEXT NOT NULL, created_at REAL NOT NULL,
+            updated_at REAL NOT NULL, UNIQUE(repository_scope, content_hash))""")
+        con.execute("INSERT INTO laya_candidates VALUES(?,?,?,?,?,?,?,?,?,?)", (
+            "candidate-1", "repo-scope", "task-1", "session-1", "group-1", "unknown-hash",
+            "pending", candidate_json, 1.0, 1.0,
+        ))
+        con.commit()
+
+    with pytest.raises(RuntimeError, match="unsupported content hash"):
+        _migrate_laya_candidate_hashes_15_to_16(state)
+
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute("SELECT content_hash FROM laya_candidates").fetchone() == ("unknown-hash",)
 
 
 def test_v12_to_v13_archives_unsigned_problem_decisions_in_projection_and_event_log(tmp_path: Path):
@@ -421,7 +482,7 @@ def test_v12_to_v13_archives_unsigned_problem_decisions_in_projection_and_event_
         con.execute("INSERT INTO agent_snapshots VALUES(1,?)", (json.dumps(registry),))
         con.commit()
 
-    result = run_state_migrations(state)
+    result = run_state_migrations(state, target_version=13)
 
     assert result["version"] == 13
     with closing(sqlite3.connect(database)) as con:
@@ -438,6 +499,59 @@ def test_v12_to_v13_archives_unsigned_problem_decisions_in_projection_and_event_
         record = payload["_verified_execution_problems"]["issue-1"]
         assert record["dispositions"] == []
         assert record["historical_dispositions"] == [{"status": "unverified", "entry": legacy}]
+
+
+def test_v13_to_v14_rewrites_only_obsolete_preprocessing_error_and_preserves_pause(tmp_path: Path):
+    from local_ai_hub.preprocess_lexical import initialize_fts_rows
+
+    database = _state_with_v6_agent_schema(tmp_path / "state")
+    state = database.parent
+    run_state_migrations(state, target_version=13)
+    database = state / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute(
+            "CREATE TABLE projects(root TEXT PRIMARY KEY, status TEXT, paused INTEGER, last_error TEXT, phase TEXT)"
+        )
+        con.execute("""CREATE TABLE file_refs (
+            root TEXT NOT NULL, path TEXT NOT NULL, content_hash TEXT NOT NULL,
+            size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL DEFAULT 0,
+            needs_hash INTEGER NOT NULL DEFAULT 0, rag_hash TEXT,
+            last_accessed_at REAL NOT NULL DEFAULT 0, generation INTEGER NOT NULL,
+            card_key TEXT, updated_at REAL NOT NULL, centrality_score REAL NOT NULL DEFAULT 0.0,
+            PRIMARY KEY(root,path)
+        )""")
+        initialize_fts_rows(con, allow_create=True)
+        con.execute(
+            "INSERT INTO file_refs(root,path,content_hash,size,generation,updated_at) VALUES(?,?,?,?,?,?)",
+            ("C:/old", "module.py", "old-hash", 10, 1, 1.0),
+        )
+        con.executemany(
+            "INSERT INTO projects VALUES(?,?,?,?,?)",
+            [
+                ("C:/old", "error", 1, "embedding_space_rebuild_required", "serena"),
+                ("C:/other", "error", 0, "unrelated failure", "inventory"),
+            ],
+        )
+        con.commit()
+
+    result = run_state_migrations(state)
+
+    assert result["version"] == CURRENT_STATE_VERSION
+    assert read_state_version(state) == CURRENT_STATE_VERSION
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute(
+            "SELECT root,status,paused,last_error,phase FROM projects ORDER BY root"
+        ).fetchall() == [
+            ("C:/old", "error", 1,
+             "Embedding space metadata is missing. Run an explicit workspace reindex after verifying the configured embedding model.", "lexical"),
+            ("C:/other", "error", 0, "unrelated failure", "inventory"),
+        ]
+        con.execute(
+            "UPDATE file_refs SET content_hash='new-hash' WHERE root='C:/old' AND path='module.py'"
+        )
+        assert con.execute(
+            "SELECT revision FROM file_refs_revision WHERE root='C:/old'"
+        ).fetchone()[0] == 1
 
 
 def test_v6_to_v7_migration_upgrades_exact_older_embedding_table(tmp_path: Path):
@@ -461,7 +575,7 @@ def test_v6_to_v7_migration_is_idempotent_for_canonical_agent_schema(tmp_path: P
     result = run_state_migrations(tmp_path / "state")
 
     assert result["status"] == "migrated"
-    assert read_state_version(tmp_path / "state") == 13
+    assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
         assert con.execute("SELECT repository_id FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == ("",)
 
@@ -486,14 +600,17 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
 
     state = tmp_path / "state"
     database = _state_with_v6_agent_schema(state, old_embeddings=True, version=None)
+    database.rename(state / "agent_state.sqlite3")
+    database = state / "agent_state.sqlite3"
     _create_v5_board_database(state)
 
     plan = inspect_state_migration_path(state)
     result = run_state_migrations(state)
 
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 7}
+    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 14}
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 13
+    assert read_state_version(state) == CURRENT_STATE_VERSION
+    assert not database.exists()
     assert not (state / "agent_board.sqlite").exists()
     assert read_legacy_board_archive(state) == [{
         "item_id": "item-1", "title": "Ship cleanup", "status": "active", "priority": "medium",
@@ -501,18 +618,23 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
         "updated_at": 2.0, "labels": [], "details": {},
     }]
     assert (state / ARCHIVE_NAME).is_file()
-    with closing(sqlite3.connect(database)) as con:
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         assert con.execute("SELECT repository_id FROM agent_entity_relations WHERE relation_id='relation-1'").fetchone() == ("",)
+        assert con.execute(
+            "SELECT record_id, embedding, created_at, embedding_space_id, model_name, dimension "
+            "FROM agent_memory_embeddings WHERE record_id='memory-1'"
+        ).fetchone() == ("memory-1", "[0.1,0.2]", 3.0, "", "", 0)
 
 
-def test_unversioned_state_with_retired_memory_tenant_fails_before_migration(tmp_path: Path):
+@pytest.mark.parametrize("field", ["tenant", "tenant_id", "tenant_key", "tenant_scope"])
+def test_unversioned_state_with_retired_memory_tenant_fails_before_migration(tmp_path: Path, field: str):
     from tools.state_migrations import inspect_state_migration_path
 
     state = tmp_path / "state"
     database = _state_with_v6_agent_schema(state, old_embeddings=True, version=None)
     with closing(sqlite3.connect(database)) as con:
         con.execute("CREATE TABLE agent_memory_records (record_id TEXT, provenance TEXT)")
-        con.execute("INSERT INTO agent_memory_records VALUES ('memory-1', '{\"tenant_key\":\"old\"}')")
+        con.execute("INSERT INTO agent_memory_records VALUES (?, ?)", ("memory-1", json.dumps({field: "old"})))
         con.commit()
     _create_v5_board_database(state)
     original = database.read_bytes()
@@ -525,7 +647,8 @@ def test_unversioned_state_with_retired_memory_tenant_fails_before_migration(tmp
     assert not list(tmp_path.glob("state.backup-v*"))
 
 
-def test_versioned_state_with_retired_memory_tenant_fails_update_preflight(tmp_path: Path):
+@pytest.mark.parametrize("field", ["tenant", "tenant_id", "tenant_key", "tenant_scope"])
+def test_versioned_state_with_retired_memory_tenant_fails_update_preflight(tmp_path: Path, field: str):
     from local_ai_hub.state_lifecycle import write_state_version
     from tools.state_migrations import inspect_state_migration_path
 
@@ -534,7 +657,7 @@ def test_versioned_state_with_retired_memory_tenant_fails_update_preflight(tmp_p
     write_state_version(state, version=13)
     with closing(sqlite3.connect(database)) as con:
         con.execute("CREATE TABLE agent_memory_records (record_id TEXT, provenance TEXT)")
-        con.execute("INSERT INTO agent_memory_records VALUES ('memory-1', '{\"tenant_key\":\"old\"}')")
+        con.execute("INSERT INTO agent_memory_records VALUES (?, ?)", ("memory-1", json.dumps({field: "old"})))
         con.commit()
     original = database.read_bytes()
 
@@ -543,6 +666,32 @@ def test_versioned_state_with_retired_memory_tenant_fails_update_preflight(tmp_p
 
     assert database.read_bytes() == original
     assert read_state_version(state) == 13
+    assert not list(tmp_path.glob("state.backup-v*"))
+
+
+@pytest.mark.parametrize("version", [None, 13])
+def test_update_preflight_rejects_malformed_memory_provenance_without_mutation(tmp_path: Path, version: int | None):
+    from local_ai_hub.state_lifecycle import write_state_version
+    from tools.state_migrations import inspect_state_migration_path
+
+    state = tmp_path / "state"
+    database = _state_with_v6_agent_schema(state, old_embeddings=version is None, version=version)
+    if version is None:
+        _create_v5_board_database(state)
+    else:
+        write_state_version(state, version=version)
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("CREATE TABLE agent_memory_records (record_id TEXT, provenance TEXT)")
+        con.execute("INSERT INTO agent_memory_records VALUES ('memory-1', '{broken')")
+        con.commit()
+    original = database.read_bytes()
+
+    with pytest.raises(RuntimeError, match="invalid memory provenance"):
+        inspect_state_migration_path(state)
+
+    assert database.read_bytes() == original
+    if version is not None:
+        assert read_state_version(state) == version
     assert not list(tmp_path.glob("state.backup-v*"))
 
 
@@ -583,7 +732,8 @@ def test_unversioned_v5_with_unknown_board_layout_preserves_live_state_and_backu
 
 @pytest.mark.parametrize("centrality_order", ["added", "before_updated_at"])
 def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: Path, centrality_order: str):
-    from local_ai_hub.preprocess_lexical import SHARED_FTS_ROWS, fts_layout, has_retired_fts
+    from local_ai_hub.preprocess_lexical import has_canonical_shared_fts
+    from tools.preprocess_fts_migration import has_retired_fts
 
     state = tmp_path / "state"
     state.mkdir()
@@ -637,7 +787,7 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 13
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute("PRAGMA table_info(source_index)")] == [
             "root", "path", "content_hash", "text", "updated_at", "text_origin",
@@ -667,7 +817,7 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
             "SELECT content_hash,model,pipeline_version,status,attempts,claim_id,last_error,updated_at "
             "FROM file_card_enrichment"
         ).fetchone() == ("h1", "model", "v1", "ready", 2, None, None, 3.0)
-        assert fts_layout(con) == SHARED_FTS_ROWS
+        assert has_canonical_shared_fts(con)
         assert not has_retired_fts(con)
         assert con.execute("SELECT COUNT(*) FROM source_fts_bindings").fetchone() == (2,)
         assert con.execute("SELECT COUNT(*) FROM source_fts_documents").fetchone() == (1,)
@@ -676,21 +826,21 @@ def test_v6_to_v7_migration_converts_preprocess_schema_and_legacy_fts(tmp_path: 
         ]
 
 
-def test_operator_migration_can_run_in_place_without_creating_backup(tmp_path: Path):
+def test_operator_migration_creates_verified_backup(tmp_path: Path):
     state = tmp_path / "state"
     database = _state_with_v6_agent_schema(state)
 
-    result = run_state_migrations(state, target_version=7, create_backup=False)
+    result = run_state_migrations(state, target_version=7)
 
     assert result["status"] == "migrated"
-    assert result["backups"] == []
+    assert len(result["backups"]) == 1
+    assert Path(result["backups"][0]).is_dir()
     assert read_state_version(state) == 7
-    assert not list(tmp_path.glob("state.backup-v*"))
     with closing(sqlite3.connect(database)) as con:
         assert [row[1] for row in con.execute("PRAGMA table_info(agent_entity_relations)")][-1] == "repository_id"
 
 
-def test_unbacked_migration_discards_only_its_stale_generated_artifacts(tmp_path: Path):
+def test_migration_discards_only_its_stale_generated_artifacts(tmp_path: Path):
     state = tmp_path / "state"
     state.mkdir()
     write_state_version(state, version=6)
@@ -770,7 +920,7 @@ def test_v7_to_v8_archives_global_board_and_removes_active_database(tmp_path: Pa
     result = run_state_migrations(state)
 
     assert result["status"] == "migrated"
-    assert read_state_version(state) == 13
+    assert read_state_version(state) == CURRENT_STATE_VERSION
     assert not database.exists()
     assert (state / ARCHIVE_NAME).is_file()
     assert read_legacy_board_archive(state) == [{
@@ -816,12 +966,201 @@ def test_v7_to_v8_rejects_orphaned_board_wal_sidecar(tmp_path: Path):
 
 
 def test_runtime_fts_initialization_rejects_legacy_layout(tmp_path: Path):
-    from local_ai_hub.preprocess_lexical import LEGACY_FTS, fts_layout, initialize_fts_rows
+    from local_ai_hub.preprocess_lexical import initialize_fts_rows
 
     database = tmp_path / "preprocess.sqlite3"
     with closing(sqlite3.connect(database)) as con:
         con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
         with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
             initialize_fts_rows(con)
-        assert fts_layout(con) == LEGACY_FTS
         assert con.execute("SELECT name FROM sqlite_master WHERE name='source_fts_migration'").fetchone() is None
+
+
+def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_path: Path):
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, ScopeContext, TaskStore
+    from local_ai_hub.agent_verification import VerificationStore
+    from tools.state_migrations import run_state_migrations
+
+    state = tmp_path / "state"
+    state.mkdir()
+    tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
+    canonical = GoalContract("old task", acceptance_criteria=("review source",), slo_profile={
+        "verified_execution": {"version": 1, "units": {"review source": {"evidence_type": "source_review"}}},
+    })
+    tasks.create(canonical,
+                 ScopeContext(task_id="legacy-task"), task_id="legacy-task")
+    VerificationStore(tasks.state_store, task_store=tasks)
+    legacy = GoalContract("old task", acceptance_criteria=("review source",)).to_dict()
+    legacy["title"] = legacy.pop("goal")
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("UPDATE agent_tasks_projection SET contract=? WHERE task_id=?",
+                    (json.dumps(legacy), "legacy-task"))
+        con.execute("UPDATE agent_tasks_projection SET status='completed',owner='',receipts=? WHERE task_id=?",
+                    (json.dumps({"review source": "legacy-receipt"}), "legacy-task"))
+        con.execute(
+            "INSERT INTO agent_verification_receipts VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("legacy-receipt", "legacy-task", "review source", "", "old-evidence", "", "old-revision",
+             1.0, 0.0, 1, "{}"),
+        )
+        con.commit()
+    write_state_version(state, version=17)
+
+    migration = run_state_migrations(state)
+    assert migration["status"] == "migrated" and migration["version"] == 20
+    assert migration["backups"]
+    assert tasks.get("legacy-task").status.value == "active"
+    assert tasks.get("legacy-task").verification_receipts == {}
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute("SELECT COUNT(*) FROM agent_verification_receipts").fetchone() == (0,)
+
+    migrated = tasks.get("legacy-task")
+    assert migrated is not None
+    assert migrated.contract.goal == "old task"
+    assert migrated.checkpoint.state_data["contract_history"][0]["contract"]["title"] == "old task"
+    config = migrated.contract.slo_profile["verified_execution"]
+    assert config["version"] == 1
+    assert config["units"]["review source"]["evidence_type"] == "source_review"
+    assert migrated.checkpoint.state_data["vee_migration"]["requires_recontract"] is True
+    assert "vee_migration_review_required" in migrated.checkpoint.blockers
+    event_page = tasks.state_store.event_page("task:legacy-task", after_seq=0, limit=10)
+    creation = next(event for event in event_page["events"] if event["kind"] == "task.created")
+    assert creation["payload"]["contract"]["slo_profile"]["verified_execution"] == config
+    assert creation["payload"]["checkpoint"]["state_data"]["vee_migration"]["requires_recontract"] is True
+    with pytest.raises(CompletionGateError, match="requires explicit evidence-type recontracting"):
+        tasks.validate_completion("legacy-task")
+    completion = VerificationStore(tasks.state_store, task_store=tasks).completion("legacy-task")
+    recovery = completion.execution["migration_recovery"]
+    assert recovery["required"] is True
+    assert "task owner" in recovery["action"]
+    assert "placeholder source_review value is not proof" in recovery["action"]
+
+    migrated = tasks.claim("legacy-task", "reviewer", actor="reviewer")
+    revised = tasks.revise_contract(
+        "legacy-task", ["review source"], actor=migrated.owner, reason="review evidence policy",
+        expected_revision=2, execution_patch={"units": {"review source": {"evidence_type": "test"}}},
+    )
+    assert revised.contract.slo_profile["verified_execution"]["units"]["review source"]["evidence_type"] == "test"
+    assert "vee_migration" not in revised.checkpoint.state_data
+    assert "vee_migration_review_required" not in revised.checkpoint.blockers
+
+
+def test_vee_update_migration_restores_creation_only_task_projection(tmp_path: Path):
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStore
+
+    state = tmp_path / "state"
+    state.mkdir()
+    tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
+    contract = GoalContract("creation only", acceptance_criteria=("review source",), slo_profile={
+        "verified_execution": {"version": 1, "units": {"review source": {"evidence_type": "source_review"}}},
+    })
+    tasks.create(contract, ScopeContext(task_id="lost-projection"), task_id="lost-projection")
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute("DELETE FROM agent_tasks_projection WHERE task_id=?", ("lost-projection",))
+        con.commit()
+    write_state_version(state, version=17)
+
+    result = run_state_migrations(state)
+
+    assert result["status"] == "migrated"
+    restored = tasks.get("lost-projection")
+    assert restored is not None
+    assert restored.contract == contract
+
+
+def test_blackboard_json_update_migration_converts_plain_content_once(tmp_path: Path):
+    from local_ai_hub.agent_blackboard import BlackboardStore
+    from tools.state_migrations import StateMigration, _blackboard_json_state_v19, _migrate_blackboard_json_18_to_19
+
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "agent_state.sqlite"
+    board = BlackboardStore(database)
+    board.update("board", "section", "plain legacy content", "agent")
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("UPDATE agent_blackboard SET content=?", ("plain legacy content",))
+        con.commit()
+    write_state_version(state, version=18)
+
+    migration = StateMigration(18, 19, _migrate_blackboard_json_18_to_19, _blackboard_json_state_v19)
+    migrated = run_state_migrations(state, migrations=(migration,), target_version=19)
+
+    assert migrated["status"] == "migrated"
+    assert migrated["version"] == 19
+    assert migrated["backups"]
+    assert read_state_version(state) == 19
+    assert board.get("board", "section")["section"]["content"] == "plain legacy content"
+
+
+def test_blackboard_json_update_migration_rejects_invalid_vector_clock(tmp_path: Path):
+    from local_ai_hub.agent_blackboard import BlackboardStore
+    from tools.state_migrations import StateMigration, _blackboard_json_state_v19, _migrate_blackboard_json_18_to_19
+
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "agent_state.sqlite"
+    board = BlackboardStore(database)
+    board.update("board", "section", {"safe": True}, "agent")
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("UPDATE agent_blackboard SET vector_clock=?", ("{broken",))
+        con.commit()
+    write_state_version(state, version=18)
+
+    migration = StateMigration(18, 19, _migrate_blackboard_json_18_to_19, _blackboard_json_state_v19)
+    with pytest.raises(RuntimeError, match="Verified original backup retained.*vector clock.*repair") as error:
+        run_state_migrations(state, migrations=(migration,), target_version=19)
+
+    assert error.value.backup_path.is_dir()
+    assert read_state_version(state) == 18
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute("SELECT vector_clock FROM agent_blackboard").fetchone() == ("{broken",)
+
+
+def test_preprocess_retired_phase_is_migrated_once_with_verified_backup(tmp_path: Path):
+    from tools.state_migrations import StateMigration, _migrate_preprocess_phase_19_to_20, _preprocess_phase_state_v20
+
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY, workspace TEXT NOT NULL, status TEXT NOT NULL, phase TEXT NOT NULL, updated_at REAL NOT NULL)")
+        con.execute("INSERT INTO projects VALUES('repo', 'repo', 'queued', 'serena', 42.0)")
+        con.commit()
+    write_state_version(state, version=19)
+
+    migration = StateMigration(19, 20, _migrate_preprocess_phase_19_to_20, _preprocess_phase_state_v20)
+    result = run_state_migrations(state, migrations=(migration,), target_version=20)
+    _migrate_preprocess_phase_19_to_20(state)
+
+    assert result["status"] == "migrated"
+    assert result["version"] == 20
+    assert result["backups"]
+    assert read_state_version(state) == 20
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute("SELECT root, status, phase, updated_at FROM projects").fetchone() == (
+            "repo", "queued", "lexical", 42.0,
+        )
+    with closing(sqlite3.connect(Path(result["backups"][0]) / "preprocess.sqlite3")) as con:
+        assert con.execute("SELECT phase FROM projects WHERE root='repo'").fetchone() == ("serena",)
+
+
+def test_preprocess_retired_phase_migration_rejects_malformed_schema(tmp_path: Path):
+    from tools.state_migrations import StateMigration, _migrate_preprocess_phase_19_to_20, _preprocess_phase_state_v20
+
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("CREATE TABLE projects(root TEXT PRIMARY KEY)")
+        con.commit()
+    write_state_version(state, version=19)
+
+    migration = StateMigration(19, 20, _migrate_preprocess_phase_19_to_20, _preprocess_phase_state_v20)
+    with pytest.raises(RuntimeError, match="Verified original backup retained.*unsupported projects schema") as error:
+        run_state_migrations(state, migrations=(migration,), target_version=20)
+
+    assert error.value.backup_path.is_dir()
+    assert read_state_version(state) == 19
+    with closing(sqlite3.connect(database)) as con:
+        assert [row[1] for row in con.execute('PRAGMA table_info("projects")')] == ["root"]

@@ -70,7 +70,7 @@ def test_git_blob_map_is_reused_for_second_batch(tmp_path, monkeypatch):
     assert sum("ls-files" in args for args in commands) == 1
 
 
-def test_dashboard_csp_uses_nonce_not_unsafe_inline_script():
+def test_csp_headers_use_nonce_for_html_responses():
     headers = {}
     handler = Handler.__new__(Handler)
     handler.send_header = lambda key, value: headers.__setitem__(key, value)

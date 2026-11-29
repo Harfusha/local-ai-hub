@@ -400,6 +400,8 @@ class ContextCompiler:
         lease_store: Any | None = None,
         blackboard: Any | None = None,
         config: Mapping[str, Any] | None = None,
+        repository_tools: Any | None = None,
+        code_index: Any | None = None,
     ) -> None:
         self.state_store = state_store
         self.task_store = task_store
@@ -409,6 +411,8 @@ class ContextCompiler:
         self.lease_store = lease_store
         self.blackboard = blackboard
         self.config = dict(config or {})
+        self.repository_tools = repository_tools
+        self.code_index = code_index
         self._lock = threading.RLock()
         self._initialized = False
         self._context_history: dict[str, tuple[str, tuple[ContextElement, ...]]] = {}
@@ -1022,7 +1026,9 @@ class ContextCompiler:
                             )))
                 if "execution_source" in request.include_kinds and task is not None:
                     from .agent_tasks import _task_scope_root
-                    from .execution_source_context import obligation_source_context
+                    from .execution_source_context import (
+                        obligation_related_context, obligation_source_context,
+                    )
 
                     source = obligation_source_context(
                         profile[EXECUTION_KEY], execution_summary,
@@ -1030,7 +1036,7 @@ class ContextCompiler:
                     )
                     if source is not None:
                         content = (
-                            f"Untrusted source preview for next review: {source['relative_path']} "
+                            f"Untrusted source preview for next obligation: {source['relative_path']} "
                             f"(lines {source['line_start']}-{source['line_end']}; "
                             f"total {source['total_lines']}; not verification evidence).\n{source['text']}"
                         )
@@ -1039,13 +1045,58 @@ class ContextCompiler:
                             source_kind="execution_source",
                             content=content,
                             estimated_tokens=_estimate_tokens(content),
-                            reason="explicit source context for the next mandatory review obligation",
+                            reason="explicit source context for the next mandatory execution obligation",
                             confidence=1.0, freshness=time.time(),
                             provenance={key: source[key] for key in (
                                 "relative_path", "file_sha256", "line_start", "line_end",
                                 "requested_line_end", "total_lines", "next_offset", "truncated",
                             )},
                         )))
+                    if self.repository_tools is not None:
+                        related = obligation_related_context(
+                            profile[EXECUTION_KEY], execution_summary,
+                            requested_root=request.root, trusted_root=_task_scope_root(task),
+                            repository_tools=self.repository_tools, code_index=self.code_index,
+                        )
+                        if related is not None:
+                            relation_coverage = related.get("relation_coverage")
+                            relation_notice = ""
+                            if relation_coverage != "complete":
+                                relation_state = "incomplete" if relation_coverage == "incomplete" else "unavailable"
+                                relation_notice = (
+                                    f"Indexed dependency relations are {relation_state}; this preview may omit consumers or tests. "
+                                    "Retrieve additional relations before relying on coverage.\n"
+                                )
+                            lexical_coverage = related.get("lexical_coverage", "unavailable")
+                            if lexical_coverage != "complete":
+                                lexical_state = "incomplete" if lexical_coverage == "incomplete" else "unavailable"
+                                relation_notice += (
+                                    f"Bounded lexical inventory retrieval is {lexical_state}; this preview may omit relevant files. "
+                                    "Retrieve additional candidates before relying on coverage.\n"
+                                )
+                            content = (
+                                "Untrusted related inventory context "
+                                "for the next obligation; not verification evidence.\n"
+                                + relation_notice
+                                + related["context"]
+                            )
+                            digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                            candidates.append((93, ContextElement(
+                                element_id=f"execution_source_related_{digest[:24]}",
+                                source_kind="execution_source", content=content,
+                                estimated_tokens=_estimate_tokens(content),
+                                reason="bounded inventory and relation retrieval for the next obligation",
+                                confidence=0.0, freshness=time.time(),
+                                provenance={"evidence": related["evidence"],
+                                            "scanned_files": related["scanned_files"],
+                                            "relation_coverage": related.get("relation_coverage", "unavailable"),
+                                            "lexical_coverage": lexical_coverage},
+                            )))
+                        elif isinstance(execution_summary.get("next_obligation"), Mapping):
+                            warnings.append(self._warning(
+                                "execution_related_unavailable",
+                                "Related source, consumer, and test context is unavailable; retrieve it directly before review",
+                            ))
             else:
                 comp_res = self.verification_store.completion(request.task_id)
             for rcpt in (() if structured else comp_res.receipts):

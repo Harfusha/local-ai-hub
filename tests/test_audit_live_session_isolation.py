@@ -6,6 +6,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -26,6 +27,11 @@ def isolated_hub(tmp_path, monkeypatch):
     roots = [tmp_path / "repository-a", tmp_path / "repository-b"]
     for root in roots:
         root.mkdir()
+        subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, capture_output=True)
+        subprocess.run([
+            "git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "--allow-empty", "--quiet", "-m", "fixture base",
+        ], check=True, capture_output=True)
     config = tmp_path / "config.toml"
 
     def write_config(port):

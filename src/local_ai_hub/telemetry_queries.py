@@ -87,7 +87,7 @@ class TelemetryQueryMixin:
         }
 
     def recent_http(self, limit: int = 50, *, _flush: bool = True) -> list[dict[str, Any]]:
-        """Return recent persisted API requests for the dashboard request history."""
+        """Return recent persisted API requests for operator request history."""
         if not self.enabled:
             return []
         if _flush:

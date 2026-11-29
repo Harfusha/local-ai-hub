@@ -52,6 +52,35 @@ def test_impact_traverses_imports_when_changed_file_has_no_symbols(tmp_path: Pat
     assert "src/core.py" in {item["path"] for item in result["likely_dependents"]}
 
 
+def test_impact_preserves_typed_static_edge_evidence(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "src/api.py").write_text(
+        "class Base:\n    pass\n\ndef helper():\n    return 1\n", encoding="utf-8",
+    )
+    (root / "src/consumer.py").write_text(
+        "from src.api import helper, Base\n\nclass Child(Base):\n"
+        "    def run(self):\n        return helper()\n",
+        encoding="utf-8",
+    )
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    index = CodeIndex(config, RepositoryTools(config))
+    assert index.update_file(str(root), "src/api.py")["success"] is True
+    assert index.update_file(str(root), "src/consumer.py")["success"] is True
+
+    result = index.impact(str(root), ["src/api.py"])
+
+    consumer = next(item for item in result["likely_dependents"] if item["path"] == "src/consumer.py")
+    assert consumer["edge_kinds"] == ["calls", "imports", "inherits"]
+    assert {
+        (item["kind"], item["source"], item["target"], item["line"])
+        for item in consumer["edge_evidence"]
+    } >= {
+        ("calls", "Child/run", "helper", 5),
+        ("inherits", "Child", "Base", 3),
+    }
+
+
 def test_truncated_import_graph_does_not_claim_exact_dependent_count(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)

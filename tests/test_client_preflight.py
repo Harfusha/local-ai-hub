@@ -6,6 +6,7 @@ from local_ai_hub.client import HubClient
 def _client(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
         "[server]\nport=11435\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n",
         encoding="utf-8",
     )

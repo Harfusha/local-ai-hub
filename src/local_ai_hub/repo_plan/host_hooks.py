@@ -608,12 +608,20 @@ def _verified_execution_stop(root: Path, payload: dict[str, Any]) -> dict[str, A
             not isinstance(knowledge, dict) or knowledge.get("complete") is not True
         ):
             return {}
-        if execution.get("progress", {}).get("status") in {"no_recent_verified_evidence", "repeated_failed_verification", "repeated_checkpoint_pattern"}:
+        if execution.get("progress", {}).get("status") in {
+            "no_recent_verified_evidence", "repeated_failed_verification",
+            "repeated_completion_attempts", "completion_attempt_history_unavailable",
+            "repeated_checkpoint_pattern", "checkpoint_cycle",
+            "checkpoint_churn_without_evidence",
+        }:
             return {}
         next_obligation = execution.get("next_obligation")
         if isinstance(next_obligation, dict) and next_obligation.get("criterion") in execution.get("problems", {}).get("owner_handoff_criteria", []):
             return {}
-        if execution.get("ready_for_completion_attempt") is True and completion.get("complete") is True:
+        if execution.get("progress", {}).get("status") == "open_blocking_problem":
+            reason = ("Local AI Hub reports an open blocking problem. Resolve it with current evidence or use an "
+                      "authorized signed disposition, then recheck the task.")
+        elif execution.get("ready_for_completion_attempt") is True and completion.get("complete") is True:
             reason = ("Local AI Hub has current verification evidence for the active session task. "
                       "Recheck it and complete through the authoritative task gate if appropriate.")
         elif completion.get("complete") is False and isinstance(execution.get("next_obligation"), dict):

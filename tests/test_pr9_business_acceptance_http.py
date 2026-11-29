@@ -18,15 +18,13 @@ from local_ai_hub.repo_project_tasks import build_project_task_record
 from local_ai_hub.sqlite_support import connect_sqlite
 
 
-def _post(base_url: str, path: str, payload: dict, *, dashboard: bool = False):
+def _post(base_url: str, path: str, payload: dict):
     headers = {
         "Content-Type": "application/json",
         "Origin": base_url,
         "Sec-Fetch-Site": "same-origin",
         "Connection": "close",
     }
-    if dashboard:
-        headers["X-LocalAI-Client"] = "dashboard"
     request = Request(
         f"{base_url}{path}", data=json.dumps(payload).encode("utf-8"),
         headers=headers, method="POST",
@@ -127,7 +125,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert status == 403 and denied["success"] is False
         assert not (control / "agent-os/tasks/task-idempotent-billing.json").exists()
 
-        status, published = _post(base_url, "/api/repo/knowledge/manage", save, dashboard=True)
+        status, published = _post(base_url, "/api/repo/knowledge/manage", save)
         assert status == 200 and published["success"] is True
         assert len(published["file_revisions"]) == 4
 
@@ -219,7 +217,7 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
             "action": "projection_restore", "root": str(root), "task_id": task_id,
             "event_digest": preview["event_digest"],
         }
-        status, restored = _post(base_url, "/api/agent-state/tasks", restore, dashboard=True)
+        status, restored = _post(base_url, "/api/agent-state/tasks", restore)
         assert status == 200 and restored["restored"] is True
         assert app.agent_tasks.get(task_id).to_dict() == task.to_dict()
         assert app.agent_tasks.state_store.events(f"task:{task_id}") == original_events

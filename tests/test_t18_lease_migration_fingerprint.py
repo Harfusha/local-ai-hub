@@ -36,15 +36,16 @@ def test_scope_leases_reject_legacy_database_without_writes(tmp_path):
     assert not (tmp_path / "agent_state.sqlite").exists()
 
 
-def test_scope_leases_ignore_archived_legacy_database_when_canonical_exists(tmp_path):
+def test_scope_leases_reject_unmigrated_legacy_database_when_canonical_exists(tmp_path):
+    from local_ai_hub.sqlite_support import UnsupportedLegacyStateDatabase
+
     canonical = tmp_path / "agent_state.sqlite"
     AgentStateStore(canonical)._ensure_schema()
     archived = tmp_path / "leases.sqlite3"
     archived.write_bytes(b"archived legacy lease database")
 
-    leases = ScopeLeaseStore(tmp_path)
-
-    assert leases.path == canonical
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
+        ScopeLeaseStore(tmp_path)
     assert archived.read_bytes() == b"archived legacy lease database"
 
 def test_retired_tenant_wait_schema_is_rejected_without_mutation():

@@ -33,6 +33,36 @@ from local_ai_hub import trace_context
 
 
 @pytest.mark.parametrize(
+    ("payload", "message"),
+    [(None, "checkpoint must be a mapping"), ([], "checkpoint must be a mapping"),
+     ({"state_data": None}, "state_data must be a mapping")],
+)
+def test_checkpoint_deserialization_rejects_invalid_shapes(payload, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        TaskCheckpoint.from_dict(payload)
+
+
+def test_task_state_deserialization_rejects_noncanonical_checkpoint_shape() -> None:
+    payload = TaskState(
+        task_id="task-canonical-shape", status=TaskStatus.ACTIVE,
+        contract=GoalContract(goal="canonical task"), context=ScopeContext(),
+    ).to_dict()
+    del payload["checkpoint"]["state_data"]
+
+    with pytest.raises(ValueError, match="checkpoint fields are not canonical"):
+        TaskState.from_dict(payload)
+
+
+def test_new_tasks_require_a_complete_verified_execution_contract(tmp_path: Path) -> None:
+    store = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
+    with pytest.raises(ValueError, match="nonempty verified_execution contract"):
+        store.create(
+            GoalContract(goal="missing execution contract", acceptance_criteria=("criterion",)),
+            ScopeContext(task_id="missing-vee"), task_id="missing-vee",
+        )
+
+
+@pytest.mark.parametrize(
     ("repository_id", "blockers", "next_action", "expected_action", "expected_reason"),
     [
         ("a" * 64, ("PRIVATE BLOCKER",), "PRIVATE NEXT ACTION", "recommend_pause", "checkpoint_has_blockers"),
@@ -77,7 +107,15 @@ def test_checkpoint_shadow_proposal_uses_only_safe_metadata(
         event for event in store.state_store.events(stream_id)
         if event.kind == "host.shadow.observation.v3"
     )
-    assert updated.checkpoint == checkpoint
+    assert updated.checkpoint.phase == checkpoint.phase
+    assert updated.checkpoint.next_action == checkpoint.next_action
+    assert updated.checkpoint.blockers == checkpoint.blockers
+    assert updated.checkpoint.evidence_ids == checkpoint.evidence_ids
+    assert {key: value for key, value in updated.checkpoint.state_data.items()
+            if key != "_verified_execution_progress"} == {
+        **checkpoint.state_data,
+        "contract_revision": 1,
+    }
     assert len(events) == (1 if repository_id == "a" * 64 else 0)
     if repository_id != "a" * 64:
         return
@@ -160,8 +198,20 @@ def test_checkpoint_shadow_failure_does_not_change_task_result(store: TaskStore,
         idempotency_key="checkpoint-shadow-failure",
     )
 
-    assert updated.checkpoint == checkpoint
-    assert store.get(task.task_id).checkpoint == checkpoint
+    expected_checkpoint = TaskCheckpoint(
+        phase=checkpoint.phase,
+        blockers=checkpoint.blockers,
+        state_data={**checkpoint.state_data, "contract_revision": 1},
+    )
+    assert replace(updated.checkpoint, state_data={
+        key: value for key, value in updated.checkpoint.state_data.items()
+        if key != "_verified_execution_progress"
+    }) == expected_checkpoint
+    persisted = store.get(task.task_id).checkpoint
+    assert replace(persisted, state_data={
+        key: value for key, value in persisted.state_data.items()
+        if key != "_verified_execution_progress"
+    }) == expected_checkpoint
 
 
 def test_blocked_task_checkpoint_shadow_uses_blocked_status_reason(store: TaskStore):
@@ -213,7 +263,18 @@ def test_blocked_task_checkpoint_shadow_uses_blocked_status_reason(store: TaskSt
 @pytest.fixture
 def store(tmp_path: Path) -> TaskStore:
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
-    return TaskStore(state_store)
+
+    class FixtureTaskStore(TaskStore):
+        def create(self, contract: GoalContract, context: ScopeContext, **kwargs: Any) -> TaskState:
+            criteria = contract.acceptance_criteria or ("test obligation",)
+            units = {criterion: {"evidence_type": "source_review"} for criterion in criteria}
+            if contract.acceptance_criteria != criteria or "verified_execution" not in contract.slo_profile:
+                contract = replace(contract, acceptance_criteria=criteria, slo_profile={
+                    **contract.slo_profile, "verified_execution": {"version": 1, "units": units},
+                })
+            return super().create(contract, context, **kwargs)
+
+    return FixtureTaskStore(state_store)
 
 
 def task_context() -> ScopeContext:
@@ -221,10 +282,14 @@ def task_context() -> ScopeContext:
 
 
 def contract_with_criteria(*criteria: str) -> GoalContract:
+    criteria = criteria or ("test obligation",)
     return GoalContract(
         goal="Implement feature",
         acceptance_criteria=tuple(criteria),
         scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": "source_review"} for criterion in criteria
+        }}},
     )
 
 
@@ -539,8 +604,12 @@ def prepare_project_rule_completion(
     with_receipt: bool = True,
 ) -> TaskState:
     repo_root, revision = make_trusted_repository(tmp_path)
-    task = store.create(
+    contract = replace(
         contract_with_criteria("tests"),
+        slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+    )
+    task = store.create(
+        contract,
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-1"),
         repo_root=str(repo_root),
         repository_revision=revision if with_revision else "",
@@ -833,8 +902,12 @@ def test_completed_succeeds_when_verified(
     store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     repo_root, revision = make_trusted_repository(tmp_path)
-    task = store.create(
+    contract = replace(
         contract_with_criteria("tests"),
+        slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+    )
+    task = store.create(
+        contract,
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-1"),
         repo_root=str(repo_root),
         repository_revision=revision,
@@ -1074,8 +1147,12 @@ def test_completed_forwards_project_rules_to_verification_completion(
     store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     repo_root, revision = make_trusted_repository(tmp_path)
-    task = store.create(
+    contract = replace(
         contract_with_criteria("tests"),
+        slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+    )
+    task = store.create(
+        contract,
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-1"),
     )
     store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="a")
@@ -1090,7 +1167,7 @@ def test_completed_forwards_project_rules_to_verification_completion(
         idempotency_key="project-root",
     )
     receipt = VerificationReceipt.create(
-        task.task_id, "tests", evidence_id="ev-tests", command_id="cmd-tests"
+        task.task_id, "tests", evidence_id="ev-tests", command_id="cmd-tests", evidence_type="test"
     )
     VerificationStore(store.state_store, task_store=store).record(receipt)
 
@@ -1165,7 +1242,12 @@ def test_nonapplicable_project_rule_does_not_bypass_missing_repository_revision(
     repo_root, _revision = make_trusted_repository(tmp_path)
     context = ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-1")
     task = store.create(
-        contract_with_criteria("tests"), context, repo_root=str(repo_root)
+        replace(
+            contract_with_criteria("tests"),
+            slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+        ),
+        context,
+        repo_root=str(repo_root),
     )
     store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="a")
     store.transition(task.task_id, TaskStatus.VERIFYING, reason="ready", actor="agent", idempotency_key="v")
@@ -1342,8 +1424,12 @@ def test_completed_fails_closed_when_project_config_cannot_resolve(
     store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     repo_root, revision = make_trusted_repository(tmp_path)
-    task = store.create(
+    contract = replace(
         contract_with_criteria("tests"),
+        slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+    )
+    task = store.create(
+        contract,
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-1"),
         repo_root=str(repo_root),
         repository_revision=revision,
@@ -1358,7 +1444,7 @@ def test_completed_fails_closed_when_project_config_cannot_resolve(
     )
     VerificationStore(store.state_store, task_store=store).record(
         VerificationReceipt.create(
-            task.task_id, "tests", evidence_id="ev-tests", command_id="cmd-tests"
+            task.task_id, "tests", evidence_id="ev-tests", command_id="cmd-tests", evidence_type="test"
         )
     )
 
@@ -1379,7 +1465,11 @@ def test_completed_fails_closed_when_project_config_cannot_resolve(
 
 def test_completed_uses_receipts_when_no_project_root_is_available(store: TaskStore):
     task = store.create(
-        contract_with_criteria("tests"), ScopeContext(task_id="no-project-root")
+        replace(
+            contract_with_criteria("tests"),
+            slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+        ),
+        ScopeContext(task_id="no-project-root"),
     )
     store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="a")
     store.transition(task.task_id, TaskStatus.VERIFYING, reason="ready", actor="agent", idempotency_key="v")
@@ -1398,8 +1488,12 @@ def test_completed_uses_task_context_repo_root_without_worktree_checkpoint(
     repo_root = tmp_path / "repository"
     repo_root.mkdir()
     context = ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-context-root")
+    contract = replace(
+        contract_with_criteria("tests"),
+        slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+    )
     task = store.create(
-        contract_with_criteria("tests"), context, repo_root=str(repo_root)
+        contract, context, repo_root=str(repo_root)
     )
     store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="a")
     store.transition(task.task_id, TaskStatus.VERIFYING, reason="ready", actor="agent", idempotency_key="v")
@@ -1678,22 +1772,28 @@ def test_goal_contract_accepts_only_canonical_scope_values():
     assert c1.scope == AgentScope.TASK
     assert c1.to_dict()["scope"] == "task"
 
-    assert GoalContract.from_dict({"goal": "default scope"}).scope is AgentScope.TASK
+    assert GoalContract.from_dict(GoalContract(goal="default scope").to_dict()).scope is AgentScope.TASK
     for scope in ("code", "TASK", " task ", None, "", False, [], 23):
         with pytest.raises(ValueError):
             GoalContract(goal="invalid direct scope", scope=scope)
     for scope in (None, ""):
         with pytest.raises(ValueError):
-            GoalContract.from_dict({"goal": "test 3", "scope": scope})
+            contract = GoalContract(goal="test 3").to_dict()
+            contract["scope"] = scope
+            GoalContract.from_dict(contract)
 
 
 def test_structured_description_survives_contract_and_task_round_trip(store: TaskStore):
     contract = GoalContract.from_dict(
         {
             "goal": "Harden receipt freshness",
-            "title": "Receipt freshness",
             "description": "Reject a pass when a newer receipt failed.",
             "acceptance_criteria": ["tests"],
+            "scope": "task",
+            "non_goals": [],
+            "constraints": [],
+            "risk_profile": "normal",
+            "slo_profile": {},
         }
     )
 
@@ -1709,12 +1809,10 @@ def test_structured_description_survives_contract_and_task_round_trip(store: Tas
     assert fetched.contract.description == "Reject a pass when a newer receipt failed."
 
 
-def test_legacy_goal_contract_without_description_loads_empty_description():
+def test_goal_contract_description_defaults_when_not_supplied():
     contract = GoalContract.from_dict(
-        {"goal": "Legacy task", "acceptance_criteria": ["tests"]}
+        {"goal": "Current task", "acceptance_criteria": ["tests"]}
     )
-
-    assert contract.goal == "Legacy task"
     assert contract.description == ""
 
 
@@ -2018,7 +2116,11 @@ def test_checkpoint_idempotency_replay_requires_same_actor(store: TaskStore):
     persisted = store.get(task.task_id)
     assert persisted == original
     assert persisted is not None
-    assert persisted.checkpoint == checkpoint
+    assert persisted.checkpoint == TaskCheckpoint(
+        phase=checkpoint.phase,
+        next_action=checkpoint.next_action,
+        state_data={**checkpoint.state_data, "contract_revision": 1},
+    )
     assert store.state_store.events(f"task:{task.task_id}") == events_before_replay
     matching_events = [
         event

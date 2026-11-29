@@ -48,7 +48,12 @@ def test_task_store_get_active_task_filtering(tmp_path: Path):
     assert task_store.get_active_task(repo_root=str(repo_a)) is None
 
     # Create task 1 for repo_a (status = PLANNED by default)
-    contract1 = GoalContract(goal="Task 1", acceptance_criteria=("pytest test_a.py passes",))
+    contract1 = GoalContract(
+        goal="Task 1", acceptance_criteria=("pytest test_a.py passes",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "pytest test_a.py passes": {"evidence_type": "test"},
+        }}},
+    )
     context1 = ScopeContext(repository_id="coordination-repo-a")
     task1 = task_store.create(contract1, context1, repo_root=str(repo_a))
 
@@ -63,7 +68,12 @@ def test_task_store_get_active_task_filtering(tmp_path: Path):
     assert task_store.get_active_task(repo_root=str(repo_a)).task_id == task1.task_id
 
     # Create task 2 for repo_a (PLANNED)
-    contract2 = GoalContract(goal="Task 2", acceptance_criteria=("pytest test_a2.py passes",))
+    contract2 = GoalContract(
+        goal="Task 2", acceptance_criteria=("pytest test_a2.py passes",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "pytest test_a2.py passes": {"evidence_type": "test"},
+        }}},
+    )
     task2 = task_store.create(contract2, context1, repo_root=str(repo_a))
 
     # task1 is ACTIVE while task2 is PLANNED -> ACTIVE task1 has priority!
@@ -120,6 +130,12 @@ def test_command_broker_requires_explicit_task_binding_and_captures_incident(tmp
     contract = GoalContract(
         goal="Run tests",
         acceptance_criteria=("pytest unit tests pass",),
+        slo_profile={
+            "verified_execution": {
+                "version": 1,
+                "units": {"pytest unit tests pass": {"evidence_type": "test"}}
+            }
+        },
     )
     task = task_store.create(
         contract,
@@ -171,6 +187,9 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     state_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(f"""
+[local_ai_hub]
+config_schema_version = 1
+
 [server]
 bind = "127.0.0.1"
 port = 11497
@@ -237,6 +256,10 @@ allowed_roots = ["{tmp_path.as_posix()}"]
                 "contract": {
                     "goal": "Verify context pack auto injection",
                     "acceptance_criteria": ["All tests pass"],
+                    "slo_profile": {"verified_execution": {
+                        "version": 1,
+                        "units": {"All tests pass": {"evidence_type": "test"}},
+                    }},
                 },
             },
         )

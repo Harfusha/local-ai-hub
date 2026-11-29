@@ -729,7 +729,7 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         if target is not None:
             outcome, reason = "bypassed", "explicit_client_signal"
         elif failed:
-            outcome, reason = "failed", "other"
+            outcome, reason = "failed", _adoption_reason(result)
         elif payload.get("fallback_used") is True:
             outcome, reason = "fallback_used", _adoption_reason(payload.get("error"))
         elif payload.get("success") is True:

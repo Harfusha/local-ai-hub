@@ -17,8 +17,8 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n",
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))

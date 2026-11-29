@@ -64,9 +64,10 @@ def test_preprocessor_links_lexical_source_text_across_worktrees(tmp_path: Path)
                 PRIMARY KEY (root, path)
             );
             CREATE TABLE content_lexical (content_hash TEXT PRIMARY KEY, text TEXT, updated_at REAL);
-            CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED, path UNINDEXED, content);
             """
         )
+        from local_ai_hub.preprocess_lexical import initialize_fts_rows
+        initialize_fts_rows(con, allow_create=True)
         con.execute(
             "INSERT INTO file_refs(root,path,content_hash,card_key) VALUES (?, ?, ?, NULL)",
             ("worktree_b", "src/example.py", "same-content"),

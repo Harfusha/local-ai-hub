@@ -43,6 +43,7 @@ def _seed_durable_state(db_path):
         criterion="migration",
         passed=True,
         evidence_id="t08-migration-evidence",
+        evidence_type="source_review",
     )
     VerificationStore(state, task_store=tasks).record(receipt)
     return task, event, memory, receipt

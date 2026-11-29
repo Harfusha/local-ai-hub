@@ -23,6 +23,22 @@ TITLE = "Historical execution problem"
 MAX_LEADS = 8
 
 
+def publication_approval_reference(record: Mapping[str, Any]) -> str:
+    """Return a privacy-safe reference to the latest signed publish approval."""
+    history = record.get("dispositions", ())
+    if not isinstance(history, list):
+        return ""
+    for entry in reversed(history):
+        if (isinstance(entry, dict) and entry.get("action") == "publish"
+                and isinstance(entry.get("authentication"), dict)
+                and entry["authentication"].get("scheme") == "ed25519"):
+            auth = entry["authentication"]
+            return "review-" + hashlib.sha256(
+                f"{auth.get('reviewer_id', '')}:{auth.get('signature_sha256', '')}".encode("utf-8")
+            ).hexdigest()
+    return ""
+
+
 def _statement(criterion: str, title: str) -> str:
     return json.dumps({"criterion": criterion, "observation": title},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -47,7 +63,9 @@ def _scope(task: Any, request: Any) -> str:
         return ""
 
 
-def build_publication_candidate(report: Mapping[str, Any], project_id: str) -> dict[str, Any]:
+def build_publication_candidate(
+    report: Mapping[str, Any], project_id: str, *, review_ref: str = "",
+) -> dict[str, Any]:
     if report.get("share_repository") is not True:
         raise ValueError("execution observation is private")
     criterion = _canonical(report.get("criterion"), "criterion")
@@ -59,7 +77,9 @@ def build_publication_candidate(report: Mapping[str, Any], project_id: str) -> d
         "schema_version": 1, "project_id": project_id, "kind": "observation",
         "id": _identity(statement),
         "payload": {"title": TITLE, "statement": statement, "layer": "interpretation"},
-        "provenance": {"origin_kind": "model"}, "evidence": [], "relations": [],
+        "provenance": ({"origin_kind": "human_review", "review_ref": review_ref}
+                       if review_ref else {"origin_kind": "deterministic"}),
+        "evidence": [], "relations": [],
     }
     return validate_knowledge_file(_path_for("observation", record["id"]), _encode(record))
 
@@ -75,10 +95,11 @@ def publication_candidates(task: Any, request: Any) -> list[dict[str, Any]]:
     result = []
     for entry in _validated_records(task.checkpoint.state_data.get(PROBLEM_STATE_KEY, {})).values():
         report = entry["report"]
-        if report.get("share_repository") is not True:
+        review_ref = publication_approval_reference(entry)
+        if report.get("share_repository") is not True or not review_ref:
             continue
         try:
-            candidate = build_publication_candidate(report, manifest["project_id"])
+            candidate = build_publication_candidate(report, manifest["project_id"], review_ref=review_ref)
         except (ValueError, RepoPlanValidationError):
             continue
         if candidate not in result:
@@ -114,7 +135,7 @@ def portable_leads(task: Any, request: Any) -> list[dict[str, Any]]:
             expected = build_publication_candidate({
                 "share_repository": True, "criterion": decoded["criterion"],
                 "title": decoded["observation"],
-            }, manifest["project_id"])
+            }, manifest["project_id"], review_ref=record["provenance"].get("review_ref", ""))
             if expected != record:
                 continue
         except (TypeError, KeyError, ValueError, RepoPlanValidationError):

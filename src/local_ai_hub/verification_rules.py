@@ -78,6 +78,8 @@ def evaluate_project_completion(
     configured_environment_sha256: Mapping[str, str] | None = None,
     project_root: str | Path = "",
     now: float | None = None,
+    obligation_offset: int = 0,
+    obligation_limit: int = 12,
 ) -> CompletionResult:
     """Delegate project-aware completion to T09's persisted receipt gate."""
     if isinstance(settings_or_task_id, str):
@@ -135,6 +137,8 @@ def evaluate_project_completion(
                 for name in settings.commands
             },
             project_root=trusted_root,
+            obligation_offset=obligation_offset,
+            obligation_limit=obligation_limit,
         )
 
     settings = settings_or_task_id
@@ -168,6 +172,8 @@ def evaluate_project_completion(
         project_config_digest=project_config_digest,
         configured_environment_sha256=configured_environment_sha256,
         project_root=project_root,
+        obligation_offset=obligation_offset,
+        obligation_limit=obligation_limit,
     )
 
 

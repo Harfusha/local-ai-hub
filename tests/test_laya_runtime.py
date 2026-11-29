@@ -169,6 +169,7 @@ def lifecycle():
 
 
 def test_runtime_adapter_evaluates_standalone_typed_decision_with_redacted_training_input(tmp_path):
+    assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
     holder = {}
 
     def load(_path, *, device, expected_sha256):
@@ -230,7 +231,7 @@ def test_idle_timeout_starts_after_laya_outcome_recorder_finishes(tmp_path):
         now[0] = 500.0
         assert shared_lifecycle.poll_idle_unload(now=700.0) == "busy"
 
-    result = model.evaluate_context_source(
+    result = model.evaluate_decision(
         request,
         evidence,
         session_lifecycle=shared_lifecycle,
@@ -253,7 +254,7 @@ def test_runtime_adapter_binds_provider_close_before_shared_session_use(tmp_path
     request, evidence = request_and_evidence()
     shared_lifecycle = LayaSessionLifecycle(1, clock=lambda: 1.0)
 
-    result = model.evaluate_context_source(
+    result = model.evaluate_decision(
         request, evidence, session_lifecycle=shared_lifecycle
     )
 
@@ -284,7 +285,7 @@ def test_default_adapter_uses_one_local_router_checkpoint_and_unloads_it(tmp_pat
     request, evidence = request_and_evidence()
     shared_lifecycle = LayaSessionLifecycle(1, clock=lambda: 1.0)
 
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=shared_lifecycle)
+    result = model.evaluate_decision(request, evidence, session_lifecycle=shared_lifecycle)
 
     assert result.runtime is not None
     assert result.runtime.device == "cuda:0"
@@ -316,7 +317,7 @@ def test_router_unload_error_keeps_provider_session_and_reports_close_failure(tm
     request, evidence = request_and_evidence()
     shared_lifecycle = LayaSessionLifecycle(1, clock=lambda: 1.0)
 
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=shared_lifecycle)
+    result = model.evaluate_decision(request, evidence, session_lifecycle=shared_lifecycle)
     router = routers[0]
     router.unload = lambda _name=None: (_ for _ in ()).throw(OSError("provider close failed"))
 
@@ -342,7 +343,7 @@ def test_adapter_preserves_preconfigured_provider_close_callback(tmp_path):
         clock=lambda: 1.0,
     )
 
-    result = model.evaluate_context_source(
+    result = model.evaluate_decision(
         request, evidence, session_lifecycle=shared_lifecycle
     )
 
@@ -369,7 +370,7 @@ def test_disabled_adapter_does_not_load_or_infer(tmp_path):
     calls = []
     model = adapter(tmp_path, lambda *args, **kwargs: calls.append((args, kwargs)), enabled=False)
     request, evidence = request_and_evidence()
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=lifecycle())
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
     assert result.decision.status is DecisionStatus.SKIPPED
     assert result.decision.reason_codes == ("DISABLED",)
     assert calls == []
@@ -385,7 +386,7 @@ def test_production_adapter_runs_advisory_only_on_quality_passed_device(tmp_path
     request, evidence = request_and_evidence()
     advisory_request = replace(request, mode=DecisionMode.ADVISORY)
 
-    result = model.evaluate_context_source(
+    result = model.evaluate_decision(
         advisory_request, evidence, session_lifecycle=lifecycle(),
     )
 
@@ -410,7 +411,7 @@ def test_context_source_uses_redacted_training_content_and_returns_unverified_ru
             "context_excerpt": "parser.py checks the requested route",
         },
     )
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=lifecycle())
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
     assert result.decision.suggestion == "artifact"
     assert holder["args"] == ("cuda:0", HASHES)
     state, questions = holder["agent"].model.seen
@@ -432,7 +433,7 @@ def test_invalid_output_is_rejected_without_exposing_raw_result(tmp_path):
 
     model = adapter(tmp_path, load)
     request, evidence = request_and_evidence()
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=lifecycle())
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
     assert result.decision.status is DecisionStatus.ERROR
     assert result.decision.reason_codes == ("INVALID_OUTPUT",)
     assert "private" not in result.decision.metadata()
@@ -441,7 +442,7 @@ def test_invalid_output_is_rejected_without_exposing_raw_result(tmp_path):
 def test_missing_answer_abstains(tmp_path):
     model = adapter(tmp_path, lambda _path, *, device, expected_sha256: FakeAgent(device, {"answers": {}}))
     request, evidence = request_and_evidence()
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=lifecycle())
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
     assert result.decision.status is DecisionStatus.ABSTAIN
     assert result.decision.reason_codes == ("LOW_SIGNAL",)
 
@@ -455,7 +456,7 @@ def test_predict_failure_is_recorded_with_runtime_metadata_but_no_error_text(tmp
     request, evidence = request_and_evidence()
     recorded = []
 
-    result = model.evaluate_context_source(
+    result = model.evaluate_decision(
         request,
         evidence,
         session_lifecycle=lifecycle(),
@@ -484,7 +485,7 @@ def test_provider_load_failure_is_not_recorded_as_an_executed_example(tmp_path):
     model = adapter(tmp_path, load)
     request, evidence = request_and_evidence()
     calls = []
-    result = model.evaluate_context_source(
+    result = model.evaluate_decision(
         request,
         evidence,
         session_lifecycle=lifecycle(),
@@ -505,7 +506,7 @@ def test_prediction_capacity_failure_does_not_capture_raw_example(tmp_path):
     model = adapter(tmp_path, lambda _path, *, device, expected_sha256: CapacityFailingAgent(device))
     request, evidence = request_and_evidence()
     calls = []
-    result = model.evaluate_context_source(
+    result = model.evaluate_decision(
         request,
         evidence,
         session_lifecycle=lifecycle(),
@@ -530,7 +531,7 @@ def test_provider_failure_falls_back_once_to_next_eligible_device(tmp_path):
     devices = [candidate("cuda:0", quality_passed=True), candidate("cpu", "cpu", quality_passed=True)]
     model = adapter(tmp_path, load, devices=devices)
     request, evidence = request_and_evidence()
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=lifecycle())
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
     assert result.decision.suggestion == "artifact"
     assert attempts == ["cuda:0", "cpu"]
     assert result.runtime.device == "cpu"
@@ -546,7 +547,7 @@ def test_concurrent_evaluation_waits_and_records_queue_latency(tmp_path):
     first_result = []
     first_thread = threading.Thread(
         target=lambda: first_result.append(
-            model.evaluate_context_source(request, evidence, session_lifecycle=shared_lifecycle)
+            model.evaluate_decision(request, evidence, session_lifecycle=shared_lifecycle)
         )
     )
     second_started, second_finished = threading.Event(), threading.Event()
@@ -556,7 +557,7 @@ def test_concurrent_evaluation_waits_and_records_queue_latency(tmp_path):
         second_started.set()
         try:
             second_result.append(
-                model.evaluate_context_source(second_request, evidence, session_lifecycle=shared_lifecycle)
+                model.evaluate_decision(second_request, evidence, session_lifecycle=shared_lifecycle)
             )
         finally:
             second_finished.set()
@@ -703,7 +704,7 @@ def test_gpu_capacity_lease_spans_model_residency_until_confirmed_idle_unload(tm
     )
     request, evidence = request_and_evidence()
 
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=shared)
+    result = model.evaluate_decision(request, evidence, session_lifecycle=shared)
 
     assert result.decision.suggestion == "artifact"
     assert [item[0] for item in events] == ["acquire", "load"]
@@ -730,7 +731,7 @@ def test_gpu_capacity_rejection_happens_before_provider_load(tmp_path):
     )
     request, evidence = request_and_evidence()
 
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=lifecycle())
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
 
     assert result.decision.status is DecisionStatus.ERROR
     assert events and events[0][0] == "acquire"
@@ -755,7 +756,7 @@ def test_actual_provider_capacity_failure_stays_unavailable(tmp_path):
     shared = lifecycle()
     request, evidence = request_and_evidence()
 
-    unavailable = model.evaluate_context_source(request, evidence, session_lifecycle=shared)
+    unavailable = model.evaluate_decision(request, evidence, session_lifecycle=shared)
     assert unavailable.decision.status is DecisionStatus.ERROR
     assert [item[0] for item in events].count("load") == 1
     assert [item[0] for item in events].count("acquire") == 1
@@ -773,12 +774,12 @@ def test_transient_gpu_capacity_rejection_retries_same_device_later(tmp_path):
     shared = lifecycle()
     request, evidence = request_and_evidence()
 
-    unavailable = model.evaluate_context_source(request, evidence, session_lifecycle=shared)
+    unavailable = model.evaluate_decision(request, evidence, session_lifecycle=shared)
     assert unavailable.decision.status is DecisionStatus.ERROR
     assert not any(item[0] == "load" for item in events)
 
     capacity.admitted = True
-    available = model.evaluate_context_source(request, evidence, session_lifecycle=shared)
+    available = model.evaluate_decision(request, evidence, session_lifecycle=shared)
 
     assert available.decision.suggestion == "artifact"
     assert [item[0] for item in events].count("load") == 1
@@ -796,7 +797,7 @@ def test_failed_gpu_capacity_release_records_pending_after_confirmed_provider_un
     )
     shared = LayaSessionLifecycle(1, close_session=model._close_with_capacity, clock=lambda: now[0])
     request, evidence = request_and_evidence()
-    result = model.evaluate_context_source(request, evidence, session_lifecycle=shared)
+    result = model.evaluate_decision(request, evidence, session_lifecycle=shared)
 
     assert result.decision.suggestion == "artifact"
     assert shared.poll_idle_unload(now=2) == "unloaded"
@@ -817,13 +818,13 @@ def test_laya_retries_pending_capacity_release_before_reacquiring(tmp_path):
     shared = LayaSessionLifecycle(1, close_session=model._close_with_capacity, clock=lambda: now[0])
     request, evidence = request_and_evidence()
 
-    first = model.evaluate_context_source(request, evidence, session_lifecycle=shared)
+    first = model.evaluate_decision(request, evidence, session_lifecycle=shared)
     assert first.decision.suggestion == "artifact"
     assert shared.poll_idle_unload(now=2) == "unloaded"
     assert model._capacity_lease_release_pending is True
 
     capacity.release_result = True
-    second = model.evaluate_context_source(request, evidence, session_lifecycle=shared)
+    second = model.evaluate_decision(request, evidence, session_lifecycle=shared)
 
     assert second.decision.suggestion == "artifact"
     assert [event[0] for event in capacity.events] == ["acquire", "release", "release", "acquire"]

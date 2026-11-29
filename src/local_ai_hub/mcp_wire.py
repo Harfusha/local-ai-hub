@@ -866,11 +866,17 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
                          "error": "Pubsub messages exceed response budget; reduce limit or increase max_response_tokens"}
             return project_early_result(services_module._build_mcp_budget_payload(name, arguments, rejection))
-    if (name == "local_ai_artifact" and arguments.get("action") == "get"
-            and isinstance(value, dict) and value.get("success") is True
-            and isinstance(value.get("text"), str)
+    artifact_fields = (
+        ("text", "offset", "next_offset")
+        if isinstance(value, dict) and isinstance(value.get("text"), str)
+        else ("slices", "truncated", "budget_limited")
+        if isinstance(value, dict) and isinstance(value.get("slices"), list)
+        else ()
+    )
+    if (name == "local_ai_artifact" and arguments.get("action") in {None, "get", "slice"}
+            and isinstance(value, dict) and value.get("success") is True and artifact_fields
             and (not isinstance(structured, dict)
-                 or any(structured.get(key) != value.get(key) for key in ("text", "offset", "next_offset")))):
+                 or any(structured.get(key) != value.get(key) for key in artifact_fields))):
         rejection = {"success": False, "status_code": 413, "terminal": True, "retryable": False,
                      "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
                      "artifact_id": value.get("artifact_id", "")}

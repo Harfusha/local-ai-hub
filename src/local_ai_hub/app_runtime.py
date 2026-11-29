@@ -13,7 +13,7 @@ from .app import (
     CommandBroker as CommandBroker,
     ContextCompiler as ContextCompiler,
     DEFAULT_IDLE_UNLOAD_SECONDS as DEFAULT_IDLE_UNLOAD_SECONDS,
-    DashboardUpdates as DashboardUpdates,
+    ReleaseUpdates as ReleaseUpdates,
     DebugTraceStore as DebugTraceStore,
     DeterministicEngine as DeterministicEngine,
     EmbeddingModel as EmbeddingModel,
@@ -79,7 +79,7 @@ LocalAIApp = None
 class AppRuntimeMixin:
     def __init__(self, config_path: str | None = None):
         self.config = load_config(config_path)
-        self.dashboard_updates = DashboardUpdates(self.config.get("_config_path"))
+        self.release_updates = ReleaseUpdates(self.config.get("_config_path"))
         state_dir = Path(self.config["server"]["state_dir"])
         ensure_state_version(state_dir)
         require_canonical_agent_state_database(state_dir)
@@ -197,7 +197,11 @@ class AppRuntimeMixin:
             max_payload_bytes=int(agent_state_cfg.get("max_payload_bytes", 65536)),
         )
         self.agent_tasks = TaskStore(self.agent_state)
+        self.agent_tasks.code_index = self.code_index
         laya_cfg = self.config.get("laya", {})
+        self.agent_tasks.problem_reviewer_public_keys = dict(
+            agent_state_cfg.get("problem_reviewers", {})
+        )
         reviewer_cfg = laya_cfg.get("reviewers", {}) if isinstance(laya_cfg, dict) else {}
         reviewer_public_keys = reviewer_cfg.get("public_keys", []) if isinstance(reviewer_cfg, dict) else []
         self.laya_candidates = LayaCandidateStore(
@@ -231,6 +235,7 @@ class AppRuntimeMixin:
             artifact_store=self.artifacts,
             evidence_store=self.evidence,
         )
+        self.agent_verification.code_index = self.code_index
         self.agent_policy = PolicyEngine(self.agent_state)
         self.agent_tasks.set_policy_engine(self.agent_policy)
         self.agent_blackboard = BlackboardStore(state_dir / "agent_state.sqlite", state_store=self.agent_state)
@@ -242,6 +247,8 @@ class AppRuntimeMixin:
             incident_store=self.agent_incidents,
             lease_store=self.leases,
             blackboard=self.agent_blackboard,
+            repository_tools=self.repo_tools,
+            code_index=self.code_index,
         )
         self.agent_task_memory_context = ContextCompiler(
             self.agent_state,
@@ -268,6 +275,9 @@ class AppRuntimeMixin:
             verification_store=self.agent_verification,
             telemetry=self.telemetry,
             execution_pool=self.execution_pool,
+        )
+        self.agent_verification.set_active_task_operation_count_lookup(
+            self.async_jobs.active_task_operation_count,
         )
         self._bind_service_inference_admission()
         self.speculative_lint = SpeculativeLintQueue(self.async_jobs, self.config)
@@ -303,7 +313,11 @@ class AppRuntimeMixin:
         self.preprocessor = ProjectPreprocessor(self.config, self.services, self.rag, self.scheduler, self.runtime, self.repo_tools, self.code_index, self.learner, self.deterministic, telemetry=self.telemetry, background_gpu=self.background_gpu, external_tools=self.external_tools, debug_traces=self.debug_traces)
         self.services.set_preprocessor(self.preprocessor)
         self.code_index.set_reindex_callback(self.preprocessor.notify_path_changed)
-        self._recover_pending_bundle_imports()
+        try:
+            self._recover_pending_bundle_imports()
+        except Exception:
+            self.close()
+            raise
         self.token_router = LosslessTokenRouter(self.config, self.services)
         self.services.set_token_router(self.token_router)
         self.tool_agent = ToolAwareLocalAgent(self.config, self.services, self.preprocessor, self.rag, self.code_index, self.evidence, self.deterministic, external_tools=self.external_tools)
@@ -393,7 +407,7 @@ class AppRuntimeMixin:
             from .hardware import detect_hardware
             threading.Thread(target=detect_hardware, name="local-ai-hardware-warmup", daemon=True).start()
             def _status_ticker() -> None:
-                # Avoid making periodic refreshes compete with MCP/dashboard
+                # Avoid making periodic refreshes compete with MCP/operator
                 # callers when a status collection runs longer than its cache TTL.
                 while not self._shutdown.wait(30.0):
                     try:
@@ -805,7 +819,6 @@ class AppRuntimeMixin:
                 "preprocessing": fs.preprocessing,
                 "subagents": fs.subagents,
                 "agent_os": fs.agent_os,
-                "dashboard": fs.dashboard,
                 "work_orchestrator": fs.work_orchestrator,
                 "vision": fs.vision,
             },

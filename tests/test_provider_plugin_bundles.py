@@ -25,6 +25,15 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
         assert "Laya does not fetch evidence or grant permissions" in skill
 
 
+def test_provider_skills_do_not_advertise_retired_legacy_board_import():
+    for provider in PROVIDERS:
+        skill = (
+            ROOT / "plugins" / provider / "local-ai-hub" / "skills"
+            / "local-ai-orchestrator" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        assert "plan_adopt_legacy_board" not in skill
+
+
 def test_orchestrator_skill_discovery_description_covers_supported_providers():
     source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
     if not source.is_file():

@@ -18,11 +18,11 @@ class DebugTraceRequestSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state_dir:
             store = self._store(state_dir)
             trace_id = store.start(kind="api_request", action="/api/command", request_id="req-1")
-            store.update(trace_id, request={"action": "run", "command": "python tools/check_dashboard.py --api-token SUPERSECRET123"})
+            store.update(trace_id, request={"action": "run", "command": "python tools/check_desktop_cutover.py --api-token SUPERSECRET123"})
 
             item = store.list(limit=10)["items"][0]
 
-            self.assertEqual(item["request_summary"], "run · python tools/check_dashboard.py --api-token [redacted]")
+            self.assertEqual(item["request_summary"], "run · python tools/check_desktop_cutover.py --api-token [redacted]")
             self.assertNotIn("SUPERSECRET123", json.dumps(item))
             self.assertNotIn("request_json", item)
             self.assertNotIn("request", item)

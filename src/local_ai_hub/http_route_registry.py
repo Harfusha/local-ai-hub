@@ -16,7 +16,7 @@ class RouteRule:
 
 
 POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
-    RouteRule('post_updates_1', frozenset(('/api/updates',))),
+    RouteRule('post_managed_updates_1', frozenset(('/api/managed-updates',))),
     RouteRule('post_admin_mode_1', frozenset(('/api/admin/mode',))),
     RouteRule('post_bundle_import_1', frozenset(('/api/bundle/import',))),
     RouteRule('post_telemetry_tool_accounting_1', frozenset(('/api/telemetry/tool-accounting',))),
@@ -51,7 +51,6 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
     RouteRule('post_coord_plan_validate_1', frozenset(('/api/coord/plan_validate',))),
     RouteRule('post_coord_plan_archive_1', frozenset(('/api/coord/plan_archive',))),
     RouteRule('post_coord_plan_board_view_1', frozenset(('/api/coord/plan_board_view',))),
-    RouteRule('post_coord_plan_adopt_legacy_board_1', frozenset(('/api/coord/plan_adopt_legacy_board',))),
     RouteRule('post_coord_plan_bind_task_1', frozenset(('/api/coord/plan_bind_task',))),
     RouteRule('post_coord_plan_reconcile_steering_1', frozenset(('/api/coord/plan_reconcile_steering',))),
     RouteRule('post_benchmark_run_1', frozenset(('/api/benchmark/run',))),
@@ -147,7 +146,7 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
     RouteRule('post_repo_type_stubs_1', frozenset(('/api/repo/type_stubs',))),
     RouteRule('post_repo_skeletonize_1', frozenset(('/api/repo/skeletonize',))),
     RouteRule('post_agent_state_events_delta_1', frozenset(('/api/agent-state/events/delta',))),
-    RouteRule('post_task_vision_1', frozenset(('/api/task/vision', '/api/vision', '/api/vision/review'))),
+    RouteRule('post_task_vision_1', frozenset(('/api/task/vision',))),
     RouteRule('post_task_browser_1', frozenset(('/api/task/browser',))),
     RouteRule('post_task_automation_1', frozenset(('/api/task/automation',))),
     RouteRule('post_repo_split_changes_1', frozenset(('/api/repo/split_changes',))),
@@ -307,7 +306,7 @@ def select_get_handler(path: str) -> str | None:
 
 
 def select_post_handler(route_ids: tuple[str, ...]) -> str | None:
-    """Resolve extracted IDs to named handlers; unmigrated IDs stay on legacy dispatch."""
+    """Resolve extracted IDs; None leaves the route on its canonical do_POST branch."""
     for route_id in route_ids:
         handler_name = POST_ROUTE_HANDLER_BOUNDARIES.get(route_id)
         if handler_name is not None:
@@ -316,7 +315,7 @@ def select_post_handler(route_ids: tuple[str, ...]) -> str | None:
 
 
 def select_http_routes(method: str, path: str) -> tuple[str, ...]:
-    """Return matching POST branch IDs in legacy source order. Caller supplies parsed URL path."""
+    """Return matching POST operation IDs in registry order for a parsed URL path."""
     if str(method).upper() != "POST":
         return ()
     normalized_path = str(path)

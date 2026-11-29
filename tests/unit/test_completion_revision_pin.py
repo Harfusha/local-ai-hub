@@ -37,6 +37,16 @@ def test_completion_missing_empty_and_exact_pin_are_valid():
     )
 
 
+@pytest.mark.parametrize(("offset", "limit"), [
+    (True, 12), (-1, 12), (0, 0), (0, 13),
+])
+def test_completion_rejects_invalid_obligation_page_bounds(offset, limit):
+    from local_ai_hub.http_post_agent_state import _completion_obligation_page
+
+    with pytest.raises(ValueError, match="obligation page bounds"):
+        _completion_obligation_page({"obligation_offset": offset, "obligation_limit": limit})
+
+
 @pytest.mark.parametrize(
     ("pin", "expected_status", "should_complete"),
     [
@@ -57,7 +67,7 @@ def test_completion_revision_pin_http_contract(
     project_root.mkdir()
     config = tmp_path / "config.toml"
     config.write_text(
-        f'[server]\nstate_dir = "{state_dir.as_posix()}"\n'
+        f'[local_ai_hub]\nconfig_schema_version = 1\n[server]\nstate_dir = "{state_dir.as_posix()}"\n'
         "[agent_state]\nenabled = true\n[prewarm]\nenabled = false\n",
         encoding="utf-8",
     )
@@ -97,6 +107,8 @@ def test_completion_revision_pin_http_contract(
             "action": "completion",
             "task_id": task_id,
             "root": str(project_root),
+            "obligation_offset": 24,
+            "obligation_limit": 12,
         }
         if pin is not None:
             body["repository_revision"] = pin
@@ -125,6 +137,8 @@ def test_completion_revision_pin_http_contract(
             assert payload["retryable"] is False
         if should_complete:
             assert verifier_calls[0][1]["current_revision"] == "opaque-current-id"
+            assert verifier_calls[0][1]["obligation_offset"] == 24
+            assert verifier_calls[0][1]["obligation_limit"] == 12
         assert app.agent_tasks.get(task_id) == task_before
     finally:
         server.shutdown()

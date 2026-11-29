@@ -16,7 +16,7 @@ import time
 import uuid
 from contextlib import closing
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .agent_events import AgentEvent, AgentStateStore
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
@@ -27,7 +27,6 @@ class VerificationStoreIntegrationError(RuntimeError):
 
 
 VERIFICATION_RECEIPT_METADATA_SCHEMA = "verification_receipt_metadata.v1"
-DEFAULT_EVIDENCE_TYPE = "source_review"
 VERIFICATION_RECEIPT_FIELDS = frozenset({
     "receipt_id", "task_id", "criterion", "owner", "change_intent_id", "evidence_id",
     "command_id", "repository_revision", "mutation_generation", "evidence_type",
@@ -78,7 +77,7 @@ class VerificationReceipt:
     command_id: str = ""
     repository_revision: str = ""
     mutation_generation: int = 0
-    evidence_type: str = "source_review"
+    evidence_type: str = field(kw_only=True)
     observed_at: float = 0.0
     expires_at: float | None = None
     passed: bool = True
@@ -148,7 +147,8 @@ class VerificationReceipt:
         repository_revision: str = "",
         owner: str = "",
         mutation_generation: int = 0,
-        evidence_type: str | None = None,
+        *,
+        evidence_type: str,
         expires_at: float | None = None,
         details: dict[str, Any] | None = None,
     ) -> VerificationReceipt:
@@ -173,7 +173,7 @@ class VerificationReceipt:
         if type(passed) is not bool:
             raise ValueError("verification receipt passed must be a boolean")
         passed_value = passed
-        evidence_kind = DEFAULT_EVIDENCE_TYPE if evidence_type is None else canonical_text(evidence_type, "evidence_type", required=True)
+        evidence_kind = canonical_text(evidence_type, "evidence_type", required=True)
         if evidence_kind not in {"test", "benchmark", "source_review"}:
             raise ValueError("verification receipt has unsupported evidence_type")
         if type(mutation_generation) is not int:
@@ -259,12 +259,19 @@ class VerificationReceipt:
             raise ValueError("verification receipt mutation_generation must be a non-negative integer")
         observed_at = data["observed_at"]
         expires_at = data["expires_at"]
-        if type(observed_at) not in (int, float) or not math.isfinite(observed_at) or observed_at < 0:
+        try:
+            observed_finite = type(observed_at) in (int, float) and math.isfinite(observed_at)
+        except (OverflowError, TypeError, ValueError):
+            observed_finite = False
+        if not observed_finite or observed_at < 0:
             raise ValueError("verification receipt observed_at must be a finite nonnegative number")
-        if expires_at is not None and (
-            type(expires_at) not in (int, float) or not math.isfinite(expires_at) or expires_at < 0
-        ):
-            raise ValueError("verification receipt expires_at must be null or a finite nonnegative number")
+        if expires_at is not None:
+            try:
+                expires_finite = type(expires_at) in (int, float) and math.isfinite(expires_at)
+            except (OverflowError, TypeError, ValueError):
+                expires_finite = False
+            if not expires_finite or expires_at < 0:
+                raise ValueError("verification receipt expires_at must be null or a finite nonnegative number")
         details = data["details"]
         if not isinstance(details, Mapping):
             raise ValueError("verification receipt details must be a mapping")
@@ -654,6 +661,23 @@ class CompletionResult:
         return payload
 
 
+def _trusted_criterion_mutation_generations(
+    state_data: Mapping[str, Any], criteria: Sequence[str], generation: int,
+) -> dict[str, int] | None:
+    from .verified_execution import MUTATION_FRESHNESS_KEY
+
+    raw = state_data.get(MUTATION_FRESHNESS_KEY)
+    if (type(raw) is not dict or set(raw) != {"generation", "criteria"}
+            or type(raw["generation"]) is not int or raw["generation"] != generation
+            or type(raw["criteria"]) is not dict
+            or set(raw["criteria"]) != set(criteria)):
+        return None
+    if any(type(value) is not int or not 0 <= value <= generation
+           for value in raw["criteria"].values()):
+        return None
+    return dict(raw["criteria"])
+
+
 def evaluate_completion_receipts(
     task_id: str,
     required_criteria: tuple[str, ...] | list[str],
@@ -663,6 +687,7 @@ def evaluate_completion_receipts(
     valid_owners: Any | None = None,
     repository_revision: str = "",
     mutation_generation: int = 0,
+    criterion_mutation_generations: Mapping[str, int] | None = None,
     mapped_receipt_ids: Mapping[str, str] | None = None,
     artifact_store: Any | None = None,
     require_repository_revision: bool = False,
@@ -680,6 +705,7 @@ def evaluate_completion_receipts(
     now: float | None = None,
     evidence_store: Any | None = None,
     required_evidence_types: Mapping[str, str] | None = None,
+    execution_config: Mapping[str, Any] | None = None,
 ) -> CompletionResult:
     """Apply shared receipt gates to durable tasks and work-order handoffs.
 
@@ -753,12 +779,19 @@ def evaluate_completion_receipts(
     mappings = mapped_receipt_ids or {}
 
     for criterion in criteria:
-        # Project-mandated commands retain their established evidence classification.
-        kind = (required_evidence_types or {}).get(criterion, DEFAULT_EVIDENCE_TYPE)
-        if criterion in rule_criteria or criterion in (configured_commands or {}):
-            configured_command = (configured_commands or {}).get(criterion)
-            kind = classify_verification_command(configured_command) if configured_command else DEFAULT_EVIDENCE_TYPE
+        criterion_generation = (
+            criterion_mutation_generations.get(criterion, expected_generation)
+            if criterion_mutation_generations is not None else expected_generation
+        )
+        kind = (required_evidence_types or {}).get(criterion)
         if criterion in unavailable_rule_criteria:
+            unsatisfied.append(criterion)
+            continue
+        if kind not in {"test", "benchmark", "source_review"}:
+            unsatisfied.append(criterion)
+            continue
+        configured_command = (configured_commands or {}).get(criterion)
+        if configured_command and classify_verification_command(configured_command) != kind:
             unsatisfied.append(criterion)
             continue
         receipt = latest_by_criterion.get(criterion)
@@ -779,7 +812,7 @@ def evaluate_completion_receipts(
             and mappings.get(criterion) != receipt.receipt_id
             and receipt.is_fresh(current_time)
             and (not expected_revision or receipt.repository_revision == expected_revision)
-            and receipt.mutation_generation == expected_generation
+            and receipt.mutation_generation == criterion_generation
         ):
             unsatisfied.append(criterion)
         elif not _receipt_evidence_matches(
@@ -816,9 +849,12 @@ def evaluate_completion_receipts(
             unsatisfied.append(criterion)
         elif not receipt.is_fresh(current_time):
             stale.append(criterion)
-        elif expected_revision and receipt.repository_revision != expected_revision:
+        elif (expected_revision and receipt.repository_revision != expected_revision
+              and not (kind in {"source_review", "test", "benchmark"} and _receipt_inputs_unchanged(
+                  receipt, artifact_store, trusted_repository_root, execution_config,
+              ))):
             stale.append(criterion)
-        elif receipt.mutation_generation != expected_generation:
+        elif receipt.mutation_generation != criterion_generation:
             stale.append(criterion)
         elif mapped_receipt_ids is not None and mappings.get(criterion) != receipt.receipt_id:
             unsatisfied.append(criterion)
@@ -1109,6 +1145,86 @@ def _receipt_evidence_matches(
     )
 
 
+def _receipt_inputs_unchanged(
+    receipt: VerificationReceipt, artifact_store: Any | None, root: str | Path,
+    execution_config: Mapping[str, Any] | None,
+) -> bool:
+    """Reuse old proof only when its exact criterion-scoped files still match."""
+    if artifact_store is None or not str(root or "").strip():
+        return False
+    try:
+        artifact = artifact_store.get(receipt.evidence_id, max_chars=50_000)
+        command_evidence = receipt.evidence_type in {"test", "benchmark"}
+        artifact_kind = "command_verification" if command_evidence else "source_review"
+        proof_kind = "work_command_verification" if command_evidence else "work_source_review"
+        if (not isinstance(artifact, Mapping) or artifact.get("success") is not True
+                or artifact.get("artifact_id") != receipt.evidence_id
+                or artifact.get("kind") != artifact_kind
+                or artifact.get("next_offset") is not None
+                or not isinstance(artifact.get("text"), str)):
+            return False
+        text = artifact["text"]
+        if "art_" + hashlib.sha256((artifact_kind + "\0" + text).encode("utf-8")).hexdigest()[:24] != receipt.evidence_id:
+            return False
+        proof = json.loads(text)
+        if (not isinstance(proof, Mapping) or proof.get("kind") != proof_kind
+                or proof.get("passed") is not True or proof.get("task_id") != receipt.task_id
+                or proof.get("owner") != receipt.owner
+                or proof.get("repository_revision") != receipt.repository_revision
+                or proof.get("mutation_generation") != receipt.mutation_generation):
+            return False
+        if command_evidence and (
+            proof.get("criterion") != receipt.criterion
+            or proof.get("command_id") != receipt.command_id
+            or proof.get("command_classification") != receipt.evidence_type
+            or type(proof.get("exit_code")) is not int or proof.get("exit_code") != 0
+        ):
+            return False
+        scopes = proof.get("criterion_input_sha256")
+        inputs = scopes.get(receipt.criterion) if isinstance(scopes, Mapping) else None
+        if not isinstance(inputs, Mapping) or not inputs or len(inputs) > 512:
+            return False
+        base = Path(root).resolve(strict=True)
+        if not isinstance(execution_config, Mapping):
+            return False
+        from .execution_source_context import criterion_review_paths
+
+        expected_paths = criterion_review_paths(execution_config, receipt.criterion, str(base))
+        if expected_paths is None or set(inputs) != set(expected_paths):
+            return False
+        from .repo_tools import RepositoryTools
+
+        total_bytes = 0
+        for relative, expected in inputs.items():
+            if (type(relative) is not str or not relative or len(relative) > 360
+                    or "\\" in relative or relative.startswith("/")
+                    or any(part in {"", ".", ".."} for part in relative.split("/"))
+                    or type(expected) is not str or re.fullmatch(r"[0-9a-f]{64}", expected) is None):
+                return False
+            candidate = base / relative
+            before = RepositoryTools._resolve_inventory_path_safe_with_stat(
+                base, candidate, resolved_base=base,
+            )
+            if before is None or not os.path.isfile(candidate) or before[2].st_size > 512_000:
+                return False
+            total_bytes += int(before[2].st_size)
+            if total_bytes > 32_000_000:
+                return False
+            with candidate.open("rb") as stream:
+                content = stream.read(512_001)
+            after = RepositoryTools._resolve_inventory_path_safe_with_stat(
+                base, candidate, resolved_base=base,
+            )
+            if (len(content) > 512_000 or after is None
+                    or any(getattr(after[2], field) != getattr(before[2], field)
+                           for field in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"))
+                    or hashlib.sha256(content).hexdigest() != expected):
+                return False
+        return True
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError, json.JSONDecodeError):
+        return False
+
+
 class VerificationStore:
     def __init__(
         self,
@@ -1123,6 +1239,7 @@ class VerificationStore:
         self.artifact_store = artifact_store
         self.evidence_store = evidence_store
         self.command_execution_record_lookup: Any | None = None
+        self.active_task_operation_count_lookup: Any | None = None
         self.require_execution_provenance = False
         if task_store is not None:
             set_verification_store = getattr(task_store, "set_verification_store", None)
@@ -1145,6 +1262,10 @@ class VerificationStore:
         """Install the trusted CommandBroker scope-checking provenance lookup."""
         self.command_execution_record_lookup = lookup if callable(lookup) else None
         self.require_execution_provenance = True
+
+    def set_active_task_operation_count_lookup(self, lookup: Any | None) -> None:
+        """Install the task-bound async job registry lookup for progress projection."""
+        self.active_task_operation_count_lookup = lookup if callable(lookup) else None
 
     def _init_tables(self) -> None:
         if self._initialized or not self.state_store.enabled:
@@ -1615,6 +1736,99 @@ class VerificationStore:
             change.rollback_description,
             change.created_at,
         )
+        with closing(connect_sqlite(self.state_store.db_path)) as con:
+            saved = con.execute(
+                "SELECT task_id, affected_paths, affected_symbols, expected_impact, rollback_description, created_at "
+                "FROM agent_change_intents WHERE change_id = ?",
+                (change.change_id,),
+            ).fetchone()
+        existing_event = self.state_store.event_by_idempotency_key(
+            event.stream_id, event.idempotency_key
+        )
+        if saved is not None or existing_event is not None:
+            if (
+                saved is None
+                or existing_event is None
+                or tuple(saved) != expected
+                or existing_event.kind != event.kind
+                or existing_event.payload != event.payload
+            ):
+                raise ValueError("change_id already belongs to different change intent")
+            return change
+        # Advance freshness before publishing the intent. If this CAS fails,
+        # callers cannot proceed with the repository mutation. If event
+        # persistence later fails, the extra invalidation is conservative.
+        if self.task_store is not None and change.task_id:
+            try:
+                task = self.task_store.get(change.task_id)
+                if task is not None:
+                    current_sd = dict(task.checkpoint.state_data or {})
+                    old_generation = current_sd.get("mutation_generation", 0)
+                    if type(old_generation) is not int or old_generation < 0:
+                        raise ValueError("task mutation_generation is invalid")
+                    generation = old_generation + 1
+                    current_sd["mutation_generation"] = generation
+                    execution_config = task.contract.slo_profile.get("verified_execution")
+                    selective = False
+                    if isinstance(execution_config, Mapping):
+                        from .execution_inventory import check_repository_scope
+                        from .agent_tasks import _task_scope_root
+                        from .verified_execution import (
+                            MUTATION_FRESHNESS_KEY,
+                            mutation_affected_criteria,
+                        )
+
+                        criteria = tuple(task.contract.acceptance_criteria)
+                        criterion_generations = _trusted_criterion_mutation_generations(
+                            current_sd, criteria, old_generation,
+                        )
+                        if criterion_generations is None:
+                            criterion_generations = {criterion: old_generation for criterion in criteria}
+                        impacted: set[str] | None = None
+                        root = _task_scope_root(task)
+                        if root:
+                            try:
+                                scope = check_repository_scope(
+                                    execution_config, root,
+                                    reviewer_public_keys=getattr(
+                                        getattr(self, "task_store", None), "problem_reviewer_public_keys", {},
+                                    ),
+                                    requester_id=task.owner,
+                                )
+                            except (OSError, RuntimeError, TypeError, ValueError):
+                                scope = {"complete": False}
+                            if scope.get("complete") is True:
+                                impacted = mutation_affected_criteria(
+                                    criteria, execution_config,
+                                    change.affected_paths, change.affected_symbols,
+                                    repository_root=root,
+                                )
+                        if impacted is None:
+                            impacted = set(criteria)
+                        for criterion in impacted:
+                            criterion_generations[criterion] = generation
+                        current_sd[MUTATION_FRESHNESS_KEY] = {
+                            "generation": generation,
+                            "criteria": criterion_generations,
+                        }
+                        selective = True
+                    affected = list(dict.fromkeys(list(task.checkpoint.affected_paths or ()) + list(change.affected_paths or ())))
+                    from .agent_tasks import TaskCheckpoint
+
+                    new_chk = TaskCheckpoint(
+                        phase=task.checkpoint.phase,
+                        next_action=task.checkpoint.next_action,
+                        affected_paths=tuple(affected),
+                        evidence_ids=task.checkpoint.evidence_ids,
+                        state_data=current_sd,
+                    )
+                    self.task_store.checkpoint(
+                        change.task_id, new_chk, actor="agent",
+                        idempotency_key=f"chg_gen_{change.change_id}_{generation}",
+                        _allow_server_mutation_freshness_refresh=selective,
+                    )
+            except KeyError:
+                pass
         def _do_save(con: Any) -> list[AgentEvent]:
             published: list[AgentEvent] = []
             with write_transaction(
@@ -1661,26 +1875,6 @@ class VerificationStore:
                 publish_committed(published)
         finally:
             con.close()
-        if self.task_store is not None and change.task_id:
-            try:
-                task = self.task_store.get(change.task_id)
-                if task is not None:
-                    current_sd = dict(task.checkpoint.state_data or {})
-                    gen = int(current_sd.get("mutation_generation", 0) or 0) + 1
-                    current_sd["mutation_generation"] = gen
-                    affected = list(dict.fromkeys(list(task.checkpoint.affected_paths or ()) + list(change.affected_paths or ())))
-                    from .agent_tasks import TaskCheckpoint
-
-                    new_chk = TaskCheckpoint(
-                        phase=task.checkpoint.phase,
-                        next_action=task.checkpoint.next_action,
-                        affected_paths=tuple(affected),
-                        evidence_ids=task.checkpoint.evidence_ids,
-                        state_data=current_sd,
-                    )
-                    self.task_store.checkpoint(change.task_id, new_chk, actor="agent", idempotency_key=f"chg_gen_{change.change_id}")
-            except KeyError:
-                pass
         return change
 
     def record_outcome(self, outcome: OutcomeRecord) -> OutcomeRecord:
@@ -1771,7 +1965,15 @@ class VerificationStore:
         mappings: Any = (),
         records: Any = (),
         consistency: Mapping[str, Any] | None = None,
+        obligation_offset: int = 0,
+        obligation_limit: int = 12,
     ) -> CompletionResult:
+        from .verified_execution import MAX_PREVIEW
+
+        if type(obligation_offset) is not int or not 0 <= obligation_offset <= (1 << 31) - 1:
+            raise ValueError("obligation page bounds are invalid")
+        if type(obligation_limit) is not int or not 1 <= obligation_limit <= MAX_PREVIEW:
+            raise ValueError("obligation page bounds are invalid")
         wants_consistency = bool(include_consistency or consistency_guard is not None or consistency is not None)
         if not self.state_store.enabled or not self.state_store.db_path.exists():
             return CompletionResult(
@@ -1803,6 +2005,9 @@ class VerificationStore:
             state_data.get("mutation_generation", 0)
             if current_mutation_generation is None
             else current_mutation_generation
+        )
+        criterion_generations = _trusted_criterion_mutation_generations(
+            state_data, required_criteria, expected_generation,
         )
         expected_owner = str(task_state.owner or "").strip() if task_state else ""
         adopted_owners = set(state_data.get("adopted_owners", []) or []) if isinstance(state_data, Mapping) else set()
@@ -1875,6 +2080,7 @@ class VerificationStore:
             valid_owners=valid_owners,
             repository_revision=expected_revision,
             mutation_generation=expected_generation,
+            criterion_mutation_generations=criterion_generations,
             mapped_receipt_ids=(task_state.verification_receipts if task_state else None),
             artifact_store=self.artifact_store,
             require_repository_revision=repo_bound and has_trusted_current_revision,
@@ -1890,6 +2096,10 @@ class VerificationStore:
             now=current_time,
             evidence_store=self.evidence_store,
             required_evidence_types=contract_evidence_types(task_state.contract) if task_state else None,
+            execution_config=(
+                task_state.contract.slo_profile.get("verified_execution", {})
+                if task_state and isinstance(task_state.contract.slo_profile, Mapping) else None
+            ),
         )
         if repo_bound and not has_trusted_current_revision:
             gated = CompletionResult(
@@ -1970,6 +2180,8 @@ class VerificationStore:
                 receipt_observed_at={receipt.criterion: receipt.observed_at for receipt in visible_receipts},
                 include_verified_criteria=True,
                 confirmation_dependencies=problem_confirmation_dependencies(problem_registry),
+                obligation_offset=obligation_offset,
+                obligation_limit=obligation_limit,
             )
             if retired_receipts:
                 execution["revision_stale_criteria"] = sorted(retired_receipts)
@@ -1995,6 +2207,11 @@ class VerificationStore:
 
             scope_check = check_repository_scope(
                 task_state.contract.slo_profile[EXECUTION_KEY], trusted_repository_root,
+                code_index=getattr(self, "code_index", None),
+                reviewer_public_keys=getattr(
+                    getattr(self, "task_store", None), "problem_reviewer_public_keys", {},
+                ),
+                requester_id=task_state.owner,
             )
             if scope_check:
                 execution["scope_check"] = scope_check
@@ -2022,16 +2239,91 @@ class VerificationStore:
                 repository_revision=expected_revision, mutation_generation=expected_generation,
                 valid_owners=valid_owners,
             ) if isinstance(next_obligation, dict) else 0
-            from .execution_progress import repeated_checkpoint_count
+            from .execution_progress import (
+                checkpoint_churn_count, repeated_checkpoint_count, repeated_checkpoint_cycle_count,
+                repeated_completion_attempt_count,
+            )
+            task_event_store = getattr(getattr(self, "task_store", None), "state_store", None)
+            active_operation_count = None
+            lookup_active_operations = getattr(self, "active_task_operation_count_lookup", None)
+            if callable(lookup_active_operations):
+                try:
+                    count = lookup_active_operations(task_id)
+                    if type(count) is int and count >= 0:
+                        active_operation_count = count
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    pass
 
             execution["progress"] = evidence_progress(
                 repeated_failure_count=repeated_failures,
                 repeated_checkpoint_count=repeated_checkpoint_count(task_state, now=current_time),
+                repeated_checkpoint_cycle_count=repeated_checkpoint_cycle_count(task_state, now=current_time),
+                checkpoint_churn_count=checkpoint_churn_count(task_state, now=current_time),
+                repeated_completion_attempt_count=repeated_completion_attempt_count(
+                    task_event_store, task_state, repository_revision=expected_revision,
+                    now=current_time,
+                ),
+                blocking_problem_count=problems.get("blocking_open", 0),
+                checkpoint_blocker_count=len(task_state.checkpoint.blockers),
+                active_operation_count=active_operation_count,
+                scope_drift=(isinstance(execution.get("scope_check"), dict)
+                             and execution["scope_check"].get("status") in {
+                                 "scope_changed", "semantic_impact_changed", "partition_manifest_changed",
+                             }),
+                scope_incomplete=(isinstance(execution.get("scope_check"), dict)
+                                  and execution["scope_check"].get("complete") is not True),
+                knowledge_incomplete=(isinstance(execution.get("knowledge_check"), dict)
+                                      and execution["knowledge_check"].get("complete") is not True),
                 created_at=task_state.created_at, now=current_time,
                 active=task_state.status.value in {"active", "verifying"}, complete=is_complete,
                 observed_receipt_times=[receipt.observed_at for receipt in visible_receipts
                                         if receipt.criterion in satisfied and receipt.criterion not in blocking_criteria],
             )
+            execution["contract_revision"] = task_state.checkpoint.state_data.get("contract_revision", 1)
+            migration_state = task_state.checkpoint.state_data.get("vee_migration")
+            if (isinstance(migration_state, dict)
+                    and migration_state.get("requires_recontract") is True):
+                execution["migration_recovery"] = {
+                    "required": True,
+                    "reason": "The update migrated this task with placeholder evidence types.",
+                    "action": (
+                        "The task owner must review every criterion and set its evidence_type "
+                        "to source_review, test, or benchmark through a revision-checked graph change. "
+                        "The placeholder source_review value is not proof."
+                    ),
+                }
+            from .execution_critic import CRITIC_REVIEW_STATE_KEY, project_critic_review
+
+            stored_critic_review = task_state.checkpoint.state_data.get(CRITIC_REVIEW_STATE_KEY)
+            projected_critic_review = None
+            if stored_critic_review is not None:
+                try:
+                    projected_critic_review = project_critic_review(
+                        stored_critic_review, task_id=task_id,
+                        repository_revision=expected_revision,
+                        mutation_generation=expected_generation,
+                        contract_revision=execution["contract_revision"],
+                    )
+                    execution["critic_review"] = projected_critic_review
+                except (TypeError, ValueError):
+                    projected_critic_review = {
+                        "status": "invalid", "identity_verified": False,
+                        "reviewer_identity": "unknown", "repository_revision": "unknown",
+                        "reason": "stored critic review failed server validation; request a fresh independent critic review",
+                        "findings": [],
+                    }
+                    execution["critic_review"] = projected_critic_review
+            from .execution_critic import critic_review_gate
+
+            critic_required = task_state.contract.slo_profile[EXECUTION_KEY].get(
+                "require_independent_critic", False,
+            )
+            critic_ready, critic_blocker = critic_review_gate(critic_required, projected_critic_review)
+            execution["critic_review_required"] = critic_required
+            if not critic_ready:
+                execution["critic_review_blocker"] = critic_blocker
+                execution["ready_for_completion_attempt"] = False
+                is_complete = False
         return CompletionResult(
             task_id=task_id,
             complete=is_complete,
@@ -2042,6 +2334,64 @@ class VerificationStore:
             consistency=audit,
             execution=execution,
         )
+
+    def receipt_history_page(self, task_id: str, *, offset: int, limit: int) -> dict[str, Any]:
+        from .verified_execution import MAX_PREVIEW
+
+        task_key = str(task_id or "").strip()
+        if not task_key:
+            raise ValueError("task_id required")
+        if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+            raise ValueError("receipt history offset is invalid")
+        if type(limit) is not int or not 1 <= limit <= MAX_PREVIEW:
+            raise ValueError("receipt history limit is invalid")
+        self._init_tables()
+
+        def _fetch() -> tuple[Any, list[Any]]:
+            with closing(connect_sqlite(self.state_store.db_path)) as con:
+                con.execute("BEGIN")
+                summary = con.execute(
+                    """
+                    SELECT COUNT(*), MIN(receipt_id), MAX(receipt_id), MAX(observed_at)
+                    FROM agent_verification_receipts WHERE task_id = ?
+                    """,
+                    (task_key,),
+                ).fetchone()
+                rows = con.execute(
+                    """
+                    SELECT receipt_id, task_id, criterion, change_intent_id, evidence_id,
+                           command_id, repository_revision, observed_at, expires_at,
+                           passed, details
+                    FROM agent_verification_receipts
+                    WHERE task_id = ?
+                    ORDER BY observed_at DESC, receipt_id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (task_key, limit, offset),
+                ).fetchall()
+                return summary, rows
+
+        summary, rows = retry_busy(_fetch, retries=5, base_delay_seconds=0.02)
+        total = int(summary[0])
+        receipts = [_stored_receipt(row).to_dict() for row in rows]
+        next_offset = offset + len(receipts) if offset + len(receipts) < total else None
+        snapshot_id = hashlib.sha256(json_dumps({
+            "count": total,
+            "oldest_receipt_id": summary[1],
+            "newest_receipt_id": summary[2],
+            "latest_observed_at": summary[3],
+        }).encode("utf-8")).hexdigest()
+        return {
+            "success": True,
+            "task_id": task_key,
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+            "has_more": next_offset is not None,
+            "next_offset": next_offset,
+            "snapshot_id": snapshot_id,
+            "receipts": receipts,
+        }
 
     def export_receipts(
         self,

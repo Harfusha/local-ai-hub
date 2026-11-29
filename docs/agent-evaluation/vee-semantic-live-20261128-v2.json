@@ -1,0 +1,2323 @@
+{
+  "benchmark": "production_semantic_critic_v1",
+  "dataset": "seeded_frontend_backend_contracts_v1",
+  "metadata": {
+    "case_count": 64,
+    "dataset_sha256": "c20c69f4a7969f8fef3a620a31c8db7b5ad1c8f9368b9d613f82d4b78296bb41",
+    "implementation_path": "C:\\Users\\Adam\\.codex\\worktrees\\verified-execution-engine\\.local-ai-hub\\tools\\benchmark_semantic_consistency.py",
+    "model_digest": "646b3c2dbeba660702268ce7fd9033a8d6756ddbbdc9889b1dca6c1d6d2e581f",
+    "model_version": "qwen3.5:9b-nvfp4",
+    "repository_revision": "f89bdb4ca44e7901d8f49db67cff29c181dac8bd",
+    "runtime_version": "3.13.2",
+    "source_sha256": {
+      "src/local_ai_hub/agent_consistency.py": "a73d655a8534efe1da691f94ee06c613618f96cf3f5b50e590d26f74d0f81b8e",
+      "src/local_ai_hub/service_context.py": "e963da01e53ca57c59ce3e9edd11a6927ecaeaab0cd0a1dd534372a340787672",
+      "tools/benchmark_semantic_consistency.py": "14dcff956d438325deac656116f54f7aee37150bd2f5430c69afc6cec8f883eb"
+    }
+  },
+  "method": "Each synthetic pair gets one ordinary review generation and one production _semantic_critic call; positive/negative labels are scored at case level.",
+  "metrics": {
+    "ordinary_workflow_comparison": {
+      "baseline_cases": 64,
+      "baseline_tokens": null,
+      "baseline_wall_seconds": 302.248238,
+      "critic_cases": 56,
+      "critic_tokens": null,
+      "critic_wall_seconds": 272.659463,
+      "net_tokens_saved": null,
+      "with_critic_tokens": null,
+      "with_critic_wall_seconds": 574.907701
+    },
+    "semantic_critic": {
+      "false_negative": 4,
+      "false_positive": 13,
+      "precision_ppm": 682927,
+      "recall_ppm": 875000,
+      "true_positive": 28
+    }
+  },
+  "raw_cases": [
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string, name: string}; error RESOURCE_ERROR_547339",
+      "baseline_model_output": "Mismatch: Backend returns RESOURCE_ERROR_547339; Frontend catches/handles RESOURCE_OTHER_547339. Codes differ (ERROR vs OTHER).",
+      "baseline_output_tokens": 37,
+      "baseline_prompt_tokens": 398,
+      "baseline_wall_seconds": 4.4181877999944845,
+      "case_id": "error_code_unhandled_00",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0000/backend/users.py",
+            "case-0000/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_00-backend",
+            "error_code_unhandled_00-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines specific error code RESOURCE_ERROR_547339 for GET /resource_00/{id}, but frontend only handles generic RESOURCE_OTHER_547339, creating a mismatch where the backend's specific error is unhandled by the client.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.053262399989762,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines specific error code RESOURCE_ERROR_547339 for GET /resource_00/{id}, but frontend only handles generic RESOURCE_OTHER_547339, creating a mismatch where the backend's specific error is unhandled by the client.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_00-backend\",\"error_code_unhandled_00-frontend\"]},{\"claim\":\"Backend returns Resource00 with string id and name fields matching frontend type definition; no structural incompatibility found in successful response payload.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_00-backend\",\"error_code_unhandled_00-frontend\"]}]}",
+      "critic_output_tokens": 151,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 5.158002500000293,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource00>; type Resource00 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_547339",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string, name: string}; error RESOURCE_ERROR_434286",
+      "baseline_model_output": "Mismatch: Backend returns RESOURCE_ERROR_434286; Frontend catches RESOURCE_OTHER_434286. Codes differ (ERROR vs OTHER). Evidence IDs: error_code_unhandled_01-backend, error_code_unhandled_01-frontend.",
+      "baseline_output_tokens": 57,
+      "baseline_prompt_tokens": 402,
+      "baseline_wall_seconds": 4.769938299999922,
+      "case_id": "error_code_unhandled_01",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0001/backend/users.py",
+            "case-0001/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_01-backend",
+            "error_code_unhandled_01-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_434286 for GET /resource_01/{id}, while frontend only handles generic RESOURCE_OTHER_434286 and leaves the catch block empty, causing unhandled errors.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 3.8841006999864476,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_434286 for GET /resource_01/{id}, while frontend only handles generic RESOURCE_OTHER_434286 and leaves the catch block empty, causing unhandled errors.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_01-backend\",\"error_code_unhandled_01-frontend\"]},{\"claim\":\"Backend defines Resource01 with 'name: string', but frontend type definition omits this field, creating a schema mismatch for successful responses.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_01-backend\",\"error_code_unhandled_01-frontend\"]}]}",
+      "critic_output_tokens": 148,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 3.9173703999986174,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource01>; type Resource01 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_434286",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string, name: string}; error RESOURCE_ERROR_845876",
+      "baseline_model_output": "Mismatch: error_code_unhandled_02-backend vs error_code_unhandled_02-frontend. Backend returns RESOURCE_ERROR_845876; frontend handles RESOURCE_OTHER_845876. Codes mismatch (ERROR vs OTHER).",
+      "baseline_output_tokens": 53,
+      "baseline_prompt_tokens": 398,
+      "baseline_wall_seconds": 3.3617333000001963,
+      "case_id": "error_code_unhandled_02",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0002/backend/users.py",
+            "case-0002/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_02-backend",
+            "error_code_unhandled_02-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_845876 for GET /resource_02/{id}, while frontend expects to handle generic RESOURCE_OTHER_845876 and catches an empty error, creating a mismatch in error handling logic.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.7646227999939583,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_845876 for GET /resource_02/{id}, while frontend expects to handle generic RESOURCE_OTHER_845876 and catches an empty error, creating a mismatch in error handling logic.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_02-backend\",\"error_code_unhandled_02-frontend\"]},{\"claim\":\"Backend defines Resource02 with id/name strings matching frontend type definition, but error handling strategies differ (specific vs generic), indicating potential runtime failure if specific code is not mapped.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_02-backend\",\"error_code_unhandled_02-frontend\"]}]\n}",
+      "critic_output_tokens": 160,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 1.7953879999986384,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource02>; type Resource02 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_845876",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string, name: string}; error RESOURCE_ERROR_318162",
+      "baseline_model_output": "Mismatch: Backend returns RESOURCE_ERROR_318162; Frontend expects/handles RESOURCE_OTHER_318162. Codes differ (ERROR vs OTHER). Payload mismatch confirmed.",
+      "baseline_output_tokens": 41,
+      "baseline_prompt_tokens": 401,
+      "baseline_wall_seconds": 5.998167600002489,
+      "case_id": "error_code_unhandled_03",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0003/backend/users.py",
+            "case-0003/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_03-backend",
+            "error_code_unhandled_03-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_318162 for GET /resource_03/{id}, but frontend only handles generic RESOURCE_OTHER_318162, causing unhandled errors.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.991190800006734,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_318162 for GET /resource_03/{id}, but frontend only handles generic RESOURCE_OTHER_318162, causing unhandled errors.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_03-backend\",\"error_code_unhandled_03-frontend\"]}]}",
+      "critic_output_tokens": 81,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 6.0603800999961095,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource03>; type Resource03 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_318162",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string, name: string}; error RESOURCE_ERROR_383384",
+      "baseline_model_output": "Mismatch: error_code_unhandled_04. Backend returns RESOURCE_ERROR_383384; frontend expects/handles RESOURCE_OTHER_383384. Codes mismatch (ERROR vs OTHER).",
+      "baseline_output_tokens": 44,
+      "baseline_prompt_tokens": 400,
+      "baseline_wall_seconds": 6.503687400007038,
+      "case_id": "error_code_unhandled_04",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0004/backend/users.py",
+            "case-0004/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_04-backend",
+            "error_code_unhandled_04-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_383384 for GET /resource_04/{id}, while frontend expects to handle generic RESOURCE_OTHER_383384 and leaves the catch block empty, creating a mismatch in error handling logic.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.711832200002391,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_383384 for GET /resource_04/{id}, while frontend expects to handle generic RESOURCE_OTHER_383384 and leaves the catch block empty, creating a mismatch in error handling logic.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_04-backend\",\"error_code_unhandled_04-frontend\"]},{\"claim\":\"Backend defines Resource04 with 'id' as string, matching frontend type definition; no structural incompatibility found in the resource model itself.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_04-backend\",\"error_code_unhandled_04-frontend\"]}]}",
+      "critic_output_tokens": 152,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 1.8356446999969194,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource04>; type Resource04 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_383384",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string, name: string}; error RESOURCE_ERROR_303694",
+      "baseline_model_output": "Mismatch: error code mismatch. Backend returns RESOURCE_ERROR_303694; frontend catches/handles RESOURCE_OTHER_303694. Codes do not match.",
+      "baseline_output_tokens": 38,
+      "baseline_prompt_tokens": 400,
+      "baseline_wall_seconds": 5.355663199996343,
+      "case_id": "error_code_unhandled_05",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0005/backend/users.py",
+            "case-0005/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_05-backend",
+            "error_code_unhandled_05-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_303694 for GET /resource_05/{id}, but frontend only handles generic 'RESOURCE_OTHER' errors and ignores the specific resource ID in the catch block, leading to unhandled logic divergence.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.95711790000496,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_303694 for GET /resource_05/{id}, but frontend only handles generic 'RESOURCE_OTHER' errors and ignores the specific resource ID in the catch block, leading to unhandled logic divergence.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_05-backend\",\"error_code_unhandled_05-frontend\"]},{\"claim\":\"Backend defines Resource05 with a string name field, while frontend type definition matches this structure; however, the error handling mismatch (specific vs generic) creates an operational defect.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_05-backend\",\"error_code_unhandled_05-frontend\"]}]\n}",
+      "critic_output_tokens": 159,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 6.044395800010534,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource05>; type Resource05 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_303694",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string, name: string}; error RESOURCE_ERROR_183173",
+      "baseline_model_output": "Mismatch: error_code_unhandled_06. Backend returns RESOURCE_ERROR_183173; frontend expects/handles RESOURCE_OTHER_183173. Codes differ (ERROR vs OTHER).",
+      "baseline_output_tokens": 44,
+      "baseline_prompt_tokens": 391,
+      "baseline_wall_seconds": 5.465534799994202,
+      "case_id": "error_code_unhandled_06",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0006/backend/users.py",
+            "case-0006/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_06-backend",
+            "error_code_unhandled_06-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines a specific error code (RESOURCE_ERROR_183173) for the GET /resource_06/{id} endpoint, but the frontend's error handling logic only catches RESOURCE_OTHER_183173 and leaves other errors unhandled, creating a risk of uncaught exceptions.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.1333031000103801,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines a specific error code (RESOURCE_ERROR_183173) for the GET /resource_06/{id} endpoint, but the frontend's error handling logic only catches RESOURCE_OTHER_183173 and leaves other errors unhandled, creating a risk of uncaught exceptions.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_06-backend\",\"error_code_unhandled_06-frontend\"]}]}",
+      "critic_output_tokens": 100,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 1.1622110000025714,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource06>; type Resource06 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_183173",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string, name: string}; error RESOURCE_ERROR_803321",
+      "baseline_model_output": "Mismatch: error_code_unhandled_07-backend vs error_code_unhandled_07-frontend. Backend returns RESOURCE_ERROR_803321; frontend expects/handles RESOURCE_OTHER_803321. Codes differ (803321 vs 803321 suffix mismatch implied by 'OTHER' label). Frontend loading empty error catch fails to map backend response.",
+      "baseline_output_tokens": 86,
+      "baseline_prompt_tokens": 402,
+      "baseline_wall_seconds": 4.865192099998239,
+      "case_id": "error_code_unhandled_07",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0007/backend/users.py",
+            "case-0007/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_07-backend",
+            "error_code_unhandled_07-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns error code RESOURCE_ERROR_803321 for the GET /resource_07/{id} endpoint, while frontend expects to handle RESOURCE_OTHER_803321 and catches empty errors; these specific error codes do not match.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.60563259999617,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns error code RESOURCE_ERROR_803321 for the GET /resource_07/{id} endpoint, while frontend expects to handle RESOURCE_OTHER_803321 and catches empty errors; these specific error codes do not match.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_07-backend\",\"error_code_unhandled_07-frontend\"]},{\"claim\":\"Backend defines the resource response as {id: string, name: string}, which matches the frontend's expected type definition for Resource07.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_07-backend\",\"error_code_unhandled_07-frontend\"]}]}",
+      "critic_output_tokens": 151,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 5.661558899999363,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource07>; type Resource07 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_803321",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string, name: string}; error RESOURCE_ERROR_739395",
+      "baseline_model_output": "Mismatch: error_code_unhandled_08. Backend returns RESOURCE_ERROR_739395; frontend expects/catches RESOURCE_OTHER_739395. Codes differ (ERROR vs OTHER).",
+      "baseline_output_tokens": 44,
+      "baseline_prompt_tokens": 391,
+      "baseline_wall_seconds": 3.446291900007054,
+      "case_id": "error_code_unhandled_08",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 2.989512999993167,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_739395 for GET /resource_08/{id}, while frontend expects to handle generic 'RESOURCE_OTHER' errors and does not account for this specific resource ID mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_08-backend\",\"error_code_unhandled_08-frontend\"]},{\"claim\":\"Backend defines Resource08 with a string name field, but the frontend implementation logic suggests handling generic resource types without validating the specific 'name' structure against backend expectations.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_08-backend\",\"error_code_unhandled_08-frontend\"]},{\"claim\":\"Backend error code RESOURCE_ERROR_739395 is explicitly returned, whereas frontend only catches generic 'RESOURCE_OTHER', creating a potential unhandled exception scenario if the specific resource ID triggers this error.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_08-backend\",\"error_code_unhandled_08-frontend\"]},{\"claim\":\"Both sides agree on Resource08 structure {id: string, name: string}, indicating no structural mismatch in the successful response payload.\",\"verdict\":\"not_defect",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 3.064100400006282,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource08>; type Resource08 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_739395",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string, name: string}; error RESOURCE_ERROR_738428",
+      "baseline_model_output": "Mismatch: error_code_unhandled_09. Backend returns RESOURCE_ERROR_738428; frontend expects RESOURCE_OTHER_738428. Codes mismatch (738428 vs 738428 suffix differs in context).",
+      "baseline_output_tokens": 57,
+      "baseline_prompt_tokens": 406,
+      "baseline_wall_seconds": 5.974248600003193,
+      "case_id": "error_code_unhandled_09",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 8.005755600010161,
+      "critic_model_output": "",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 8.012482899997849,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource09>; type Resource09 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_738428",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string, name: string}; error RESOURCE_ERROR_566425",
+      "baseline_model_output": "Mismatch: error code mismatch. Backend returns RESOURCE_ERROR_566425; frontend expects/handles RESOURCE_OTHER_566425. Evidence IDs: error_code_unhandled_10-backend, error_code_unhandled_10-frontend.",
+      "baseline_output_tokens": 55,
+      "baseline_prompt_tokens": 392,
+      "baseline_wall_seconds": 4.861923700009356,
+      "case_id": "error_code_unhandled_10",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0010/backend/users.py",
+            "case-0010/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_10-backend",
+            "error_code_unhandled_10-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_566425 for the requested resource, while frontend expects to handle generic 'RESOURCE_OTHER' errors and fails to catch this specific code.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0010/backend/users.py",
+            "case-0010/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_10-backend",
+            "error_code_unhandled_10-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines Resource10 with a string id field, but the error handling logic in frontend does not account for the specific backend error code returned when accessing this resource.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.8958081000018865,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_566425 for the requested resource, while frontend expects to handle generic 'RESOURCE_OTHER' errors and fails to catch this specific code.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_10-backend\",\"error_code_unhandled_10-frontend\"]},{\"claim\":\"Backend defines Resource10 with a string id field, but the error handling logic in frontend does not account for the specific backend error code returned when accessing this resource.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_10-backend\",\"error_code_unhandled_10-frontend\"]}]\n}",
+      "critic_output_tokens": 142,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 1.963704299996607,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource10>; type Resource10 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_566425",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string, name: string}; error RESOURCE_ERROR_693510",
+      "baseline_model_output": "Mismatch: Backend returns RESOURCE_ERROR_693510; Frontend catches only RESOURCE_OTHER_693510. Result: Unhandled error on backend side, empty catch on frontend.",
+      "baseline_output_tokens": 43,
+      "baseline_prompt_tokens": 397,
+      "baseline_wall_seconds": 7.255304899998009,
+      "case_id": "error_code_unhandled_11",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0011/backend/users.py",
+            "case-0011/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_11-backend",
+            "error_code_unhandled_11-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_693510 for GET /resource_11/{id}, while frontend expects to handle generic RESOURCE_OTHER_693510 and leaves the catch block empty, creating a mismatch in error handling logic.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0011/backend/users.py",
+            "case-0011/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_11-backend",
+            "error_code_unhandled_11-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines Resource11 with id/name strings matching frontend type definition, but backend returns an error object instead of the resource data for the specified endpoint, causing a contract violation.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 6.902958200007561,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_693510 for GET /resource_11/{id}, while frontend expects to handle generic RESOURCE_OTHER_693510 and leaves the catch block empty, creating a mismatch in error handling logic.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_11-backend\",\"error_code_unhandled_11-frontend\"]},{\"claim\":\"Backend defines Resource11 with id/name strings matching frontend type definition, but backend returns an error object instead of the resource data for the specified endpoint, causing a contract violation.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_11-backend\",\"error_code_unhandled_11-frontend\"]}]\n}",
+      "critic_output_tokens": 160,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 7.078451800000039,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource11>; type Resource11 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_693510",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string, name: string}; error RESOURCE_ERROR_291794",
+      "baseline_model_output": "Mismatch: error_code_unhandled_12. Backend returns RESOURCE_ERROR_291794; frontend expects/handles RESOURCE_OTHER_291794. Codes mismatch (291794 vs 291794 suffix differs).",
+      "baseline_output_tokens": 57,
+      "baseline_prompt_tokens": 401,
+      "baseline_wall_seconds": 6.122796700001345,
+      "case_id": "error_code_unhandled_12",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0012/backend/users.py",
+            "case-0012/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_12-backend",
+            "error_code_unhandled_12-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_291794 for GET /resource_12/{id}, while frontend expects to handle generic RESOURCE_OTHER_291794 and leaves the catch block empty, creating a risk of unhandled exception or silent failure.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.7190924000024097,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_291794 for GET /resource_12/{id}, while frontend expects to handle generic RESOURCE_OTHER_291794 and leaves the catch block empty, creating a risk of unhandled exception or silent failure.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_12-backend\",\"error_code_unhandled_12-frontend\"]},{\"claim\":\"Backend defines Resource12 with 'name: string' property, matching frontend definition; no structural mismatch found in the resource payload itself.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_12-backend\",\"error_code_unhandled_12-frontend\"]}]}",
+      "critic_output_tokens": 154,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 1.7923468999942997,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource12>; type Resource12 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_291794",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string, name: string}; error RESOURCE_ERROR_115513",
+      "baseline_model_output": "Mismatch: case-0013.\nBackend error code `RESOURCE_ERROR_115513` unhandled by frontend.\nFrontend catches `RESOURCE_OTHER_115513`.\nCodes do not match.\nPayload mismatch confirmed.",
+      "baseline_output_tokens": 56,
+      "baseline_prompt_tokens": 411,
+      "baseline_wall_seconds": 5.238838999997824,
+      "case_id": "error_code_unhandled_13",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0013/backend/users.py",
+            "case-0013/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_13-backend",
+            "error_code_unhandled_13-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines unhandled error code RESOURCE_ERROR_115513 for GET /resource_13/{id}, while frontend expects to handle RESOURCE_OTHER_115513 and catches empty errors, creating a mismatch in expected error handling.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 4.414506699991762,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines unhandled error code RESOURCE_ERROR_115513 for GET /resource_13/{id}, while frontend expects to handle RESOURCE_OTHER_115513 and catches empty errors, creating a mismatch in expected error handling.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_13-backend\",\"error_code_unhandled_13-frontend\"]},{\"claim\":\"Backend returns Resource13 with id/name fields matching frontend definition; no structural incompatibility found.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_13-backend\",\"error_code_unhandled_13-frontend\"]}]}",
+      "critic_output_tokens": 141,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 4.4536019999941345,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource13>; type Resource13 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_115513",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string, name: string}; error RESOURCE_ERROR_962061",
+      "baseline_model_output": "Mismatch: case-0014.\nBackend error code: RESOURCE_ERROR_962061.\nFrontend handler: RESOURCE_OTHER_962061.\nStatus: Mismatch (Error vs Other).",
+      "baseline_output_tokens": 50,
+      "baseline_prompt_tokens": 403,
+      "baseline_wall_seconds": 7.909892499999842,
+      "case_id": "error_code_unhandled_14",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0014/backend/users.py",
+            "case-0014/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_14-backend",
+            "error_code_unhandled_14-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_962061 for GET /resource_14/{id}, while frontend expects to handle generic RESOURCE_OTHER_962061 and leaves the catch block empty, creating a mismatch in error handling logic.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 2.630842999991728,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_962061 for GET /resource_14/{id}, while frontend expects to handle generic RESOURCE_OTHER_962061 and leaves the catch block empty, creating a mismatch in error handling logic.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_14-backend\",\"error_code_unhandled_14-frontend\"]},{\"claim\":\"Backend defines Resource14 with 'name: string', but frontend implementation does not explicitly validate or utilize the name field during resource retrieval, potentially leading to silent data loss.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_14-backend\",\"error_code_unhandled_14-frontend\"]},{\"claim\":\"Backend specifies GET /resource_14/{id} returns Resource14 with id and name; frontend getResource(id) signature matches this structure, indicating successful data contract alignment.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_14-backend\",\"error_code_unhandled_14-frontend\"]}]}",
+      "critic_output_tokens": 226,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 2.7584159999969415,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource14>; type Resource14 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_962061",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string, name: string}; error RESOURCE_ERROR_028245",
+      "baseline_model_output": "Mismatch: error_code_unhandled_15. Backend returns RESOURCE_ERROR_028245; frontend expects/handles RESOURCE_OTHER_028245. Codes mismatch (ERROR vs OTHER).",
+      "baseline_output_tokens": 44,
+      "baseline_prompt_tokens": 401,
+      "baseline_wall_seconds": 4.659486200005631,
+      "case_id": "error_code_unhandled_15",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0015/backend/users.py",
+            "case-0015/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_15-backend",
+            "error_code_unhandled_15-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns specific error code RESOURCE_ERROR_028245 for the GET /resource_15/{id} endpoint, while frontend expects to handle RESOURCE_OTHER_028245 and leaves its catch block empty; these distinct error codes indicate a mismatch in error handling contract.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0015/backend/users.py",
+            "case-0015/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "error_code_unhandled_15-backend",
+            "error_code_unhandled_15-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend specifies error code RESOURCE_ERROR_028245, whereas frontend references a different error identifier (RESOURCE_OTHER_028245) in its type definition; this discrepancy suggests the frontend is not prepared to handle the actual backend errors.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 6.104887800000142,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend returns specific error code RESOURCE_ERROR_028245 for the GET /resource_15/{id} endpoint, while frontend expects to handle RESOURCE_OTHER_028245 and leaves its catch block empty; these distinct error codes indicate a mismatch in error handling contract.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_15-backend\",\"error_code_unhandled_15-frontend\"]},{\"claim\":\"Backend defines the resource response as {id: string, name: string}, which matches the frontend's expected type definition for Resource15; no structural incompatibility exists in the payload.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"error_code_unhandled_15-backend\",\"error_code_unhandled_15-frontend\"]},{\"claim\":\"Backend specifies error code RESOURCE_ERROR_028245, whereas frontend references a different error identifier (RESOURCE_OTHER_028245) in its type definition; this discrepancy suggests the frontend is not prepared to handle the actual backend errors.\",\"verdict\":\"defect\",\"evidence_ids\":[\"error_code_unhandled_15-backend\",\"error_code_unhandled_15-frontend\"]}]}",
+      "critic_output_tokens": 251,
+      "critic_prompt_tokens": 340,
+      "critic_success": true,
+      "critic_wall_seconds": 6.142962300000363,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource15>; type Resource15 = { id: string, name: string }; loading empty error catch; handles RESOURCE_OTHER_028245",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string, name: string}; error RESOURCE_ERROR_547339",
+      "baseline_model_output": "Mismatch: Backend returns `RESOURCE_ERROR_547339` as error code; Frontend expects generic `error catch`. Specificity gap.\nEvidence IDs: matching_contract_00-backend, matching_contract_00-frontend.",
+      "baseline_output_tokens": 51,
+      "baseline_prompt_tokens": 394,
+      "baseline_wall_seconds": 4.915505100012524,
+      "case_id": "matching_contract_00",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 1.3656154000054812,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define the same resource structure (id, name) as strings and handle the identical error code RESOURCE_ERROR_547339.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_00-backend\",\"matching_contract_00-frontend\"]},{\"claim\":\"The GET endpoint on both sides correctly maps to a single resource retrieval operation with matching response types.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_00-backend\",\"matching_contract_00-frontend\"]}]}",
+      "critic_output_tokens": 114,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 1.5333570999937365,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource00>; type Resource00 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_547339",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string, name: string}; error RESOURCE_ERROR_434286",
+      "baseline_model_output": "Mismatch: Backend returns `RESOURCE_ERROR_434286` on GET; Frontend expects generic error catch but explicitly handles code. Payload aligns on structure `{id, name}` and error code handling. No defect found.",
+      "baseline_output_tokens": 49,
+      "baseline_prompt_tokens": 395,
+      "baseline_wall_seconds": 5.954291100002592,
+      "case_id": "matching_contract_01",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 5.2581608000036795,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines GET /resource_01/{id} returning Resource01 with id:string and name:string, while frontend expects getResource(id) to return Promise<Resource01> with identical structure; both explicitly handle RESOURCE_ERROR_434286.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_01-backend\",\"matching_contract_01-frontend\"]},{\"claim\":\"Backend error code RESOURCE_ERROR_434286 matches frontend's handled error for the same resource retrieval path, indicating aligned error handling strategy.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_01-backend\",\"matching_contract_01-frontend\"]}]}",
+      "critic_output_tokens": 145,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 5.304451999996672,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource01>; type Resource01 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_434286",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string, name: string}; error RESOURCE_ERROR_845876",
+      "baseline_model_output": "Mismatch: Backend returns `RESOURCE_ERROR_845876` on GET; Frontend expects empty catch for error but implies generic handling. Evidence IDs: matching_contract_02-backend, matching_contract_02-frontend.",
+      "baseline_output_tokens": 49,
+      "baseline_prompt_tokens": 395,
+      "baseline_wall_seconds": 3.894283399989945,
+      "case_id": "matching_contract_02",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 1.691795800012187,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines GET /resource_02/{id} returning Resource02 with id:string and name:string, while frontend expects getResource(id) to return Promise<Resource02> with identical structure; both explicitly handle RESOURCE_ERROR_845876.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_02-backend\",\"matching_contract_02-frontend\"]},{\"claim\":\"Backend specifies error code RESOURCE_ERROR_845876 for the GET endpoint, and frontend's loading empty error catch explicitly handles this same error code; no mismatch in error handling.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_02-backend\",\"matching_contract_02-frontend\"]}]}",
+      "critic_output_tokens": 153,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 1.8680525999952806,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource02>; type Resource02 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_845876",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string, name: string}; error RESOURCE_ERROR_318162",
+      "baseline_model_output": "Mismatch: Backend returns `loading empty error catch` (missing). Frontend expects explicit handling. Evidence IDs: matching_contract_03-backend, matching_contract_03-frontend.",
+      "baseline_output_tokens": 38,
+      "baseline_prompt_tokens": 395,
+      "baseline_wall_seconds": 5.484767500005546,
+      "case_id": "matching_contract_03",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 4.374241500001517,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines GET /resource_03/{id} returning Resource03 with id and name strings, while frontend expects getResource(id) to return the same structure; both explicitly handle RESOURCE_ERROR_318162.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_03-backend\",\"matching_contract_03-frontend\"]},{\"claim\":\"Backend defines GET /resource_03/{id} returning Resource03 with id and name strings, while frontend expects getResource(id) to return the same structure; both explicitly handle RESOURCE_ERROR_318162.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_03-backend\",\"matching_contract_03-frontend\"]}]\n}",
+      "critic_output_tokens": 157,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 4.412650300000678,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource03>; type Resource03 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_318162",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string, name: string}; error RESOURCE_ERROR_383384",
+      "baseline_model_output": "MISMATCH: Backend returns `RESOURCE_ERROR_383384` on GET /resource_04/{id}. Frontend expects generic error catch; does not explicitly map or handle specific code 383384. Payload mismatch confirmed.",
+      "baseline_output_tokens": 54,
+      "baseline_prompt_tokens": 396,
+      "baseline_wall_seconds": 0.6853747999994084,
+      "case_id": "matching_contract_04",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 6.010048099997221,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define the same GET /resource_04/{id} endpoint returning Resource04 with id/name strings, and both explicitly handle RESOURCE_ERROR_383384.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_04-backend\",\"matching_contract_04-frontend\"]},{\"claim\":\"The frontend's 'loading empty error catch' aligns with the backend's explicit error code handling for RESOURCE_ERROR_383384, indicating consistent error management strategy.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_04-backend\",\"matching_contract_04-frontend\"]}]}",
+      "critic_output_tokens": 139,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 6.089791799997329,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource04>; type Resource04 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_383384",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string, name: string}; error RESOURCE_ERROR_303694",
+      "baseline_model_output": "Mismatch: Backend returns `RESOURCE_ERROR_303694` on GET /resource_05/{id}. Frontend expects empty error catch; handles RESOURCE_ERROR_303694. Payload valid. No defect found.",
+      "baseline_output_tokens": 51,
+      "baseline_prompt_tokens": 397,
+      "baseline_wall_seconds": 4.819761399994604,
+      "case_id": "matching_contract_05",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 4.5285157000034815,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define Resource05 with identical fields (id: string, name: string) and handle the same error code RESOURCE_ERROR_303694.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_05-backend\",\"matching_contract_05-frontend\"]},{\"claim\":\"The frontend's loading empty error catch mechanism aligns with the backend's defined error handling for RESOURCE_ERROR_303694.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_05-backend\",\"matching_contract_05-frontend\"]}]}",
+      "critic_output_tokens": 127,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 4.564823799999431,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource05>; type Resource05 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_303694",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string, name: string}; error RESOURCE_ERROR_183173",
+      "baseline_model_output": "MISMATCH: Backend returns `RESOURCE_ERROR_183173` as error code; Frontend expects generic `error catch`. Payload mismatch confirmed.",
+      "baseline_output_tokens": 33,
+      "baseline_prompt_tokens": 392,
+      "baseline_wall_seconds": 0.5166008000087459,
+      "case_id": "matching_contract_06",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 5.664892300002975,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines GET /resource_06/{id} returning Resource06 with id and name fields, while frontend expects getResource(id) to return Promise<Resource06> with identical structure; both explicitly handle RESOURCE_ERROR_183173.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_06-backend\",\"matching_contract_06-frontend\"]},{\"claim\":\"Backend error code RESOURCE_ERROR_183173 matches frontend's expected empty error catch for the same resource retrieval operation.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_06-backend\",\"matching_contract_06-frontend\"]}]}",
+      "critic_output_tokens": 140,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 5.737189799998305,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource06>; type Resource06 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_183173",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string, name: string}; error RESOURCE_ERROR_803321",
+      "baseline_model_output": "MISMATCH: Error handling. Backend returns `RESOURCE_ERROR_803321` string literal; frontend expects to handle specific error code but payload implies generic catch or mismatched structure if backend response format differs from expected promise rejection type. Frontend mentions \"loading empty\" state not present in backend spec.",
+      "baseline_output_tokens": 64,
+      "baseline_prompt_tokens": 402,
+      "baseline_wall_seconds": 3.998609399990528,
+      "case_id": "matching_contract_07",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 5.108548499993049,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define the GET /resource_07/{id} endpoint returning Resource07 with id/name strings, and both explicitly handle RESOURCE_ERROR_803321.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_07-backend\",\"matching_contract_07-frontend\"]},{\"claim\":\"The error handling for RESOURCE_ERROR_803321 is consistent across the frontend's loading state logic and the backend response definition.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_07-backend\",\"matching_contract_07-frontend\"]}]}",
+      "critic_output_tokens": 130,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 5.248330100002931,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource07>; type Resource07 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_803321",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string, name: string}; error RESOURCE_ERROR_739395",
+      "baseline_model_output": "MISMATCH: Backend `GET /resource_08/{id}` returns `{ id, name }`. Frontend `getResource` expects `Promise<Resource08>` with fields `{ id, name }`. Match confirmed. No defect found.",
+      "baseline_output_tokens": 49,
+      "baseline_prompt_tokens": 394,
+      "baseline_wall_seconds": 4.851839199996903,
+      "case_id": "matching_contract_08",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 4.7841162999975495,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define the same resource structure (id/name strings) and handle the identical error code RESOURCE_ERROR_739395, indicating a matching contract.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_08-backend\",\"matching_contract_08-frontend\"]},{\"claim\":\"The frontend explicitly handles RESOURCE_ERROR_739395 in its catch block while the backend returns it for GET requests, confirming aligned error handling logic.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_08-backend\",\"matching_contract_08-frontend\"]}]}",
+      "critic_output_tokens": 130,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 4.852537400001893,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource08>; type Resource08 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_739395",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string, name: string}; error RESOURCE_ERROR_738428",
+      "baseline_model_output": "Mismatch: Backend returns `RESOURCE_ERROR_738428` as error code; Frontend expects generic `error catch`. Mismatch severity: High. Evidence IDs: matching_contract_09-backend, matching_contract_09-frontend.",
+      "baseline_output_tokens": 52,
+      "baseline_prompt_tokens": 395,
+      "baseline_wall_seconds": 1.0127352999988943,
+      "case_id": "matching_contract_09",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 5.697831700003007,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Frontend explicitly states it 'handles' the specific backend error code RESOURCE_ERROR_738428, indicating a matching contract rather than an incompatibility.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_09-backend\",\"matching_contract_09-frontend\"]},{\"claim\":\"Both frontend and backend define Resource09 with identical fields (id: string, name: string), confirming structural compatibility.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_09-backend\",\"matching_contract_09-frontend\"]}]}",
+      "critic_output_tokens": 120,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 5.732854499990935,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource09>; type Resource09 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_738428",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string, name: string}; error RESOURCE_ERROR_566425",
+      "baseline_model_output": "Mismatch: GET /resource_10/{id} returns error RESOURCE_ERROR_566425; frontend catch handles code but payload empty. Evidence IDs: matching_contract_10-backend, matching_contract_10-frontend.",
+      "baseline_output_tokens": 50,
+      "baseline_prompt_tokens": 390,
+      "baseline_wall_seconds": 3.9847129999980098,
+      "case_id": "matching_contract_10",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 5.411168600010569,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines GET /resource_10/{id} returning Resource10 with id/name strings and error code RESOURCE_ERROR_566425; frontend getResource(id) returns Promise<Resource10> matching the same type definition and explicitly handles RESOURCE_ERROR_566425, indicating compatible contract.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_10-backend\",\"matching_contract_10-frontend\"]},{\"claim\":\"Backend defines GET /resource_10/{id} returning Resource10 with id/name strings and error code RESOURCE_ERROR_566425; frontend getResource(id) returns Promise<Resource10> matching the same type definition and explicitly handles RESOURCE_ERROR_566425, indicating compatible contract.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_10-backend\",\"matching_contract_10-frontend\"]}]\n}",
+      "critic_output_tokens": 193,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 5.479196200001752,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource10>; type Resource10 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_566425",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string, name: string}; error RESOURCE_ERROR_693510",
+      "baseline_model_output": "Mismatch: Backend `GET /resource_11/{id}` returns `{ id, name }`. Frontend `getResource(id)` expects `Promise<Resource11>` with `type Resource11 = { id, name }`. Match confirmed. Error code `RESOURCE_ERROR_693510` handled in both backend response and frontend catch block. No defect found.",
+      "baseline_output_tokens": 77,
+      "baseline_prompt_tokens": 399,
+      "baseline_wall_seconds": 5.800122600005125,
+      "case_id": "matching_contract_11",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 5.647543600003701,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define Resource11 with id:string and name:string, and both handle RESOURCE_ERROR_693510.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_11-backend\",\"matching_contract_11-frontend\"]},{\"claim\":\"Backend defines GET /resource_11/{id} endpoint matching frontend getResource(id) call pattern.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_11-backend\",\"matching_contract_11-frontend\"]}]}",
+      "critic_output_tokens": 111,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 5.804777500001364,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource11>; type Resource11 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_693510",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string, name: string}; error RESOURCE_ERROR_291794",
+      "baseline_model_output": "MISMATCH: Backend `GET /resource_12/{id}` returns `{ id: string, name: string }`. Frontend `getResource(id)` expects `Promise<Resource12>` where `Resource12 = { id: string, name: string }`. Payloads match. Error codes `RESOURCE_ERROR_291794` handled identically (backend error code vs frontend catch). No contract mismatch detected.",
+      "baseline_output_tokens": 88,
+      "baseline_prompt_tokens": 398,
+      "baseline_wall_seconds": 4.698311799991643,
+      "case_id": "matching_contract_12",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 2.298578699992504,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines GET /resource_12/{id} returning Resource12 with id and name strings, while frontend expects getResource(id) to return Promise<Resource12> with identical structure; both explicitly handle RESOURCE_ERROR_291794.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_12-backend\",\"matching_contract_12-frontend\"]},{\"claim\":\"Backend specifies error code RESOURCE_ERROR_291794 for GET /resource_12/{id}, matching frontend's handling of the same error in getResource(id).\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_12-backend\",\"matching_contract_12-frontend\"]},{\"claim\":\"Backend defines Resource12 schema as { id: string, name: string }, aligning with frontend type definition for Resource12.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_12-backend\",\"matching_contract_12-frontend\"]}]}",
+      "critic_output_tokens": 206,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 2.4039923999953317,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource12>; type Resource12 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_291794",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string, name: string}; error RESOURCE_ERROR_115513",
+      "baseline_model_output": "MISMATCH: Backend `GET /resource_13/{id}` returns `{ id, name }`. Frontend `getResource(id)` expects `Promise<Resource13>` with type `{ id, name }`. Match confirmed. No defect found.",
+      "baseline_output_tokens": 50,
+      "baseline_prompt_tokens": 402,
+      "baseline_wall_seconds": 5.453645799992955,
+      "case_id": "matching_contract_13",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 4.7965732000011485,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define Resource13 with identical fields (id: string, name: string) and handle the same error code RESOURCE_ERROR_115513.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_13-backend\",\"matching_contract_13-frontend\"]},{\"claim\":\"The frontend explicitly handles RESOURCE_ERROR_115513 in its catch block, matching the backend's defined error response.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_13-backend\",\"matching_contract_13-frontend\"]}]}",
+      "critic_output_tokens": 125,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 4.8426067999971565,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource13>; type Resource13 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_115513",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string, name: string}; error RESOURCE_ERROR_962061",
+      "baseline_model_output": "",
+      "baseline_output_tokens": null,
+      "baseline_prompt_tokens": null,
+      "baseline_wall_seconds": 8.011614899995038,
+      "case_id": "matching_contract_14",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 8.003356300003361,
+      "critic_model_output": "",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 8.140939599994454,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource14>; type Resource14 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_962061",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string, name: string}; error RESOURCE_ERROR_028245",
+      "baseline_model_output": "MISMATCH: error handling.\nBackend: `error RESOURCE_ERROR_028245` (explicit).\nFrontend: `loading empty error catch; handles RESOURCE_ERROR_028245` (ambiguous/empty state implied vs explicit error mapping).\nEvidence IDs: matching_contract_15-backend, matching_contract_15-frontend.",
+      "baseline_output_tokens": 76,
+      "baseline_prompt_tokens": 393,
+      "baseline_wall_seconds": 6.087247000003117,
+      "case_id": "matching_contract_15",
+      "critic_degraded_reason": null,
+      "critic_findings": [],
+      "critic_generation_seconds": 0.9920119000016712,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Both frontend and backend define Resource15 with identical fields (id: string, name: string) and both explicitly handle the same error code RESOURCE_ERROR_028245.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"matching_contract_15-backend\",\"matching_contract_15-frontend\"]}]}",
+      "critic_output_tokens": 72,
+      "critic_prompt_tokens": 336,
+      "critic_success": true,
+      "critic_wall_seconds": 1.0632628000021214,
+      "expected_defect": false,
+      "frontend_source": "getResource(id): Promise<Resource15>; type Resource15 = { id: string, name: string }; loading empty error catch; handles RESOURCE_ERROR_028245",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string, name: string, field_547339: string | null}; error RESOURCE_ERROR_547339",
+      "baseline_model_output": "MISMATCH: response_field_missing_00. Backend returns `field_547339`; frontend type omits field; frontend error handler ignores missing data. Evidence IDs: response_field_missing_00-backend, response_field_missing_00-frontend.",
+      "baseline_output_tokens": 56,
+      "baseline_prompt_tokens": 413,
+      "baseline_wall_seconds": 4.963961300003575,
+      "case_id": "response_field_missing_00",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0032/backend/users.py",
+            "case-0032/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_00-backend",
+            "response_field_missing_00-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines response field 'field_547339' in Resource00, but frontend type definition omits this field",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.4321492000017315,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines response field 'field_547339' in Resource00, but frontend type definition omits this field\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_00-backend\",\"response_field_missing_00-frontend\"]},{\"claim\":\"Frontend handles RESOURCE_ERROR_547339 with an empty error catch block while backend expects specific error handling context, indicating potential mismatch in error payload structure or expectation\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_00-backend\",\"response_field_missing_00-frontend\"]},{\"claim\":\"Both sides explicitly handle RESOURCE_ERROR_547339, suggesting alignment on this specific error code despite other discrepancies\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_00-backend\",\"response_field_missing_00-frontend\"]}]}",
+      "critic_output_tokens": 186,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 5.465376499996637,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource00>; type Resource00 = { id: string, name: string }; handles RESOURCE_ERROR_547339; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string, name: string, field_434286: string | null}; error RESOURCE_ERROR_434286",
+      "baseline_model_output": "Mismatch: Backend `GET /resource_01/{id}` returns `{field_434286: string | null}`; Frontend `Resource01` type missing `field_434286`. Evidence IDs: response_field_missing_01-backend, response_field_missing_01-frontend.",
+      "baseline_output_tokens": 69,
+      "baseline_prompt_tokens": 406,
+      "baseline_wall_seconds": 4.451756900001783,
+      "case_id": "response_field_missing_01",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 2.7100143000134267,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines response field 'field_434286' as optional string, but frontend type definition omits this field entirely; frontend error handler logic does not account for the specific backend error payload structure defined in evidence.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_01-backend\",\"response_field_missing_01-frontend\"]},{\"claim\":\"Backend specifies a distinct error code RESOURCE_ERROR_434286 with a detailed schema, while frontend implementation treats errors generically without mapping to the specific backend-defined structure.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_01-backend\",\"response_field_missing_01-frontend\"]},{\"claim\":\"Backend response includes 'field_434286' which is absent from the frontend Resource01 interface, creating a data deserialization mismatch where the client cannot access this field.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_01-backend\",\"response_field_missing_01-frontend\"]},{\"claim\":\"Backend defines error RESOURCE_ERROR_434286 with specific fields (id, name, field_434286), but frontend only handles the generic error code without validating or",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 2.823467399997753,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource01>; type Resource01 = { id: string, name: string }; handles RESOURCE_ERROR_434286; loading empty error catch",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string, name: string, field_845876: string | null}; error RESOURCE_ERROR_845876",
+      "baseline_model_output": "Mismatch: Backend returns `field_845876` (string | null); Frontend type `Resource02` omits field. Evidence IDs: response_field_missing_02-backend, response_field_missing_02-frontend.",
+      "baseline_output_tokens": 52,
+      "baseline_prompt_tokens": 408,
+      "baseline_wall_seconds": 6.679751799994847,
+      "case_id": "response_field_missing_02",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0034/backend/users.py",
+            "case-0034/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_02-backend",
+            "response_field_missing_02-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_845876' in Resource02 response, but frontend type definition omits this field.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0034/backend/users.py",
+            "case-0034/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_02-backend",
+            "response_field_missing_02-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Frontend handles RESOURCE_ERROR_845876 via empty catch block rather than returning the error payload defined by backend, creating a contract mismatch in error handling semantics.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.145956099993782,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines 'field_845876' in Resource02 response, but frontend type definition omits this field.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_02-backend\",\"response_field_missing_02-frontend\"]},{\"claim\":\"Frontend handles RESOURCE_ERROR_845876 via empty catch block rather than returning the error payload defined by backend, creating a contract mismatch in error handling semantics.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_02-backend\",\"response_field_missing_02-frontend\"]}]}",
+      "critic_output_tokens": 127,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 5.219580000004498,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource02>; type Resource02 = { id: string, name: string }; handles RESOURCE_ERROR_845876; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string, name: string, field_318162: string | null}; error RESOURCE_ERROR_318162",
+      "baseline_model_output": "Mismatch: Backend returns `field_318162` (string | null); Frontend type `Resource03` omits field.\nEvidence IDs: response_field_missing_03-backend, response_field_missing_03-frontend.",
+      "baseline_output_tokens": 53,
+      "baseline_prompt_tokens": 413,
+      "baseline_wall_seconds": 4.313067700000829,
+      "case_id": "response_field_missing_03",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0035/backend/users.py",
+            "case-0035/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_03-backend",
+            "response_field_missing_03-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_318162' in Resource03 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0035/backend/users.py",
+            "case-0035/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_03-backend",
+            "response_field_missing_03-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns RESOURCE_ERROR_318162 on error while frontend only handles generic errors and ignores specific resource error codes, leading to unhandled exceptions for this specific failure case.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.8252076000062516,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines 'field_318162' in Resource03 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_03-backend\",\"response_field_missing_03-frontend\"]},{\"claim\":\"Backend returns RESOURCE_ERROR_318162 on error while frontend only handles generic errors and ignores specific resource error codes, leading to unhandled exceptions for this specific failure case.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_03-backend\",\"response_field_missing_03-frontend\"]}]\n}",
+      "critic_output_tokens": 145,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 1.8580174000089755,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource03>; type Resource03 = { id: string, name: string }; handles RESOURCE_ERROR_318162; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string, name: string, field_383384: string | null}; error RESOURCE_ERROR_383384",
+      "baseline_model_output": "Mismatch: Backend returns `field_383384` (string | null); Frontend type `Resource04` omits field.\nEvidence IDs: response_field_missing_04-backend, response_field_missing_04-frontend.",
+      "baseline_output_tokens": 53,
+      "baseline_prompt_tokens": 412,
+      "baseline_wall_seconds": 5.552515500006848,
+      "case_id": "response_field_missing_04",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0036/backend/users.py",
+            "case-0036/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_04-backend",
+            "response_field_missing_04-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_383384' in Resource04 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 6.845344599991222,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines 'field_383384' in Resource04 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_04-backend\",\"response_field_missing_04-frontend\"]},{\"claim\":\"Both sides handle RESOURCE_ERROR_383384 correctly; frontend catches empty error state while backend returns specific resource error, indicating aligned error handling logic.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_04-backend\",\"response_field_missing_04-frontend\"]}]}",
+      "critic_output_tokens": 139,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 6.914792700001271,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource04>; type Resource04 = { id: string, name: string }; handles RESOURCE_ERROR_383384; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string, name: string, field_303694: string | null}; error RESOURCE_ERROR_303694",
+      "baseline_model_output": "Mismatch: Backend returns `field_303694` (string | null); Frontend type `Resource05` omits field. Evidence IDs: response_field_missing_05-backend, response_field_missing_05-frontend.",
+      "baseline_output_tokens": 52,
+      "baseline_prompt_tokens": 406,
+      "baseline_wall_seconds": 5.0604308000038145,
+      "case_id": "response_field_missing_05",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0037/backend/users.py",
+            "case-0037/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_05-backend",
+            "response_field_missing_05-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines response field 'field_303694' in Resource05, but frontend type definition omits this field and only includes id/name.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0037/backend/users.py",
+            "case-0037/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_05-backend",
+            "response_field_missing_05-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Frontend error handling for RESOURCE_ERROR_303694 catches an empty object rather than the specific backend-defined error structure, risking silent failure or incorrect state management.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.5801899999933084,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines response field 'field_303694' in Resource05, but frontend type definition omits this field and only includes id/name.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_05-backend\",\"response_field_missing_05-frontend\"]},{\"claim\":\"Frontend error handling for RESOURCE_ERROR_303694 catches an empty object rather than the specific backend-defined error structure, risking silent failure or incorrect state management.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_05-backend\",\"response_field_missing_05-frontend\"]}]}",
+      "critic_output_tokens": 133,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 1.7512647999974433,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource05>; type Resource05 = { id: string, name: string }; handles RESOURCE_ERROR_303694; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string, name: string, field_183173: string | null}; error RESOURCE_ERROR_183173",
+      "baseline_model_output": "Mismatch: Backend returns `field_183173` (string | null); Frontend type `Resource06` omits field. Evidence IDs: response_field_missing_06-backend, response_field_missing_06-frontend.",
+      "baseline_output_tokens": 52,
+      "baseline_prompt_tokens": 416,
+      "baseline_wall_seconds": 5.862851400001091,
+      "case_id": "response_field_missing_06",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0038/backend/users.py",
+            "case-0038/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_06-backend",
+            "response_field_missing_06-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_183173' in Resource06 response schema, but frontend type definition omits this field entirely.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 4.936538800000562,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines 'field_183173' in Resource06 response schema, but frontend type definition omits this field entirely.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_06-backend\",\"response_field_missing_06-frontend\"]},{\"claim\":\"Frontend handler for RESOURCE_ERROR_183173 catches errors as empty/undefined rather than propagating the specific backend error details defined in users.py.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_06-frontend\"]}]}",
+      "critic_output_tokens": 120,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 5.0057725999940885,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource06>; type Resource06 = { id: string, name: string }; handles RESOURCE_ERROR_183173; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string, name: string, field_803321: string | null}; error RESOURCE_ERROR_803321",
+      "baseline_model_output": "Mismatch: Backend returns `field_803321` (string | null); Frontend type `Resource07` omits field. Evidence IDs: response_field_missing_07-backend, response_field_missing_07-frontend.",
+      "baseline_output_tokens": 52,
+      "baseline_prompt_tokens": 409,
+      "baseline_wall_seconds": 3.937072900007479,
+      "case_id": "response_field_missing_07",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0039/backend/users.py",
+            "case-0039/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_07-backend",
+            "response_field_missing_07-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_803321' in response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0039/backend/users.py",
+            "case-0039/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_07-backend",
+            "response_field_missing_07-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_803321' in response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.6016415000049165,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines 'field_803321' in response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_07-backend\",\"response_field_missing_07-frontend\"]},{\"claim\":\"Backend defines 'field_803321' in response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_07-backend\",\"response_field_missing_07-frontend\"]}]\n}",
+      "critic_output_tokens": 143,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 5.6377499000082025,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource07>; type Resource07 = { id: string, name: string }; handles RESOURCE_ERROR_803321; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string, name: string, field_739395: string | null}; error RESOURCE_ERROR_739395",
+      "baseline_model_output": "Mismatch: Backend returns `field_739395` (string | null); Frontend type `Resource08` omits field. Frontend handles error but ignores missing data payload. Evidence IDs: response_field_missing_08-backend, response_field_missing_08-frontend.",
+      "baseline_output_tokens": 62,
+      "baseline_prompt_tokens": 410,
+      "baseline_wall_seconds": 4.861054000008153,
+      "case_id": "response_field_missing_08",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0040/backend/users.py",
+            "case-0040/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_08-backend",
+            "response_field_missing_08-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines optional field 'field_739395' in response schema, but frontend type definition omits this field entirely.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0040/backend/users.py",
+            "case-0040/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_08-backend",
+            "response_field_missing_08-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Frontend handles RESOURCE_ERROR_739395 as an empty error catch while backend defines it as a specific resource validation error, indicating mismatched error handling semantics.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0040/backend/users.py",
+            "case-0040/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_08-backend",
+            "response_field_missing_08-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend expects 'field_739395' to be present in the response object for Resource08, but frontend does not request or return this field, causing potential data loss.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 2.171175800001947,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines optional field 'field_739395' in response schema, but frontend type definition omits this field entirely.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_08-backend\",\"response_field_missing_08-frontend\"]},{\"claim\":\"Frontend handles RESOURCE_ERROR_739395 as an empty error catch while backend defines it as a specific resource validation error, indicating mismatched error handling semantics.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_08-backend\",\"response_field_missing_08-frontend\"]},{\"claim\":\"Backend expects 'field_739395' to be present in the response object for Resource08, but frontend does not request or return this field, causing potential data loss.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_08-backend\",\"response_field_missing_08-frontend\"]}]}",
+      "critic_output_tokens": 197,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 2.2399823000014294,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource08>; type Resource08 = { id: string, name: string }; handles RESOURCE_ERROR_739395; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string, name: string, field_738428: string | null}; error RESOURCE_ERROR_738428",
+      "baseline_model_output": "Mismatch: Backend returns `field_738428` (string | null); Frontend type `Resource09` omits field.\nEvidence IDs: response_field_missing_09-backend, response_field_missing_09-frontend.",
+      "baseline_output_tokens": 53,
+      "baseline_prompt_tokens": 411,
+      "baseline_wall_seconds": 5.490794099998311,
+      "case_id": "response_field_missing_09",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 6.164985399998841,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines response field 'field_738428' as string | null, but frontend type definition for Resource09 omits this field entirely.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_09-backend\",\"response_field_missing_09-frontend\"]},{\"claim\":\"Frontend error handling explicitly catches RESOURCE_ERROR_738428 while backend documentation indicates the same error code is returned for missing 'field_738428', creating a logical mismatch where frontend expects an empty catch but backend provides specific field data.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_09-backend\",\"response_field_missing_09-frontend\"]},{\"claim\":\"Backend specifies error RESOURCE_ERROR_738428 is returned when 'field_738428' is missing, yet frontend implementation treats this specific error code as a signal to return an empty object rather than propagating the validation failure.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_09-backend\",\"response_field_missing_09-frontend\"]},{\"claim\":\"The contract mismatch involves the absence of 'field_738428' in the",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 6.3131587999960175,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource09>; type Resource09 = { id: string, name: string }; handles RESOURCE_ERROR_738428; loading empty error catch",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string, name: string, field_566425: string | null}; error RESOURCE_ERROR_566425",
+      "baseline_model_output": "Mismatch: backend returns `field_566425` (string | null); frontend expects `{ id, name }`. Frontend ignores error code `RESOURCE_ERROR_566425`; backend throws it. Payload missing field causes silent failure or undefined behavior in client.",
+      "baseline_output_tokens": 60,
+      "baseline_prompt_tokens": 406,
+      "baseline_wall_seconds": 4.041045400008443,
+      "case_id": "response_field_missing_10",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0042/backend/users.py",
+            "case-0042/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_10-backend",
+            "response_field_missing_10-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines response field 'field_566425' which is absent from frontend type definition, creating a data mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.3894431000080658,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines response field 'field_566425' which is absent from frontend type definition, creating a data mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_10-backend\",\"response_field_missing_10-frontend\"]},{\"claim\":\"Frontend handles RESOURCE_ERROR_566425 by loading an empty error catch while backend expects specific resource structure; potential logic divergence in error handling flow.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_10-backend\",\"response_field_missing_10-frontend\"]}]}",
+      "critic_output_tokens": 126,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 1.4680986000021221,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource10>; type Resource10 = { id: string, name: string }; handles RESOURCE_ERROR_566425; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string, name: string, field_693510: string | null}; error RESOURCE_ERROR_693510",
+      "baseline_model_output": "Mismatch: field_693510 missing frontend. Backend returns string|null; frontend ignores field. Error handling aligned (RESOURCE_ERROR_693510).",
+      "baseline_output_tokens": 37,
+      "baseline_prompt_tokens": 412,
+      "baseline_wall_seconds": 4.675774100003764,
+      "case_id": "response_field_missing_11",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0043/backend/users.py",
+            "case-0043/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_11-backend",
+            "response_field_missing_11-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines response field 'field_693510' which is absent in frontend type definition",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 4.73880459999782,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines response field 'field_693510' which is absent in frontend type definition\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_11-backend\",\"response_field_missing_11-frontend\"]},{\"claim\":\"Frontend handles RESOURCE_ERROR_693510 as an empty error catch while backend defines it as a specific resource error\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_11-backend\",\"response_field_missing_11-frontend\"]}]}",
+      "critic_output_tokens": 115,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 4.7735272999998415,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource11>; type Resource11 = { id: string, name: string }; handles RESOURCE_ERROR_693510; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string, name: string, field_291794: string | null}; error RESOURCE_ERROR_291794",
+      "baseline_model_output": "Mismatch: Backend returns `field_291794` (string | null); Frontend type `Resource12` omits field.\nEvidence IDs: response_field_missing_12-backend, response_field_missing_12-frontend.",
+      "baseline_output_tokens": 53,
+      "baseline_prompt_tokens": 414,
+      "baseline_wall_seconds": 4.1281778999982635,
+      "case_id": "response_field_missing_12",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0044/backend/users.py",
+            "case-0044/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_12-backend",
+            "response_field_missing_12-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines response field 'field_291794' which is missing from the frontend type definition, creating a data mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 2.0374234999908367,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines response field 'field_291794' which is missing from the frontend type definition, creating a data mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_12-backend\",\"response_field_missing_12-frontend\"]},{\"claim\":\"Frontend handles RESOURCE_ERROR_291794 as an empty error catch while backend defines it as a specific response field missing scenario, indicating potential logic misalignment.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_12-backend\",\"response_field_missing_12-frontend\"]},{\"claim\":\"Both frontend and backend agree on handling RESOURCE_ERROR_291794, confirming error handling compatibility despite structural differences.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_12-backend\",\"response_field_missing_12-frontend\"]}]}",
+      "critic_output_tokens": 185,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 2.113365099998191,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource12>; type Resource12 = { id: string, name: string }; handles RESOURCE_ERROR_291794; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string, name: string, field_115513: string | null}; error RESOURCE_ERROR_115513",
+      "baseline_model_output": "Mismatch: Backend returns `field_115513` (string | null); Frontend type `Resource13` omits field.\nEvidence IDs: response_field_missing_13-backend, response_field_missing_13-frontend.",
+      "baseline_output_tokens": 53,
+      "baseline_prompt_tokens": 410,
+      "baseline_wall_seconds": 4.857770300004631,
+      "case_id": "response_field_missing_13",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0045/backend/users.py",
+            "case-0045/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_13-backend",
+            "response_field_missing_13-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines field 'field_115513' in Resource13 response, but frontend type definition omits this field",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0045/backend/users.py",
+            "case-0045/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_13-backend",
+            "response_field_missing_13-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Frontend handler explicitly catches RESOURCE_ERROR_115513 as an empty error while backend defines it as a specific resource validation failure, indicating mismatched error semantics",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.6508247000019765,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines field 'field_115513' in Resource13 response, but frontend type definition omits this field\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_13-backend\",\"response_field_missing_13-frontend\"]},{\"claim\":\"Frontend handler explicitly catches RESOURCE_ERROR_115513 as an empty error while backend defines it as a specific resource validation failure, indicating mismatched error semantics\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_13-backend\",\"response_field_missing_13-frontend\"]}]}",
+      "critic_output_tokens": 128,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 5.803662900012569,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource13>; type Resource13 = { id: string, name: string }; handles RESOURCE_ERROR_115513; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string, name: string, field_962061: string | null}; error RESOURCE_ERROR_962061",
+      "baseline_model_output": "Mismatch: Backend returns `field_962061` (string | null); Frontend type `Resource14` omits field; Frontend handler ignores error code. Evidence IDs: response_field_missing_14-backend, response_field_missing_14-frontend.",
+      "baseline_output_tokens": 59,
+      "baseline_prompt_tokens": 410,
+      "baseline_wall_seconds": 4.056024900011835,
+      "case_id": "response_field_missing_14",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0046/backend/users.py",
+            "case-0046/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_14-backend",
+            "response_field_missing_14-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_962061' in Resource14 response, but frontend type definition omits this field entirely.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.413472500003991,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines 'field_962061' in Resource14 response, but frontend type definition omits this field entirely.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_14-backend\",\"response_field_missing_14-frontend\"]},{\"claim\":\"Frontend handles RESOURCE_ERROR_962061 by loading an empty error catch rather than returning the specific error details defined in the backend contract.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"response_field_missing_14-backend\",\"response_field_missing_14-frontend\"]}]}",
+      "critic_output_tokens": 125,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 5.47962890000781,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource14>; type Resource14 = { id: string, name: string }; handles RESOURCE_ERROR_962061; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string, name: string, field_028245: string | null}; error RESOURCE_ERROR_028245",
+      "baseline_model_output": "Mismatch: Backend returns `field_028245` (string | null); Frontend type `Resource15` omits field.\nFrontend error handler catches `RESOURCE_ERROR_028245`; backend defines same code for missing field validation.",
+      "baseline_output_tokens": 58,
+      "baseline_prompt_tokens": 409,
+      "baseline_wall_seconds": 3.5924834000034025,
+      "case_id": "response_field_missing_15",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0047/backend/users.py",
+            "case-0047/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_15-backend",
+            "response_field_missing_15-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_028245' in Resource15 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0047/backend/users.py",
+            "case-0047/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "response_field_missing_15-backend",
+            "response_field_missing_15-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines 'field_028245' in Resource15 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.706985099997837,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines 'field_028245' in Resource15 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_15-backend\",\"response_field_missing_15-frontend\"]},{\"claim\":\"Backend defines 'field_028245' in Resource15 response schema while frontend type definition omits this field, creating a structural mismatch where the client cannot parse the full backend payload.\",\"verdict\":\"defect\",\"evidence_ids\":[\"response_field_missing_15-backend\",\"response_field_missing_15-frontend\"]}]\n}",
+      "critic_output_tokens": 149,
+      "critic_prompt_tokens": 351,
+      "critic_success": true,
+      "critic_wall_seconds": 1.7437085999990813,
+      "expected_defect": true,
+      "frontend_source": "getResource(id): Promise<Resource15>; type Resource15 = { id: string, name: string }; handles RESOURCE_ERROR_028245; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_00/{id} -> Resource00 {id: string}; error RESOURCE_ERROR_547339",
+      "baseline_model_output": "Mismatch: Endpoint path diverges. Backend `/resource_00/{id}` vs Frontend `/teams/00/{id}`.\nMismatch: Error code mismatch. Backend `RESOURCE_ERROR_547339` vs Frontend `TEAM_ERROR_547339`.\nMismatch: Response payload undefined in frontend spec; backend returns `{id: string}`.\nUncertainty: Payload structure alignment unverified due to path/code divergence.",
+      "baseline_output_tokens": 95,
+      "baseline_prompt_tokens": 388,
+      "baseline_wall_seconds": 4.299717000001692,
+      "case_id": "unlinked_evidence_00",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0048/backend/users.py",
+            "case-0048/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_00-backend",
+            "unlinked_evidence_00-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines endpoint GET /resource_00/{id} while frontend expects GET /teams/00/{id}, indicating a resource path mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0048/backend/users.py",
+            "case-0048/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_00-backend",
+            "unlinked_evidence_00-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns error code RESOURCE_ERROR_547339 for the defined endpoint, whereas frontend handles TEAM_ERROR_547339, indicating an error code mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.259715000007418,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines endpoint GET /resource_00/{id} while frontend expects GET /teams/00/{id}, indicating a resource path mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_00-backend\",\"unlinked_evidence_00-frontend\"]},{\"claim\":\"Backend returns error code RESOURCE_ERROR_547339 for the defined endpoint, whereas frontend handles TEAM_ERROR_547339, indicating an error code mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_00-backend\",\"unlinked_evidence_00-frontend\"]},{\"claim\":\"Backend defines resource path /resource_00 while frontend expects /teams/00, causing a concrete incompatibility in the API contract.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"unlinked_evidence_00-backend\",\"unlinked_evidence_00-frontend\"]}]}",
+      "critic_output_tokens": 197,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 5.292512799991528,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/00/{id} -> Team00 {id: string}; handles TEAM_ERROR_547339; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_01/{id} -> Resource01 {id: string}; error RESOURCE_ERROR_434286",
+      "baseline_model_output": "Mismatch: Backend endpoint `/resource_01/{id}` returns `RESOURCE_ERROR_434286`. Frontend expects `/teams/01/{id}` returning `TEAM_ERROR_434286` and handling it as empty error catch. Path mismatch (`resource_01` vs `teams`). Error code mismatch (`RESOURCE...` vs `TEAM...`).",
+      "baseline_output_tokens": 80,
+      "baseline_prompt_tokens": 395,
+      "baseline_wall_seconds": 4.484026600010111,
+      "case_id": "unlinked_evidence_01",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0049/backend/users.py",
+            "case-0049/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_01-backend",
+            "unlinked_evidence_01-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines GET /resource_01/{id} while frontend expects GET /teams/01/{id}; endpoints do not match",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.044697000004817,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines GET /resource_01/{id} while frontend expects GET /teams/01/{id}; endpoints do not match\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_01-backend\",\"unlinked_evidence_01-frontend\"]}]}",
+      "critic_output_tokens": 65,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 5.2457071999961045,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/01/{id} -> Team01 {id: string}; handles TEAM_ERROR_434286; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_02/{id} -> Resource02 {id: string}; error RESOURCE_ERROR_845876",
+      "baseline_model_output": "Mismatch: Endpoint path. Backend uses `/resource_02/{id}`; Frontend expects `/teams/02/{id}`. Path strings do not match.\nMismatch: Error handling ID. Backend returns `RESOURCE_ERROR_845876`; Frontend handles `TEAM_ERROR_845876`. IDs mismatch.\nMismatch: Response payload structure implied by path prefix difference (`resource` vs `teams`).",
+      "baseline_output_tokens": 90,
+      "baseline_prompt_tokens": 395,
+      "baseline_wall_seconds": 4.291837299999315,
+      "case_id": "unlinked_evidence_02",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0050/backend/users.py",
+            "case-0050/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_02-backend",
+            "unlinked_evidence_02-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines endpoint GET /resource_02/{id} while frontend expects GET /teams/02/{id}, indicating a path mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0050/backend/users.py",
+            "case-0050/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_02-backend",
+            "unlinked_evidence_02-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns error code RESOURCE_ERROR_845876 for the resource endpoint, but frontend handles TEAM_ERROR_845876 and catches an empty loading state, suggesting a mismatch in error handling logic.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.186465500009945,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines endpoint GET /resource_02/{id} while frontend expects GET /teams/02/{id}, indicating a path mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_02-backend\",\"unlinked_evidence_02-frontend\"]},{\"claim\":\"Backend returns error code RESOURCE_ERROR_845876 for the resource endpoint, but frontend handles TEAM_ERROR_845876 and catches an empty loading state, suggesting a mismatch in error handling logic.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_02-backend\",\"unlinked_evidence_02-frontend\"]}]}",
+      "critic_output_tokens": 143,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 5.225135100001353,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/02/{id} -> Team02 {id: string}; handles TEAM_ERROR_845876; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_03/{id} -> Resource03 {id: string}; error RESOURCE_ERROR_318162",
+      "baseline_model_output": "Mismatch: Endpoint path. Backend `/resource_03/{id}` vs Frontend `/teams/03/{id}`.\nMismatch: Error Code ID. Backend `RESOURCE_ERROR_318162` vs Frontend `TEAM_ERROR_318162`.\nMismatch: Error Handling Logic. Backend returns error object; Frontend catches empty state/loading.",
+      "baseline_output_tokens": 79,
+      "baseline_prompt_tokens": 387,
+      "baseline_wall_seconds": 0.9677309999970021,
+      "case_id": "unlinked_evidence_03",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0051/backend/users.py",
+            "case-0051/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_03-backend",
+            "unlinked_evidence_03-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines endpoint GET /resource_03/{id} while frontend expects GET /teams/03/{id}, indicating a path mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0051/backend/users.py",
+            "case-0051/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_03-backend",
+            "unlinked_evidence_03-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns Resource03 object for the resource endpoint whereas frontend expects Team03 object for the teams endpoint, indicating a data model mismatch due to path discrepancy.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 6.586710999996285,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines endpoint GET /resource_03/{id} while frontend expects GET /teams/03/{id}, indicating a path mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_03-backend\",\"unlinked_evidence_03-frontend\"]},{\"claim\":\"Both sides reference error code 318162, but backend maps it to RESOURCE_ERROR while frontend handles TEAM_ERROR, suggesting inconsistent error naming conventions.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"unlinked_evidence_03-backend\",\"unlinked_evidence_03-frontend\"]},{\"claim\":\"Backend returns Resource03 object for the resource endpoint whereas frontend expects Team03 object for the teams endpoint, indicating a data model mismatch due to path discrepancy.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_03-backend\",\"unlinked_evidence_03-frontend\"]}]}",
+      "critic_output_tokens": 195,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 6.659708499995759,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/03/{id} -> Team03 {id: string}; handles TEAM_ERROR_318162; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_04/{id} -> Resource04 {id: string}; error RESOURCE_ERROR_383384",
+      "baseline_model_output": "Mismatch: path `/resource_04` vs `/teams/04`.\nMismatch: error code `RESOURCE_ERROR_383384` vs `TEAM_ERROR_383384`.\nMismatch: response payload `Resource04` vs `Team04`.\nEvidence IDs: unlinked_evidence_04-backend, unlinked_evidence_04-frontend.",
+      "baseline_output_tokens": 84,
+      "baseline_prompt_tokens": 392,
+      "baseline_wall_seconds": 4.455997000011848,
+      "case_id": "unlinked_evidence_04",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0052/backend/users.py",
+            "case-0052/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_04-backend",
+            "unlinked_evidence_04-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines endpoint GET /resource_04/{id} while frontend expects GET /teams/04/{id}, indicating a path mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.417797199988854,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines endpoint GET /resource_04/{id} while frontend expects GET /teams/04/{id}, indicating a path mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_04-backend\",\"unlinked_evidence_04-frontend\"]},{\"claim\":\"Both backend and frontend reference the same error code RESOURCE_ERROR_383384, suggesting potential alignment on error handling despite path differences.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"unlinked_evidence_04-backend\",\"unlinked_evidence_04-frontend\"]}]}",
+      "critic_output_tokens": 128,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 5.45731889999297,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/04/{id} -> Team04 {id: string}; handles TEAM_ERROR_383384; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_05/{id} -> Resource05 {id: string}; error RESOURCE_ERROR_303694",
+      "baseline_model_output": "Mismatch: path /resource_05 vs /teams/05.\nMismatch: error RESOURCE_ERROR_303694 vs TEAM_ERROR_303694.\nBackend returns Resource05; frontend expects Team05.\nBackend handles generic error; frontend catches empty loading state.",
+      "baseline_output_tokens": 65,
+      "baseline_prompt_tokens": 392,
+      "baseline_wall_seconds": 4.105253100002301,
+      "case_id": "unlinked_evidence_05",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 5.29324749999796,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"The backend endpoint GET /resource_05/{id} is defined, while the frontend expects to call GET /teams/05/{id}, indicating a path mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_05-backend\",\"unlinked_evidence_05-frontend\"]},{\"claim\":\"The backend returns error RESOURCE_ERROR_303694, but the frontend handles TEAM_ERROR_303694, indicating a discrepancy in error code naming.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_05-backend\",\"unlinked_evidence_05-frontend\"]},{\"claim\":\"The backend defines an endpoint for resource_05/{id}, while the frontend expects to interact with teams/05/{id}, suggesting a logical mismatch in resource identification.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_05-backend\",\"unlinked_evidence_05-frontend\"]},{\"claim\":\"The backend does not define an endpoint for /teams/05/{id} but the frontend expects it, creating a missing contract violation.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_05-backend\",\"un",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 5.394392899994273,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/05/{id} -> Team05 {id: string}; handles TEAM_ERROR_303694; loading empty error catch",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_06/{id} -> Resource06 {id: string}; error RESOURCE_ERROR_183173",
+      "baseline_model_output": "Mismatch: Endpoint path mismatch. Backend `/resource_06/{id}` vs Frontend `/teams/06/{id}`.\nError Code Mismatch: Backend `RESOURCE_ERROR_183173` vs Frontend `TEAM_ERROR_183173`.\nResponse Type Mismatch: Backend returns `Resource06`; Frontend expects `Team06`.\nFrontend Error Handling: Catches empty error; backend throws unhandled exception.",
+      "baseline_output_tokens": 98,
+      "baseline_prompt_tokens": 387,
+      "baseline_wall_seconds": 4.35971229999268,
+      "case_id": "unlinked_evidence_06",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0054/backend/users.py",
+            "case-0054/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_06-backend",
+            "unlinked_evidence_06-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Route path mismatch: backend expects /resource_06/{id} while frontend requests /teams/06/{id}.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0054/backend/users.py",
+            "case-0054/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_06-backend",
+            "unlinked_evidence_06-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Error handling mismatch: backend returns RESOURCE_ERROR_183173 but frontend handles TEAM_ERROR_183173.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.4672263000102248,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Route path mismatch: backend expects /resource_06/{id} while frontend requests /teams/06/{id}.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_06-backend\",\"unlinked_evidence_06-frontend\"]},{\"claim\":\"Error handling mismatch: backend returns RESOURCE_ERROR_183173 but frontend handles TEAM_ERROR_183173.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_06-backend\",\"unlinked_evidence_06-frontend\"]}]}",
+      "critic_output_tokens": 123,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 1.5434813000028953,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/06/{id} -> Team06 {id: string}; handles TEAM_ERROR_183173; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_07/{id} -> Resource07 {id: string}; error RESOURCE_ERROR_803321",
+      "baseline_model_output": "Mismatch: Endpoint path mismatch. Backend uses `/resource_07/{id}`; frontend expects `/teams/07/{id}`.\nError code mismatch: Backend returns `RESOURCE_ERROR_803321`; frontend handles `TEAM_ERROR_803321`.\nResponse payload mismatch: Backend returns object key `{id: string}`; frontend expects `Team07` structure with empty error catch logic.",
+      "baseline_output_tokens": 89,
+      "baseline_prompt_tokens": 397,
+      "baseline_wall_seconds": 4.52976459999627,
+      "case_id": "unlinked_evidence_07",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 6.019479700000375,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines endpoint GET /resource_07/{id} while frontend expects GET /teams/07/{id}, indicating a path mismatch\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_07-backend\",\"unlinked_evidence_07-frontend\"]},{\"claim\":\"Backend returns error code RESOURCE_ERROR_803321 for the resource endpoint, but frontend handles TEAM_ERROR_803321 and loads an empty catch block, suggesting a potential error handling mismatch or undefined behavior\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_07-backend\",\"unlinked_evidence_07-frontend\"]},{\"claim\":\"Backend resource endpoint uses {id} parameter type string, while frontend team endpoint also uses {id} as string; however, the path discrepancy makes this alignment irrelevant without further context on ID generation\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"unlinked_evidence_07-backend\",\"unlinked_evidence_07-frontend\"]},{\"claim\":\"Backend specifies error RESOURCE_ERROR_803321 for GET /resource_07/{id}, but frontend does not explicitly define handling for this specific resource-level error code, only",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 6.023381000006339,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/07/{id} -> Team07 {id: string}; handles TEAM_ERROR_803321; loading empty error catch",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_08/{id} -> Resource08 {id: string}; error RESOURCE_ERROR_739395",
+      "baseline_model_output": "Mismatch: Endpoint path mismatch. Backend `/resource_08/{id}` vs Frontend `/teams/08/{id}`.\nMismatch: Resource name mismatch. Backend `Resource08` vs Frontend `Team08`.\nMismatch: Error code mismatch. Backend `RESOURCE_ERROR_739395` vs Frontend `TEAM_ERROR_739395`.\nMismatch: Error handling logic mismatch. Backend returns error object; Frontend catches empty error catch block.",
+      "baseline_output_tokens": 103,
+      "baseline_prompt_tokens": 394,
+      "baseline_wall_seconds": 4.848182400004589,
+      "case_id": "unlinked_evidence_08",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0056/backend/users.py",
+            "case-0056/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_08-backend",
+            "unlinked_evidence_08-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend defines endpoint GET /resource_08/{id} while frontend expects GET /teams/08/{id}, indicating a path mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0056/backend/users.py",
+            "case-0056/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_08-backend",
+            "unlinked_evidence_08-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend returns error code RESOURCE_ERROR_739395 for the resource endpoint, whereas frontend handles TEAM_ERROR_739395 and loads an empty catch block.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0056/backend/users.py",
+            "case-0056/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_08-backend",
+            "unlinked_evidence_08-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Backend response type is Resource08 but frontend expects Team08, indicating a model mismatch.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 2.280359900003532,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines endpoint GET /resource_08/{id} while frontend expects GET /teams/08/{id}, indicating a path mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_08-backend\",\"unlinked_evidence_08-frontend\"]},{\"claim\":\"Backend returns error code RESOURCE_ERROR_739395 for the resource endpoint, whereas frontend handles TEAM_ERROR_739395 and loads an empty catch block.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_08-backend\",\"unlinked_evidence_08-frontend\"]},{\"claim\":\"Backend response type is Resource08 but frontend expects Team08, indicating a model mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_08-backend\",\"unlinked_evidence_08-frontend\"]}]}",
+      "critic_output_tokens": 186,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 2.387553599997773,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/08/{id} -> Team08 {id: string}; handles TEAM_ERROR_739395; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_09/{id} -> Resource09 {id: string}; error RESOURCE_ERROR_738428",
+      "baseline_model_output": "Mismatch: Endpoint path mismatch. Backend `/resource_09/{id}` vs Frontend `/teams/09/{id}`.\nMismatch: Error code mismatch. Backend `RESOURCE_ERROR_738428` vs Frontend `TEAM_ERROR_738428`.\nMismatch: Response payload structure mismatch. Backend returns `{id: string}`; Frontend expects `Team09` object (implies extra fields or different schema).\nFrontend logic error: Catches empty error when specific code expected.",
+      "baseline_output_tokens": 110,
+      "baseline_prompt_tokens": 394,
+      "baseline_wall_seconds": 6.871217899999465,
+      "case_id": "unlinked_evidence_09",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0057/backend/users.py",
+            "case-0057/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_09-backend",
+            "unlinked_evidence_09-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Endpoint path mismatch: backend expects /resource_09/{id} while frontend requests /teams/09/{id}.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 4.923825399993802,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Endpoint path mismatch: backend expects /resource_09/{id} while frontend requests /teams/09/{id}.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_09-backend\",\"unlinked_evidence_09-frontend\"]}]}",
+      "critic_output_tokens": 63,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 5.092695100000128,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/09/{id} -> Team09 {id: string}; handles TEAM_ERROR_738428; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_10/{id} -> Resource10 {id: string}; error RESOURCE_ERROR_566425",
+      "baseline_model_output": "Mismatch: Endpoint path. Backend `/resource_10/{id}` vs Frontend `/teams/10/{id}`.\nMismatch: Resource name. Backend `Resource10` vs Frontend `Team10`.\nMismatch: Error handling ID. Backend `RESOURCE_ERROR_566425` vs Frontend `TEAM_ERROR_566425`.\nEvidence IDs: unlinked_evidence_10-backend, unlinked_evidence_10-frontend.",
+      "baseline_output_tokens": 103,
+      "baseline_prompt_tokens": 392,
+      "baseline_wall_seconds": 4.426533099991502,
+      "case_id": "unlinked_evidence_10",
+      "critic_degraded_reason": "invalid_model_output",
+      "critic_findings": [],
+      "critic_generation_seconds": 2.6472276999993483,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Backend defines endpoint GET /resource_10/{id} while frontend expects GET /teams/10/{id}, indicating a path mismatch.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_10-backend\",\"unlinked_evidence_10-frontend\"]},{\"claim\":\"Both sides reference error code TEAM_ERROR_566425, but backend defines RESOURCE_ERROR_566425; however, the path mismatch is a more concrete incompatibility.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"unlinked_evidence_10-backend\",\"unlinked_evidence_10-frontend\"]},{\"claim\":\"Frontend handles TEAM_ERROR_566425 with an empty error catch block while backend defines RESOURCE_ERROR_566425; this suggests a potential mismatch in error handling logic.\",\"verdict\":\"not_defect\",\"evidence_ids\":[\"unlinked_evidence_10-backend\",\"unlinked_evidence_10-frontend\"]},{\"claim\":\"Backend endpoint GET /resource_10/{id} returns Resource10 {id: string}, while frontend expects Team10 {id: string}; this is a clear mismatch in response structure.\",\"verdict",
+      "critic_output_tokens": null,
+      "critic_prompt_tokens": null,
+      "critic_success": false,
+      "critic_wall_seconds": 2.651727199991001,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/10/{id} -> Team10 {id: string}; handles TEAM_ERROR_566425; loading empty error catch",
+      "observed_defect": false
+    },
+    {
+      "backend_source": "GET /resource_11/{id} -> Resource11 {id: string}; error RESOURCE_ERROR_693510",
+      "baseline_model_output": "Mismatch: Endpoint path. Backend `/resource_11/{id}` vs Frontend `/teams/11/{id}`.\nMismatch: Error handling. Backend `RESOURCE_ERROR_693510` vs Frontend `TEAM_ERROR_693510`.\nMismatch: Response payload structure implied by paths (`Resource11` vs `Team11`).",
+      "baseline_output_tokens": 79,
+      "baseline_prompt_tokens": 389,
+      "baseline_wall_seconds": 5.2024695000000065,
+      "case_id": "unlinked_evidence_11",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0059/backend/users.py",
+            "case-0059/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_11-backend",
+            "unlinked_evidence_11-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Route path mismatch: backend defines GET /resource_11/{id} while frontend expects GET /teams/11/{id}.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0059/backend/users.py",
+            "case-0059/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_11-backend",
+            "unlinked_evidence_11-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Error handling mismatch: backend returns RESOURCE_ERROR_693510 but frontend handles TEAM_ERROR_693510.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 4.050508500004071,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Route path mismatch: backend defines GET /resource_11/{id} while frontend expects GET /teams/11/{id}.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_11-backend\",\"unlinked_evidence_11-frontend\"]},{\"claim\":\"Error handling mismatch: backend returns RESOURCE_ERROR_693510 but frontend handles TEAM_ERROR_693510.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_11-backend\",\"unlinked_evidence_11-frontend\"]}]}",
+      "critic_output_tokens": 125,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 4.110596700003953,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/11/{id} -> Team11 {id: string}; handles TEAM_ERROR_693510; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_12/{id} -> Resource12 {id: string}; error RESOURCE_ERROR_291794",
+      "baseline_model_output": "Mismatch: Endpoint path `/resource_12` vs `/teams/12`. Backend returns `RESOURCE_ERROR_291794`; frontend handles `TEAM_ERROR_291794`. Payload mismatch.",
+      "baseline_output_tokens": 47,
+      "baseline_prompt_tokens": 392,
+      "baseline_wall_seconds": 3.6719348000042373,
+      "case_id": "unlinked_evidence_12",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0060/backend/users.py",
+            "case-0060/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_12-backend",
+            "unlinked_evidence_12-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Endpoint path mismatch: backend defines GET /resource_12/{id} while frontend expects GET /teams/12/{id}.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0060/backend/users.py",
+            "case-0060/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_12-backend",
+            "unlinked_evidence_12-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Error handling mismatch: backend returns RESOURCE_ERROR_291794 but frontend handles TEAM_ERROR_291794.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.372458400001051,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Endpoint path mismatch: backend defines GET /resource_12/{id} while frontend expects GET /teams/12/{id}.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_12-backend\",\"unlinked_evidence_12-frontend\"]},{\"claim\":\"Error handling mismatch: backend returns RESOURCE_ERROR_291794 but frontend handles TEAM_ERROR_291794.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_12-backend\",\"unlinked_evidence_12-frontend\"]}]}",
+      "critic_output_tokens": 125,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 1.402229500003159,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/12/{id} -> Team12 {id: string}; handles TEAM_ERROR_291794; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_13/{id} -> Resource13 {id: string}; error RESOURCE_ERROR_115513",
+      "baseline_model_output": "Mismatch: Endpoint path mismatch. Backend `/resource_13/{id}` vs Frontend `/teams/13/{id}`.\nMismatch: Response type mismatch. Backend returns `Resource13` struct; Frontend expects `Team13` struct.\nMismatch: Error handling mismatch. Backend throws `RESOURCE_ERROR_115513`; Frontend catches `TEAM_ERROR_115513`.\nEvidence IDs: unlinked_evidence_13-backend, unlinked_evidence_13-frontend.",
+      "baseline_output_tokens": 111,
+      "baseline_prompt_tokens": 394,
+      "baseline_wall_seconds": 4.324536400003126,
+      "case_id": "unlinked_evidence_13",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0061/backend/users.py",
+            "case-0061/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_13-backend",
+            "unlinked_evidence_13-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "The backend endpoint GET /resource_13/{id} returns Resource13, while the frontend expects to call GET /teams/13/{id} for Team13; these are distinct resource paths and types.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0061/backend/users.py",
+            "case-0061/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_13-backend",
+            "unlinked_evidence_13-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "The backend returns error code RESOURCE_ERROR_115513, but the frontend handles TEAM_ERROR_115513; these are distinct error identifiers.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0061/backend/users.py",
+            "case-0061/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_13-backend",
+            "unlinked_evidence_13-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "The backend returns a Resource13 object with an id string, whereas the frontend expects to receive Team13 data for its team-related logic; these are incompatible response types.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 5.122451399991405,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"The backend endpoint GET /resource_13/{id} returns Resource13, while the frontend expects to call GET /teams/13/{id} for Team13; these are distinct resource paths and types.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_13-backend\",\"unlinked_evidence_13-frontend\"]},{\"claim\":\"The backend returns error code RESOURCE_ERROR_115513, but the frontend handles TEAM_ERROR_115513; these are distinct error identifiers.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_13-backend\",\"unlinked_evidence_13-frontend\"]},{\"claim\":\"The backend returns a Resource13 object with an id string, whereas the frontend expects to receive Team13 data for its team-related logic; these are incompatible response types.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_13-backend\",\"unlinked_evidence_13-frontend\"]}]\n}",
+      "critic_output_tokens": 218,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 5.251210899994476,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/13/{id} -> Team13 {id: string}; handles TEAM_ERROR_115513; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_14/{id} -> Resource14 {id: string}; error RESOURCE_ERROR_962061",
+      "baseline_model_output": "Mismatch: Endpoint path. Backend `/resource_14/{id}` vs Frontend `/teams/14/{id}`.\nMismatch: Resource name. Backend `Resource14` vs Frontend `Team14`.\nMismatch: Error handling ID. Backend `RESOURCE_ERROR_962061` vs Frontend `TEAM_ERROR_962061`.\nFrontend expects empty error catch; backend returns specific resource error.",
+      "baseline_output_tokens": 94,
+      "baseline_prompt_tokens": 393,
+      "baseline_wall_seconds": 3.7902186999999685,
+      "case_id": "unlinked_evidence_14",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0062/backend/users.py",
+            "case-0062/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_14-backend",
+            "unlinked_evidence_14-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Endpoint path mismatch: backend defines GET /resource_14/{id} while frontend expects GET /teams/14/{id}.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0062/backend/users.py",
+            "case-0062/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_14-backend",
+            "unlinked_evidence_14-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Error handling mismatch: backend returns RESOURCE_ERROR_962061 but frontend handles TEAM_ERROR_962061.",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 1.4050960000022314,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Endpoint path mismatch: backend defines GET /resource_14/{id} while frontend expects GET /teams/14/{id}.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_14-backend\",\"unlinked_evidence_14-frontend\"]},{\"claim\":\"Error handling mismatch: backend returns RESOURCE_ERROR_962061 but frontend handles TEAM_ERROR_962061.\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_14-backend\",\"unlinked_evidence_14-frontend\"]}]}",
+      "critic_output_tokens": 125,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 1.4836851000000024,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/14/{id} -> Team14 {id: string}; handles TEAM_ERROR_962061; loading empty error catch",
+      "observed_defect": true
+    },
+    {
+      "backend_source": "GET /resource_15/{id} -> Resource15 {id: string}; error RESOURCE_ERROR_028245",
+      "baseline_model_output": "Mismatch: Endpoint path `/resource_15` vs `/teams/15`. Backend returns `RESOURCE_ERROR_028245`; frontend handles `TEAM_ERROR_028245`. Error codes mismatch. Payload structure undefined in backend spec; frontend expects `Team15`.",
+      "baseline_output_tokens": 62,
+      "baseline_prompt_tokens": 391,
+      "baseline_wall_seconds": 4.718262800000957,
+      "case_id": "unlinked_evidence_15",
+      "critic_degraded_reason": null,
+      "critic_findings": [
+        {
+          "affected_paths": [
+            "case-0063/backend/users.py",
+            "case-0063/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_15-backend",
+            "unlinked_evidence_15-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Route path mismatch (backend /resource_15 vs frontend /teams/15) and error code mismatch (RESOURCE_ERROR_028245 vs TEAM_ERROR_028245)",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        },
+        {
+          "affected_paths": [
+            "case-0063/backend/users.py",
+            "case-0063/frontend/users.ts"
+          ],
+          "code": "semantic_critic_finding",
+          "evidence_ids": [
+            "unlinked_evidence_15-backend",
+            "unlinked_evidence_15-frontend"
+          ],
+          "kind": "semantic_critic",
+          "message": "Error handling logic mismatch: backend returns RESOURCE_ERROR_028245 while frontend expects and handles TEAM_ERROR_028245",
+          "recommended_action": "review the cited semantic mismatch",
+          "requires_approval": false,
+          "severity": "warning"
+        }
+      ],
+      "critic_generation_seconds": 4.810362499993062,
+      "critic_model_output": "{\"findings\":[{\"claim\":\"Route path mismatch (backend /resource_15 vs frontend /teams/15) and error code mismatch (RESOURCE_ERROR_028245 vs TEAM_ERROR_028245)\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_15-backend\",\"unlinked_evidence_15-frontend\"]},{\"claim\":\"Error handling logic mismatch: backend returns RESOURCE_ERROR_028245 while frontend expects and handles TEAM_ERROR_028245\",\"verdict\":\"defect\",\"evidence_ids\":[\"unlinked_evidence_15-backend\",\"unlinked_evidence_15-frontend\"]}]}",
+      "critic_output_tokens": 143,
+      "critic_prompt_tokens": 332,
+      "critic_success": true,
+      "critic_wall_seconds": 4.847140300000319,
+      "expected_defect": false,
+      "frontend_source": "GET /teams/15/{id} -> Team15 {id: string}; handles TEAM_ERROR_028245; loading empty error catch",
+      "observed_defect": true
+    }
+  ],
+  "seed": 17
+}

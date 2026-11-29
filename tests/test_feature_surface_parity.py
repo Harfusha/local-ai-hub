@@ -28,7 +28,6 @@ def _config(*, agent_os: bool = True, work_orchestrator: bool = False, speculati
             "rag": True,
             "commands": True,
             "code_intelligence": True,
-            "dashboard": True,
         },
         "server": {"auto_start_ollama": False},
         "ollama": {"enabled": True},
@@ -66,14 +65,8 @@ def test_enabled_agent_os_and_tool_actions_are_discoverable():
     workflows_reference = references["workflows.md"].lower()
     assert "semantic generation" in tools_reference
     assert "exact facts, symbols, diff and tests" in tools_reference
-    assert "semantic delegation is on-demand" in tools_reference
-    assert "never blocked by mandatory local handoffs" in tools_reference
-    assert 'local_ai_task(action="delegate")' in workflows_reference
-    assert 'local_ai_task(action="explore")' in workflows_reference
-    assert 'local_ai_task(action="reason")' in workflows_reference
-    assert 'local_ai_task(action="review")' in workflows_reference
-    assert 'local_ai_task(action="second_opinion")' in workflows_reference
-    assert 'local_ai_task(action="compress")' in workflows_reference
+    assert "local_ai_work" not in tools_reference
+    assert "local_ai_task" in workflows_reference
 
     expected_actions = {
         "local_ai_repo": features.supported_repo_actions(),

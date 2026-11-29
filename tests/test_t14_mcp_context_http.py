@@ -76,12 +76,12 @@ def test_registered_mcp_context_hints_reach_root_http_route(tmp_path, monkeypatc
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\nauto_start_ollama = false\n'
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\nauto_start_ollama = false\n'
         '\n[hardware]\nprofile = "cpu"\nauto_tune = false\n'
         '\n[prewarm]\nenabled = false\n'
         '\n[preprocessing]\nenabled = false\n'
         '\n[code_intelligence]\nenabled = false\n'
-        '\n[agent_state]\nenabled = false\n',
+        '\n[agent_state]\nenabled = false\n')),
         encoding="utf-8",
     )
     app = app_module.LocalAIApp(str(cfg_path))
@@ -316,7 +316,7 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
     )
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\nauto_start_ollama = false\n'
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\nauto_start_ollama = false\n'
         '\n[hardware]\nprofile = "cpu"\nauto_tune = false\n'
         '\n[features]\nrag = false\nreranker = false\ncode_intelligence = false\npreprocessing = false\n'
         'install_local_nlp_dependencies = false\ninstall_openvino_dependencies = false\npull_models_during_setup = false\n'
@@ -325,7 +325,7 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
         '\n[code_intelligence]\nenabled = false\n'
         '\n[agent_state]\nenabled = false\n'
         '\n[telemetry]\nmode = "full"\n'
-        '\n[search]\ncontext_backend_timeout_seconds = 0.1\n',
+        '\n[search]\ncontext_backend_timeout_seconds = 0.1\n')),
         encoding="utf-8",
     )
     app = app_module.LocalAIApp(str(cfg_path))
@@ -352,7 +352,10 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
     )
     monkeypatch.setattr(
         app.services.repo_tools, "git_diff",
-        lambda *_args, **_kwargs: {"success": True, "diff": ""},
+        lambda *_args, **_kwargs: {
+            "success": True, "paths_complete": True, "diff": "",
+            "changed_paths": [], "revision": "test-revision",
+        },
     )
     monkeypatch.setattr(
         app.agent_context, "compile",

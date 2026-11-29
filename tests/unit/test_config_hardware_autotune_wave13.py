@@ -20,10 +20,21 @@ def test_deep_merge_non_dict_base() -> None:
     # Non-dict base should gracefully initialize to empty dict
     res = deep_merge(None, {"key": "value"})  # type: ignore[arg-type]
     assert res == {"key": "value"}
-
     res2 = deep_merge(123, {"a": 1})  # type: ignore[arg-type]
     assert res2 == {"a": 1}
 
+
+def test_problem_reviewer_config_accepts_unique_raw_ed25519_keys_and_rejects_invalid_keys() -> None:
+    import base64
+
+    key = base64.b64encode(bytes(range(32))).decode("ascii")
+    validate_config({"agent_state": {"problem_reviewers": {"reviewer-1": key}}})
+    with pytest.raises(ConfigError, match="unique"):
+        validate_config({"agent_state": {"problem_reviewers": {
+            "reviewer-1": key, "reviewer-2": key,
+        }}})
+    with pytest.raises(ConfigError, match="base64"):
+        validate_config({"agent_state": {"problem_reviewers": {"reviewer-1": "not-base64"}}})
 
 def test_validate_config_non_dict_and_features() -> None:
     # Non-dict data root must raise ConfigError

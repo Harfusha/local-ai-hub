@@ -84,7 +84,7 @@ def test_runtime_override_replace_failure_preserves_both_files_and_cleans_temp(t
     primary_bytes = b"[server]\nport = 9000\n"
     config_path.write_bytes(primary_bytes)
     target = config_module.runtime_override_path(config_path)
-    original_override = b"[local_ai_hub]\nconfig_schema_version = 1\n\n[features]\ndashboard = true\n"
+    original_override = b"[local_ai_hub]\nconfig_schema_version = 1\n\n[features]\ncommands = true\n"
     target.write_bytes(original_override)
     real_replace = os.replace
 
@@ -96,7 +96,7 @@ def test_runtime_override_replace_failure_preserves_both_files_and_cleans_temp(t
     monkeypatch.setattr(config_module.os, "replace", fail_target_replace)
 
     with pytest.raises(OSError, match="injected atomic publication failure"):
-        config_module.save_runtime_overrides(config_path, {"features": {"dashboard": False}})
+        config_module.save_runtime_overrides(config_path, {"features": {"tasks": False}})
 
     assert config_path.read_bytes() == primary_bytes
     assert target.read_bytes() == original_override

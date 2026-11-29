@@ -6,9 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import preprocess as preprocess_module
+from local_ai_hub import preprocess as preprocess_module, preprocess_lexical
 from local_ai_hub.preprocess import ProjectPreprocessor, _ensure_file_refs_revision_tracking
 from local_ai_hub.repo_tools import RepositoryTools
+
+
+def _create_shared_fts(con):
+    preprocess_lexical._create_shared_schema(con, "source_fts")
 
 
 @pytest.mark.parametrize("race", ["read_new_bytes", "watcher_update", "unchanged", "projection"])
@@ -19,9 +23,10 @@ def test_lexical_index_does_not_publish_stale_identity(tmp_path, race):
     db = tmp_path / "state.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER)")
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,updated_at REAL,text_origin TEXT,PRIMARY KEY(root,path))")
         con.execute("CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY,text TEXT,updated_at REAL)")
-        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
+        _create_shared_fts(con)
         con.execute("INSERT INTO file_refs VALUES(?, 'a.py', 'old', 0)", (str(root),))
         con.commit()
 
@@ -86,16 +91,16 @@ def test_ranked_lexical_readers_filter_stale_paths_before_the_limit(tmp_path):
         con.executescript("""
             CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER,PRIMARY KEY(root,path));
             CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,PRIMARY KEY(root,path));
-            CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content);
         """)
-        _ensure_file_refs_revision_tracking(con)
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
+        _create_shared_fts(con)
         for path, (text, indexed_hash, current_hash, needs_hash) in entries.items():
             (root / path).write_text(text, encoding="utf-8")
             if current_hash is not None:
                 con.execute("INSERT INTO file_refs VALUES(?,?,?,?)", (root_key, path, current_hash, needs_hash))
             con.execute("INSERT INTO source_index VALUES(?,?,?,?)", (root_key, path, indexed_hash, text))
-            con.execute("INSERT INTO source_fts VALUES(?,?,?)", (root_key, path, path + "\n" + text))
-        con.execute("INSERT INTO source_fts VALUES(?,?,?)", (root_key + "-another", "foreign.py", "needle"))
+            preprocess_lexical.insert_fts_rows(con, [(root_key, path, path + "\n" + text)])
+        preprocess_lexical.insert_fts_rows(con, [(root_key + "-another", "foreign.py", "needle")])
         order = "SELECT path FROM source_fts WHERE root=? AND source_fts MATCH 'needle'"
         raw = tuple(row[0] for row in con.execute(order + " ORDER BY bm25(source_fts),rowid LIMIT 3", (root_key,)))
         expected = tuple(row[0] for row in con.execute(
@@ -135,8 +140,9 @@ def test_lexical_requeues_legacy_git_identities_for_sha256(tmp_path, changed):
     db = tmp_path / "state.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER)")
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,updated_at REAL,PRIMARY KEY(root,path))")
-        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
+        _create_shared_fts(con)
         con.execute("INSERT INTO file_refs VALUES(?, 'a.py', ?, 0)", (str(root), identity))
         con.commit()
     def connect():
@@ -166,9 +172,10 @@ def test_lexical_index_writes_bounded_fts_batches(tmp_path, monkeypatch):
     db = tmp_path / "state.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER)")
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,updated_at REAL,text_origin TEXT,PRIMARY KEY(root,path))")
         con.execute("CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY,text TEXT,updated_at REAL)")
-        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
+        _create_shared_fts(con)
         con.executemany(
             "INSERT INTO file_refs VALUES(?, ?, ?, 0)",
             [(str(root), "a.py", "hash-a"), (str(root), "b.py", "hash-b")],

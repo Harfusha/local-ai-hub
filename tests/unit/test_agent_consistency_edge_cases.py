@@ -167,6 +167,7 @@ def test_consistency_dataclasses_inspection_helpers(tmp_path: Path) -> None:
 
 def test_diff_analysis_status_distinguishes_unavailable_from_partial() -> None:
     assert AgentConsistencyGuard.diff_analysis_status(None) == "unavailable"
+    assert AgentConsistencyGuard.diff_analysis_status("partial raw diff") == "unavailable"
     assert AgentConsistencyGuard.diff_analysis_status({"success": False, "error": "diff failed"}) == "unavailable"
     assert AgentConsistencyGuard.diff_analysis_status(
         {"success": False, "diff": "partial", "truncated": True},

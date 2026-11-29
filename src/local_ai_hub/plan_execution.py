@@ -62,19 +62,31 @@ def partition_coverage(configs: list[dict[str, Any]], *,
 def verified_dependency_closure(
     specs: dict[tuple[str, str], dict[str, Any]], candidates: set[tuple[str, str]],
 ) -> set[tuple[str, str]]:
-    """Resolve exact verified prerequisites across a bounded observed plan graph."""
-    pending = set(candidates)
+    """Resolve verified prerequisites across the observed plan graph in O(V+E)."""
+    remaining: dict[tuple[str, str], int] = {}
+    dependents: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    ready: deque[tuple[str, str]] = deque()
+    for key in candidates:
+        spec = specs.get(key)
+        if not isinstance(spec, dict):
+            continue
+        dependencies = {(item["plan_id"], item["task_id"])
+                        for item in spec.get("depends_on", [])}
+        remaining[key] = len(dependencies)
+        if not dependencies:
+            ready.append(key)
+        for dependency in dependencies:
+            if dependency in candidates:
+                dependents[dependency].add(key)
+
     verified: set[tuple[str, str]] = set()
-    while pending:
-        ready = {
-            key for key in pending
-            if key in specs and all((dep["plan_id"], dep["task_id"]) in verified
-                                   for dep in specs[key].get("depends_on", []))
-        }
-        if not ready:
-            break
-        verified.update(ready)
-        pending.difference_update(ready)
+    while ready:
+        key = ready.popleft()
+        verified.add(key)
+        for dependent in dependents.get(key, ()):
+            remaining[dependent] -= 1
+            if remaining[dependent] == 0:
+                ready.append(dependent)
     return verified
 
 

@@ -8,6 +8,21 @@ from local_ai_hub.external_tools import ExternalCodeIntelligence, MCPSoftTimeout
 from local_ai_hub.telemetry import TelemetryStore
 
 
+@pytest.mark.parametrize("action", ["pattern", "symbol", "symbols_overview", "find_references", "referencing", "find-symbol"])
+def test_external_code_intelligence_rejects_retired_action_aliases(tmp_path, monkeypatch, action):
+    monkeypatch.setattr(ExternalCodeIntelligence, "_startup_preflight", lambda self: None)
+    external = ExternalCodeIntelligence({
+        "server": {"state_dir": str(tmp_path / "state")},
+        "code_intelligence": {"enabled": True, "serena_enabled": True},
+    })
+    monkeypatch.setattr(external, "_allowed", lambda *_args: pytest.fail("retired action reached backend policy"))
+    try:
+        result = external.query(str(tmp_path.resolve()), "example", action=action)
+        assert result == {"success": False, "error": "unsupported code-intelligence action"}
+    finally:
+        external.close()
+
+
 @pytest.mark.parametrize("index_success", [True, False])
 @pytest.mark.parametrize("action", ["search", "find_symbol"])
 def test_serena_search_timeout_uses_real_index_api(tmp_path, monkeypatch, index_success, action):
@@ -35,7 +50,8 @@ def test_serena_search_timeout_uses_real_index_api(tmp_path, monkeypatch, index_
             index.find_symbol.assert_called_once_with(root, "example", relative_path=None, limit=7, substring_matching=True)
         assert result["success"] is index_success
         assert result["fallback_used"] is True
-        assert result["matches"] == index.query.return_value["symbols"]
+        result_field = "results" if action == "search" else "symbols"
+        assert result[result_field] == index.query.return_value["symbols"]
         assert telemetry.record_error.call_args.kwargs["recovered"] is index_success
         if not index_success:
             assert result["error"] == "index unavailable"

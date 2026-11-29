@@ -23,15 +23,15 @@ from local_ai_hub.process_utils import hidden_run_kwargs
 LIFECYCLE = frozenset({"start", "stop", "restart"})
 MODES = ("active", "gaming", "maintenance", "preprocessing")
 VIEWS = {
-    "Overview": "/api/live/status?light=1&scope=1h",
-    "Requests": "/api/live/status?light=1&scope=1h",
-    "Active requests": "/api/live/status?light=1&scope=1h",
-    "Async jobs": "/api/live/status?light=1&scope=1h",
-    "Work orders": "/api/live/status?light=1&scope=1h",
-    "Laya": "/api/live/status?light=1&scope=1h",
-    "Commands": "/api/live/status?light=1&scope=1h",
-    "Models & search": "/api/live/status?light=1&scope=1h",
-    "Runtime health": "/api/live/status?light=1&scope=1h",
+    "Overview": "/api/live/status?light=1&scope=process",
+    "Requests": "/api/live/status?light=1&scope=process",
+    "Active requests": "/api/live/status?light=1&scope=process",
+    "Async jobs": "/api/live/status?light=1&scope=process",
+    "Work orders": "/api/live/status?light=1&scope=process",
+    "Laya": "/api/live/status?light=1&scope=process",
+    "Commands": "/api/live/status?scope=process",
+    "Models & search": "/api/live/status?light=1&scope=process",
+    "Runtime health": "/api/live/status?light=1&scope=process",
     "Settings": "/api/config",
     "Trace index": "/api/debug-traces?limit=100",
     "Projects": "/api/preprocess/status",
@@ -123,8 +123,14 @@ class HubControl:
         finally:
             client.close()
 
-    def read(self, view: str, root: str = "") -> dict[str, Any]:
+    def read(self, view: str, root: str = "", *, offset: int = 0) -> dict[str, Any]:
         path = VIEWS[view]
+        if view == "Trace index":
+            if type(offset) is not int or not 0 <= offset < (1 << 63):
+                raise ValueError("Trace index offset is invalid")
+            path += "&offset=" + str(offset)
+        elif offset != 0:
+            raise ValueError("Page offset is supported only by Trace index")
         if view in SCOPED or (view == "Endpoint analytics" and root.strip()):
             if not root.strip():
                 raise ValueError("Select an explicit repository root first.")
@@ -139,6 +145,40 @@ class HubControl:
             data = client.get(path, timeout=15.0, requires_heavy_work=False)
             if data.get("success") is False or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
+            return data
+        finally:
+            client.close()
+
+    def telemetry_report(self, days: int) -> dict[str, Any]:
+        if type(days) is not int or not 1 <= days <= 365:
+            raise ValueError("days must be an integer from 1 through 365")
+        client = self._client()
+        try:
+            if not client._online(timeout=2.0):
+                raise RuntimeError("Hub is not reachable.")
+            result = client.get(
+                "/api/telemetry/report?" + urlencode({"days": days, "scope": "window"}),
+                timeout=15.0, requires_heavy_work=False,
+            )
+            if result.get("success") is False or result.get("outcome_unknown"):
+                raise RuntimeError(str(result.get("error") or "Telemetry report is unavailable"))
+            return result
+        finally:
+            client.close()
+
+    def activity_page(self, *, after: int = 0, before: int | None = None) -> dict[str, Any]:
+        if type(after) is not int or not 0 <= after < (1 << 63):
+            raise ValueError("Activity cursor is invalid")
+        if before is not None and (type(before) is not int or not 1 <= before < (1 << 63) or after != 0):
+            raise ValueError("Activity cursor is invalid")
+        params = {"limit": 50, "before" if before is not None else "after": before if before is not None else after}
+        client = self._client()
+        try:
+            if not client._online(timeout=2.0):
+                raise RuntimeError("Hub is not reachable.")
+            data = client.get("/api/live?" + urlencode(params), timeout=15.0, requires_heavy_work=False)
+            if data.get("success") is False or data.get("outcome_unknown"):
+                raise RuntimeError(str(data.get("error") or "Activity history is unavailable"))
             return data
         finally:
             client.close()
@@ -269,16 +309,57 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
     if op in {"bundle_import", "bundle_export", "diagnostics_export"}:
         return transfer(control, op, args)
     if op == "execution_status":
+        from local_ai_hub.verified_execution import MAX_PREVIEW
+
         root = explicit_root(args.get("root"))
         task_id = text_field(args, "id", 200)
+        obligation_offset = args.get("obligation_offset", 0)
+        obligation_limit = args.get("obligation_limit", MAX_PREVIEW)
+        receipt_history_offset = args.get("receipt_history_offset")
+        receipt_history_limit = args.get("receipt_history_limit")
+        if (type(obligation_offset) is not int or not 0 <= obligation_offset <= (1 << 31) - 1
+                or type(obligation_limit) is not int or not 1 <= obligation_limit <= MAX_PREVIEW):
+            raise ValueError("obligation page bounds are invalid")
+        if (type(receipt_history_offset) is not int or not 0 <= receipt_history_offset <= (1 << 31) - 1
+                or type(receipt_history_limit) is not int or not 1 <= receipt_history_limit <= MAX_PREVIEW):
+            raise ValueError("receipt history page bounds are invalid")
         result = checked_post(control, "/api/agent-state/verification", {
             "action": "completion", "root": root, "task_id": task_id,
+            "obligation_offset": obligation_offset, "obligation_limit": obligation_limit,
         }, timeout=30.0)
         completion = result.get("completion")
         if (result.get("success") is not True or not isinstance(completion, dict)
                 or not isinstance(completion.get("execution"), dict) or not completion["execution"]):
             raise RuntimeError("Task has no available verified execution status.")
+        history = checked_post(control, "/api/agent-state/verification", {
+            "action": "history", "task_id": task_id,
+            "offset": receipt_history_offset, "limit": receipt_history_limit,
+        }, timeout=30.0)
+        if history.get("success") is not True or not isinstance(history.get("receipts"), list):
+            raise RuntimeError("Task receipt history is unavailable.")
+        result["receipt_history"] = history
         return result
+    if op == "execution_critic_review":
+        root = explicit_root(args.get("root"))
+        task_id = text_field(args, "id", 200)
+        result = checked_post(control, "/api/agent-state/verification", {
+            "action": "critic_review", "root": root, "task_id": task_id,
+        }, timeout=30.0)
+        if result.get("success") is not True or not isinstance(result.get("critic_review"), dict):
+            raise RuntimeError(str(result.get("error") or "Independent critic review is unavailable"))
+        status = checked_post(control, "/api/agent-state/verification", {
+            "action": "completion", "root": root, "task_id": task_id,
+        }, timeout=30.0)
+        completion = status.get("completion")
+        if status.get("success") is not True or not isinstance(completion, dict):
+            raise RuntimeError(str(status.get("error") or "Updated execution status is unavailable"))
+        history = checked_post(control, "/api/agent-state/verification", {
+            "action": "history", "task_id": task_id, "offset": 0, "limit": 12,
+        }, timeout=30.0)
+        if history.get("success") is not True or not isinstance(history.get("receipts"), list):
+            raise RuntimeError(str(history.get("error") or "Task receipt history is unavailable"))
+        status["receipt_history"] = history
+        return status
     if op == "execution_plan":
         task_offset = args.get("task_offset", 0)
         task_limit = args.get("task_limit", 64)
@@ -365,6 +446,14 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             return {"success": True, "events": events, "controls": controls, "next_seq": next_seq}
         finally:
             client.close()
+    if op == "activity_page":
+        after = args.get("after", 0)
+        before = args.get("before")
+        if type(after) is not int or not 0 <= after < (1 << 63):
+            raise ValueError("Invalid activity cursor")
+        if before is not None and (type(before) is not int or not 1 <= before < (1 << 63) or after != 0):
+            raise ValueError("Invalid activity cursor")
+        return control.activity_page(after=after, before=before)
     if op in {"update_status", "update_check", "update_install"}:
         # Native-only fixed local route, with a server-side loopback/non-browser guard.
         if op != "update_status" and args.get("confirmed") is not True:
@@ -413,7 +502,7 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
         if not mime:
             raise ValueError("Unsupported image format; choose PNG or JPEG")
         image = "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
-        return checked_post(control, "/api/vision/review", {"prompt": prompt, "source": "upload",
+        return checked_post(control, "/api/task/vision", {"prompt": prompt, "source": "upload",
                             "image": image}, timeout=360.0)
     if op in {"async_job", "work_order"}:
         action = text_field(args, "action", 20)
@@ -504,7 +593,7 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
     if op == "probe":
         return {"online": control.online()}
     if op == "read":
-        return control.read(text_field(args, "view", 100), args.get("root", ""))
+        return control.read(text_field(args, "view", 100), args.get("root", ""), offset=args.get("offset", 0))
     if op == "lifecycle":
         return control.lifecycle(text_field(args, "action", 20))
     if op == "mode":
@@ -544,6 +633,147 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
         if action != "get":
             payload["reason"] = text_field(args, "reason")
         return checked_post(control, "/api/agent-state/tasks", payload)
+    if op == "execution_graph_revise":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        root = explicit_root(args.get("root"))
+        task_id = text_field(args, "id", 200)
+        reason = text_field(args, "reason", 1000)
+        expected_revision = args.get("expected_revision")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise ValueError("A current positive contract revision is required")
+        patch_text = text_field(args, "patch", 12000)
+        try:
+            patch = json.loads(patch_text)
+        except ValueError as exc:
+            raise ValueError("Graph amendment must be valid JSON") from exc
+        if type(patch) is not dict:
+            raise ValueError("Graph amendment must be a JSON object")
+        return checked_post(control, "/api/agent-state/tasks/checkpoint", {
+            "root": root, "task_id": task_id, "action": "checkpoint",
+            "checkpoint": {
+                "phase": "graph_revision", "next_action": "reload_contract",
+                "affected_paths": [], "evidence_ids": [], "blockers": [],
+                "state_data": {"execution_graph_revision": {
+                    "expected_revision": expected_revision, "reason": reason, "patch": patch,
+                }},
+            },
+        })
+    if op == "execution_plan_steer":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        root = explicit_root(args.get("root"))
+        criteria_text = args.get("acceptance_criteria")
+        if not isinstance(criteria_text, str) or len(criteria_text) > 12000:
+            raise ValueError("Invalid acceptance criteria")
+        criteria = [line.strip() for line in criteria_text.splitlines() if line.strip()]
+        if not criteria:
+            raise ValueError("At least one acceptance criterion is required")
+        expected_revision = text_field(args, "expected_revision", 64)
+        expected_spec_revision = text_field(args, "expected_spec_revision", 64)
+        if (len(expected_revision) != 64 or len(expected_spec_revision) != 64
+                or any(char not in "0123456789abcdef" for char in expected_revision + expected_spec_revision)):
+            raise ValueError("Current plan and specification SHA-256 revisions are required")
+        spec_content = args.get("spec_content")
+        if not isinstance(spec_content, str) or not spec_content.strip() or len(spec_content) > 20000:
+            raise ValueError("Invalid updated specification content")
+        spec_path = text_field(args, "spec_rel_path", 512)
+        if spec_path.startswith(("/", "\\")) or ":" in spec_path or ".." in Path(spec_path).parts:
+            raise ValueError("Specification path must be repository-relative")
+        payload = {
+            "root": root,
+            "task_id": text_field(args, "id", 200),
+            "steering_id": text_field(args, "steering_id", 100),
+            "spec_rel_path": spec_path,
+            "spec_content": spec_content,
+            "acceptance_criteria": criteria,
+            "expected_revision": expected_revision,
+            "expected_spec_revision": expected_spec_revision,
+            "summary": text_field(args, "summary", 1000),
+        }
+        patch_text = args.get("execution_patch", "")
+        if not isinstance(patch_text, str) or len(patch_text) > 12000:
+            raise ValueError("Invalid execution patch")
+        if patch_text.strip():
+            try:
+                execution_patch = json.loads(patch_text)
+            except ValueError as exc:
+                raise ValueError("Execution patch must be valid JSON") from exc
+            if not isinstance(execution_patch, dict):
+                raise ValueError("Execution patch must be a JSON object")
+            payload["execution_patch"] = execution_patch
+        return checked_post(control, "/api/coord/plan_reconcile_steering", payload)
+    if op == "execution_problem_report":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        root = explicit_root(args.get("root"))
+        task_id = text_field(args, "id", 200)
+        report = {
+            "id": text_field(args, "problem_id", 80),
+            "title": text_field(args, "title", 240),
+            "criterion": text_field(args, "criterion", 512),
+            "blocking": True,
+            "evidence_ids": [],
+        }
+        if type(args.get("share_repository")) is not bool:
+            raise ValueError("Explicit repository-sharing choice is required")
+        if args["share_repository"]:
+            report["share_repository"] = True
+        return checked_post(control, "/api/agent-state/tasks/checkpoint", {
+            "root": root, "task_id": task_id, "action": "checkpoint",
+            "checkpoint": {
+                "phase": "problem_report", "next_action": "investigate_reported_problem",
+                "affected_paths": [], "evidence_ids": [], "blockers": [],
+                "state_data": {"execution_problem_report": report},
+            },
+        })
+    if op == "execution_problem_disposition":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        action = text_field(args, "decision", 16)
+        if action not in {"defer", "reject", "resume", "publish"}:
+            raise ValueError("Unsupported problem disposition")
+        disposition = {
+            "id": text_field(args, "problem_id", 80),
+            "decision_id": text_field(args, "decision_id", 80),
+            "action": action,
+            "reason": text_field(args, "reason", 1000),
+            "reviewer_id": text_field(args, "reviewer_id", 128),
+            "signature": text_field(args, "signature", 256),
+        }
+        return checked_post(control, "/api/agent-state/tasks/checkpoint", {
+            "root": explicit_root(args.get("root")),
+            "task_id": text_field(args, "id", 200), "action": "checkpoint",
+            "checkpoint": {
+                "phase": "problem_disposition", "next_action": "reload_execution_status",
+                "affected_paths": [], "evidence_ids": [], "blockers": [],
+                "state_data": {"execution_problem_disposition": disposition},
+            },
+        })
+    if op == "execution_knowledge_publication":
+        action = text_field(args, "action", 16)
+        if action not in {"preview", "apply"}:
+            raise ValueError("Unsupported execution knowledge action")
+        if action == "apply" and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        root = explicit_root(args.get("root"))
+        expected_revision = args.get("expected_revision", "")
+        if not isinstance(expected_revision, str) or len(expected_revision) > 64:
+            raise ValueError("Invalid knowledge file revision")
+        payload = {
+            "action": "preview_execution_problem" if action == "preview" else "save_execution_problem",
+            "root": root,
+            "task_id": text_field(args, "id", 200),
+            "problem_id": text_field(args, "problem_id", 80),
+            "expected_revision": expected_revision,
+        }
+        if action == "apply":
+            payload.update({
+                "preview_digest": text_field(args, "preview_digest", 64),
+                "operation_id": text_field(args, "operation_id", 100),
+                "apply": True,
+            })
+        return checked_post(control, "/api/repo/knowledge/manage", payload)
     if op in {"task_create", "memory_record", "memory_delete", "plan_create",
               "global_preprocess", "feature"}:
         if args.get("confirmed") is not True:
@@ -568,10 +798,28 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
                 raise ValueError("Invalid acceptance criteria")
             if scope not in {"task", "session", "repository", "system"} or risk not in {"low", "normal", "high"}:
                 raise ValueError("Invalid task scope or risk")
-            return checked_post(control, "/api/agent-state/tasks", {"root": root, "action": "create",
+            session_id = text_field(args, "session_id", 200) if scope == "session" else ""
+            if scope != "session" and args.get("session_id", "") != "":
+                raise ValueError("Session ID is only valid for session-scoped tasks")
+            from local_ai_hub.verified_execution import EVIDENCE_TYPES
+            units = {}
+            for line in (line.strip() for line in criteria.splitlines() if line.strip()):
+                evidence_type, separator, criterion = line.partition(":")
+                evidence_type, criterion = evidence_type.strip(), criterion.strip()
+                if (not separator or evidence_type not in EVIDENCE_TYPES
+                        or not criterion or criterion in units):
+                    raise ValueError("Task criteria require unique names and supported evidence types")
+                units[criterion] = {"evidence_type": evidence_type}
+            if not units:
+                raise ValueError("At least one typed acceptance criterion is required")
+            payload = {"root": root, "action": "create",
                 "contract": {"goal": text_field(args, "goal", 12000),
-                             "acceptance_criteria": [line.strip() for line in criteria.splitlines() if line.strip()],
-                             "scope": scope, "risk_profile": risk}})
+                             "acceptance_criteria": list(units),
+                             "slo_profile": {"verified_execution": {"version": 1, "units": units}},
+                             "scope": scope, "risk_profile": risk}}
+            if session_id:
+                payload["context"] = {"session_id": session_id}
+            return checked_post(control, "/api/agent-state/tasks", payload)
         if op in {"memory_record", "memory_delete"}:
             from local_ai_hub.agent_identity import AgentScope, MemoryKind
             scope = AgentScope(args.get("scope", "repository")).value
@@ -607,6 +855,8 @@ def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
             raise ValueError("Explicit confirmation and valid mode required")
         return checked_post(control, "/api/config/update",
                             {"settings": {"telemetry.mode": args["mode"]}})
+    if op == "telemetry_report":
+        return control.telemetry_report(args.get("days"))
     if op == "config_reset":
         if args.get("confirmed") is not True:
             raise ValueError("Explicit confirmation required")

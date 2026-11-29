@@ -438,6 +438,7 @@ class CodeIndexFileMixin:
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_edges_root_kind_dst_name ON edges(root, kind, dst_name)"
         )
+        con.execute("CREATE INDEX IF NOT EXISTS idx_edges_dst_name ON edges(root, dst_name)")
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_edges_root_kind_src_name ON edges(root, kind, src_name)"
         )

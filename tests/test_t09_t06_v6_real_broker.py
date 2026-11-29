@@ -35,8 +35,8 @@ def test_v6_real_broker_project_receipt_and_generic_replay_rejection(
     state_dir = tmp_path / "state"
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n",
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

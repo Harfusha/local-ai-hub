@@ -126,7 +126,7 @@ def test_registered_post_paths_select_their_route_ids():
 def test_http_post_scope_binding_stays_specific_and_fail_closed():
     rows = {row["name"]: row for row in _coverage_rows() if row.get("surface") == "HTTP POST"}
 
-    rename = rows["/api/ast_rename"]
+    rename = rows["/api/code/ast_rename"]
     assert "_bind_repository_root_payload" in rename["contract"]["dispatch_scope_binding"]["guards"]
     assert "_bind_repository_root_payload" in rename["scope_boundary"]
     assert "_bind_task_payload" in rows["/api/agent-state/tasks"]["contract"]["dispatch_scope_binding"]["guards"]

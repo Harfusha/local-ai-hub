@@ -450,18 +450,23 @@ def test_external_context_accepts_normalized_mcp_result_wrapper(tmp_path: Path) 
 
 
 def test_external_candidate_extractor_accepts_nested_backend_payload(tmp_path: Path) -> None:
+    from local_ai_hub.external_candidate_paths import collect_external_candidate_paths
+
+    assert not hasattr(LocalAIServices, "_external_candidate_paths")
     source = tmp_path / "src" / "routes.py"
     source.parent.mkdir()
     source.write_text("def route(): pass\n", encoding="utf-8")
 
     payload = {"data": {"matches": [{"file_path": "src/routes.py"}]}}
 
-    result = LocalAIServices._external_candidate_paths(str(tmp_path), payload)
+    result = collect_external_candidate_paths(str(tmp_path), payload)
 
     assert result == ["src/routes.py"]
 
 
 def test_external_candidate_extractor_accepts_serena_path_key_mapping(tmp_path: Path) -> None:
+    from local_ai_hub.external_candidate_paths import collect_external_candidate_paths
+
     source_dir = tmp_path / "src"
     source_dir.mkdir()
     (source_dir / "slash.py").write_text("def slash(): pass\n", encoding="utf-8")
@@ -477,7 +482,7 @@ def test_external_candidate_extractor_accepts_serena_path_key_mapping(tmp_path: 
         }
     }
 
-    result = LocalAIServices._external_candidate_paths(str(tmp_path), payload)
+    result = collect_external_candidate_paths(str(tmp_path), payload)
 
     assert result == ["src/slash.py", "src/backslash.py"]
 

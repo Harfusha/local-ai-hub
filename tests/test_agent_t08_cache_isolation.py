@@ -56,6 +56,7 @@ def test_disposable_cache_rebuild_preserves_live_agent_state(tmp_path):
         "cache isolation",
         passed=True,
         evidence_id="cache-rebuild-probe",
+        evidence_type="source_review",
     )
     VerificationStore(state_store, task_store=task_store).record(receipt)
 
@@ -121,6 +122,7 @@ def test_failed_disposable_cache_schema_rebuild_preserves_live_agent_state(
         "cache schema failure",
         passed=True,
         evidence_id="cache-schema-failure-probe",
+        evidence_type="source_review",
     )
     VerificationStore(state_store, task_store=task_store).record(receipt)
     cache_path.write_bytes(b"damaged disposable cache")

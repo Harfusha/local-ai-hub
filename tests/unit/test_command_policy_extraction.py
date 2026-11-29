@@ -15,18 +15,16 @@ from local_ai_hub.command_policy import (
 )
 from local_ai_hub.command_git import classify_git_command
 from local_ai_hub.command_validation import _validation_classification
-from local_ai_hub.command_broker import CommandBroker
+import local_ai_hub.command_broker as command_broker
 
 
-def test_command_broker_keeps_compatibility_aliases_for_extracted_policy():
-    assert CommandBroker.READ_ONLY is READ_ONLY
-    assert CommandBroker.READ_FILTERS is READ_FILTERS
-    assert CommandBroker.VOLATILE_READS is VOLATILE_READS
-    assert CommandBroker.VALIDATORS is VALIDATORS
-    assert CommandBroker.PURE_VALIDATORS is PURE_VALIDATORS
-    assert CommandBroker.KNOWN_PYTHON_MODULES is KNOWN_PYTHON_MODULES
-    assert CommandBroker.MUTATING_WORDS is MUTATING_WORDS
-    assert CommandBroker.DANGEROUS_EXES is DANGEROUS_EXES
+def test_command_broker_does_not_export_legacy_policy_aliases():
+    names = (
+        "READ_ONLY", "READ_FILTERS", "VOLATILE_READS", "VALIDATORS",
+        "PURE_VALIDATORS", "KNOWN_PYTHON_MODULES", "MUTATING_WORDS", "DANGEROUS_EXES",
+    )
+    assert all(not hasattr(command_broker.CommandBroker, name) for name in names)
+    assert all(not hasattr(command_broker, name) for name in names)
 
 
 def test_extracted_command_policy_retains_fail_closed_classification_sets():

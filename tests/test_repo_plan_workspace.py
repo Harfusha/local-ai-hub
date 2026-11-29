@@ -31,80 +31,6 @@ def test_init_workspace(tmp_path):
     assert (tmp_path / ".local-ai-hub" / "plans").is_dir()
 
 
-def test_adoption_rejects_colliding_normalized_ids_before_creating_plan(workspace):
-    root, ws = workspace
-    items = [{"item_id": "a/b", "title": "First"}, {"item_id": "a?b", "title": "Second"}]
-    with pytest.raises(RepoPlanConflictError, match="collision"):
-        ws.adopt_legacy_board_items("plan_adopted", items)
-    assert not (root / ".local-ai-hub" / "plans" / "plan_adopted.plan.json").exists()
-
-
-@pytest.mark.parametrize("item", [
-    {"item_id": "blank", "title": "  ", "status": "planned"},
-    {"item_id": "unknown", "title": "Legacy", "status": "unrecognized"},
-    {"item_id": "invalid", "title": "Legacy", "status": None},
-])
-def test_adoption_rejects_incomplete_or_unknown_items_without_partial_plan(workspace, item):
-    root, ws = workspace
-    items = [{"item_id": "valid", "title": "Valid", "status": "planned"}, item]
-    with pytest.raises(RepoPlanValidationError):
-        ws.adopt_legacy_board_items("plan_adopted", items)
-    assert not (root / ".local-ai-hub" / "plans" / "plan_adopted.plan.json").exists()
-
-
-def test_adoption_does_not_silently_skip_unrelated_existing_task(workspace):
-    _root, ws = workspace
-    plan = ws.create_plan("plan_adopted", "Existing")
-    ws.edit_task("plan_adopted", "task_a_b", title="Unrelated", expected_revision=plan["file_revision"])
-    before = ws.get_plan("plan_adopted")
-    with pytest.raises(RepoPlanConflictError, match="collision"):
-        ws.adopt_legacy_board_items("plan_adopted", [{"item_id": "a/b", "title": "Legacy"}])
-    assert ws.get_plan("plan_adopted")["file_revision"] == before["file_revision"]
-
-
-def test_adopting_same_legacy_item_twice_is_a_noop(workspace):
-    _root, ws = workspace
-    items = [{"item_id": "a/b", "title": "Legacy"}]
-    first = ws.adopt_legacy_board_items("plan_adopted", items)
-    second = ws.adopt_legacy_board_items("plan_adopted", items)
-    assert first["adopted_count"] == 1
-    assert second["adopted_count"] == 0
-    assert second["file_revision"] == first["file_revision"]
-
-
-def test_adoption_preserves_legacy_metadata(workspace):
-    _root, ws = workspace
-    item = {"item_id": "item-1", "title": "Legacy", "status": "planned", "priority": "high",
-            "labels": ["český", "urgent"], "assignee": "Adam", "milestone": "M1",
-            "linked_task_id": "task_original", "details": {"description": "detail", "nested": [1, False]},
-            "created_at": 1.25, "updated_at": 2.5}
-    ws.adopt_legacy_board_items("plan_adopted", [item])
-    description = ws.get_plan("plan_adopted")["plan"]["tasks"]["task_item-1"]["description"]
-    assert json.loads(description.split("\nLegacy board item JSON:\n", 1)[1]) == item
-    assert ws.adopt_legacy_board_items("plan_adopted", [item])["adopted_count"] == 0
-
-
-def test_adoption_refuses_oversize_legacy_metadata_without_creating_plan(workspace):
-    root, ws = workspace
-    item = {"item_id": "item-1", "title": "Legacy", "details": {"description": "x" * 40000}}
-    with pytest.raises(RepoPlanValidationError):
-        ws.adopt_legacy_board_items("plan_adopted", [item])
-    assert not (root / ".local-ai-hub" / "plans" / "plan_adopted.plan.json").exists()
-
-
-def test_adoption_updates_legacy_marker_and_rejects_changed_source(workspace):
-    _root, ws = workspace
-    created = ws.create_plan("plan_adopted", "Existing")
-    old = ws.edit_task("plan_adopted", "task_item-1", title="Legacy", description="Adopted from board item item-1", expected_revision=created["file_revision"])
-    item = {"item_id": "item-1", "title": "Legacy", "priority": "high"}
-    result = ws.adopt_legacy_board_items("plan_adopted", [item])
-    assert result["adopted_count"] == 0 and result["no_op"] is False
-    assert result["file_revision"] != old["file_revision"]
-    with pytest.raises(RepoPlanConflictError, match="collision"):
-        ws.adopt_legacy_board_items("plan_adopted", [{**item, "priority": "low"}])
-    assert ws.get_plan("plan_adopted")["file_revision"] == result["file_revision"]
-
-
 @pytest.mark.parametrize("selected_plan", ["", "plan_bad"])
 def test_board_reports_unreadable_plan_instead_of_silent_empty_result(workspace, selected_plan):
     _root, ws = workspace
@@ -248,6 +174,85 @@ def test_task_operations_in_workspace(workspace):
     assert "task_1" not in plan_now["plan"]["tasks"]
 
 
+@pytest.mark.parametrize("status", ["done", "completed"])
+def test_plan_edit_cannot_complete_verified_execution_task(workspace, status):
+    _root, ws = workspace
+    from local_ai_hub.verified_execution import normalize_execution
+
+    criteria = ["review contract"]
+    graph = normalize_execution(criteria, {
+        "version": 1,
+        "profile": "custom",
+        "required_dimensions": ["contract"],
+        "units": {criteria[0]: {"dimension": "contract", "evidence_type": "source_review"}},
+    })
+    created = ws.create_plan(
+        "plan_vee", "Verified work", tasks={"task_vee": {
+            "title": "Review contract", "description": "", "kind": "code",
+            "work_status": "planned", "depends_on": [], "clarifications": [],
+            "acceptance_criteria": criteria, "next_action": "review", "blocker": None,
+            "verified_execution": graph,
+        }},
+    )
+
+    with pytest.raises(RepoPlanConflictError, match="verified execution completion"):
+        ws.edit_task("plan_vee", "task_vee", work_status=status,
+                     expected_revision=created["file_revision"])
+
+    current = ws.get_plan("plan_vee")
+    assert current["plan"]["tasks"]["task_vee"]["work_status"] == "planned"
+
+
+def test_plan_creation_cannot_import_completed_verified_execution_task(workspace):
+    _root, ws = workspace
+    from local_ai_hub.verified_execution import normalize_execution
+
+    criteria = ["review contract"]
+    graph = normalize_execution(criteria, {
+        "version": 1,
+        "profile": "custom",
+        "required_dimensions": ["contract"],
+        "units": {criteria[0]: {"dimension": "contract", "evidence_type": "source_review"}},
+    })
+    with pytest.raises(RepoPlanConflictError, match="verified execution completion"):
+        ws.create_plan(
+            "plan_vee_import", "Verified work", tasks={"task_vee": {
+                "title": "Review contract", "description": "", "kind": "code",
+                "work_status": "done", "depends_on": [], "clarifications": [],
+                "acceptance_criteria": criteria, "next_action": "review", "blocker": None,
+                "verified_execution": graph,
+            }},
+        )
+    assert not (ws.plans_dir / "plan_vee_import.plan.json").exists()
+
+
+def test_plan_delete_cannot_remove_verified_execution_obligation(workspace):
+    _root, ws = workspace
+    from local_ai_hub.verified_execution import normalize_execution
+
+    criteria = ["review contract"]
+    graph = normalize_execution(criteria, {
+        "version": 1,
+        "profile": "custom",
+        "required_dimensions": ["contract"],
+        "units": {criteria[0]: {"dimension": "contract", "evidence_type": "source_review"}},
+    })
+    created = ws.create_plan(
+        "plan_vee_delete", "Verified work", tasks={"task_vee": {
+            "title": "Review contract", "description": "", "kind": "code",
+            "work_status": "planned", "depends_on": [], "clarifications": [],
+            "acceptance_criteria": criteria, "next_action": "review", "blocker": None,
+            "verified_execution": graph,
+        }},
+    )
+
+    with pytest.raises(RepoPlanConflictError, match="verified execution obligation cannot be deleted"):
+        ws.delete_task("plan_vee_delete", "task_vee", expected_revision=created["file_revision"])
+
+    current = ws.get_plan("plan_vee_delete")
+    assert "task_vee" in current["plan"]["tasks"]
+
+
 def test_kanban_board_view(workspace):
     """Test scoped Kanban board projection with columns, counts, and indicators."""
     tmp_path, ws = workspace
@@ -305,27 +310,3 @@ def test_kanban_board_view_bounds_long_descriptions(workspace):
     assert card["description_truncated"] is True
     assert card["plan_rel_path"] == ".local-ai-hub/plans/plan_long_description.plan.json"
     assert card["plan_file_revision"] == ws.get_plan("plan_long_description")["file_revision"]
-
-
-def test_legacy_board_adoption(workspace):
-    """Test adopting SQLite board items into a file-backed plan."""
-    tmp_path, ws = workspace
-    ws.create_plan("plan_adopted", title="Adopted Plan")
-
-    legacy_items = [
-        {"item_id": "item_123", "title": "Legacy Item 1", "status": "planned"},
-        {"item_id": "item_456", "title": "Legacy Item 2", "status": "in_progress"},
-    ]
-
-    res = ws.adopt_legacy_board_items("plan_adopted", legacy_items)
-    assert res["success"] is True
-    assert res["adopted_count"] == 2
-
-    plan = ws.get_plan("plan_adopted")
-    tasks = plan["plan"]["tasks"]
-    assert "task_item_123" in tasks
-    assert "task_item_456" in tasks
-    assert tasks["task_item_456"]["work_status"] == "in_progress"
-
-    with pytest.raises(TypeError, match="legacy_items"):
-        ws.adopt_legacy_board_items("plan_adopted", legacy_items=legacy_items)

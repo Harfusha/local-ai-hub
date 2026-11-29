@@ -509,7 +509,7 @@ def list_task_handoffs(store: RepoKnowledgeStore, *, limit: int = 32) -> dict[st
 def preflight_task_handoffs(
     store: RepoKnowledgeStore, tasks: list[Any], *, inventory_complete: bool,
 ) -> dict[str, Any]:
-    """Classify legacy task snapshots before any reviewed handoff publication.
+    """Classify historical task snapshots before reviewed handoff publication.
 
     This is not a canonical store cutover. It never copies receipts, leases,
     local evidence or execution state, and never returns raw contract content.
@@ -556,7 +556,7 @@ def preflight_task_handoffs(
                             row["state"] = "already_published"
                         elif existing_record["payload"].get("historical_verification"):
                             # Do not classify a receipt-bearing handoff as a
-                            # safe overwrite merely because legacy intent matches.
+                            # safe overwrite merely because historical intent matches.
                             row["state"] = "blocked_existing_record_differs"
                             row["historical_verification_present"] = True
                         else:

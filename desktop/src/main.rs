@@ -29,6 +29,23 @@ const PAGES: &[(&str, &[&str])] = &[
     ("Activity", &["Activity", "Agent event stream"]),
     ("Transfers", &["Search workspaces"]),
 ];
+const OPERATOR_BOOL_SETTINGS: &[(&str, &str)] = &[
+    ("Preprocessing enabled", "preprocessing.enabled"),
+    ("Code intelligence enabled", "code_intelligence.enabled"),
+    ("Serena enabled", "code_intelligence.serena_enabled"),
+    ("Status tools", "features.status"),
+    ("Repository tools", "features.repo"),
+    ("Agent tasks", "features.tasks"),
+    ("Retrieval", "features.rag"),
+    ("Command tools", "features.commands"),
+    ("Coordination tools", "features.coord"),
+    ("Artifacts", "features.artifacts"),
+    ("Code intelligence tools", "features.code_intelligence"),
+    ("Preprocessing tools", "features.preprocessing"),
+    ("Subagents", "features.subagents"),
+    ("Agent OS", "features.agent_os"),
+    ("Work orchestrator", "features.work_orchestrator"),
+];
 const MAINTENANCE: &[&str] = &[
     "Optimize databases", "Purge expired cache (7 days)", "Cleanup stale agent state",
     "Purge detailed traces", "Reset all statistics",
@@ -125,27 +142,128 @@ fn view_location(target: &str) -> Option<(usize, usize)> {
     })
 }
 fn task_event_stream(task_id: &str) -> String { format!("task:{}", task_id.trim()) }
-fn plan_snapshot_changed(previous: &Value, next: &Value) -> bool {
+fn work_center_task_action(root: &str, task_id: &str, action: &str, reason: &str) -> Value {
+    request("task", json!({"root": root, "id": task_id, "action": action,
+        "reason": reason, "confirmed": true}))
+}
+fn work_center_graph_revision(root: &str, task_id: &str, revision: i64, reason: &str, patch: &str) -> Value {
+    request("execution_graph_revise", json!({"root": root, "id": task_id,
+        "expected_revision": revision, "reason": reason, "patch": patch, "confirmed": true}))
+}
+fn work_center_plan_steering(root: &str, task_id: &str, steering_id: &str, spec_path: &str,
+                             spec_content: &str, criteria: &str, plan_revision: &str,
+                             spec_revision: &str, summary: &str, execution_patch: &str) -> Value {
+    request("execution_plan_steer", json!({"root": root, "id": task_id,
+        "steering_id": steering_id, "spec_rel_path": spec_path, "spec_content": spec_content,
+        "acceptance_criteria": criteria, "expected_revision": plan_revision,
+        "expected_spec_revision": spec_revision, "summary": summary,
+        "execution_patch": execution_patch, "confirmed": true}))
+}
+fn work_center_problem_report(root: &str, task_id: &str, id: &str, title: &str,
+                              criterion: &str, share_repository: bool) -> Value {
+    request("execution_problem_report", json!({"root": root, "id": task_id,
+        "problem_id": id, "title": title, "criterion": criterion,
+        "share_repository": share_repository, "confirmed": true}))
+}
+fn work_center_problem_disposition(root: &str, task_id: &str, problem_id: &str,
+                                   decision_id: &str, decision: &str, reason: &str,
+                                   reviewer_id: &str, signature: &str) -> Value {
+    request("execution_problem_disposition", json!({"root": root, "id": task_id,
+        "problem_id": problem_id, "decision_id": decision_id, "decision": decision,
+        "reason": reason, "reviewer_id": reviewer_id, "signature": signature, "confirmed": true}))
+}
+fn work_center_knowledge_publication(root: &str, task_id: &str, problem_id: &str,
+                                     expected_revision: &str, preview_digest: &str,
+                                     operation_id: &str, apply: bool) -> Value {
+    let mut args = json!({"root": root, "id": task_id, "problem_id": problem_id,
+        "expected_revision": expected_revision, "action": if apply { "apply" } else { "preview" }});
+    if apply {
+        args["preview_digest"] = json!(preview_digest);
+        args["operation_id"] = json!(operation_id);
+        args["confirmed"] = json!(true);
+    }
+    request("execution_knowledge_publication", args)
+}
+fn work_center_completion_ready(snapshot: &Value) -> bool {
+    snapshot["success"].as_bool() == Some(true)
+        && snapshot["completion"]["complete"].as_bool() == Some(true)
+        && snapshot["completion"]["execution"]["ready_for_completion_attempt"].as_bool() == Some(true)
+}
+fn snapshot_identity_changed(previous: &Value, next: &Value, path: &str) -> bool {
     match (
-        previous.pointer("/execution/execution_snapshot_id").and_then(Value::as_str),
-        next.pointer("/execution/execution_snapshot_id").and_then(Value::as_str),
+        previous.pointer(path).and_then(Value::as_str),
+        next.pointer(path).and_then(Value::as_str),
     ) {
         (Some(previous), Some(next)) => previous != next,
         _ => true,
     }
 }
-fn view_request(view: &str, root: &str, id: &str, task_offset: i64) -> Value {
+fn plan_snapshot_changed(previous: &Value, next: &Value) -> bool {
+    snapshot_identity_changed(previous, next, "/execution/execution_snapshot_id")
+}
+fn work_center_snapshot_changed(previous: &Value, next: &Value) -> bool {
+    snapshot_identity_changed(previous, next, "/completion/execution/obligation_page/snapshot_id")
+        || snapshot_identity_changed(previous, next, "/receipt_history/snapshot_id")
+}
+fn trace_page_target(snapshot: &Value, next: bool) -> Option<i64> {
+    let offset = snapshot.get("offset")?.as_i64()?;
+    let limit = snapshot.get("limit")?.as_i64()?;
+    let total = snapshot.get("total")?.as_i64()?;
+    if offset < 0 || limit <= 0 || total < 0 || offset > total { return None; }
+    if next {
+        let target = offset.checked_add(limit)?;
+        (target < total).then_some(target)
+    } else {
+        (offset > 0).then(|| offset.saturating_sub(limit).max(0))
+    }
+}
+fn activity_page_target(snapshot: &Value, next: bool) -> Option<i64> {
+    let events = snapshot.get("events")?.as_array()?;
+    let first = events.first()?.get("seq")?.as_i64()?;
+    let last = events.last()?.get("seq")?.as_i64()?;
+    let oldest = snapshot.get("oldest")?.as_i64()?;
+    let cursor = snapshot.get("cursor")?.as_i64()?;
+    if first < oldest || last > cursor { return None; }
+    if next { (last < cursor).then_some(last) } else { (first > oldest).then_some(first) }
+}
+fn activity_page_request(after: i64, before: Option<i64>) -> Value {
+    let mut args = json!({"limit":50});
+    if let Some(before) = before { args["before"] = json!(before); }
+    else { args["after"] = json!(after); }
+    request("activity_page", args)
+}
+fn telemetry_report_request(days: i64) -> Value {
+    request("telemetry_report", json!({"days": days}))
+}
+fn view_request(view: &str, root: &str, id: &str, page_offset: i64, receipt_history_offset: i64) -> Value {
     let op = match view {
         "Plans" => "plans", "Plan board" => "plan_board", "Semaphores" => "semaphores",
         "Work Center" => "execution_status", "Plan execution" => "execution_plan",
         "Worktrees" => "worktrees", "Project config" => "project_config", _ => "read",
     };
     let mut args = json!({"view": view, "root": root, "id": id});
-    if view == "Plan execution" {
-        args["task_offset"] = json!(task_offset);
+    if view == "Work Center" {
+        args["obligation_offset"] = json!(page_offset);
+        args["obligation_limit"] = json!(12);
+        args["receipt_history_offset"] = json!(receipt_history_offset);
+        args["receipt_history_limit"] = json!(12);
+    } else if view == "Plan execution" {
+        args["task_offset"] = json!(page_offset);
         args["task_limit"] = json!(64);
+    } else if view == "Trace index" {
+        args["offset"] = json!(page_offset);
     }
     request(op, args)
+}
+fn setting_value<'a>(snapshot: &'a Value, dotted_key: &str) -> Option<&'a Value> {
+    let (section, key) = dotted_key.split_once('.')?;
+    snapshot.get("config")?.get(section)?.get(key)
+}
+fn setting_bool(snapshot: &Value, dotted_key: &str) -> Option<bool> {
+    setting_value(snapshot, dotted_key)?.as_bool()
+}
+fn setting_string<'a>(snapshot: &'a Value, dotted_key: &str) -> Option<&'a str> {
+    setting_value(snapshot, dotted_key)?.as_str()
 }
 struct Pending { label: String, payload: Value }
 struct Completed { label: String, result: Result<Value, String>, probe: bool, live: bool }
@@ -158,7 +276,6 @@ struct Desktop {
     reason: String,
     prompt: String,
     mode: String,
-    feature: String,
     goal: String,
     criteria: String,
     memory_key: String,
@@ -167,6 +284,7 @@ struct Desktop {
     memory_kind: String,
     memory_scope_id: String,
     task_scope: String,
+    task_session_id: String,
     task_risk: String,
     incident_kind: String,
     incident_message: String,
@@ -178,9 +296,38 @@ struct Desktop {
     semaphore: String,
     capacity: i64,
     trace_cursor: i64,
+    trace_offset: i64,
+    telemetry_days: i64,
+    activity_after: i64,
+    activity_before: Option<i64>,
     task_offset: i64,
+    work_center_offset: i64,
+    work_center_receipt_offset: i64,
     plan_task_offset: i64,
     task_query: String,
+    graph_patch: String,
+    steering_id: String,
+    steering_spec_path: String,
+    steering_spec_content: String,
+    steering_criteria: String,
+    steering_plan_revision: String,
+    steering_spec_revision: String,
+    steering_summary: String,
+    steering_execution_patch: String,
+    problem_id: String,
+    problem_title: String,
+    problem_criterion: String,
+    share_problem: bool,
+    disposition_id: String,
+    disposition_decision_id: String,
+    disposition_action: String,
+    disposition_reason: String,
+    disposition_reviewer: String,
+    disposition_signature: String,
+    publication_revision: String,
+    publication_digest: String,
+    publication_operation_id: String,
+    publication_preview: Option<Value>,
     stream_id: String,
     event_cursor: i64,
     live_events: Vec<Value>,
@@ -188,7 +335,6 @@ struct Desktop {
     last_live: Instant,
     update_version: String,
     update_revision: String,
-    hardware_profile: String,
     plan_status: String,
     vision_path: String,
     filter: String,
@@ -220,7 +366,7 @@ impl Desktop {
             python_input: install.python.to_string_lossy().into_owned(),
             config_input: install.config.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             install, page: 0, view: 0, repo: String::new(), entity: String::new(),
-            reason: String::new(), prompt: String::new(), mode: "active".into(), feature: "status".into(), goal: String::new(), criteria: String::new(), memory_key: String::new(), memory_value: String::new(), memory_scope: "repository".into(), memory_kind: "fact".into(), memory_scope_id: String::new(), task_scope: "task".into(), task_risk: "normal".into(), incident_kind: String::new(), incident_message: String::new(), plan_title: String::new(), revision: String::new(), plan_task: String::new(), description: String::new(), archive_path: String::new(), semaphore: String::new(), capacity: 1, trace_cursor: 0, task_offset: 0, plan_task_offset: 0, task_query: String::new(), stream_id: String::new(), event_cursor: 0, live_events: Vec::new(), auto_live: false, last_live: Instant::now(), update_version: String::new(), update_revision: String::new(), hardware_profile: "auto".into(), plan_status: "planned".into(), vision_path: String::new(), filter: String::new(),
+            reason: String::new(), prompt: String::new(), mode: "active".into(), goal: String::new(), criteria: String::new(), memory_key: String::new(), memory_value: String::new(), memory_scope: "repository".into(), memory_kind: "fact".into(), memory_scope_id: String::new(), task_scope: "task".into(), task_session_id: String::new(), task_risk: "normal".into(), incident_kind: String::new(), incident_message: String::new(), plan_title: String::new(), revision: String::new(), plan_task: String::new(), description: String::new(), archive_path: String::new(), semaphore: String::new(), capacity: 1, trace_cursor: 0, trace_offset: 0, telemetry_days: 7, activity_after: 0, activity_before: None, task_offset: 0, work_center_offset: 0, work_center_receipt_offset: 0, plan_task_offset: 0, task_query: String::new(), graph_patch: "{}".into(), steering_id: String::new(), steering_spec_path: String::new(), steering_spec_content: String::new(), steering_criteria: String::new(), steering_plan_revision: String::new(), steering_spec_revision: String::new(), steering_summary: String::new(), steering_execution_patch: String::new(), problem_id: String::new(), problem_title: String::new(), problem_criterion: String::new(), share_problem: false, disposition_id: String::new(), disposition_decision_id: String::new(), disposition_action: "defer".into(), disposition_reason: String::new(), disposition_reviewer: String::new(), disposition_signature: String::new(), publication_revision: String::new(), publication_digest: String::new(), publication_operation_id: String::new(), publication_preview: None, stream_id: String::new(), event_cursor: 0, live_events: Vec::new(), auto_live: false, last_live: Instant::now(), update_version: String::new(), update_revision: String::new(), plan_status: "planned".into(), vision_path: String::new(), filter: String::new(),
             rows: Vec::new(), snapshot: None, snapshot_view: String::new(), raw_view: false, reveal_trace: false, record_detail: None, visible: Vec::new(), detail: None, pending: None, busy: None,
             receiver: None, status: "Desktop ready. Check the Hub installation and service.".into(),
             service: None, last_probe: Instant::now() - Duration::from_secs(30),
@@ -253,7 +399,7 @@ impl Desktop {
              row.value.to_lowercase().contains(&needle)).then_some(i)
         }).collect();
     }
-    fn receive(&mut self) {
+    fn receive(&mut self, ctx: &egui::Context) {
         let result = self.receiver.as_ref().map(|rx| rx.try_recv());
         match result {
             Some(Ok(done)) => {
@@ -268,6 +414,35 @@ impl Desktop {
                         self.service = None;
                         self.status = format!("Status check: {error}");
                         self.last_probe = Instant::now();
+                    }
+                    Ok(_) if matches!(done.label.as_str(), "Complete task" | "Fail task" | "Revise execution graph" | "Report execution problem" | "Record problem disposition") => {
+                        self.work_center_offset = 0;
+                        self.work_center_receipt_offset = 0;
+                        if self.current() == "Work Center" { self.refresh(ctx); }
+                    }
+                    Err(error) if matches!(done.label.as_str(), "Complete task" | "Fail task" | "Revise execution graph" | "Report execution problem" | "Record problem disposition") => {
+                        self.snapshot = None;
+                        self.snapshot_view.clear();
+                        self.rows.clear();
+                        self.visible.clear();
+                        self.work_center_offset = 0;
+                        self.work_center_receipt_offset = 0;
+                        self.status = format!("{}: {error}; refresh Work Center to verify the task state", done.label);
+                    }
+                    Ok(value) if done.label == "Preview knowledge publication" => {
+                        self.publication_preview = Some(value);
+                        self.status = "Review the exact candidate and digest before applying.".into();
+                    }
+                    Ok(_) if done.label == "Apply knowledge publication" => {
+                        self.publication_preview = None;
+                        self.publication_digest.clear();
+                        self.status = "Knowledge observation saved. Verify the project state and commit through normal Git workflow.".into();
+                        if self.current() == "Work Center" { self.refresh(ctx); }
+                    }
+                    Err(error) if done.label == "Apply knowledge publication" => {
+                        self.publication_preview = None;
+                        self.publication_digest.clear();
+                        self.status = format!("Knowledge publication was not confirmed: {error}; refresh the candidate and Hub state before retrying.");
                     }
                     Ok(mut value) => {
                         if done.live {
@@ -292,6 +467,20 @@ impl Desktop {
                             self.rows.clear();
                             self.visible.clear();
                             self.status = "Plan changed while paging. Refresh to restart at the first page.".into();
+                            return;
+                        }
+                        if done.label == "Work Center"
+                            && (self.work_center_offset > 0 || self.work_center_receipt_offset > 0)
+                            && self.snapshot_view == "Work Center"
+                            && self.snapshot.as_ref().is_some_and(|previous| work_center_snapshot_changed(previous, &value))
+                        {
+                            self.work_center_offset = 0;
+                            self.work_center_receipt_offset = 0;
+                            self.snapshot = None;
+                            self.snapshot_view.clear();
+                            self.rows.clear();
+                            self.visible.clear();
+                            self.status = "Work changed while paging. Refresh to restart at the first page.".into();
                             return;
                         }
                         self.rows.clear();
@@ -336,17 +525,31 @@ impl Desktop {
     fn clear_response(&mut self) {
         self.rows.clear(); self.visible.clear(); self.detail = None; self.record_detail = None;
         self.snapshot = None; self.snapshot_view.clear(); self.reveal_trace = false;
+        self.publication_preview = None;
+        self.publication_digest.clear();
         self.live_events.clear(); self.auto_live = false;
+        self.work_center_offset = 0;
+        self.work_center_receipt_offset = 0;
         self.plan_task_offset = 0;
+        self.trace_offset = 0;
+        self.activity_after = 0;
+        self.activity_before = None;
     }
     fn refresh(&mut self, ctx: &egui::Context) {
         let view = self.current();
         let data = match view {
             "Updates" => request("update_status", json!({})),
+            "Telemetry report" => telemetry_report_request(self.telemetry_days),
+            "Activity" => activity_page_request(self.activity_after, self.activity_before),
             "Tasks" => request("task_page", json!({"root": self.repo, "offset": self.task_offset, "query": self.task_query})),
             "Agent event stream" => request("event_page", json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})),
             "Vision review" => { self.status = "Choose an image and enter a prompt first.".into(); return; }
-            _ => view_request(view, &self.repo, &self.entity, self.plan_task_offset),
+            _ => view_request(view, &self.repo, &self.entity, match view {
+                "Work Center" => self.work_center_offset,
+                "Plan execution" => self.plan_task_offset,
+                "Trace index" => self.trace_offset,
+                _ => 0,
+            }, if view == "Work Center" { self.work_center_receipt_offset } else { 0 }),
         };
         self.submit(ctx, view.into(), data);
     }
@@ -374,6 +577,28 @@ impl Desktop {
                 }
                 if self.current() == "Trace index" {
                     ui.small("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.");
+                    let previous = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Trace index")
+                        .and_then(|snapshot| trace_page_target(snapshot, false));
+                    let next = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Trace index")
+                        .and_then(|snapshot| trace_page_target(snapshot, true));
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                            if ui.add_enabled(previous.is_some(), egui::Button::new("Previous page")).clicked() {
+                                self.trace_offset = previous.unwrap_or(0);
+                                self.refresh(ctx);
+                            }
+                            if ui.add_enabled(next.is_some(), egui::Button::new("Next page")).clicked() {
+                                self.trace_offset = next.unwrap_or(0);
+                                self.refresh(ctx);
+                            }
+                        });
+                        if let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Trace index") {
+                            ui.label(format!("{} records · offset {} · page size {}",
+                                snapshot["total"].as_i64().unwrap_or(0),
+                                snapshot["offset"].as_i64().unwrap_or(0),
+                                snapshot["limit"].as_i64().unwrap_or(0)));
+                        }
+                    });
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Trace ID");
                         ui.text_edit_singleline(&mut self.entity);
@@ -390,7 +615,7 @@ impl Desktop {
                 if matches!(self.current(), "Work Center" | "Plan execution") {
                     ui.label(if self.current() == "Work Center" { "Agent OS task ID" } else { "Repository plan ID" });
                     if ui.text_edit_singleline(&mut self.entity).changed() { self.clear_response(); }
-                    ui.small("Read-only verification preview. Load / refresh rechecks current evidence and scope.");
+                    ui.small("Verification status is read-only. Task actions are checked again by the Hub.");
                     if self.current() == "Work Center"
                         && ui.add_enabled(!self.entity.trim().is_empty() && self.busy.is_none(),
                             egui::Button::new("View task history")).clicked()
@@ -404,6 +629,164 @@ impl Desktop {
                             self.view = view;
                             self.refresh(ctx);
                         }
+                    }
+                    if self.current() == "Work Center" {
+                        let revision = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Work Center")
+                            .and_then(|value| value.pointer("/completion/execution/contract_revision"))
+                            .and_then(Value::as_i64).unwrap_or(0);
+                        ui.collapsing("Amend execution graph", |ui| {
+                            ui.small("Add obligations or strengthen metadata. Existing obligations, inventory, and prerequisites cannot be removed. Changed proofs are invalidated by the Hub.");
+                            ui.small(if revision > 0 { format!("Current contract revision: {revision}") }
+                                else { "Current contract revision unavailable; refresh before editing.".into() });
+                            ui.label("Graph amendment reason");
+                            ui.text_edit_singleline(&mut self.reason);
+                            ui.label("Additive graph amendment (JSON object)");
+                            ui.add(egui::TextEdit::multiline(&mut self.graph_patch).desired_rows(5));
+                            ui.small("Example: {\"add_criteria\":[\"Review release evidence\"],\"units\":{\"Review release evidence\":{\"dimension\":\"release\",\"priority\":80}}}");
+                            if ui.add_enabled(revision > 0 && !self.entity.trim().is_empty()
+                                && !self.reason.trim().is_empty() && !self.graph_patch.trim().is_empty()
+                                && self.busy.is_none(), egui::Button::new("Revise graph (Hub validates)" )).clicked()
+                            {
+                                self.confirm("Revise execution graph", work_center_graph_revision(
+                                    &self.repo, &self.entity, revision, &self.reason, &self.graph_patch));
+                            }
+                            ui.small("Plan-bound tasks require plan reconciliation; the Hub rejects standalone amendments.");
+                        });
+                        ui.collapsing("Reconcile plan-bound task contract", |ui| {
+                            ui.small("This uses the Hub's plan and specification revision CAS plus the persisted task/session binding. Select a task card in Plan board to prefill the plan revision; enter the current specification SHA-256 from the repository.");
+                            ui.label("Stable steering ID (reuse for replay)");
+                            ui.text_edit_singleline(&mut self.steering_id);
+                            ui.label("Repository-relative specification path and complete updated content");
+                            ui.text_edit_singleline(&mut self.steering_spec_path);
+                            ui.add(egui::TextEdit::multiline(&mut self.steering_spec_content).desired_rows(6));
+                            ui.label("Acceptance criteria (one per line)");
+                            ui.add(egui::TextEdit::multiline(&mut self.steering_criteria).desired_rows(4));
+                            ui.label("Expected current plan SHA-256 revision");
+                            ui.text_edit_singleline(&mut self.steering_plan_revision);
+                            ui.label("Expected current specification SHA-256 (PowerShell: Get-FileHash -Algorithm SHA256 <path>)");
+                            ui.text_edit_singleline(&mut self.steering_spec_revision);
+                            ui.label("Change summary and optional execution patch JSON object");
+                            ui.text_edit_singleline(&mut self.steering_summary);
+                            ui.add(egui::TextEdit::multiline(&mut self.steering_execution_patch).desired_rows(3));
+                            if ui.add_enabled(!self.entity.trim().is_empty()
+                                && !self.steering_id.trim().is_empty()
+                                && !self.steering_spec_path.trim().is_empty()
+                                && !self.steering_spec_content.trim().is_empty()
+                                && !self.steering_criteria.trim().is_empty()
+                                && !self.steering_plan_revision.trim().is_empty()
+                                && !self.steering_spec_revision.trim().is_empty()
+                                && !self.steering_summary.trim().is_empty()
+                                && self.busy.is_none(), egui::Button::new("Reconcile plan contract (Hub checks binding and CAS)" )).clicked()
+                            {
+                                self.confirm("Reconcile plan contract", work_center_plan_steering(
+                                    &self.repo, &self.entity, &self.steering_id, &self.steering_spec_path,
+                                    &self.steering_spec_content, &self.steering_criteria,
+                                    &self.steering_plan_revision, &self.steering_spec_revision,
+                                    &self.steering_summary, &self.steering_execution_patch));
+                            }
+                        });
+                        ui.collapsing("Report blocking problem", |ui| {
+                            ui.label("Unique problem ID");
+                            ui.text_edit_singleline(&mut self.problem_id);
+                            ui.label("Problem title");
+                            ui.text_edit_singleline(&mut self.problem_title);
+                            ui.label("Affected criterion (exact contract text)");
+                            ui.text_edit_singleline(&mut self.problem_criterion);
+                            ui.checkbox(&mut self.share_problem, "Share title and criterion as an unverified historical lead in this repository");
+                            ui.small("The Hub checks task ownership and criterion identity. Sharing excludes task IDs, evidence IDs and private checkpoint details.");
+                            if ui.add_enabled(!self.entity.trim().is_empty() && !self.problem_id.trim().is_empty()
+                                && !self.problem_title.trim().is_empty() && !self.problem_criterion.trim().is_empty()
+                                && self.busy.is_none(), egui::Button::new("Report problem (Hub validates)" )).clicked()
+                            {
+                                self.confirm("Report execution problem", work_center_problem_report(
+                                    &self.repo, &self.entity, &self.problem_id, &self.problem_title,
+                                    &self.problem_criterion, self.share_problem));
+                            }
+                        });
+                        ui.collapsing("Record independently signed disposition", |ui| {
+                            ui.small("The reviewer must be different from the reporter and configured in the Hub. Signature is verified against the canonical task and repository payload. This decision never waives evidence.");
+                            ui.label("Problem ID");
+                            ui.text_edit_singleline(&mut self.disposition_id);
+                            ui.label("Unique decision ID");
+                            ui.text_edit_singleline(&mut self.disposition_decision_id);
+                            egui::ComboBox::from_id_salt("execution_problem_disposition")
+                                .selected_text(&self.disposition_action).show_ui(ui, |ui| {
+                                    for action in ["defer", "reject", "resume", "publish"] {
+                                        ui.selectable_value(&mut self.disposition_action, action.into(), action);
+                                    }
+                                });
+                            ui.label("Reason");
+                            ui.text_edit_singleline(&mut self.disposition_reason);
+                            ui.label("Configured reviewer ID");
+                            ui.text_edit_singleline(&mut self.disposition_reviewer);
+                            ui.label("Reviewer Ed25519 signature (base64)");
+                            ui.text_edit_singleline(&mut self.disposition_signature);
+                            if ui.add_enabled(!self.entity.trim().is_empty() && !self.disposition_id.trim().is_empty()
+                                && !self.disposition_decision_id.trim().is_empty() && !self.disposition_reason.trim().is_empty()
+                                && !self.disposition_reviewer.trim().is_empty() && !self.disposition_signature.trim().is_empty()
+                                && self.busy.is_none(), egui::Button::new("Record disposition (Hub verifies signature)" )).clicked()
+                            {
+                                self.confirm("Record problem disposition", work_center_problem_disposition(
+                                    &self.repo, &self.entity, &self.disposition_id, &self.disposition_decision_id,
+                                    &self.disposition_action, &self.disposition_reason,
+                                    &self.disposition_reviewer, &self.disposition_signature));
+                            }
+                        });
+                        ui.collapsing("Publish approved problem as repository knowledge", |ui| {
+                            ui.small("Requires a share-enabled report, signed reviewer approval with action=publish, initialized knowledge project, privacy flag, and operator authorization. Preview and apply use Hub digest and file-revision CAS.");
+                            ui.label("Problem ID");
+                            if ui.text_edit_singleline(&mut self.problem_id).changed() {
+                                self.publication_preview = None;
+                                self.publication_digest.clear();
+                            }
+                            ui.label("Current knowledge file revision (empty for create)");
+                            if ui.text_edit_singleline(&mut self.publication_revision).changed() {
+                                self.publication_preview = None;
+                                self.publication_digest.clear();
+                            }
+                            if ui.add_enabled(!self.entity.trim().is_empty() && !self.problem_id.trim().is_empty()
+                                && self.busy.is_none(), egui::Button::new("Preview knowledge publication" )).clicked()
+                            {
+                                self.publication_preview = None;
+                                self.publication_digest.clear();
+                                self.submit(ctx, "Preview knowledge publication".into(), work_center_knowledge_publication(
+                                    &self.repo, &self.entity, &self.problem_id, &self.publication_revision,
+                                    "", "", false));
+                            }
+                            if let Some(preview) = &self.publication_preview {
+                                ui.label("Hub publication preview");
+                                ui.label(serde_json::to_string_pretty(preview.get("preview").unwrap_or(preview)).unwrap_or_default());
+                                if let Some(digest) = preview.get("preview_digest").and_then(Value::as_str) {
+                                    self.publication_digest = digest.to_owned();
+                                    ui.label(format!("Reviewed candidate digest: {digest}"));
+                                }
+                            }
+                            ui.label("Unique operation ID");
+                            ui.text_edit_singleline(&mut self.publication_operation_id);
+                            if ui.add_enabled(self.publication_digest.len() == 64 && !self.publication_operation_id.trim().is_empty()
+                                && self.busy.is_none(), egui::Button::new("Apply reviewed publication" )).clicked()
+                            {
+                                self.confirm("Apply knowledge publication", work_center_knowledge_publication(
+                                    &self.repo, &self.entity, &self.problem_id, &self.publication_revision,
+                                    &self.publication_digest, &self.publication_operation_id, true));
+                            }
+                        });
+                        let ready = self.snapshot_view == "Work Center"
+                            && self.snapshot.as_ref().is_some_and(work_center_completion_ready);
+                        ui.label("Task action reason");
+                        ui.text_edit_singleline(&mut self.reason);
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(ready && !self.reason.trim().is_empty(), egui::Button::new("Complete task")).clicked() {
+                                self.confirm("Complete task", work_center_task_action(&self.repo, &self.entity,
+                                    "complete", &self.reason));
+                            }
+                            if ui.add_enabled(!self.entity.trim().is_empty() && !self.reason.trim().is_empty(),
+                                egui::Button::new("Fail task")).clicked()
+                            {
+                                self.confirm("Fail task", work_center_task_action(&self.repo, &self.entity,
+                                    "fail", &self.reason));
+                            }
+                        });
                     }
                     if self.current() == "Plan execution" {
                         let page = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Plan execution")
@@ -506,11 +889,17 @@ impl Desktop {
                     });
                     ui.label("Goal");
                     ui.text_edit_multiline(&mut self.goal);
-                    ui.label("Acceptance criteria (one per line)");
+                    ui.label("Each line: source_review:, test:, or benchmark: followed by criterion");
                     ui.text_edit_multiline(&mut self.criteria);
+                    if self.task_scope == "session" {
+                        ui.label("Session ID");
+                        ui.text_edit_singleline(&mut self.task_session_id);
+                    }
                     if ui.button("Create task").clicked() {
                         self.confirm("Create task", request("task_create", json!({"root": self.repo,
-                            "goal": self.goal, "criteria": self.criteria, "scope": self.task_scope, "risk": self.task_risk, "confirmed": true})));
+                            "goal": self.goal, "criteria": self.criteria, "scope": self.task_scope,
+                            "session_id": if self.task_scope == "session" { &self.task_session_id } else { "" },
+                            "risk": self.task_risk, "confirmed": true})));
                     }
                 });
                 ui.label("Task ID and reason (repository required)");
@@ -614,6 +1003,16 @@ impl Desktop {
             }
             5 => { if self.current() == "Worktrees" { self.worktrees(ui); } }
             6 => {
+                if self.current() == "Telemetry report" {
+                    ui.horizontal(|ui| {
+                        ui.label("Reporting window (days)");
+                        ui.add(egui::DragValue::new(&mut self.telemetry_days).range(1..=365));
+                        if ui.button("Refresh report").clicked() {
+                            self.submit(ctx, "Telemetry report".into(), telemetry_report_request(self.telemetry_days));
+                        }
+                    });
+                    return;
+                }
                 ui.label("Compare automatic and high-complexity model routes (runs inference twice)");
                 ui.text_edit_multiline(&mut self.prompt);
                 if ui.button("Compare models").clicked() {
@@ -643,53 +1042,90 @@ impl Desktop {
                     }
                     return;
                 }
+                let has_snapshot = self.snapshot.is_some();
+                let (current_profile, current_mode, bool_settings) = self.snapshot.as_ref()
+                    .map(|snapshot| (
+                        setting_string(snapshot, "hardware.profile").unwrap_or("unavailable").to_owned(),
+                        setting_string(snapshot, "telemetry.mode").unwrap_or("unavailable").to_owned(),
+                        OPERATOR_BOOL_SETTINGS.iter().map(|(label, key)| (*label, *key, setting_bool(snapshot, key))).collect::<Vec<_>>(),
+                    ))
+                    .unwrap_or_else(|| (
+                        "unavailable".to_owned(),
+                        "unavailable".to_owned(),
+                        OPERATOR_BOOL_SETTINGS.iter().map(|(label, key)| (*label, *key, None)).collect(),
+                    ));
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("hardware_profile").selected_text(&self.hardware_profile).show_ui(ui, |ui| {
-                        for profile in ["auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"] {
-                            ui.selectable_value(&mut self.hardware_profile, profile.into(), profile);
-                        }
-                    });
-                    if ui.button("Apply hardware profile").clicked() {
-                        self.confirm("Apply hardware profile", request("setting", json!({
-                            "key": "hardware.profile", "value": self.hardware_profile, "confirmed": true})));
-                    }
-                    for (title, key) in [("Preprocessing", "preprocessing.enabled"), ("Code intelligence", "code_intelligence.enabled"),
-                        ("Serena", "code_intelligence.serena_enabled"), ("Work orchestrator", "features.work_orchestrator")] {
-                        ui.menu_button(title, |ui| {
-                            for (label, enabled) in [("Enable", true), ("Disable", false)] {
-                                if ui.button(label).clicked() {
-                                    self.confirm(&format!("{label} {title}"), request("setting",
-                                        json!({"key": key, "value": enabled, "confirmed": true})));
-                                    ui.close_menu();
+                    egui::ComboBox::from_id_salt("hardware_profile")
+                        .selected_text(&current_profile)
+                        .show_ui(ui, |ui| {
+                            for profile in ["auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"] {
+                                if ui.selectable_label(current_profile == profile, profile).clicked()
+                                    && current_profile != profile {
+                                    self.confirm("Apply hardware profile", request("setting", json!({
+                                        "key": "hardware.profile", "value": profile, "confirmed": true})));
                                 }
                             }
                         });
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    for (title, mode) in [("Telemetry off", "off"), ("Minimal telemetry", "minimal"), ("Detailed telemetry", "full")] {
-                        if ui.button(title).clicked() {
-                            self.confirm(&format!("{title} (may retain sensitive request content)"),
+                    ui.label(format!("Telemetry: {current_mode}"));
+                    for (title, mode) in [("Off", "off"), ("Minimal", "minimal"), ("Detailed", "full")] {
+                        if ui.button(title).clicked() && current_mode != mode {
+                            self.confirm(&format!("Set telemetry to {title} (detailed mode may retain sensitive request content)"),
                                 request("telemetry", json!({"mode": mode, "confirmed": true})));
                         }
                     }
-                    egui::ComboBox::from_id_salt("feature").selected_text(&self.feature).show_ui(ui, |ui| {
-                        for feature in ["status", "repo", "tasks", "rag", "commands", "coord", "artifacts", "subagents", "agent_os"] {
-                            ui.selectable_value(&mut self.feature, feature.to_owned(), feature);
+                });
+                if has_snapshot {
+                    ui.separator();
+                    ui.label("Saved operator settings · values from the last refresh");
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, key, value) in bool_settings {
+                            match value {
+                                Some(current) => {
+                                    let mut enabled = current;
+                                    if ui.checkbox(&mut enabled, label).changed() {
+                                        self.confirm(&format!("Save {label}"), request("setting", json!({
+                                            "key": key, "value": enabled, "confirmed": true})));
+                                    }
+                                }
+                                None => { ui.label(format!("{label}: unavailable")); }
+                            }
                         }
                     });
-                    for (title, enabled) in [("Enable feature", true), ("Disable feature", false)] {
-                        if ui.button(title).clicked() {
-                            self.confirm(&format!("{title}: {}", self.feature), request("feature",
-                                json!({"feature": self.feature, "enabled": enabled, "confirmed": true})));
-                        }
-                    }
-                    if ui.button("Reset configuration overrides").clicked() {
-                        self.confirm("Reset configuration overrides", request("config_reset", json!({"confirmed": true})));
-                    }
-                });
+                } else {
+                    ui.label("Refresh Settings to load the active configuration.");
+                }
+                if ui.button("Reset configuration overrides").clicked() {
+                    self.confirm("Reset configuration overrides", request("config_reset", json!({"confirmed": true})));
+                }
             }
             9 => {
+                if self.current() == "Activity" {
+                    let previous = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Activity")
+                        .and_then(|snapshot| activity_page_target(snapshot, false));
+                    let next = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Activity")
+                        .and_then(|snapshot| activity_page_target(snapshot, true));
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(self.busy.is_none() && previous.is_some(), egui::Button::new("Older activity")).clicked() {
+                            self.activity_after = 0;
+                            self.activity_before = previous;
+                            self.refresh(ctx);
+                        }
+                        if ui.add_enabled(self.busy.is_none() && next.is_some(), egui::Button::new("Newer activity")).clicked() {
+                            self.activity_after = next.unwrap_or(0);
+                            self.activity_before = None;
+                            self.refresh(ctx);
+                        }
+                        if let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Activity") {
+                            let first = snapshot["events"].as_array().and_then(|events| events.first())
+                                .and_then(|event| event["seq"].as_i64()).unwrap_or(0);
+                            let last = snapshot["events"].as_array().and_then(|events| events.last())
+                                .and_then(|event| event["seq"].as_i64()).unwrap_or(0);
+                            ui.label(format!("Showing {first}–{last} · retained {}–{}",
+                                snapshot["oldest"].as_i64().unwrap_or(0),
+                                snapshot["cursor"].as_i64().unwrap_or(0)));
+                        }
+                    });
+                }
                 if self.current() == "Agent event stream" {
                     ui.label("Scoped agent event stream ID (repository root required)");
                     if ui.text_edit_singleline(&mut self.stream_id).changed() { self.event_cursor = 0; self.clear_response(); }
@@ -735,7 +1171,7 @@ impl Desktop {
 }
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.receive();
+        self.receive(ctx);
         // Only wake for health checks while focused, never continuously repaint an idle window.
         let focused = ctx.input(|i| i.focused);
         if self.auto_live && self.current() == "Agent event stream" && focused && self.busy.is_none()
@@ -859,7 +1295,26 @@ impl eframe::App for Desktop {
             if !self.raw_view && self.snapshot_view == self.current() {
                 if let Some(snapshot) = &self.snapshot {
                     if self.current() == "Work Center" {
-                        egui::ScrollArea::vertical().id_salt("execution_status").show(ui, |ui| execution::render(ui, snapshot));
+                        let target = egui::ScrollArea::vertical().id_salt("execution_status")
+                            .show(ui, |ui| execution::render(ui, snapshot)).inner;
+                        if let Some(target) = target {
+                            if target.critic_review_requested {
+                                self.submit(ctx, "Work Center".into(), request(
+                                    "execution_critic_review",
+                                    json!({"root": self.repo, "id": self.entity}),
+                                ));
+                            } else {
+                                if let Some(offset) = target.obligation_offset {
+                                    self.work_center_offset = offset;
+                                }
+                                if let Some(offset) = target.receipt_history_offset {
+                                    self.work_center_receipt_offset = offset;
+                                }
+                                self.submit(ctx, "Work Center".into(),
+                                    view_request("Work Center", &self.repo, &self.entity,
+                                        self.work_center_offset, self.work_center_receipt_offset));
+                            }
+                        }
                         return;
                     }
                     if self.current() == "Plan execution" {
@@ -899,6 +1354,7 @@ impl eframe::App for Desktop {
                             if let Some(card) = selected {
                                 if let Some(id) = card["task_id"].as_str() { self.plan_task = id.to_owned(); }
                                 if let Some(revision) = card["plan_file_revision"].as_str() { self.revision = revision.to_owned(); }
+                                if let Some(revision) = card["plan_file_revision"].as_str() { self.steering_plan_revision = revision.to_owned(); }
                                 if let Some(id) = card["plan_id"].as_str() { self.entity = id.to_owned(); }
                                 if let Some(title) = card["title"].as_str() { self.plan_title = title.to_owned(); }
                                 self.record_detail = Some(card);
@@ -1044,11 +1500,11 @@ mod tests {
     use super::*;
     #[test]
     fn scoped_views_are_named_operations() {
-        assert_eq!(view_request("Work Center", "/repo", "task_1", 64),
-            json!({"op":"execution_status","args":{"view":"Work Center","root":"/repo","id":"task_1"}}));
-        assert_eq!(view_request("Plan execution", "/repo", "plan_1", 64),
+        assert_eq!(view_request("Work Center", "/repo", "task_1", 24, 12),
+            json!({"op":"execution_status","args":{"view":"Work Center","root":"/repo","id":"task_1","obligation_offset":24,"obligation_limit":12,"receipt_history_offset":12,"receipt_history_limit":12}}));
+        assert_eq!(view_request("Plan execution", "/repo", "plan_1", 64, 0),
             json!({"op":"execution_plan","args":{"view":"Plan execution","root":"/repo","id":"plan_1","task_offset":64,"task_limit":64}}));
-        assert_eq!(view_request("Plan board", "/repo", "plan_1", 64),
+        assert_eq!(view_request("Plan board", "/repo", "plan_1", 64, 0),
             json!({"op":"plan_board","args":{"view":"Plan board","root":"/repo","id":"plan_1"}}));
     }
     #[test]
@@ -1056,6 +1512,72 @@ mod tests {
         assert_eq!(task_event_stream(" task_1 "), "task:task_1");
         let (page, view) = view_location("Agent event stream").expect("event stream view exists");
         assert_eq!(PAGES[page].1[view], "Agent event stream");
+    }
+    #[test]
+    fn telemetry_report_requests_the_selected_window() {
+        assert_eq!(telemetry_report_request(7), request("telemetry_report", json!({"days":7})));
+    }
+    #[test]
+    fn work_center_task_actions_use_the_confirmed_scoped_bridge_request() {
+        assert_eq!(work_center_task_action("/repo", "task_1", "complete", "verified"),
+            request("task", json!({"root":"/repo", "id":"task_1", "action":"complete",
+                "reason":"verified", "confirmed":true})));
+    }
+    #[test]
+    fn work_center_graph_revision_uses_the_displayed_compare_and_swap_revision() {
+        assert_eq!(work_center_graph_revision("/repo", "task_1", 4, "scope changed", "{\"add_criteria\":[]}"),
+            request("execution_graph_revise", json!({"root":"/repo", "id":"task_1",
+                "expected_revision":4, "reason":"scope changed", "patch":"{\"add_criteria\":[]}", "confirmed":true})));
+    }
+    #[test]
+    fn work_center_plan_steering_forwards_the_spec_and_both_cas_revisions() {
+        assert_eq!(work_center_plan_steering("/repo", "task_1", "steer_1", "docs/spec.md",
+            "updated spec", "criterion one\ncriterion two", &"a".repeat(64), &"b".repeat(64),
+            "clarified scope", "{}"), request("execution_plan_steer", json!({
+                "root":"/repo", "id":"task_1", "steering_id":"steer_1",
+                "spec_rel_path":"docs/spec.md", "spec_content":"updated spec",
+                "acceptance_criteria":"criterion one\ncriterion two",
+                "expected_revision":"a".repeat(64), "expected_spec_revision":"b".repeat(64),
+                "summary":"clarified scope", "execution_patch":"{}", "confirmed":true
+            })));
+    }
+    #[test]
+    fn work_center_problem_reports_require_explicit_repository_sharing_choice() {
+        assert_eq!(work_center_problem_report("/repo", "task_1", "issue-1", "Missing evidence",
+            "Review artifacts", true), request("execution_problem_report", json!({"root":"/repo",
+                "id":"task_1", "problem_id":"issue-1", "title":"Missing evidence",
+                "criterion":"Review artifacts", "share_repository":true, "confirmed":true})));
+    }
+    #[test]
+    fn work_center_critic_review_uses_the_scoped_task_and_repository() {
+        assert_eq!(request("execution_critic_review", json!({"root":"/repo", "id":"task_1"})),
+            json!({"op":"execution_critic_review", "args":{"root":"/repo", "id":"task_1"}}));
+    }
+    #[test]
+    fn work_center_problem_disposition_forwards_reviewer_signature_for_hub_verification() {
+        assert_eq!(work_center_problem_disposition("/repo", "task_1", "issue-1", "decision-1",
+            "defer", "Awaiting reproduction", "reviewer-1", "BASE64"),
+            request("execution_problem_disposition", json!({"root":"/repo", "id":"task_1",
+                "problem_id":"issue-1", "decision_id":"decision-1", "decision":"defer",
+                "reason":"Awaiting reproduction", "reviewer_id":"reviewer-1", "signature":"BASE64", "confirmed":true})));
+    }
+    #[test]
+    fn knowledge_publication_apply_is_bound_to_reviewed_digest_and_operation() {
+        assert_eq!(work_center_knowledge_publication("/repo", "task_1", "issue-1", "", "digest",
+            "publish-1", true), request("execution_knowledge_publication", json!({"root":"/repo",
+                "id":"task_1", "problem_id":"issue-1", "expected_revision":"", "action":"apply",
+                "preview_digest":"digest", "operation_id":"publish-1", "confirmed":true})));
+    }
+    #[test]
+    fn work_center_completion_attempt_requires_server_ready_projection() {
+        assert!(work_center_completion_ready(&json!({"success":true,"completion":{"complete":true,
+            "execution":{"ready_for_completion_attempt":true}}})));
+        assert!(!work_center_completion_ready(&json!({"success":false,"completion":{"complete":true,
+            "execution":{"ready_for_completion_attempt":true}}})));
+        assert!(!work_center_completion_ready(&json!({"success":true,"completion":{"complete":false,
+            "execution":{"ready_for_completion_attempt":true}}})));
+        assert!(!work_center_completion_ready(&json!({"success":true,"completion":{"complete":true,
+            "execution":{"ready_for_completion_attempt":false}}})));
     }
     #[test]
     fn plan_paging_rejects_changed_or_missing_snapshot_identity() {
@@ -1066,6 +1588,18 @@ mod tests {
         assert!(!plan_snapshot_changed(&original, &same));
         assert!(plan_snapshot_changed(&original, &changed));
         assert!(plan_snapshot_changed(&original, &missing));
+    }
+    #[test]
+    fn work_center_paging_rejects_changed_or_missing_snapshot_identity() {
+        let original = json!({"completion":{"execution":{"obligation_page":{"snapshot_id":"snapshot-a"}}},"receipt_history":{"snapshot_id":"history-a"}});
+        let same = json!({"completion":{"execution":{"obligation_page":{"snapshot_id":"snapshot-a"}}},"receipt_history":{"snapshot_id":"history-a"}});
+        let changed = json!({"completion":{"execution":{"obligation_page":{"snapshot_id":"snapshot-b"}}},"receipt_history":{"snapshot_id":"history-a"}});
+        let changed_history = json!({"completion":{"execution":{"obligation_page":{"snapshot_id":"snapshot-a"}}},"receipt_history":{"snapshot_id":"history-b"}});
+        let missing = json!({"completion":{"execution":{"obligation_page":{}}},"receipt_history":{"snapshot_id":"history-a"}});
+        assert!(!work_center_snapshot_changed(&original, &same));
+        assert!(work_center_snapshot_changed(&original, &changed));
+        assert!(work_center_snapshot_changed(&original, &changed_history));
+        assert!(work_center_snapshot_changed(&original, &missing));
     }
     #[test]
     fn rows_are_bounded() {
@@ -1079,5 +1613,61 @@ mod tests {
         flatten(&json!({"tasks":[{"id":"x"}]}), "", 0, &mut rows);
         assert_eq!(rows[0].path, "tasks[0].id");
         assert_eq!(rows[0].value, "x");
+    }
+    #[test]
+    fn settings_forms_read_only_typed_values_from_redacted_config() {
+        let snapshot = json!({"config":{
+            "hardware":{"profile":"high"},
+            "telemetry":{"mode":"minimal"},
+            "features":{"repo":true,"agent_os":false}
+        }});
+        assert_eq!(setting_string(&snapshot, "hardware.profile"), Some("high"));
+        assert_eq!(setting_string(&snapshot, "telemetry.mode"), Some("minimal"));
+        assert_eq!(setting_bool(&snapshot, "features.repo"), Some(true));
+        assert_eq!(setting_bool(&snapshot, "features.agent_os"), Some(false));
+        assert_eq!(setting_bool(&snapshot, "features.rag"), None);
+    }
+    #[test]
+    fn settings_form_covers_the_operator_boolean_override_allowlist() {
+        let keys: Vec<&str> = OPERATOR_BOOL_SETTINGS.iter().map(|(_, key)| *key).collect();
+        for key in [
+            "preprocessing.enabled", "code_intelligence.enabled", "code_intelligence.serena_enabled",
+            "features.status", "features.repo", "features.tasks", "features.rag", "features.commands",
+            "features.coord", "features.artifacts", "features.code_intelligence", "features.preprocessing",
+            "features.subagents", "features.agent_os", "features.work_orchestrator",
+        ] {
+            assert!(keys.contains(&key), "missing setting control: {key}");
+        }
+    }
+    #[test]
+    fn trace_index_paging_uses_server_total_and_page_size() {
+        assert_eq!(view_request("Trace index", "", "", 200, 0)["args"]["offset"], 200);
+        let page = json!({"offset":100,"limit":100,"total":245});
+        assert_eq!(trace_page_target(&json!({"offset":0,"limit":100,"total":245}), false), None);
+        assert_eq!(trace_page_target(&page, false), Some(0));
+        assert_eq!(trace_page_target(&page, true), Some(200));
+        let last = json!({"offset":200,"limit":100,"total":245});
+        assert_eq!(trace_page_target(&last, true), None);
+        assert_eq!(trace_page_target(&last, false), Some(100));
+        assert_eq!(trace_page_target(&json!({"offset":0,"total":1}), true), None);
+    }
+    #[test]
+    fn activity_paging_sends_exactly_one_sequence_cursor() {
+        assert_eq!(activity_page_request(0, None), request("activity_page", json!({"after":0,"limit":50})));
+        assert_eq!(activity_page_request(0, Some(25)), request("activity_page", json!({"before":25,"limit":50})));
+        assert_eq!(activity_page_request(25, None), request("activity_page", json!({"after":25,"limit":50})));
+    }
+    #[test]
+    fn activity_page_targets_follow_retention_and_server_cursor() {
+        let middle = json!({"oldest":1,"cursor":5,"events":[{"seq":2},{"seq":3}]});
+        assert_eq!(activity_page_target(&middle, false), Some(2));
+        assert_eq!(activity_page_target(&middle, true), Some(3));
+        let oldest = json!({"oldest":1,"cursor":5,"events":[{"seq":1},{"seq":2}]});
+        assert_eq!(activity_page_target(&oldest, false), None);
+        assert_eq!(activity_page_target(&oldest, true), Some(2));
+        let latest = json!({"oldest":1,"cursor":5,"events":[{"seq":4},{"seq":5}]});
+        assert_eq!(activity_page_target(&latest, false), Some(4));
+        assert_eq!(activity_page_target(&latest, true), None);
+        assert_eq!(activity_page_target(&json!({"oldest":1,"cursor":5,"events":[]}), false), None);
     }
 }

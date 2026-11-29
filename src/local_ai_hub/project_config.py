@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import fnmatch
 import hashlib
 import json
@@ -54,6 +55,7 @@ _TOP_LEVEL = frozenset(
         "skip_phases",
         "commands",
         "affected_tests_mapping",
+        "verified_execution_exclusions",
         "env",
         "verification_rules",
         "pinned_context",
@@ -134,6 +136,7 @@ class ProjectSettings:
     skip_phases: tuple[str, ...] = ()
     commands: Mapping[str, str | CommandDefinition] = field(default_factory=dict)
     affected_tests_mapping: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    verified_execution_exclusions: tuple[Mapping[str, str], ...] = ()
     env_references: Mapping[str, str] = field(default_factory=dict)
     verification_rules: Mapping[str, bool | tuple[str, ...]] = field(default_factory=dict)
     pinned_context: tuple[str, ...] = ()
@@ -171,6 +174,7 @@ class ProjectSettings:
             "retrieval_weights",
             "shared_path_hints",
             "language_overrides",
+            "verified_execution_exclusions",
         ):
             object.__setattr__(self, name, _freeze(getattr(self, name)))
 
@@ -669,6 +673,43 @@ def _normalize(
             tests = [tests]
         affected[source] = _string_list(tests)
 
+    execution_exclusions_value = data.get("verified_execution_exclusions", [])
+    if not isinstance(execution_exclusions_value, list) or len(execution_exclusions_value) > 128:
+        raise ProjectConfigError("invalid_config")
+    execution_exclusions: list[dict[str, str]] = []
+    execution_exclusion_paths: set[str] = set()
+    for item in execution_exclusions_value:
+        if not isinstance(item, dict) or set(item) != {"path", "reason", "approved_by", "signature"}:
+            raise ProjectConfigError("invalid_config")
+        raw_path = item["path"]
+        if (not isinstance(raw_path, str) or raw_path != raw_path.strip() or "\\" in raw_path
+                or len(raw_path) > 360):
+            raise ProjectConfigError("invalid_config")
+        path = _literal_path_list([raw_path])[0]
+        if path != raw_path:
+            raise ProjectConfigError("invalid_config")
+        reason = item["reason"]
+        if (not isinstance(reason, str) or not reason.strip() or reason != reason.strip()
+                or len(reason) > 240 or any(not char.isprintable() for char in reason)):
+            raise ProjectConfigError("invalid_config")
+        reviewer = item["approved_by"]
+        signature = item["signature"]
+        if not isinstance(reviewer, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reviewer):
+            raise ProjectConfigError("invalid_config")
+        if not isinstance(signature, str):
+            raise ProjectConfigError("invalid_config")
+        try:
+            if len(base64.b64decode(signature, validate=True)) != 64:
+                raise ProjectConfigError("invalid_config")
+        except (ValueError, TypeError) as exc:
+            raise ProjectConfigError("invalid_config") from exc
+        if path in execution_exclusion_paths:
+            raise ProjectConfigError("invalid_config")
+        execution_exclusion_paths.add(path)
+        execution_exclusions.append({
+            "path": path, "reason": reason, "approved_by": reviewer, "signature": signature,
+        })
+
     rules_value = data.get("verification_rules", {})
     if not isinstance(rules_value, dict):
         raise ProjectConfigError("invalid_config")
@@ -802,6 +843,7 @@ def _normalize(
         skip_phases=tuple(skip),
         commands=commands,
         affected_tests_mapping=affected,
+        verified_execution_exclusions=tuple(execution_exclusions),
         env=project_env,
         env_references=env_references,
         verification_rules=rules,

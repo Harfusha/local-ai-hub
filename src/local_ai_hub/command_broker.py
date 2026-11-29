@@ -30,15 +30,6 @@ from typing import Any
 
 from . import command_streams as _command_streams
 from .command_policy import (
-    DANGEROUS_EXES,
-    KNOWN_PYTHON_MODULES,
-    MUTATING_WORDS,
-    PURE_VALIDATORS,
-    READ_FILTERS,
-    READ_ONLY,
-    SHELL_INTERPRETERS,
-    VALIDATORS,
-    VOLATILE_READS,
     _classification_result as _classification_result,
     classify_dangerous_or_whitelisted_tool as classify_dangerous_or_whitelisted_tool,
     classify_command_sequence as classify_command_sequence,
@@ -272,16 +263,6 @@ from .command_output import CommandOutputMixin
 
 class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, CommandCacheMixin, CommandDiagnosticsMixin, CommandPatchMixin, CommandOutputMixin, CommandRunMixin, CommandExecuteMixin, CommandRepairMixin, CommandTransactionJournalMixin, CommandTransactionExecuteMixin, CommandVerificationMixin, CommandDaemonLifecycleMixin, CommandDaemonRegistryMixin):
     """Safe shared command runner with repo-state-aware cache and single-flight."""
-
-    # Keep the historical class-level surface while policy data lives separately.
-    READ_ONLY = READ_ONLY
-    READ_FILTERS = READ_FILTERS
-    VOLATILE_READS = VOLATILE_READS
-    VALIDATORS = VALIDATORS
-    PURE_VALIDATORS = PURE_VALIDATORS
-    KNOWN_PYTHON_MODULES = KNOWN_PYTHON_MODULES
-    MUTATING_WORDS = MUTATING_WORDS
-    DANGEROUS_EXES = DANGEROUS_EXES
 
     def __init__(self, config: dict[str, Any], artifacts: Any = None, repo_state: Any = None):
         self.config = config
@@ -538,29 +519,20 @@ __all__ = [
     'CommandTransactionExecuteMixin',
     'CommandTransactionJournalMixin',
     'CommandVerificationMixin',
-    'DANGEROUS_EXES',
-    'KNOWN_PYTHON_MODULES',
-    'MUTATING_WORDS',
     'MultiplexEvent',
     'OrderedDict',
-    'PURE_VALIDATORS',
     'PatchFileSnapshot',
     'PatchTargetsSnapshot',
     'Path',
     'ProjectContextLike',
-    'READ_FILTERS',
-    'READ_ONLY',
     'RollbackFileSnapshot',
     'RollbackPostimage',
     'RollbackSnapshot',
-    'SHELL_INTERPRETERS',
     'SQLiteCache',
     'ScopeLeaseStore',
     'Sequence',
     'StreamMultiplexer',
     'TieredCache',
-    'VALIDATORS',
-    'VOLATILE_READS',
     'WorkAttemptFence',
     '_BoundedStreamBuffer',
     '_COMMAND_LOG_QUEUE_MAX_CHUNKS',

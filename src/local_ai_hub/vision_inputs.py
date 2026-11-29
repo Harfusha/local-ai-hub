@@ -82,6 +82,9 @@ def prepare_vision_inputs(
 
     if not isinstance(args, dict):
         return input_error("Vision request must be an object.", "invalid_request")
+    retired_inline_fields = {"html", "accessibility_snapshot", "computed_style_data", "runtime_context"} & args.keys()
+    if retired_inline_fields:
+        return input_error(f"Retired vision request field: {sorted(retired_inline_fields)[0]}", "invalid_request")
     field_error = _retired_field_error(args)
     if field_error:
         return input_error(field_error, "invalid_request")
@@ -410,14 +413,8 @@ def prepare_vision_inputs(
         )
         frontend_bundle["runtime"] = runtime_value
 
-    inline_aliases = {
-        "dom": ("dom", "html"),
-        "accessibility": ("accessibility", "accessibility_snapshot"),
-        "computed_styles": ("computed_styles", "computed_style_data"),
-        "runtime": ("runtime", "runtime_context"),
-    }
-    for field_name, aliases in inline_aliases.items():
-        supplied = next((args[name] for name in aliases if name in args and args[name] is not None), None)
+    for field_name in ("dom", "accessibility", "computed_styles", "runtime"):
+        supplied = args.get(field_name)
         if supplied is not None:
             try:
                 frontend_bundle[field_name] = parse_context_value(field_name, supplied)

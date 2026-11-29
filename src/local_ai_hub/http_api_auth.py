@@ -5,7 +5,47 @@ from typing import Any
 from .http_server_proxy import services_module
 
 
+_RETIRED_HTTP_FIELDS = {
+    "/api/repo/call_graph": {"query"},
+    "/api/code/find_symbol": {"name_path_pattern", "relative_path"},
+    "/api/code/find_implementations": {"name"},
+    "/api/code/find_referencing_symbols": {"name"},
+    "/api/code/ast_outline": {"file"},
+    "/api/code/symbols_overview": {"file"},
+    "/api/code/diagnostics": {"file"},
+    "/api/code/batch_replace": {"replacements"},
+    "/api/repo/cross_repo_contract": {"root", "client_root"},
+    "/api/embed": {"input"},
+    "/api/repo/find_files": {"query"},
+    "/api/benchmark/run": {"task", "max_tokens"},
+    "/api/refactor_impact": {"path"},
+    "/api/resolve_imports": {"symbol"},
+    "/api/git/synthesize_commit": {"message"},
+    "/api/code/ast_rename": {"path", "symbol", "replacement"},
+    "/api/code/generate_mocks": {"path"},
+    "/api/repo/affected_tests": {"changed_paths", "path"},
+    "/api/repo/mutation_test": {"path"},
+    "/api/repo/type_stubs": {"path"},
+    "/api/repo/skeletonize": {"targets"},
+    "/api/repo/split_changes": {"paths"},
+    "/api/rag/docset/index": {"docset", "dir"},
+    "/api/rag/docset/search": {"docset"},
+    "/api/repo/generate_dataset": {"schema"},
+    "/api/repo/profile_digest": {"path"},
+    "/api/coord/pubsub_publish": {"publisher"},
+    "/api/coord/wait_for_event": {"filter"},
+    "/api/agent-state/blackboard": {"task_id"},
+    "/api/telemetry/report": {"recent_errors"},
+}
+
+
 class HttpAuthorizationMixin:
+    @staticmethod
+    def _reject_retired_http_fields(path: str, fields: Any) -> None:
+        retired = _RETIRED_HTTP_FIELDS.get(path, set())
+        if retired.intersection(fields):
+            raise services_module.RequestBodyError("retired HTTP request field")
+
     def _memory_project_identity(self, requested_root: Any) -> tuple[str, str] | None:
         """Resolve memory project identity from server project configuration."""
         if not requested_root:
@@ -66,8 +106,6 @@ class HttpAuthorizationMixin:
             or (path == "/api/mode" and not read_only)
         ):
             return "admin:read" if read_only else "admin:write"
-        if path in {"/", "/dashboard", "/api/metrics", "/api/status"}:
-            return "dashboard:read"
         return "api:read" if read_only else "api:write"
 
     def _loopback_client(self) -> bool:
@@ -108,26 +146,6 @@ class HttpAuthorizationMixin:
         if not hasattr(request_headers, "get"):
             request_headers = {}
         header = lambda name, default="": request_headers.get(name, default)
-        if (
-            header("X-LocalAI-Client", "") == "dashboard"
-            and str(header("Sec-Fetch-Site", "")).strip().lower() != "same-origin"
-        ):
-            self._send(403, {"success": False, "error": "forbidden: dashboard requests must be same-origin"})
-            return False
-        if (
-            header("X-LocalAI-Client", "") == "dashboard"
-            and str(getattr(self, "command", "GET")).upper() not in {"GET", "HEAD"}
-            and not str(header("Origin", "")).strip()
-        ):
-            self._send(403, {"success": False, "error": "forbidden: dashboard mutation requires Origin"})
-            return False
-        if header("X-LocalAI-Client", "") == "desktop" and (
-            header("Origin", "") or any(header(name, "") for name in (
-                "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"
-            ))
-        ):
-            self._send(403, {"success": False, "error": "forbidden: native desktop control is not a browser API"})
-            return False
         host_header = str(header("Host", "") or "").strip()
         host_port: int | None = None
         if host_header:
@@ -149,7 +167,8 @@ class HttpAuthorizationMixin:
                 host_name = ""
                 valid_host_syntax = False
             allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
-            server_cfg = services_module.APP.config.get("server", {})
+            app_config = getattr(services_module.APP, "config", {})
+            server_cfg = app_config.get("server", {}) if isinstance(app_config, dict) else {}
             bind = str(server_cfg.get("bind", "")).strip("[]").lower()
             if bind and bind not in {"0.0.0.0", "::"}:
                 allowed_hosts.add(bind)
@@ -180,14 +199,15 @@ class HttpAuthorizationMixin:
                 origin_port = None
                 valid_origin_syntax = False
             allowed_origins = {"127.0.0.1", "localhost", "::1", "testserver"}
-            server_cfg = services_module.APP.config.get("server", {})
+            app_config = getattr(services_module.APP, "config", {})
+            server_cfg = app_config.get("server", {}) if isinstance(app_config, dict) else {}
             bind = str(server_cfg.get("bind", "")).strip("[]").lower()
             if bind and bind not in {"0.0.0.0", "::"}:
                 allowed_origins.add(bind)
 
             bridge_origin = False
-            if str(getattr(self, "path", "")).startswith("/api/browser/") or str(getattr(self, "path", "")) == "/api/vision/review":
-                bridge_origin = services_module.origin_allowed(services_module.APP.config, origin_header)
+            if str(getattr(self, "path", "")).startswith("/api/browser/") or str(getattr(self, "path", "")) == "/api/task/vision":
+                bridge_origin = isinstance(app_config, dict) and services_module.origin_allowed(app_config, origin_header)
             local_origin_valid = (
                 origin_scheme in {"http", "https"}
                 and valid_origin_syntax
@@ -344,6 +364,7 @@ class HttpAuthorizationMixin:
     @staticmethod
     def _validate_payload(path: str, payload: dict[str, Any]) -> None:
         """Cheap endpoint schemas before scheduling or model policy work."""
+        HttpAuthorizationMixin._reject_retired_http_fields(path, payload)
         if path in {"/api/context/pack", "/api/agent-state/context"} and "identity" in payload:
             raise services_module.RequestBodyError("identity was removed; use actual repository/task/session fields")
         if path == "/api/context/pack":
@@ -359,12 +380,11 @@ class HttpAuthorizationMixin:
                 raise services_module.RequestBodyError(f"{name} must be a string of at most {maximum} characters")
             return value
 
-        def required_text(name: str, *aliases: str, maximum: int = 4096) -> str:
-            for key in (name, *aliases):
-                if key in payload:
-                    value = text(payload[key], name, maximum).strip()
-                    if value:
-                        return value
+        def required_text(name: str, maximum: int = 4096) -> str:
+            if name in payload:
+                value = text(payload[name], name, maximum).strip()
+                if value:
+                    return value
             raise services_module.RequestBodyError(f"{name} is required")
 
         def bounded_integer(value: Any, name: str, minimum: int, maximum: int) -> None:
@@ -504,7 +524,7 @@ class HttpAuthorizationMixin:
                         raise services_module.RequestBodyError(f"{field} must be a canonical non-empty string")
 
         if path == "/api/embed":
-            values = payload.get("texts", payload.get("input", []))
+            values = payload.get("texts", [])
             values = [values] if isinstance(values, str) else values
             if not isinstance(values, list) or len(values) > 256:
                 raise services_module.RequestBodyError("texts must be a list of at most 256 entries")
@@ -526,7 +546,7 @@ class HttpAuthorizationMixin:
                 if not isinstance(breakdown, dict) or len(breakdown) > 16:
                     raise services_module.RequestBodyError("savings_breakdown must be an object with at most 16 entries")
         elif path == "/api/work-orders":
-            action = text(payload.get("action", "submit"), "action", 32).strip().lower().replace("-", "_")
+            action = text(payload.get("action", "submit"), "action", 32).strip().lower()
             if action not in {"submit", "status", "wait", "get", "cancel", "continue"}:
                 raise services_module.RequestBodyError("unsupported work-order action")
             if action == "submit":
@@ -553,10 +573,19 @@ class HttpAuthorizationMixin:
                 bounded_number(payload.get("timeout_seconds", 90), "timeout_seconds", 0, 90)
             if action in {"submit", "get"} or "max_output_tokens" in payload:
                 bounded_integer(payload.get("max_output_tokens", 0), "max_output_tokens", 0, 4096)
+        elif path == "/api/async-jobs":
+            action = text(payload.get("action", ""), "action", 32).strip().lower()
+            if action not in {"submit", "status", "wait", "result", "cancel"}:
+                raise services_module.RequestBodyError("unsupported async-job action")
+            if action == "submit":
+                job_action = text(payload.get("job_action", "reason"), "job_action", 80).strip().lower()
+                supported = getattr(getattr(services_module.APP, "async_jobs", None), "ACTIONS", None)
+                if not isinstance(supported, (set, frozenset)) or job_action not in supported:
+                    raise services_module.RequestBodyError("unsupported async task action")
         elif path == "/api/repo/call_graph":
             if "root" in payload:
                 text(payload["root"], "root", 4096)
-            required_text("symbol", "query", maximum=1024)
+            required_text("symbol", maximum=1024)
             if "path" in payload and payload["path"] is not None:
                 text(payload["path"], "path", 4096)
             if "depth" in payload:
@@ -600,21 +629,26 @@ class HttpAuthorizationMixin:
         elif path == "/api/code/symbol":
             required_text("symbol", maximum=1024)
         elif path == "/api/code/find_symbol":
-            required_text("pattern", "name_path_pattern", maximum=1024)
+            required_text("pattern", maximum=1024)
         elif path in {"/api/code/find_implementations", "/api/code/find_referencing_symbols"}:
-            required_text("symbol", "name", maximum=1024)
+            required_text("symbol", maximum=1024)
         elif path in {"/api/code/ast_outline", "/api/code/symbols_overview", "/api/code/diagnostics"}:
-            required_text("path", "file", maximum=4096)
-        elif path in {"/api/code/batch_replace", "/api/repo/batch_replace"}:
-            edits = payload.get("edits") or payload.get("replacements")
+            required_text("path", maximum=4096)
+        elif path == "/api/code/batch_replace":
+            edits = payload.get("edits")
             if not isinstance(edits, list) or not edits:
                 raise services_module.RequestBodyError("edits must be a non-empty list of replacement operations")
         elif path == "/api/code-intelligence/query":
-            action = text(payload.get("action", "search"), "action", 80).strip().lower().replace("-", "_")
-            if action not in {"dead_code", "dead", "stats", "repository_stats"}:
-                required_text("query", maximum=4096)
-            if action in {"overview", "symbols_overview", "references", "find_references", "referencing"}:
+            action = text(payload.get("action", "search"), "action", 80).strip().lower()
+            if action not in {"search", "find_symbol", "overview", "references"}:
+                raise services_module.RequestBodyError("unsupported code-intelligence action")
+            required_text("query", maximum=4096)
+            if action in {"overview", "references"}:
                 required_text("path", maximum=4096)
+        elif path == "/api/code-intelligence/control":
+            action = text(payload.get("action", "status"), "action", 32).strip().lower()
+            if action not in {"status", "rediscover", "reset_sessions"}:
+                raise services_module.RequestBodyError("unsupported code-intelligence control action")
         elif path == "/api/browser/capability":
             required_text("origin", maximum=512)
             if "tab_id" not in payload or payload["tab_id"] in (None, ""):
@@ -631,7 +665,7 @@ class HttpAuthorizationMixin:
                 raise services_module.RequestBodyError("tab_id is required")
             if "window_id" not in payload or payload["window_id"] in (None, ""):
                 raise services_module.RequestBodyError("window_id is required")
-        elif path == "/api/vision/review":
+        elif path == "/api/task/vision":
             if "prompt" in payload:
                 text(payload["prompt"], "prompt", 20000)
         elif path == "/api/coord/pubsub_poll":

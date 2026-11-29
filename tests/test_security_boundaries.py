@@ -91,7 +91,7 @@ def test_spoofed_actor_and_privilege_headers_are_rejected():
         assert payload.get("error_code") == "spoofed_auth_header"
 
 
-def test_cross_origin_browser_requests_are_rejected():
+def test_cross_origin_requests_are_rejected():
     # External Origin rejected
     handler_external = _create_test_handler(
         headers={"Host": "127.0.0.1:11435", "Origin": "http://evil.com"},
@@ -99,28 +99,9 @@ def test_cross_origin_browser_requests_are_rejected():
     assert handler_external._require_authorized() is False
     assert handler_external.responses[0][0] == 403
 
-    # Dashboard cross-site rejected
-    handler_cross_site = _create_test_handler(
-        headers={
-            "Host": "127.0.0.1:11435",
-            "X-LocalAI-Client": "dashboard",
-            "Sec-Fetch-Site": "cross-site",
-        },
-    )
-    assert handler_cross_site._require_authorized() is False
-    assert handler_cross_site.responses[0][0] == 403
-
-    # Dashboard mutation without Origin rejected
-    handler_no_origin_mut = _create_test_handler(
-        command="POST",
-        headers={
-            "Host": "127.0.0.1:11435",
-            "X-LocalAI-Client": "dashboard",
-            "Sec-Fetch-Site": "same-origin",
-        },
-    )
-    assert handler_no_origin_mut._require_authorized() is False
-    assert handler_no_origin_mut.responses[0][0] == 403
+    # Native loopback clients use canonical local authorization without Origin.
+    handler_no_origin_mut = _create_test_handler(command="POST", headers={"Host": "127.0.0.1:11435"})
+    assert handler_no_origin_mut._require_authorized() is True
 
 
 def test_unauthorized_agent_cannot_complete_other_agent_task(tmp_path):

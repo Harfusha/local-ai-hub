@@ -353,7 +353,7 @@ def test_verification_append_result_error_rolls_back_receipt_projection(tmp_path
     verifications = VerificationStore(state_store, task_store=tasks)
     receipt = VerificationReceipt.create(
         "task-append-error", "tests", passed=True, evidence_id="evidence-tests",
-        command_id="cmd-append-error",
+        command_id="cmd-append-error", evidence_type="test",
     )
     monkeypatch.setattr(
         state_store,
@@ -383,7 +383,7 @@ def test_verification_receipt_task_projection_and_events_rollback_together(tmp_p
     )
     receipt = VerificationReceipt.create(
         "task-atomic-receipt", "tests", passed=True, evidence_id="evidence-tests",
-        command_id="cmd-atomic-receipt",
+        command_id="cmd-atomic-receipt", evidence_type="test",
     )
     with closing(sqlite3.connect(db_path)) as con, con:
         con.execute(
@@ -428,7 +428,7 @@ def test_passed_receipt_for_unknown_task_persists_without_task_projection(tmp_pa
     verifications = VerificationStore(state_store, task_store=tasks)
     receipt = VerificationReceipt.create(
         "missing-task", "tests", passed=True, evidence_id="evidence-tests",
-        command_id="cmd-unknown-task",
+        command_id="cmd-unknown-task", evidence_type="test",
     )
 
     assert verifications.record(receipt) is receipt
@@ -1450,17 +1450,24 @@ def test_legacy_only_durable_state_is_rejected_without_writes(tmp_path, filename
     assert not (tmp_path / "agent_state.sqlite").exists()
 
 
-def test_archived_legacy_database_does_not_block_canonical_state(tmp_path):
-    from local_ai_hub.sqlite_support import require_canonical_agent_state_database
+@pytest.mark.parametrize("filename", ["agent_state.sqlite3", "leases.sqlite3", "agent_blackboard.sqlite3"])
+def test_unmigrated_legacy_database_blocks_canonical_state_without_writes(tmp_path, filename):
+    from local_ai_hub.sqlite_support import (
+        UnsupportedLegacyStateDatabase,
+        require_canonical_agent_state_database,
+    )
 
     canonical = tmp_path / "agent_state.sqlite"
     with closing(sqlite3.connect(canonical)) as con, con:
         con.execute("CREATE TABLE canonical_marker (value TEXT)")
-    archived = tmp_path / "leases.sqlite3"
-    archived.write_bytes(b"preserve archived state")
+    legacy = tmp_path / filename
+    legacy.write_bytes(b"preserve archived state")
 
-    assert require_canonical_agent_state_database(tmp_path) == canonical
-    assert archived.read_bytes() == b"preserve archived state"
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
+        require_canonical_agent_state_database(tmp_path)
+
+    assert canonical.exists()
+    assert legacy.read_bytes() == b"preserve archived state"
 
 
 @pytest.mark.parametrize("canonical_kind", ["zero", "corrupt", "directory"])
@@ -1485,7 +1492,7 @@ def test_invalid_canonical_path_does_not_hide_legacy_state(tmp_path, canonical_k
     legacy_before = legacy.read_bytes()
     canonical_before = None if canonical.is_dir() else canonical.read_bytes()
 
-    with pytest.raises(UnsupportedLegacyStateDatabase, match="canonical database is missing or not a readable SQLite file"):
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
         require_canonical_agent_state_database(tmp_path)
 
     assert legacy.read_bytes() == legacy_before
@@ -1495,8 +1502,11 @@ def test_invalid_canonical_path_does_not_hide_legacy_state(tmp_path, canonical_k
         assert canonical.read_bytes() == canonical_before
 
 
-def test_wal_canonical_probe_uses_immutable_mode_without_sidecars(tmp_path):
-    from local_ai_hub.sqlite_support import require_canonical_agent_state_database
+def test_wal_canonical_and_legacy_state_are_rejected_without_sidecars(tmp_path):
+    from local_ai_hub.sqlite_support import (
+        UnsupportedLegacyStateDatabase,
+        require_canonical_agent_state_database,
+    )
 
     canonical = tmp_path / "agent_state.sqlite"
     with closing(sqlite3.connect(canonical)) as con, con:
@@ -1509,7 +1519,8 @@ def test_wal_canonical_probe_uses_immutable_mode_without_sidecars(tmp_path):
     shm_path = Path(f"{canonical}-shm")
     assert not wal_path.exists() and not shm_path.exists()
 
-    assert require_canonical_agent_state_database(tmp_path) == canonical
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
+        require_canonical_agent_state_database(tmp_path)
 
     assert not wal_path.exists() and not shm_path.exists()
     assert legacy.read_bytes() == b"archived legacy state"
@@ -1536,7 +1547,7 @@ def test_wal_canonical_probe_rejects_incomplete_sidecars_without_creating_files(
         "agent_state.sqlite-shm" if sidecar_name.endswith("-wal") else "agent_state.sqlite-wal"
     )
 
-    with pytest.raises(UnsupportedLegacyStateDatabase, match="canonical database is missing or not a readable SQLite file"):
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
         require_canonical_agent_state_database(tmp_path)
 
     assert sidecar.read_bytes() == b"existing sidecar"

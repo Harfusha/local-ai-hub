@@ -11,6 +11,7 @@ project_config = pytest.importorskip("local_ai_hub.project_config")
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.verification_rules import project_command_environment_sha256
 
 
 def _write_project(tmp_path: Path) -> tuple[LocalAIApp, Path, str]:
@@ -22,7 +23,7 @@ def _write_project(tmp_path: Path) -> tuple[LocalAIApp, Path, str]:
     token = "private-project-command-value"
     exe = json.dumps(sys.executable)
     (repo / ".local-ai.toml").write_text(
-        f"[commands.test]\nargv = [{exe}, \"-m\", \"pytest\", \"-q\"]\n"
+        f"[commands.test]\nargv = [{exe}, \"-B\", \"-m\", \"pytest\", \"-q\", \"-p\", \"no:cacheprovider\"]\n"
         "[commands.test.env]\nT06_PRIVATE = \"${T06_PRIVATE}\"\n"
         f"[commands.lint]\nargv = [{exe}, \"-m\", \"pyflakes\", \"lint_target.py\"]\n"
         "[commands.lint.env]\nT06_PRIVATE = \"${T06_PRIVATE}\"\n"
@@ -34,8 +35,8 @@ def _write_project(tmp_path: Path) -> tuple[LocalAIApp, Path, str]:
     state_dir = tmp_path / "state"
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
-        "\n[agent_state]\nenabled = true\n",
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -76,6 +77,8 @@ def test_structured_project_validation_binds_args_and_private_environment(
         assert typed_receipt["mutation_generation"] == 0
         assert typed_receipt["evidence_type"] == "test"
         assert typed_receipt["repository_revision"] == positive["repository_revision"]
+        from local_ai_hub.agent_verification import VerificationReceipt
+        app.agent_verification.record(VerificationReceipt.from_dict(typed_receipt))
         proof = _proof(app, positive)
         assert proof["project_alias"] == "test"
         assert proof["project_config_digest"] == context.config_digest
@@ -113,6 +116,13 @@ def test_structured_project_validation_binds_args_and_private_environment(
             current_mutation_generation=0,
             verification_rules=project_context.settings.verification_rules,
             configured_criteria=tuple(project_context.settings.commands),
+            configured_commands=project_context.settings.commands,
+            project_config_digest=project_context.config_digest,
+            configured_environment_sha256={
+                name: project_command_environment_sha256(project_context.settings, name)
+                for name in project_context.settings.commands
+            },
+            project_root=repo,
         )
         assert "test" in configured_result.satisfied_criteria, configured_result
         assert "lint" in configured_result.unsatisfied_criteria, configured_result
@@ -163,19 +173,7 @@ def test_structured_project_validation_binds_args_and_private_environment(
             str(repo), task_id=task_id, criterion="generic_test", force=True,
         )
         assert generic["success"] is True, generic
-        assert generic.get("verification_receipt"), generic
-        generic_receipt = generic["verification_receipt"]
-        assert generic_receipt["owner"] == "agent"
-        assert generic_receipt["mutation_generation"] == 0
-        assert generic_receipt["evidence_type"] == "test"
-        generic_proof = _proof(app, generic)
-        assert generic_proof["command_classification"] == "test"
-        assert generic_proof["command_sha256"] == hashlib.sha256(
-            generic_command.encode()
-        ).hexdigest()
-        assert "command" not in generic_proof
-        assert "project_alias" not in generic_proof
-        assert "project_execution_binding_sha256" not in generic_proof
+        assert "verification_receipt" not in generic
 
         fake_test = app.commands.run(
             f'"{sys.executable}" -c "print(\'pytest\')"',
@@ -202,6 +200,13 @@ def test_structured_project_validation_binds_args_and_private_environment(
             current_mutation_generation=0,
             verification_rules=project_context.settings.verification_rules,
             configured_criteria=tuple(project_context.settings.commands),
+            configured_commands=project_context.settings.commands,
+            project_config_digest=project_context.config_digest,
+            configured_environment_sha256={
+                name: project_command_environment_sha256(project_context.settings, name)
+                for name in project_context.settings.commands
+            },
+            project_root=repo,
         )
         assert completion.complete is True, completion
     finally:

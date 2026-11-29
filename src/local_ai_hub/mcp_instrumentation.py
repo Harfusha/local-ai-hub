@@ -373,6 +373,14 @@ def _agent_output(
     if profile == "minimal" and tool != "local_ai_status" and isinstance(result, dict) and result.get("success") is True:
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
+    if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
+            and isinstance(value, dict) and isinstance(result, dict)):
+        result.update({
+            key: value[key]
+            for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
+            if key in value
+        })
+
     return services_module._reconcile_existing_budget(result) or result
 
 def _instrumented_tool(services_module: Any = None):
@@ -497,9 +505,9 @@ def _instrumented_tool(services_module: Any = None):
             call_event_id = uuid.uuid4().hex
             try:
                 result = fn(*args, **kwargs)
-            except Exception:
+            except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
-                services_module._record_adoption(fn.__name__, arguments, None, duration_ms, failed=True, event_id=call_event_id)
+                services_module._record_adoption(fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id)
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},

@@ -34,6 +34,26 @@ def test_rag_index_replay_accepts_absolute_root_and_workspace(tmp_path):
     )
 
 
+def test_replay_action_requires_canonical_spelling():
+    manager = SimpleNamespace(max_attempts=2, _replay_request_id=AsyncJobManager._replay_request_id)
+    payload = {"_async_request_id_supplied": True, "request_id": "request-1"}
+
+    assert AsyncJobManager._can_replay_after_interruption(manager, "review_diff", payload, attempts=1)
+    assert not AsyncJobManager._can_replay_after_interruption(manager, "review-diff", payload, attempts=1)
+
+
+def test_async_job_submit_rejects_hyphenated_action(tmp_path):
+    manager = AsyncJobManager(
+        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"enabled": True}},
+        scheduler=object(), artifacts=None, executor=lambda *_args: {"success": True},
+    )
+    try:
+        result = manager.submit("review-diff", {})
+        assert result["error"] == "unsupported async task action: review-diff"
+    finally:
+        manager.close()
+
+
 def test_recovery_does_not_dispatch_rag_job_without_workspace(tmp_path, monkeypatch):
     manager = AsyncJobManager(
         {

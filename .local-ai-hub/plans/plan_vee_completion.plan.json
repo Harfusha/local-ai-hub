@@ -8,7 +8,7 @@
     {
       "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
       "revision": {
-        "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+        "content_sha256": "d58137e30d72502b73be8570106617761db2b6562b9c25b0d4804da2db9251d0",
         "kind": "working"
       }
     }
@@ -20,25 +20,28 @@
         "Only one-time updater migration supports old state",
         "No persistent legacy behavior remains",
         "Required CI is green on supported platforms",
-        "PR #12 merges when protections allow"
+        "PR #12 merges when protections allow",
+        "Only targeted tests run until all implementation work is complete; full suite runs afterward",
+        "Unmapped server progress states stay visible in the Work Center"
       ],
       "blocker": null,
       "clarifications": [],
       "depends_on": [],
       "description": "Complete native Work Center parity; remove persistent legacy paths; validate updater migration and supported-platform CI.",
       "kind": "operation",
-      "next_action": "Work Center exposes bounded verified receipt IDs with evidence type and parent; next/remaining obligations show parent links and missing counts remain unavailable rather than zero. Current validation: Python VEE unit 46 passed; desktop Rust 21 passed; CI bridge suite 231 passed; cutover guard passed; critical 2,012 passed, 13 skipped, 16,946 deselected; selftest OK; compileall, release_check --allow-installed, git diff --check, Windows release build and portable ZIP passed. cargo fmt --check flags broad existing formatting across 2,559 Rust lines. Latest fetch: origin/master 8fa0db is ancestor of local HEAD 74c15; PR remote 653454 is 23 behind master, local is 26 commits beyond PR tip with 194 modified/17 untracked paths. gh auth absent blocks push, PR update and merge. Remaining: desktop parity and full receipt-detail/history/approval/invalidation/critic views; real-session Stop; Linux/macOS and final-candidate CI; production semantic metrics/critic route; standalone converter cleanup rejected by automatic policy review; classify worktree changes before commit.",
+      "next_action": "One-time v13→v14 updater migration and runtime fallback removals remain in place. Added current centrality_score to demand-priority test and benchmark fixtures; focused migration/RAG/scheduler/demand/lexical/overhaul suite: 132 passed. Semantic critic prompt/verdict tightened; production seeded result is recorded on task_semantic_evaluation (28 TP/13 FP/4 FN, 56/64 critic success; token overhead and runtime measured). Focused critic/context suite: 60 passed. Remaining: final no-legacy audit, real-host Stop delivery, supported-platform CI, full suite after implementation, then push current commits and dirty accepted work to PR #12, make ready, and merge when checks/protections allow. AgentOS task repair remains impossible: operator confirms no session_id; continue via this plan.",
       "order": 8,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-verified-execution-engine-design.md",
           "revision": {
-            "content_sha256": "a36bd325aa92b4ef4b770934bc8c89b2da9e1f19e52a55960d9d29ff7fdaec9e",
+            "content_sha256": "d58137e30d72502b73be8570106617761db2b6562b9c25b0d4804da2db9251d0",
             "kind": "working"
           }
         }
       ],
       "title": "Finish desktop parity, migration, and release gates",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_graph_steering": {
@@ -152,7 +155,7 @@
       "depends_on": [],
       "description": "Evaluate guard and independent critic on seeded defects against a reproducible baseline.",
       "kind": "code",
-      "next_action": "Synthetic seeded benchmark remains valid but is not production/system semantic quality. Fresh Hub status: online, Ollama online, hardware profile high, active_model null. Installed local models were enumerated; route(action=route, complexity=high) returned routed=false, so no model inference was attempted. Current runtime has no independent critic route; production precision/recall, ordinary-agent baseline, token/resource/latency overhead, and mutation-retention acceptance remain unmeasured. Continue only through a supported, configured critic/evaluation route.",
+      "next_action": "Live production semantic critic seeded evaluation completed on 64 cases with qwen3.5:9b-nvfp4 digest 646b3c2d…; artifact docs/agent-evaluation/vee-semantic-live-20261128-v2.json. Result: 28 TP, 13 FP, 4 FN (precision 68.29%, recall 87.5%); 56 successful critic cases. On the 56 token-complete matched pairs baseline=25,793, critic=27,122, net token savings=-27,122 (critic adds tokens); baseline 302.25s, critic 272.66s, total with critic 574.91s. Eight cases lack complete critic/token measurements. The stricter defect/not_defect response contract reduced false positives from 32 to 13; focused critic/context tests: 60 passed. Quality/cost are measured; this is advisory and not a quality-threshold pass.",
       "order": 6,
       "spec_refs": [
         {
@@ -165,7 +168,7 @@
       ],
       "title": "Add semantic critic and seeded-defect evaluation",
       "work_phase": "verification",
-      "work_status": "in_progress"
+      "work_status": "completed"
     },
     "task_semantic_graph": {
       "acceptance_criteria": [
@@ -178,7 +181,7 @@
       "depends_on": [],
       "description": "Expand dependencies across supported languages and project rules, approved exclusions, and hierarchical plans.",
       "kind": "code",
-      "next_action": "Verification after partition policy fix: focused VEE+plan suite 212 passed, 1 Windows symlink skip; compileall, release-check --allow-installed, and git diff --check passed. Partition grouping now keys all inventory policy metadata except partition-local resource/index, with a regression matrix for language, semantic, exclusion digest and manifests; 150-task aggregation exceeds 128 page cap. Exclusion tests verify committed independent policy and agent self-approval rejection. Remaining: seeded semantic critic/evaluation and current-revision receipts. Ruff unavailable in active environment.",
+      "next_action": "Closed four selective-impact false negatives: same-package Go/JVM/C# edges; Rust path attributes/include macros and C/C++ macro includes now force conservative full-repository verification. Added focused regressions. Targeted tests: tests/unit/test_execution_imports.py 13 passed; tests/unit/test_execution_inventory.py 30 passed, 1 Windows symlink skip; git diff --check passed. Remaining: continue VEE acceptance (graph steering, critic/evaluation quality, host continuation, desktop parity, migration/no-legacy, CI) and record fresh receipts.",
       "order": 2,
       "spec_refs": [
         {

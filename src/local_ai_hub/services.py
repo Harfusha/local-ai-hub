@@ -702,10 +702,10 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
             }
         return None
 
-    def _guard_task_state(self, request: ConsistencyRequest, warnings: tuple[GuardWarning, ...], revision: str) -> tuple[str, bool]:
+    def _guard_task_state(self, request: ConsistencyRequest, warnings: tuple[GuardWarning, ...], revision: str) -> tuple[str, bool, bool]:
         store = getattr(self.consistency_guard, "task_store", None)
         if store is None or not request.task_id or not callable(getattr(store, "get", None)):
-            return "", False
+            return "", False, False
         try:
             state = store.get(request.task_id)
         except Exception as exc:
@@ -753,7 +753,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
             refreshed = store.get(request.task_id)
             refreshed_status = getattr(getattr(refreshed, "status", None), "value", getattr(refreshed, "status", ""))
             refreshed_status = str(refreshed_status)
-            return refreshed_status, bool(refreshed_status.lower() == "waiting" or (boundary and not approved))
+            return refreshed_status, bool(refreshed_status.lower() == "waiting" or (boundary and not approved)), approved
         except Exception as exc:
             raise RuntimeError("refreshed context task state could not be read") from exc
 

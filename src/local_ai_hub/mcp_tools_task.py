@@ -121,7 +121,7 @@ def local_ai_task(
         "compress": {"context", "prompt", "candidate"},
         "hardware_benchmark": {"task"},
         "speculative_draft": {"prompt", "workspace"},
-        "vision": {"task", "context"},
+        "vision": {"task", "context", "html", "accessibility_snapshot", "computed_style_data", "runtime_context"},
         "eval_drift": {"prompt"},
         "complete_code": {"context", "task"},
         "scaffold": {"task", "candidate"},
@@ -134,6 +134,8 @@ def local_ai_task(
     input_values = {
         "task": task, "prompt": prompt, "context": context,
         "candidate": candidate, "workspace": workspace, "model": model,
+        "html": html, "accessibility_snapshot": accessibility_snapshot,
+        "computed_style_data": computed_style_data, "runtime_context": runtime_context,
         "problem": problem, "question": question,
         "text": text, "code": code,
         "context_tokens": context_tokens,
@@ -491,10 +493,6 @@ def local_ai_task(
             "viewport": viewport,
             "page": page,
             "bundle": bundle,
-            "html": html,
-            "accessibility_snapshot": accessibility_snapshot,
-            "computed_style_data": computed_style_data,
-            "runtime_context": runtime_context,
         }.items():
             if value is not None:
                 payload[name] = value

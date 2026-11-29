@@ -137,17 +137,10 @@ class PreprocessRAGMixin:
                 pending = (reindex_pending + list(pending))[:limit]
         if not pending:
             force = bool(row.get("force_refresh"))
-            # Older test/migrating databases may not yet contain the
-            # inventory revision table. Fall back to a full audit rather
-            # than crashing or assuming a completed RAG inventory.
             with self._db_lock, services_module.closing(self._connect()) as con:
-                has_revision_table = con.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_refs_revision'"
-                ).fetchone() is not None
-                rev_row = (
-                    con.execute("SELECT revision FROM file_refs_revision WHERE root=?", (root,)).fetchone()
-                    if has_revision_table else None
-                )
+                rev_row = con.execute(
+                    "SELECT revision FROM file_refs_revision WHERE root=?", (root,),
+                ).fetchone()
                 curr_rev = int(rev_row[0]) if rev_row is not None else 0
                 count_row = con.execute("SELECT count(*) FROM file_refs WHERE root=?", (root,)).fetchone()
                 curr_count = int(count_row[0]) if count_row is not None else 0
@@ -170,7 +163,7 @@ class PreprocessRAGMixin:
                 cadence = float(self.cfg.get("rag_idle_audit_cadence_seconds", 300.0))
                 now = services_module.time.time()
                 cached_digest, last_audit = getattr(self, "_rag_inventory_digests", {}).get(root, (None, 0.0))
-                if has_revision_table and not force and cached_digest == inventory_digest and (now - last_audit) < cadence:
+                if not force and cached_digest == inventory_digest and (now - last_audit) < cadence:
                     all_paths = None
                 else:
                     all_paths = [str(r[0]) for r in con.execute("SELECT path FROM file_refs WHERE root=? ORDER BY path", (root,)).fetchall()]
@@ -276,13 +269,6 @@ class PreprocessRAGMixin:
                     disk_hash, _ = reader(fpath)
                 else:
                     disk_hash = services_module.hashlib.sha256(fpath.read_bytes()).hexdigest()
-                is_sha256 = len(expected_h) == 64 and all(c in "0123456789abcdefABCDEF" for c in expected_h)
-                if not is_sha256:
-                    # Legacy opaque hashes cannot be compared to SHA-256 bytes.
-                    # Do not invalidate their DB row using an incomparable
-                    # digest. The RAG index step verifies live bytes against
-                    # any cached content override before publication.
-                    continue
                 if disk_hash != expected_h:
                     stale_paths.append(rel)
             except Exception:
@@ -381,29 +367,6 @@ class PreprocessRAGMixin:
             message = str(result.get("error", "RAG preprocessing failed"))
             error_code = result.get("error_code")
             error_code = error_code if isinstance(error_code, str) else ""
-            # NEW-001: Graceful auto-recovery for embedding_space_rebuild_required
-            if result.get("rebuild_required") is True or message == "embedding_space_rebuild_required":
-                reindex_fn = getattr(self.rag, "_request_workspace_reindex", None)
-                target_space = getattr(self.rag, "_embedding_space_id", lambda: None)()
-                if callable(reindex_fn) and target_space:
-                    reindex_fn(workspace, target_space)
-                    if hasattr(self.rag, "_connect"):
-                        try:
-                            with services_module.closing(self.rag._connect()) as rag_con:
-                                with services_module.write_transaction(
-                                    rag_con, max_duration_seconds=5.0, rollback_label="clear legacy vectors for rebuild"
-                                ):
-                                    rag_con.execute(
-                                        "UPDATE chunks SET embedding='[]', embedding_space='' WHERE workspace=? AND (embedding<>'[]' OR embedding_space<>?)",
-                                        (workspace, target_space),
-                                    )
-                        except Exception as rag_exc:
-                            services_module.logger.debug("RAG legacy vector reset yielded: %s", rag_exc)
-                    with self._db_lock, services_module.closing(self._connect()) as con:
-                        con.execute("UPDATE file_refs SET rag_hash=NULL WHERE root=?", (root,))
-                        con.commit()
-                    services_module.logger.info("Automatically scheduled RAG embedding space rebuild for workspace %s into %s", workspace, target_space)
-                    return False
             if result.get("retryable") is True:
                 retry_after = result.get("retry_after_seconds", 60.0)
                 try:
