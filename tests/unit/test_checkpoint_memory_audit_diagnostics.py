@@ -53,7 +53,8 @@ def test_published_checkpoint_schema_describes_nested_memory_audit():
     checkpoint = schema["properties"]["checkpoint"]
     audit = checkpoint["properties"]["state_data"]["properties"]["memory_audit"]
     assert set(audit["properties"]) == {"used_ids", "not_used_reason", "source_checks"}
-    assert "every checkpoint" in checkpoint["description"]
+    assert "Intermediate checkpoints may omit memory_audit" in checkpoint["description"]
+    assert "task completion requires an audit" in checkpoint["description"]
 
 
 def test_published_checkpoint_schema_requires_canonical_fields():

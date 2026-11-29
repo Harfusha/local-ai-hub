@@ -155,13 +155,20 @@ class ServiceCoordinationMixin:
         return self._plan_workspace(root, "plan_init", {}).init_workspace()
 
     def plan_list(self, root: str = "", query: str = "", lifecycle: str | None = None,
-                  limit: int = 5) -> dict[str, Any]:
-        arguments = {"query": query, "limit": limit}
+                  limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        arguments = {"query": query, "limit": limit, "offset": offset}
         if lifecycle is not None:
             arguments["lifecycle"] = lifecycle
         ws = self._plan_workspace(root, "plan_list", arguments)
-        plans = ws.list_plans(**arguments)
-        return {"success": True, "root": str(ws.repo_root), "plans": plans, "count": len(plans)}
+        plans = ws.list_plans(**{**arguments, "limit": limit + 1})
+        has_more = len(plans) > limit
+        plans = plans[:limit]
+        next_offset = offset + len(plans) if has_more else None
+        return {
+            "success": True, "root": str(ws.repo_root), "plans": plans, "count": len(plans),
+            "offset": offset, "limit": limit, "has_more": has_more,
+            "next_offset": next_offset, "partial": has_more, "complete": not has_more,
+        }
 
     def plan_get(self, root: str = "", plan_id: str = "") -> dict[str, Any]:
         return self._plan_workspace(root, "plan_get", {"plan_id": plan_id}).get_plan(plan_id)

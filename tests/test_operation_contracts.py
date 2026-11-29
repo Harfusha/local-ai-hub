@@ -653,6 +653,7 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]
+    assert coord["limit"]["default"] == 50
     assert schemas["local_ai_repo"]["parameters"]["properties"]["max_response_tokens"]["minimum"] == 128
 
     work_parameters = schemas["local_ai_work"]["parameters"]

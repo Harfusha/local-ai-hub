@@ -439,7 +439,7 @@ _ACTION_SCOPED_FIELDS = {
         "stream_id": frozenset({"task_sync"}),
         "events": frozenset({"task_sync"}),
         "limit": frozenset({"task_sync", "task_list", "pubsub_poll", "negative_knowledge_find", "plan_list", "memory_find"}),
-        "offset": frozenset({"task_list"}),
+        "offset": frozenset({"task_list", "plan_list"}),
         "after_seq": frozenset({"task_sync", "pubsub_poll"}),
         "receipt": frozenset({"verify_receipt"}),
         "operator_waiver": frozenset({"task_complete"}),
@@ -955,7 +955,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task_list": ("root", "query", "status", "owner", "limit", "offset", "include_stale"),
             "record_native_receipt": ("root", "task_id", "criterion", "command_id"),
             "plan_init": ("root",),
-            "plan_list": ("root", "query", "lifecycle", "limit"),
+            "plan_list": ("root", "query", "lifecycle", "limit", "offset"),
             "plan_get": ("root", "plan_id"),
             "plan_create": ("root", "plan_id", "title", "description", "lifecycle", "default_target_ref", "spec_refs", "tasks", "accountable_role", "owner", "idempotency_key"),
             "plan_update": ("root", "plan_id", "expected_revision", "title", "description", "lifecycle", "default_target_ref", "spec_refs", "accountable_role", "owner", "idempotency_key"),
@@ -1443,6 +1443,8 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
         }
     if tool == "local_ai_coord" and action == "task_list":
         schema["properties"]["limit"]["default"] = 20
+    if tool == "local_ai_coord" and action == "plan_list":
+        schema["properties"]["limit"]["default"] = 50
     if tool == "local_ai_repo" and action == "knowledge_query":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 8, "default": 4,
@@ -2110,6 +2112,7 @@ def _cached_operation_parameters_schema(
             "items": repo_pipeline_step_schema(properties, available_actions),
         }
     if tool == "local_ai_coord":
+        properties["limit"]["default"] = 50
         properties["max_tokens"].update(minimum=0, maximum=100000)
         properties["offset"] = {
             "type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0,
@@ -2584,6 +2587,11 @@ def validate_operation_arguments(
             limit = arguments.get("limit", 50)
             if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
                 return "limit must be an integer from 1 to 1000 for plan_list"
+            offset = arguments.get("offset", 0)
+            if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+                return "offset must be a non-negative integer for plan_list"
+            if offset + limit > MAX_PAGE_WINDOW:
+                return f"offset + limit must not exceed {MAX_PAGE_WINDOW} for plan_list"
         if "expected_revision" in arguments:
             revision = arguments["expected_revision"]
             if not isinstance(revision, str) or not revision or revision != revision.strip():
