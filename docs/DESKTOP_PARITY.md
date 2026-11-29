@@ -5,6 +5,26 @@ requested feature/verification matrix, not a second project plan. The authoritat
 work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
 maintained through the Local AI Hub planner API.
 
+## Current implementation snapshot — 2026-11-29
+
+- Local `HEAD` is `7dcdf39dc900673849a243655a48248c2c453e28`, contains
+  `origin/master` at `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc`, and is 80
+  commits ahead of the fetched PR branch. No new code has been pushed; exact-head
+  CI and cross-platform receipts are therefore not available for this snapshot.
+- Targeted receipts on this worktree: desktop release/CI contracts 15 passed;
+  CLI/operator/smoke 16 passed; update/uninstall 77 passed, 1 skipped because
+  Windows symlink privilege is unavailable; config migration 19 passed; desktop
+  installer 28 passed; focused Rust busy-state regression 1 passed. Rust format,
+  Clippy, cutover guard, workflow YAML parse and diff checks passed in this work.
+- Full suites are deliberately deferred until implementation is complete. The
+  local Windows UI launch/automation is not verified: host input access failed
+  with `GetCursorPos failed: Access is denied. (0x80070005)`. Interactive UI,
+  runtime resource measurements, cross-platform runtime, and signed release
+  receipts remain open.
+- Latest workflow changes make CLI/dispatch, updater/transaction, and
+  uninstall contract tests trigger and run in the desktop bridge job. The PR
+  remains unpushed pending completion of implementation and final validation.
+
 ## Earlier CI and runtime snapshot at code commit 50b0752f
 
 - Snapshot: 2026-11-27. Local `HEAD` and `origin/feat/native-desktop-hub` are `50b0752f429ecd7f1b4df74ac9c68d0294057c8f`; current `origin/master` at `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc` is an ancestor.
