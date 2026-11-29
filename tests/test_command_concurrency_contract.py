@@ -322,6 +322,19 @@ def test_success_cache_persists_across_independent_brokers(tmp_path, monkeypatch
     assert executions == ["executed"]
 
 
+def test_command_cache_uses_the_canonical_shared_cache_file(tmp_path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    retired_cache = state_dir / "cache.sqlite3"
+    retired_bytes = b"retired command cache must not be opened"
+    retired_cache.write_bytes(retired_bytes)
+
+    broker = _broker(tmp_path)
+
+    assert broker.success_cache.l2.path == state_dir / "cache.sqlite"
+    assert retired_cache.read_bytes() == retired_bytes
+
+
 def test_repository_revision_change_during_flight_uses_distinct_execution(tmp_path, monkeypatch) -> None:
     repo_state = _RevisionState()
     broker = _broker(tmp_path, repo_state)

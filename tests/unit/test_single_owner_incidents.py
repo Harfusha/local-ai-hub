@@ -31,7 +31,7 @@ def test_incident_mutations_do_not_cross_repository_scope(tmp_path, action):
         assert store.get(first.incident_id).resolved is True
         assert store.get(other.incident_id).resolved is False
     else:
-        store.set_ignored(first.incident_id)
+        store.set_ignored(first.incident_id, root=str(first_root))
         assert store.get(first.incident_id).ignored is True
         assert store.get(other.incident_id).ignored is False
 

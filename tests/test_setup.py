@@ -2544,6 +2544,40 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
     assert verify_embedding_reset(state)
 
 
+def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Path, monkeypatch):
+    from local_ai_hub import agent_state_migration
+    from tools import setup
+
+    source = tmp_path / "source"
+    state = tmp_path / "state"
+    source.mkdir()
+    (source / ".git").mkdir()
+    (source / "pyproject.toml").write_text('[project]\nversion = "7.9.0"\n', encoding="utf-8")
+    state.mkdir()
+    with closing(sqlite3.connect(state / "agent_state.sqlite3")) as con:
+        con.execute("CREATE TABLE preserved (value TEXT NOT NULL)")
+        con.execute("INSERT INTO preserved VALUES ('keep')")
+        con.commit()
+
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "run_state_migrations", lambda *_a, **_kw: {
+        "status": "current", "version": 14, "backups": [],
+    })
+    monkeypatch.setattr(agent_state_migration, "migrate_project_state_on_update", lambda root, _repo: {
+        "status": "canonical_exists" if (root / "agent_state.sqlite").is_file() else "missing",
+    })
+    monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", lambda _root: {})
+    monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
+
+    result = setup.migrate_release_state(state, create_backup=False)
+
+    assert result["database_filename_migration"] == "legacy_filename_copied_to_canonical"
+    assert result["project_state_migration"]["status"] == "canonical_exists"
+    assert (state / "agent_state.sqlite3").is_file()
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute("SELECT value FROM preserved").fetchall() == [("keep",)]
+
+
 
 def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_path: Path, monkeypatch):
     source = tmp_path / "source"

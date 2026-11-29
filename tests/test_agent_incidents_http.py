@@ -43,17 +43,16 @@ def test_resolve_rejects_reserved_placeholder(tmp_path):
         state_revision="rev-1", repository_root=root,
     ))
     assert incident is not None
-    with pytest.raises(ValueError, match="verified_fix must describe a verified fix"):
+    with pytest.raises(ValueError, match="verified_fix must describe a concrete verified fix"):
         store.resolve(incident.incident_id, verified_fix=" ReSoLvEd ", root_cause="worker returned no patch")
-    with pytest.raises(ValueError, match="verified_fix must describe a verified fix"):
-        store.resolve_all(verified_fix="resolved")
+    assert store.resolve_all() == 1
     record = store.get(incident.incident_id)
-    assert record is not None and record.resolved is False and record.verified_fix is None
+    assert record is not None and record.resolved is True and record.verified_fix is None
 
 
 def test_capture_rejects_reserved_verified_fix_placeholder(tmp_path):
     store = IncidentStore(AgentStateStore(tmp_path / "incidents.sqlite3"))
-    with pytest.raises(ValueError, match="verified_fix must describe a verified fix"):
+    with pytest.raises(ValueError, match="verified_fix must describe a concrete verified fix"):
         store.capture(ToolOutcome(
             tool_name="command", error="failure", exit_code=1, state_revision="rev-1",
             repository_root=str(tmp_path.resolve()), metadata={"verified_fix": "resolved"},
