@@ -1189,6 +1189,87 @@ fn ui_async_escape_does_not_claim_running_worker_was_cancelled() {
 }
 
 #[test]
+fn macos_command_m_minimizes_before_focused_text_input_without_changing_draft() {
+    let ctx = egui::Context::default();
+    ctx.set_os(egui::os::OperatingSystem::Mac);
+    install_native_window_shortcuts(&ctx);
+    let editor = egui::Id::unique("minimize-draft");
+    let mut draft = "Unsaved plan title".to_owned();
+    let _ = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut draft).id(editor))
+            .request_focus();
+    });
+    assert!(ctx.memory(|memory| memory.has_focus(editor)));
+    let output = crate::run_ui_frame(
+        &ctx,
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::M,
+                physical_key: Some(egui::Key::M),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        },
+        |ui| {
+            assert!(!ui.input(|input| input.key_pressed(egui::Key::M)));
+            ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+        },
+    );
+    assert_eq!(
+        output.viewport_output[&egui::ViewportId::ROOT].commands,
+        [egui::ViewportCommand::Minimized(true)]
+    );
+    assert_eq!(draft, "Unsaved plan title");
+}
+
+#[test]
+fn macos_minimize_shortcut_does_not_capture_other_keys_platforms_or_unfocused_windows() {
+    use egui::os::OperatingSystem::{Mac, Nix, Windows};
+    let mac_command = egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND;
+    for (os, modifiers, focused, pressed) in [
+        (Mac, egui::Modifiers::NONE, true, true),
+        (Mac, egui::Modifiers::CTRL, true, true),
+        (Mac, mac_command | egui::Modifiers::SHIFT, true, true),
+        (Mac, mac_command | egui::Modifiers::ALT, true, true),
+        (Mac, mac_command, false, true),
+        (Mac, mac_command, true, false),
+        (Windows, mac_command, true, true),
+        (Nix, mac_command, true, true),
+    ] {
+        let ctx = egui::Context::default();
+        ctx.set_os(os);
+        install_native_window_shortcuts(&ctx);
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::M,
+                    physical_key: Some(egui::Key::M),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                if focused && pressed {
+                    assert!(ui.input(|input| input.key_pressed(egui::Key::M)));
+                }
+            },
+        );
+        assert!(
+            !output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Minimized(true)),
+            "unexpected minimize for {os:?}, {modifiers:?}, focused={focused}, pressed={pressed}"
+        );
+    }
+}
+
+#[test]
 fn ui_async_disconnected_worker_reports_unknown_outcome() {
     let mut app = Desktop::new();
     queue_running(&mut app, "Save settings", "mutation", true);

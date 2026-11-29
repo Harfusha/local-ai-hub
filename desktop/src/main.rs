@@ -724,6 +724,7 @@ impl Desktop {
     fn from_creation_context(cc: &eframe::CreationContext<'_>) -> Self {
         let mut desktop = Self::new();
         theme::install(&cc.egui_ctx);
+        install_native_window_shortcuts(&cc.egui_ctx);
         desktop.shell = shell::State::load(cc.storage);
         desktop.selected_pricing_profile = load_pricing_profile(cc.storage);
         desktop.appearance = settings::Appearance::from_preference(
@@ -1969,6 +1970,37 @@ pub(crate) fn run_ui_frame(
     let mut output = context.run_ui(input, |ui| render(ui));
     output.textures_delta.clear();
     output
+}
+
+fn install_native_window_shortcuts(ctx: &egui::Context) {
+    // Winit's default macOS application menu has no Minimize item. Handle
+    // Command-M before a focused text editor can consume the window shortcut.
+    ctx.on_begin_pass(
+        "native_window_shortcuts",
+        Arc::new(|ui| {
+            if ui.ctx().os() != egui::os::OperatingSystem::Mac {
+                return;
+            }
+            let minimize = ui.input_mut(|input| {
+                if !input.focused {
+                    return false;
+                }
+                let mut minimize = false;
+                input.events.retain(|event| {
+                    let consumed = matches!(event, egui::Event::Key {
+                        key: egui::Key::M, pressed: true, modifiers, ..
+                    } if modifiers.matches_exact(egui::Modifiers::MAC_CMD));
+                    minimize |= consumed;
+                    !consumed
+                });
+                minimize
+            });
+            if minimize {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }),
+    );
 }
 
 fn native_options() -> eframe::NativeOptions {
