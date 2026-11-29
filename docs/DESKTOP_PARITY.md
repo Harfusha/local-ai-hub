@@ -891,3 +891,44 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 
 - `tools/desktop_smoke.py` now records CPU/RSS in idle, active and minimized states offline and online. Active phase sends focused F5 input at most once per second; online each input must be followed by an isolated Hub status request, while offline records successful input injection without a Hub receipt. Bridge-child CPU/RSS remain separate lower-bound measurements. Minimize state is verified through Win32 `IsIconic`, macOS on-screen window inventory, or X11 unmapped state; Linux CI starts Openbox.
 - `tests/test_desktop_smoke.py` passes 12/12; `py_compile`, workflow YAML parse and diff checks pass. Platform measurements remain unverified until candidate CI runs. GPU-use sampling remains open; local Windows foreground input is unavailable.
+
+## Workspace UX and local acceptance — 2026-11-29
+
+This iteration starts from the pushed checkpoint `32f668cd9cbefd8b41397b22ba32c4353fa398b6`. The implementation through `8a6594a4e58fea74832ee9d24e2213eeafa380f2` includes the following changes. The published source tree exactly matches the locally verified tree. The evidence below supersedes older local-toolchain and Linux foreground limitations in this register; the remaining release gates are still explicit.
+
+### User-facing changes
+
+- Seven primary sections retain all 61 existing protocol views. Secondary navigation is grouped by purpose, Work opens Tasks, and Ctrl/Cmd+K searches every view. The explicit project picker, recent projects, compact rail and view selector work without resetting scope while a path is being typed.
+- Home provides project entry points and observed workload/health information. Missing data stays unavailable. Both appearances share typography, spacing, readable surfaces and status colors. Compact windows preserve space for task content; forms receive more space when they are the main workflow.
+- Record details show goals, descriptions, state, criteria, blockers, dependencies and available verification evidence. Technical fields and identifiers are secondary. Generic tables display a sanitized projection while retaining exact source identities for actions.
+- Plans and tasks have generated creation identities, named dependency choices, typed lists and revision-bound edits. Switching views or selected plans preserves bounded in-memory drafts. Rejected writes retain edits and invalidate permission to submit against an unrefreshed revision. A successful detail read enriches the board instead of replacing it.
+- Knowledge is organized into search/sources, task handoffs, records/reviews and advanced operations. Supported declarations have typed title, statement, kind and evidence-layer controls. The editor preserves provenance and unsupported payload fields, reviews exact staged bytes, and retains recovery inputs when application has an unknown outcome. Handoffs use scoped task choices, exact reviewed revisions/digests and canonical result envelopes.
+- Background results remain reviewable after navigation, including their original scope and success/failure/unknown outcome. Runtime ownership, explicit confirmations and server-authoritative completion gates remain intact.
+
+### Real native interaction
+
+A Linux release window was driven through native desktop input against the actual Python Hub and a disposable Git repository. Observed scenarios included project selection, keyboard view search, Home, the plan board, readable card detail, and the knowledge section tabs. A task title was edited, retained across navigation to Plans and back, confirmed, saved through the actual bridge, and observed again after F5. The corrected detail-to-editor action opens and scrolls to the selected form. Layout and navigation were inspected at 1200×760 and 800×500 in dark and light appearances; the compact board keeps its two planned fixture cards visible and separate from other state columns.
+
+An earlier release build in this iteration measured 0.264% of one CPU core on average and 85.73 MiB peak native-process RSS across 50 five-second idle samples with the isolated Hub online. Its first observed adapter readiness request arrived after 0.647 seconds. These measurements exclude the Python Hub/bridge, precede the final compact-layout adjustments, and are neither first-visible-window measurements nor cross-platform guarantees. Candidate-bound platform smoke remains the performance gate.
+
+### Verification completed locally
+
+| Scope | Actual result |
+| --- | --- |
+| `cargo test --locked --manifest-path desktop/Cargo.toml` | 216 passed, including all-view accessible control naming, scope/draft fencing, knowledge workflows and card geometry at both window sizes |
+| Cargo formatting, Clippy with `-D warnings`, locked release build | Passed |
+| Desktop control, CLI contract, operator catalog, real HTTP/IPC acceptance, native smoke unit tests, HTTP route acceptance and repository knowledge management — seven-file cohort | 370 passed, 1 existing opt-in detached-supervisor skip |
+| Agent ergonomics, scoped event paging and event cursor — three-file cohort | 94 passed |
+| Bounded pubsub/wire precision and projection regressions | 20 passed |
+| Remaining scope, receipt, atomic recovery and memory-audit regression nodes | 5 passed |
+| Command policy and extraction regressions | 38 passed |
+| Agent crash recovery | 25 passed |
+| Ruff for changed Python files, Python compileall, desktop cutover source/import guard, `release_check.py --allow-installed`, whitespace checks | Passed |
+
+The backend corrections include request-local task scope capture with a final live authority check, a missing handoff preflight implementation, direct event-cursor constant ownership, artifact EOF/continuation preservation, rejection of unsupported flat task fields, canonical command-policy constants, and exact MCP numeric/type preservation. Assertions and authorization boundaries were preserved; stale fixtures now use the canonical contracts.
+
+### Test isolation and remaining gates
+
+Automatic approval review interrupted the broad Python run after an unexpected request to `oraios-software.de`; no complete full-suite pass is claimed. Read-only investigation located matching usage and news GET calls in the separately installed managed Serena environment. The rejection does not establish which call triggered review or whether it completed. Fresh bounded verification used an offline Python socket guard, removed proxy forwarding, disabled Serena usage reporting, and isolated unrelated optional-tool/model startup in the relevant fixtures. The tracked native smoke and HTTP fixtures now disable code intelligence, optional installation, prewarm and model downloads and use a temporary installation root. The final 370-test cohort recorded no Python network denials. The guard is not a kernel sandbox for native programs.
+
+All 16 failures observed before interruption were resolved and passed their bounded regression cohorts. Full Python integration, the fresh Windows/macOS/Linux candidate matrix, OS screen-reader acceptance, installed-service lifecycle, GPU resource evidence, and signed/notarized release installation remain separate gates. The PR stays draft pending those results; the local evidence does not establish complete historical behavioral parity or release readiness.
