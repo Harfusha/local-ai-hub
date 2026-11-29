@@ -1239,6 +1239,7 @@ __all__ = [
     '_repo_pipeline_step_contract',
     '_repo_validation_arguments',
     '_response_budget',
+    '_restore_checkpoint_projection_fields',
     '_reuse_only',
     '_reuse_state',
     '_safe_error_metadata',

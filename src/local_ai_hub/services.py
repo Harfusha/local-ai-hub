@@ -1119,8 +1119,6 @@ __all__ = [
     '_backend_completion_metadata',
     '_context_path_priority',
     '_generation_cache_dispatch',
-    '_merge_overlapping_evidence',
-    '_merge_overlapping_line_ranges',
     '_merge_review_segment_results',
     '_rag_fragment_matches_source',
     '_redact_guard_reason',

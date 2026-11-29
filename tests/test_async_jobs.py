@@ -100,10 +100,6 @@ def test_failed_rag_job_exposes_only_bounded_sqlite_timeout_detail(tmp_path):
         detail = "SQLite write transaction exceeded its duration budget (RAG " + ("x" * 700)
         with closing(manager._connect()) as con:
             con.execute(
-                "UPDATE async_jobs SET error=?,result_json=? WHERE job_id=?",
-                ("stale previous error", json.dumps({"error_code": "stale_code"}), first["job_id"]),
-            )
-            con.execute(
                 "UPDATE async_jobs SET state='failed',error=?,result_json=? WHERE job_id=?",
                 ("SQLite write transaction exceeded its duration budget", json.dumps({"error_detail": detail}), job_id),
             )
@@ -312,6 +308,10 @@ def test_async_job_inventory_is_root_scoped_paginated_and_metadata_only(tmp_path
             dispatch_delay_seconds=30,
         )
         with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET error=?,result_json=? WHERE job_id=?",
+                ("stale previous error", json.dumps({"error_code": "stale_code"}), first["job_id"]),
+            )
             con.execute(
                 "UPDATE async_jobs SET state='failed',error=?,result_json=? WHERE job_id=?",
                 ("private error body", json.dumps({"error_code": "safe_code", "error_detail": "private error body"}), second["job_id"]),
