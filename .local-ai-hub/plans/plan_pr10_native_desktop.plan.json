@@ -79,7 +79,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Dedicated Hardware/GPU tabs and Overview use canonical detected inventory. Accelerator telemetry now follows measurement_basis (dedicated vs shared/unified); missing data is Unknown, stale remains Stale, and policy pressure is labeled measured/derived. Focused summary unit test 1/1 and all-view offline render 1/1 pass; fmt/diff checks pass. Full tests deferred. Continue remaining parity and platform/runtime/security/release gaps; PR remains stale draft until final gates.",
+      "next_action": "Current CLI contract and operator catalog suites passed 9/9; historical alias caveman-compress remains rejected and compress-instructions is the supported workflow. Dedicated Hardware/GPU tabs follow canonical memory measurement basis; focused Rust unit/render tests pass 1/1 each; migration/update recovery 23/23; cutover guard passes. Full suites deferred until all implementation is complete. Remaining UI/CLI parity, native interactive/cross-platform lifecycle, security/performance, signed distribution, exact-head CI and audit remain.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
