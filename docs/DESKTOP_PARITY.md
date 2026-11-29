@@ -592,7 +592,7 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 
 ## Overview host capacity — targeted parity update (2026-11-29)
 
-- Overview now shows detected CPU model/core count, RAM total/available at detection, bounded GPU inventory, and measured VRAM only when the Hub marks telemetry current. Missing hardware fields remain Unknown; stale VRAM stays Stale. The canonical status API has no live CPU/RAM utilization, shown explicitly as unavailable rather than estimated.
+- Overview now shows detected CPU model/core count, RAM total/available at detection, bounded GPU/NPU inventory, shared versus dedicated accelerator memory, and measured VRAM only when the Hub marks telemetry current. Missing hardware fields remain Unknown; stale VRAM stays Stale. The canonical status API has no live CPU/RAM utilization, shown explicitly as unavailable rather than estimated.
 - Focused Rust hardware-summary test: 1 passed; `cargo fmt --check` passed. Interactive UI and live hardware acceptance remain open; full tests stay deferred until implementation is complete.
 
 ## Requests history — targeted parity update (2026-11-29)

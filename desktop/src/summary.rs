@@ -187,11 +187,26 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
         ),
     ];
     if let Some(gpus) = hardware["gpus"].as_array() {
+        if gpus.is_empty() {
+            lines.push("GPU inventory: None detected".into());
+        }
         for gpu in gpus.iter().take(8) {
+            let shared = gpu["integrated"].as_bool() == Some(true)
+                || gpu["shared_memory"].as_bool() == Some(true);
+            let memory = if shared {
+                gpu.get("unified_memory_mb")
+                    .filter(|value| !value.is_null())
+                    .map(|value| format!("{} MB unified memory", crate::records::display(value)))
+                    .unwrap_or_else(|| "shared memory capacity unavailable".into())
+            } else {
+                format!(
+                    "{} MB dedicated VRAM",
+                    crate::records::display(&gpu["vram_mb"])
+                )
+            };
             lines.push(format!(
-                "GPU: {} · {} MB dedicated VRAM",
+                "GPU: {} · {memory}",
                 crate::records::display(&gpu["name"]),
-                crate::records::display(&gpu["vram_mb"]),
             ));
         }
         if gpus.len() > 8 {
@@ -199,6 +214,27 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
         }
     } else {
         lines.push("GPU inventory: Unknown".into());
+    }
+    if let Some(npus) = hardware["npus"].as_array() {
+        if npus.is_empty() {
+            lines.push("NPU inventory: None detected".into());
+        }
+        for npu in npus.iter().take(8) {
+            let runtime = match npu["runtime_available"].as_bool() {
+                Some(true) => "runtime available",
+                Some(false) => "runtime unavailable",
+                None => "runtime unknown",
+            };
+            lines.push(format!(
+                "NPU: {} · {runtime}",
+                crate::records::display(&npu["name"]),
+            ));
+        }
+        if npus.len() > 8 {
+            lines.push(format!("{} more NPUs omitted", npus.len() - 8));
+        }
+    } else {
+        lines.push("NPU inventory: Unknown".into());
     }
     let vram = &snapshot["vram_balancer"];
     let vram_status = if vram["telemetry_stale"].as_bool() == Some(true) {
@@ -942,8 +978,20 @@ mod tests {
             "RAM: 32.0 GB total · 12.5 GB available at detection · live utilization unavailable"
         );
         assert_eq!(lines[2], "GPU: GPU · 8192 MB dedicated VRAM");
-        assert_eq!(lines[3], "Live VRAM telemetry: Stale");
+        assert_eq!(lines[3], "NPU inventory: Unknown");
+        assert_eq!(lines[4], "Live VRAM telemetry: Stale");
         assert_eq!(hardware_lines(&json!({}))[2], "GPU inventory: Unknown");
+        assert_eq!(
+            hardware_lines(
+                &json!({"hardware":{"gpus":[{"name":"iGPU","integrated":true,"unified_memory_mb":16384}]}})
+            )[2],
+            "GPU: iGPU · 16384 MB unified memory"
+        );
+        assert_eq!(
+            hardware_lines(&json!({"hardware":{"npus":[{"name":"NPU","runtime_available":true}]}}))
+                [3],
+            "NPU: NPU · runtime available"
+        );
     }
     #[test]
     fn inventory_does_not_invent_empty_or_loaded() {
