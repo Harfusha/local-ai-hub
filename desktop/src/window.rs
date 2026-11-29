@@ -815,6 +815,67 @@ mod event_follow_tests {
     use super::*;
 
     #[test]
+    fn overview_drilldowns_are_locked_while_operation_is_busy() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.busy = Some("Loading Overview".into());
+        app.snapshot_view = "Overview".into();
+        app.snapshot = Some(serde_json::json!({"success": true}));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 1000.0),
+        ));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Active API requests"))
+                .then(|| node.bounds().unwrap())
+            })
+            .expect("Overview workload drilldown should be accessible");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect,
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+        }
+        assert_eq!(app.current(), "Overview");
+        assert_eq!(app.busy.as_deref(), Some("Loading Overview"));
+    }
+
+    #[test]
     fn escape_cancels_pending_confirmation_without_dispatch() {
         let mut app = Desktop::new();
         app.auto_probe = false;
