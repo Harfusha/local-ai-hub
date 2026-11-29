@@ -82,6 +82,14 @@ impl Desktop {
             );
             return;
         }
+        ui.small(format!(
+            "Plan scope: {}",
+            if self.repo.trim().is_empty() {
+                "select a repository root"
+            } else {
+                self.repo.trim()
+            }
+        ));
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Server-side search");
             ui.text_edit_singleline(&mut self.plan_query)
@@ -126,49 +134,64 @@ impl Desktop {
                         }
                     });
             } else {
-                let label =
-                    ui.label("Board plan filter (blank = all non-archived, non-cancelled plans)");
-                ui.text_edit_singleline(&mut self.board_plan_filter)
-                    .labelled_by(label.id);
+                ui.label(if self.board_plan_filter.is_empty() {
+                    "Board shows tasks from all non-archived, non-cancelled plans."
+                } else {
+                    "Board is filtered to the plan selected from the Plans list."
+                });
+                if !self.board_plan_filter.is_empty() && ui.button("Show all plans").clicked() {
+                    self.board_plan_filter.clear();
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
             }
-            if ui.button("Apply plan filters").clicked() {
+            if ui
+                .add_enabled(
+                    !self.repo.trim().is_empty(),
+                    egui::Button::new("Apply plan filters"),
+                )
+                .clicked()
+            {
                 self.clear_response();
                 self.refresh(ctx);
             }
         });
-        let label = ui.label("Selected plan ID (independent of board filter)");
-        if ui
-            .text_edit_singleline(&mut self.entity)
-            .labelled_by(label.id)
-            .changed()
+        ui.small(if self.entity.is_empty() {
+            "Select a plan row above."
+        } else {
+            "Plan selected from the list."
+        });
+        ui.small(if self.plan_task.is_empty() {
+            "Select a task card on the Plan board to edit or bind it."
+        } else {
+            "Plan task selected from the board."
+        });
+        ui.small(if self.revision.is_empty() {
+            "Load the selected plan/task to inspect its current revision."
+        } else {
+            "Current plan revision loaded."
+        });
+        if self.current() == "Plans"
+            && ui
+                .add_enabled(
+                    !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                    egui::Button::new("Open selected plan board"),
+                )
+                .clicked()
         {
-            self.revision.clear();
-            self.plan_draft = None;
-            self.plan_task.clear();
-            self.plan_execution_id.clear();
-            self.plan_title.clear();
-            self.description.clear();
-        }
-        let label = ui.label("Task ID (empty for plan-level edit)");
-        if ui
-            .text_edit_singleline(&mut self.plan_task)
-            .labelled_by(label.id)
-            .changed()
-        {
-            self.plan_draft = None;
-            self.plan_title.clear();
-            self.description.clear();
-            self.plan_execution_id.clear();
-        }
-        ui.label(format!(
-            "Observed revision: {}",
-            if self.revision.is_empty() {
-                "not loaded"
-            } else {
-                &self.revision
+            self.board_plan_filter = self.entity.clone();
+            if let Some((page, view)) = view_destination("Plan board") {
+                self.navigate(page, view);
+                self.refresh(ctx);
             }
-        ));
-        if ui.button("Load exact plan / task for editing").clicked() {
+        }
+        if ui
+            .add_enabled(
+                !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                egui::Button::new("Load selected plan / task"),
+            )
+            .clicked()
+        {
             self.plan_draft = None;
             self.revision.clear();
             self.submit(
@@ -180,7 +203,7 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    !self.entity.trim().is_empty(),
+                    !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
                     egui::Button::new("Validate plan"),
                 )
                 .clicked()
@@ -196,7 +219,9 @@ impl Desktop {
             }
             if ui
                 .add_enabled(
-                    !self.entity.trim().is_empty() && !self.revision.is_empty(),
+                    !self.repo.trim().is_empty()
+                        && !self.entity.trim().is_empty()
+                        && !self.revision.is_empty(),
                     egui::Button::new("Archive plan"),
                 )
                 .clicked()
@@ -212,15 +237,19 @@ impl Desktop {
             }
         });
         ui.collapsing("Bind existing execution task", |ui| {
-            ui.small("The task must belong to this repository, have a persisted session and matching acceptance criteria. Binding synchronizes its checkpoint into the plan.");
-            let label = ui.label("Exact Agent OS execution task ID");
-            ui.text_edit_singleline(&mut self.plan_execution_id).labelled_by(label.id);
+            ui.small("Select an execution task from the repository Tasks list. The server checks its persisted session and matching acceptance criteria before binding.");
             let ready = self.plan_draft.as_ref().is_some_and(|draft|
                 !draft.task_id.is_empty() && draft.matches(&self.entity, &self.plan_task, &self.revision));
-            if ui.add_enabled(ready && !self.plan_execution_id.trim().is_empty(), egui::Button::new("Bind execution task")).clicked() {
-                self.confirm("Bind execution task", request("plan_bind_task", json!({
-                    "root": self.repo, "id": self.entity, "task_id": self.plan_task,
-                    "execution_id": self.plan_execution_id, "revision": self.revision, "confirmed": true})));
+            let mut choose_task = false;
+            if ui.add_enabled(ready && !self.repo.trim().is_empty() && self.can_navigate(), egui::Button::new("Choose execution task from Tasks")).clicked() {
+                choose_task = true;
+            }
+            if choose_task {
+                if let Some((page, view)) = view_destination("Tasks") {
+                    self.navigate(page, view);
+                    self.entity.clear();
+                    self.refresh(ctx);
+                }
             }
         });
         let mut edit_request = None;
@@ -238,7 +267,10 @@ impl Desktop {
                     "Edit plan task"
                 };
                 if ui
-                    .add_enabled(!changes.is_empty(), egui::Button::new(title))
+                    .add_enabled(
+                        !self.repo.trim().is_empty() && !changes.is_empty(),
+                        egui::Button::new(title),
+                    )
                     .clicked()
                 {
                     let op = if draft.task_id.is_empty() {
@@ -265,20 +297,18 @@ impl Desktop {
             let label = ui.label("Description");
             ui.text_edit_multiline(&mut self.description).labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Create plan").clicked() {
+                if ui.add_enabled(!self.repo.trim().is_empty() && !self.plan_title.trim().is_empty(), egui::Button::new("Create plan")).clicked() {
                     self.confirm("Create plan", request("plan_create", json!({"root": self.repo,
                         "id": self.entity, "title": self.plan_title, "description": self.description, "confirmed": true})));
                 }
-                if ui.add_enabled(!self.plan_task.is_empty() && !self.revision.is_empty(), egui::Button::new("Add plan task")).clicked() {
-                    self.confirm("Add plan task", request("plan_task_create", json!({"root": self.repo,
-                        "id": self.entity, "title": self.plan_title, "description": self.description,
-                        "revision": self.revision, "task_id": self.plan_task, "confirmed": true})));
-                }
             });
+            ui.small("Adding a plan task requires a caller-supplied task ID; the backend has no ID-free creation route.");
         });
         if ui
             .add_enabled(
-                !self.plan_task.is_empty() && !self.revision.is_empty(),
+                !self.repo.trim().is_empty()
+                    && !self.plan_task.trim().is_empty()
+                    && !self.revision.is_empty(),
                 egui::Button::new("Delete plan task"),
             )
             .clicked()
@@ -296,7 +326,9 @@ impl Desktop {
                 });
             if ui
                 .add_enabled(
-                    !self.plan_task.is_empty() && !self.revision.is_empty(),
+                    !self.repo.trim().is_empty()
+                        && !self.plan_task.trim().is_empty()
+                        && !self.revision.is_empty(),
                     egui::Button::new("Move task"),
                 )
                 .clicked()
@@ -312,5 +344,15 @@ impl Desktop {
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod plan_navigation_tests {
+    use super::super::super::view_destination;
+
+    #[test]
+    fn selected_plan_has_an_existing_board_destination() {
+        assert!(view_destination("Plan board").is_some());
     }
 }

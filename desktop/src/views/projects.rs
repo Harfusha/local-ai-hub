@@ -73,7 +73,8 @@ impl Desktop {
             }
             return;
         }
-        ui.heading("Registered projects and preprocessing");
+        ui.heading("Projects");
+        ui.small("Registered repository roots and their preprocessing status.");
         let status = self
             .snapshot
             .as_ref()
@@ -103,10 +104,14 @@ impl Desktop {
                 None => "unknown",
             };
             ui.label(format!("Preprocessing: {enabled} · {paused}"));
-            ui.label(format!(
-                "{} registered projects",
-                status["projects"].as_array().map_or(0, Vec::len)
-            ));
+            let Some(projects) = status["projects"].as_array() else {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Project inventory response did not include a project list.",
+                );
+                return;
+            };
+            ui.label(format!("{} registered projects", projects.len()));
             ui.horizontal_wrapped(|ui| {
                 ui.label("Filter by project or path");
                 ui.text_edit_singleline(&mut self.filter);
@@ -155,7 +160,7 @@ impl Desktop {
                 ui.checkbox(&mut self.project_group_worktrees, "Group worktrees");
             });
             let query = self.filter.trim().to_lowercase();
-            let projects = status["projects"].as_array().cloned().unwrap_or_default();
+            let projects = projects.clone();
             let mut matching = records::group_project_rows(projects, self.project_group_worktrees);
             matching.retain(|group| {
                 let Some(representative) = group.first() else {
@@ -203,6 +208,13 @@ impl Desktop {
                     self.project_page += 1;
                 }
             });
+            if project_count == 0 {
+                ui.label(if query.is_empty() {
+                    "No registered projects yet."
+                } else {
+                    "No projects match this filter."
+                });
+            }
             let page_range =
                 records::project_page_range(project_count, self.project_page, PROJECT_PAGE_SIZE);
             let page_projects = matching
@@ -232,7 +244,7 @@ impl Desktop {
                 }
             }
         } else {
-            ui.label("Project inventory is unavailable or has not been loaded.");
+            ui.label("Project inventory has not been loaded for this view.");
         }
         ui.horizontal_wrapped(|ui| {
             for (title, action) in [
@@ -302,20 +314,35 @@ impl Desktop {
                 if ui.button("Inspect configuration").clicked() {
                     self.open_project(ctx, root.clone());
                 }
-                for target in [
-                    "Plans",
-                    "Tasks",
-                    "Memory",
-                    "Incidents",
-                    "Worktrees",
-                    "Endpoint analytics",
+                for (label, target) in [
+                    ("Plans", "Plans"),
+                    ("Tasks", "Tasks"),
+                    ("Results", "Run history"),
+                    ("Memory", "Memory"),
+                    ("Incidents", "Incidents"),
+                    ("Worktrees", "Worktrees"),
+                    ("Endpoint analytics", "Endpoint analytics"),
                 ] {
-                    if ui.button(target).clicked() {
+                    if ui.button(label).clicked() {
                         self.open_project_view(ctx, root.clone(), target);
                     }
                 }
             });
-            ui.small(&root);
+            ui.monospace(format!("Root  {root}"));
+            if let Some(branch) = project["branch"].as_str().filter(|value| !value.is_empty()) {
+                ui.small(format!("Branch  {branch}"));
+            }
+            if project["is_worktree"].as_bool() == Some(true) {
+                ui.small(format!(
+                    "Worktree · repository {}",
+                    project["git_common_dir"].as_str().unwrap_or("not reported")
+                ));
+            } else if let Some(common_dir) = project["git_common_dir"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+            {
+                ui.small(format!("Git common directory  {common_dir}"));
+            }
             ui.small(format!(
                 "Files {} · cards {} · hashed {} · RAG {}",
                 project["files"]
@@ -363,5 +390,20 @@ impl Desktop {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod project_context_tests {
+    use super::super::super::view_destination;
+
+    #[test]
+    fn project_context_actions_resolve_to_existing_views() {
+        for target in ["Plans", "Tasks", "Run history"] {
+            assert!(
+                view_destination(target).is_some(),
+                "missing project target: {target}"
+            );
+        }
     }
 }

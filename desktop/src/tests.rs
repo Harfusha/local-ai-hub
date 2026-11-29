@@ -1,5 +1,56 @@
 use super::*;
 
+fn queue_completion(app: &mut Desktop, label: &str, result: Result<Value, String>, mutating: bool) {
+    app.next_request_id = app.next_request_id.wrapping_add(1);
+    let request_id = app.next_request_id;
+    let scope_id = app.scope_id;
+    let view_id = app.view_id;
+    app.operation_views.insert(request_id, view_id);
+    let key = if mutating {
+        format!("mutation:test:{label}")
+    } else {
+        format!("read:{label}")
+    };
+    let (tx, receiver) = mpsc::channel();
+    app.operations.push(RunningOperation {
+        request_id,
+        scope_id,
+        key,
+        conflict_scope: app.repo.clone(),
+        label: label.into(),
+        mutating,
+        receiver,
+    });
+    app.sync_busy();
+    tx.send(Completed {
+        request_id,
+        scope_id,
+        view_id,
+        label: label.into(),
+        result,
+        probe: false,
+        live: false,
+    })
+    .unwrap();
+}
+
+fn queue_running(app: &mut Desktop, label: &str, key: &str, mutating: bool) {
+    let (tx, receiver) = mpsc::channel();
+    drop(tx);
+    app.next_request_id = app.next_request_id.wrapping_add(1);
+    app.operation_views.insert(app.next_request_id, app.view_id);
+    app.operations.push(RunningOperation {
+        request_id: app.next_request_id,
+        scope_id: app.scope_id,
+        key: key.into(),
+        conflict_scope: app.repo.clone(),
+        label: label.into(),
+        mutating,
+        receiver,
+    });
+    app.sync_busy();
+}
+
 #[test]
 fn semaphore_acquire_request_preserves_ttl_and_wait_timeout() {
     assert_eq!(
@@ -167,7 +218,7 @@ fn async_job_inventory_requires_selected_repository_before_refresh() {
         app.status,
         "Select a repository root to list its async jobs."
     );
-    assert!(app.receiver.is_none());
+    assert!(app.operations.is_empty());
 }
 
 #[test]
@@ -838,7 +889,7 @@ fn all_native_views_render_offline_without_spawning_adapter() {
             let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
             assert!(!output.shapes.is_empty(), "No shapes rendered for {name}");
             assert!(
-                app.busy.is_none() && app.receiver.is_none(),
+                app.busy.is_none() && app.operations.is_empty(),
                 "Unexpected adapter for {name}"
             );
             assert!(app.pending.is_none(), "Unexpected confirmation for {name}");
@@ -856,16 +907,7 @@ fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {
     assert!(!app.auto_log);
     app.navigate(7, 1);
     app.auto_log = true;
-    app.busy = Some("Service health".into());
-    let (tx, rx) = mpsc::channel();
-    app.receiver = Some(rx);
-    tx.send(Completed {
-        label: "Service health".into(),
-        result: Err("offline".into()),
-        probe: false,
-        live: false,
-    })
-    .unwrap();
+    queue_completion(&mut app, "Service health", Err("offline".into()), false);
     app.receive();
     assert!(!app.auto_log);
     assert!(app.status.contains("offline"));
@@ -873,14 +915,14 @@ fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {
 #[test]
 fn support_archive_password_is_not_indexed_by_generic_search() {
     let mut app = Desktop::new();
-    app.busy = Some("Export encrypted diagnostics".into());
-    let (tx, rx) = mpsc::channel();
-    app.receiver = Some(rx);
-    tx.send(Completed {
-        label: "Export encrypted diagnostics".into(),
-        result: Ok(json!({"success":true,"file":"support.zip","bytes":100,"archive_password":"fixture-secret"})),
-        probe: false, live: false,
-    }).unwrap();
+    queue_completion(
+        &mut app,
+        "Export encrypted diagnostics",
+        Ok(
+            json!({"success":true,"file":"support.zip","bytes":100,"archive_password":"fixture-secret"}),
+        ),
+        true,
+    );
     app.receive();
     assert!(app
         .rows
@@ -899,21 +941,221 @@ fn failed_worker_invalidates_previous_snapshot_and_mutation_revision() {
     let mut app = Desktop::new();
     app.snapshot = Some(json!({"success":true}));
     app.revision = "stale".into();
-    app.busy = Some("Edit plan task".into());
-    let (tx, rx) = mpsc::channel();
-    app.receiver = Some(rx);
-    tx.send(Completed {
-        label: "Edit plan task".into(),
-        result: Err("conflict".into()),
-        probe: false,
-        live: false,
-    })
-    .unwrap();
+    queue_completion(&mut app, "Edit plan task", Err("conflict".into()), true);
     app.receive();
     assert!(app.snapshot.is_none() && app.revision.is_empty());
-    assert!(app.busy.is_none() && app.receiver.is_none());
+    assert!(app.busy.is_none() && app.operations.is_empty());
     assert!(app.status.contains("conflict"));
 }
+
+#[test]
+fn ui_async_stale_view_completion_does_not_replace_current_view() {
+    let mut app = Desktop::new();
+    queue_completion(
+        &mut app,
+        "Plans",
+        Ok(json!({"success": true, "items": ["old scope"]})),
+        false,
+    );
+
+    app.navigate(1, 0);
+    app.receive();
+
+    assert!(app.snapshot.is_none());
+    assert!(app.busy.is_none() && app.operations.is_empty());
+    assert!(app.status.contains("previous view; result retained"));
+}
+
+#[test]
+fn root_scope_change_discards_cached_view_payloads_and_fences_late_results() {
+    let mut app = Desktop::new();
+    app.repo = "/repo-a".into();
+    app.snapshot_view = "Projects".into();
+    app.snapshot = Some(json!({"success":true,"items":["repo-a"]}));
+    app.entity = "repo-a selection".into();
+    app.cache_current_view();
+    queue_completion(
+        &mut app,
+        "Projects",
+        Ok(json!({"success":true,"items":["late repo-a response"]})),
+        false,
+    );
+    let old_scope = app.scope_id;
+
+    app.repo = "/repo-b".into();
+    app.reset_scope();
+    app.receive();
+
+    assert_ne!(app.scope_id, old_scope);
+    assert!(app.snapshot.is_none());
+    assert!(app.rows.is_empty());
+    assert!(app.entity.is_empty());
+    assert!(app.view_cache.is_empty());
+    assert!(app
+        .status
+        .contains("previous repository scope; result retained"));
+}
+
+#[test]
+fn navigating_restores_this_views_response_and_shared_draft_without_changing_scope() {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.repo = "/repo".into();
+    app.snapshot_view = "Overview".into();
+    app.snapshot = Some(json!({"success":true,"home":true}));
+    app.status = "Overview: response received".into();
+    app.entity = "overview selection".into();
+    let scope_id = app.scope_id;
+    let (projects_page, projects_view) = view_destination("Projects").unwrap();
+    let (home_page, home_view) = view_destination("Overview").unwrap();
+
+    app.navigate(projects_page, projects_view);
+    assert!(app.snapshot.is_none());
+    assert!(app.entity.is_empty());
+    assert_eq!(app.scope_id, scope_id);
+    app.snapshot_view = "Projects".into();
+    app.snapshot = Some(json!({"success":true,"projects":true}));
+    app.entity = "project selection".into();
+
+    app.navigate(home_page, home_view);
+
+    assert_eq!(app.scope_id, scope_id);
+    assert_eq!(app.snapshot_view, "Overview");
+    assert_eq!(app.snapshot.as_ref().unwrap()["home"], true);
+    assert_eq!(app.status, "Overview: response received");
+    assert_eq!(app.entity, "overview selection");
+}
+
+#[test]
+fn evicted_view_response_is_reported_when_reopened() {
+    let mut app = Desktop::new();
+    app.snapshot_view = "Overview".into();
+    app.snapshot = Some(json!({"success":true}));
+    app.cache_current_view();
+    app.trim_view_cache(0);
+
+    app.restore_view(0, 0);
+
+    assert!(app.snapshot.is_none());
+    assert!(app.status.contains("was evicted"));
+    assert!(app.status.contains("Refresh to load it again"));
+}
+
+#[test]
+fn ui_async_trace_index_destination_follows_page_order() {
+    let (page, view) = view_destination("Trace index").unwrap();
+    assert_eq!(PAGES[page].1[view], "Trace index");
+}
+
+#[test]
+fn ui_async_read_and_mutation_navigation_preserves_operation_scope() {
+    let mut app = Desktop::new();
+    queue_running(&mut app, "Overview", "read:{\"view\":\"Overview\"}", false);
+    assert!(app.can_navigate());
+    assert!(app.can_edit_context());
+    app.navigate(1, 0);
+    assert_eq!(app.page, 1);
+
+    queue_running(&mut app, "Save settings", "mutation:settings:null", true);
+    assert!(app.can_navigate());
+}
+
+#[test]
+fn ui_async_operation_admission_allows_distinct_keys_and_rejects_same_scope_conflict() {
+    let mut app = Desktop::new();
+    let first = json!({"op":"read", "args":{"view":"Overview"}});
+    let second = json!({"op":"read", "args":{"view":"Projects"}});
+    let (first_key, _) = request_operation_key(&first);
+    let (second_key, _) = request_operation_key(&second);
+    queue_running(&mut app, "Overview", &first_key, false);
+
+    assert!(!app.operation_conflicts_in_scope(&second_key, false, &app.repo));
+    assert!(app.operation_conflicts_in_scope(&first_key, false, &app.repo));
+
+    let (mutation_key, mutation) = request_operation_key(&json!({"op":"save_settings"}));
+    assert!(mutation);
+    queue_running(&mut app, "Save settings", &mutation_key, true);
+    app.navigate(2, 0);
+    assert!(app.operation_conflicts_in_scope(&mutation_key, mutation, &app.repo));
+    let (other_mutation, _) = request_operation_key(&json!({"op":"other_write"}));
+    assert!(!app.operation_conflicts_in_scope(&other_mutation, true, &app.repo));
+}
+
+#[test]
+fn ui_async_stale_mutation_completion_is_retained_without_replacing_new_view() {
+    let mut app = Desktop::new();
+    queue_completion(
+        &mut app,
+        "Save settings",
+        Ok(json!({"success": true, "revision": "r2"})),
+        true,
+    );
+    let request_id = app.next_request_id;
+    app.navigate(2, 0);
+    app.receive();
+
+    assert!(app.snapshot.is_none());
+    assert_eq!(
+        app.background_results[&request_id].result.as_ref().unwrap()["revision"],
+        "r2"
+    );
+    assert!(app.status.contains("result retained as request"));
+}
+
+#[test]
+fn ui_async_mismatched_request_id_is_marked_unknown() {
+    let mut app = Desktop::new();
+    queue_completion(&mut app, "Overview", Ok(json!({"success": true})), false);
+    app.operations[0].request_id += 1;
+    app.receive();
+    assert!(app.snapshot.is_none());
+    assert_eq!(app.background_results.len(), 1);
+}
+
+#[test]
+fn ui_async_escape_does_not_claim_running_worker_was_cancelled() {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    let (tx, receiver) = mpsc::channel();
+    app.operations.push(RunningOperation {
+        request_id: 1,
+        scope_id: app.scope_id,
+        key: "mutation:test:Save settings".into(),
+        conflict_scope: app.repo.clone(),
+        label: "Save settings".into(),
+        mutating: true,
+        receiver,
+    });
+    app.sync_busy();
+    let ctx = egui::Context::default();
+    let _ = crate::run_ui_frame(
+        &ctx,
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    assert_eq!(app.operations.len(), 1);
+    assert!(!app.status.contains("cancelled"));
+    drop(tx);
+}
+
+#[test]
+fn ui_async_disconnected_worker_reports_unknown_outcome() {
+    let mut app = Desktop::new();
+    queue_running(&mut app, "Save settings", "mutation", true);
+    app.receive();
+    assert!(app.operations.is_empty());
+    assert!(app.status.contains("outcome unknown"));
+}
+
 #[test]
 fn overview_workload_drilldowns_resolve_to_existing_native_views() {
     let expected = [
@@ -941,7 +1183,7 @@ fn overview_workload_drilldowns_resolve_to_existing_native_views() {
 }
 
 #[test]
-fn navigation_drops_cross_view_mutation_targets_and_preserves_root() {
+fn navigation_preserves_view_state_and_repository_scope() {
     let mut app = Desktop::new();
     app.repo = "/repo".into();
     app.entity = "old".into();
@@ -956,23 +1198,28 @@ fn navigation_drops_cross_view_mutation_targets_and_preserves_root() {
     app.knowledge_batch_operation_id = "batch".into();
     app.knowledge_handoff_export_operation_id = "handoff".into();
     app.incident_message = "old incident".into();
-    app.navigate(2, 1);
+    let scope_id = app.scope_id;
+    let (memory_page, memory_view) = view_destination("Memory").unwrap();
+    app.navigate(memory_page, memory_view);
     assert_eq!(app.current(), "Memory");
     assert_eq!(app.repo, "/repo");
-    assert!(app.entity.is_empty() && app.memory_record_id.is_empty());
-    assert!(app.lease_owner.is_empty() && app.reason.is_empty());
-    assert!(app.knowledge_init_operation_id.is_empty());
-    assert!(app.knowledge_save_operation_id.is_empty());
-    assert!(app.knowledge_review_operation_id.is_empty());
-    assert!(app.knowledge_batch_operation_id.is_empty());
-    assert!(app.knowledge_handoff_export_operation_id.is_empty());
-    assert!(app.incident_message.is_empty());
-    assert_eq!((app.event_cursor, app.task_offset), (0, 0));
+    assert_eq!(app.scope_id, scope_id);
+    assert!(app.entity.is_empty() && app.reason.is_empty());
+    assert_eq!(app.memory_record_id, "old-record");
+    assert_eq!(app.lease_owner, "old-owner");
+    assert_eq!(app.knowledge_init_operation_id, "init");
+    assert_eq!(app.knowledge_save_operation_id, "save");
+    assert_eq!(app.knowledge_review_operation_id, "review");
+    assert_eq!(app.knowledge_batch_operation_id, "batch");
+    assert_eq!(app.knowledge_handoff_export_operation_id, "handoff");
+    assert_eq!(app.incident_message, "old incident");
+    assert_eq!((app.event_cursor, app.task_offset), (123, 100));
     app.pending = Some(Pending {
         label: "pending".into(),
         payload: json!({}),
     });
-    app.navigate(3, 0);
+    let (projects_page, projects_view) = view_destination("Projects").unwrap();
+    app.navigate(projects_page, projects_view);
     assert_eq!(app.current(), "Memory");
     assert!(app.pending.is_some());
 }

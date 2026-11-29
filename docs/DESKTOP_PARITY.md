@@ -36,6 +36,13 @@ maintained through the Local AI Hub planner API.
 - Local checks for `50b0752f`: all 44 locked Rust tests, Clippy with warnings denied, `cargo fmt --check`, `git diff --check`, and locked desktop build passed. Focused Python task-create contract tests passed 3/3. These do not replace CI or interactive acceptance.
 - Overview shows queued/running workload counts when reported, labels server totals versus returned rows, and preserves unavailable values. Agent OS task creation serializes the canonical nested contract, line-based arrays, optional session context, and validated SLO object; invalid SLO JSON is rejected before confirmation. The mutation confirmation lists the exact nested contract and session scope. Full UI/CLI parity, platform/runtime and lifecycle acceptance, accessibility, security/performance audit, signed installer and release acceptance remain open. Keep the PR draft; no merge-readiness claim is made.
 
+## Active working snapshot — 2026-11-29 (base `4c6080c3`)
+
+- Local branch is `feat/native-desktop-hub`, `HEAD=4c6080c337b65623361888df662096056283e5cb`; local HEAD contains `origin/master` at `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc`. Local branch is 87 commits ahead of the remote feature branch. Remote PR #10 head remains `3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c`; PR is still open and draft. No push or merge has occurred.
+- The working tree contains the UX redesign in native navigation, view screens, local appearance, per-view state, keyed async operations, request-result inspection, tests, the plan and this parity register. The candidate builds; focused Rust tests and formatting/diff checks are recorded in the UX evidence section below. Full suites remain deferred until implementation is complete, per user instruction.
+- Latest focused UX additions: retained operation details show only allowlisted numeric success counts or generic safe failure states (no transport text, serialized JSON, or internal request IDs); Knowledge actions explain disabled reasons; Models separates unknown inventory from unavailable and configured routing from observed availability. New focused tests passed: retained results 5/5, Knowledge 1/1, Models 1/1. `cargo fmt --manifest-path desktop/Cargo.toml --check` and `git diff --check` pass.
+- Windows native-window observation is blocked: the exact debug executable launch through `@oai/sky` returned `GetCursorPos failed: Access is denied. (0x80070005)` and the refreshed app inventory contained no PR #10 window. No screenshot or visual acceptance is claimed; the exact UI scenarios remain a release gate.
+
 ## Earlier local audit snapshot — 2026-11-27, before commit 6a2351f1
 
 - `feat/native-desktop-hub` contains `origin/master` at `8fa0dbf3` via merge
@@ -107,6 +114,44 @@ is blocked to avoid interrupting a mutation.
 
 CI: .github/workflows/desktop.yml builds and runs Rust tests on Ubuntu 22.04, Windows and macOS, runs focused bridge/HTTP/packaging tests, and records three offline plus three online first-window and 60-second idle RSS/CPU samples per platform. Linux runs under Xvfb/software OpenGL; online samples use the local Hub checkout. The exact-head platform jobs are the required runtime/performance receipts; no new measurements are claimed until they complete. Linux baseline was pinned after a real CI artifact required GLIBC_2.43 and could not launch on the available older runtime. Native binaries
 are unsigned portable builds. Cargo.lock is committed from a successful CI resolution; CI uses --locked. Stable release publication requires native verification and validated four-platform ZIP receipts. Versioned binary installation is integrated into setup/update, with persistent headless opt-out. Full runtime portability, GPU/driver behavior and resource consumption remain unverified.
+
+## UX workflow inventory — 2026-11-29
+
+This is a UX/useability overlay on the historical dashboard and CLI inventories below, checked against `desktop/src/navigation.rs`, `desktop/src/views.rs`, the screen modules under `desktop/src/views/`, and desktop dispatch/contracts. A capability existing in the backend or a Rust screen does not by itself verify a user journey. The five states below are mutually exclusive at workflow level; reclassify after screenshots and scenario runs.
+
+| Workflow | Current native evidence | UX state | Gap to close |
+|---|---|---|---|
+| Home / status overview | Welcome/resume panel with repository/service/operation state and links; Home activity view | Implemented but unverified | Capture actual first-run/offline/online layouts and verify next-step clarity |
+| Projects / project config | `desktop/src/views/projects.rs` distinguishes missing/empty/no-match data, shows available repo identity and links to Plans/Tasks/Results | Implemented but unverified | Verify root/branch/worktree context and long paths at real window sizes |
+| Work / requests / tasks / plans / commands | Task/plan scope guidance, action gating, request filters, ID-free command summaries, retained-results panel | Technically available but UX-incomplete | Verify complete project→plan→task→run→verification→result/error→trace path; common journeys still need real UI review |
+| Knowledge / memory / incidents | Knowledge catalog/forms and memory/incident pages remain available; long forms wrap, fields have labels, disabled actions explain why | Technically available but UX-incomplete | Verify search/source/freshness comprehension and review-to-applied result path |
+| Models / search / benchmark | Model inventory, management, benchmark, routing, search and statistics pages remain available; inventory unknown/unavailable/empty/loaded and configured-route-versus-availability states are explicit | Technically available but UX-incomplete | Verify inventory and costly-action results in the actual UI |
+| Diagnostics / traces / telemetry | Trace, endpoint analytics, telemetry and service health pages remain available | Technically available but UX-incomplete | Verify problem→request/run/model/trace path, pagination and scope-aware state |
+| Settings / first run / resume | Local Light/Dark/System preference; Home entry panel; existing backend configuration/settings actions | Implemented but unverified | Verify preference persists and startup/resume states explain the next safe action |
+| Independent operations and scope isolation | Keyed in-flight operations, request/scope/view fencing, per-view cache and truthful unknown outcomes | Implemented but unverified | Verify real overlapping operations and scope changes; generic backend cancellation is unavailable |
+| Keyboard/screen-reader, adaptable layout, long lists/long runs | Labels, wrapped long values, seven-section navigation, reduced cross-view resets | Implemented but unverified | Capture keyboard/accessibility and narrow/large/long-run scenarios; measure resources |
+| Old dashboard web UI and runtime routes | Web UI build/runtime removed by cutover; see architecture and CLI inventory | Not applicable/cancelled | Keep removed; no legacy path or compatibility behavior |
+
+No workflow is marked “implemented and verified” from source presence alone. The migration CI's smoke checks verify application launch/resource sampling only; they do not verify navigation usability, keyboard/screen-reader operation or the cross-screen journeys above. Actual visual screenshots and scenario results remain required before promotion. “Missing” above is limited to the unified onboarding/resume and integrated Home journey; other backend/screen capabilities are present but user experience remains incomplete.
+
+### PR #11/#12 canonicality check
+
+GitHub API snapshot on 2026-11-29: PR #11 is open, draft, unmerged, based on `master` at `8fa0dbf3`; its head is `d5624685a296f4ae7aec656385c8d4f2878ba941`. PR #12 is open, draft, unmerged, based on the same `master` SHA; its head is `8944f52ce0d2782c0258ebb6f2db9fa0a584a2cb`. Neither is canonical code at this snapshot, so neither branch was merged or copied into PR #10. PR #12's description claims native Work Center and dashboard retirement, but that claim is not evidence that its branch is present in current master or PR #10. Recheck current merge/head ancestry before any later integration.
+
+## UX scenario evidence — 2026-11-29
+
+The candidate builds successfully and targeted native tests cover appearance persistence, Hub status distinctions, per-view state restoration/eviction, request+scope fencing, navigation during work, close behavior, and retained results. These checks do not replace actual UI observation.
+
+| Scenario | Status | Evidence |
+|---|---|---|
+| First launch with no selected repository; online/offline/unknown Hub | NOT VERIFIED | Native window screenshot not captured |
+| Home → Projects → Work; preserve per-view filters and selections | Logic tested; UI NOT VERIFIED | `navigation_preserves_view_state_and_repository_scope`; no screenshot |
+| Change repository while a request is active; no old-scope data displayed | Logic tested; UI NOT VERIFIED | `root_scope_change_discards_cached_view_payloads_and_fences_late_results`; no screenshot |
+| Distinct operations overlap; late result remains inspectable without IDs/raw JSON | Targeted tests passed; UI NOT VERIFIED | `ui_async_*` and `retained_result_tests`; no screenshot |
+| Light/Dark/System selection survives restart and follows system preference | Preference conversion tested; UI NOT VERIFIED | `appearance_round_trips_eframe_theme_preferences`; no screenshot |
+| Keyboard/screen-reader path, resize, large lists, long run and minimized state | NOT VERIFIED | Requires real window interaction and platform measurements |
+
+Attempted to launch the exact PR #10 debug executable with Windows Computer Use (`@oai/sky`); the helper returned `GetCursorPos failed: Access is denied. (0x80070005)`, and the refreshed app inventory did not expose the target window. No screenshot or visual-runtime claim is made. Repeat this scenario matrix and capture screenshots when the native window is targetable.
 
 ## Page-level parity matrix
 

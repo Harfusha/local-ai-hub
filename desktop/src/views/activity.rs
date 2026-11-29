@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 impl Desktop {
     pub(super) fn activity(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Activity" {
-            ui.small("Status and a process-local bounded activity feed. Follow is opt-in and pauses when this window loses focus; older events may be skipped or unavailable.");
+            ui.heading("Home activity");
+            ui.small("Recent Hub status and process-local activity. Follow is opt-in and pauses while this window is unfocused; older events may be unavailable.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Resume after sequence");
                 if ui
@@ -40,7 +41,23 @@ impl Desktop {
                 .as_ref()
                 .filter(|_| self.snapshot_view == "Activity")
             {
-                summary::render_realtime_watch_status(ui, &snapshot["watch_status"]);
+                if snapshot["success"] == false {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        snapshot["error"]
+                            .as_str()
+                            .unwrap_or("Activity status could not be loaded"),
+                    );
+                } else if snapshot.get("watch_status").is_some() {
+                    summary::render_realtime_watch_status(ui, &snapshot["watch_status"]);
+                } else {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Activity response did not include watch status.",
+                    );
+                }
+            } else {
+                ui.label("Status has not been loaded for this view yet.");
             }
             if let Some(previous) = self.activity_reset_from {
                 ui.colored_label(ui.visuals().warn_fg_color,

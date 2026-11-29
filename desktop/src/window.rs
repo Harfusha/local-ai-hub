@@ -77,10 +77,6 @@ impl Desktop {
                 ctx.request_repaint_after(interval.saturating_sub(self.last_log.elapsed()));
             }
         }
-        if self.busy.is_some() && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.status = "An operation is in progress. Finish it before closing.".into();
-        }
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Local AI Hub");
@@ -90,7 +86,7 @@ impl Desktop {
                     Some(false) => "Service unreachable — Start Hub",
                     None => "Service status unknown",
                 });
-                ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                ui.add_enabled_ui(self.can_navigate(), |ui| {
                     for (title, action) in [
                         ("Start Hub", "start"),
                         ("Stop", "stop"),
@@ -171,7 +167,7 @@ impl Desktop {
                     .transfer_progress
                     .lock()
                     .ok()
-                    .and_then(|progress| progress.clone())
+                    .and_then(|progress| progress.values().next().cloned())
                 {
                     let direction = if progress.direction == "upload" {
                         "Uploading archive"
@@ -191,7 +187,7 @@ impl Desktop {
             .resizable(false)
             .default_size(170.0)
             .show(ui, |ui| {
-                ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                ui.add_enabled_ui(self.can_navigate(), |ui| {
                     for (index, (name, _)) in PAGES.iter().enumerate() {
                         if ui.selectable_label(self.page == index, *name).clicked()
                             && self.page != index
@@ -204,13 +200,19 @@ impl Desktop {
         let mut open_filtered_requests = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(PAGES[self.page].0);
-            ui.add_enabled_ui(self.can_edit_context(), |ui| {
+            ui.add_enabled_ui(self.can_navigate(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (index, view) in PAGES[self.page].1.iter().enumerate() {
-                        if ui.selectable_label(self.view == index, *view).clicked() && self.view != index {
+                        if ui.selectable_label(self.view == index, *view).clicked()
+                            && self.view != index
+                        {
                             self.navigate(self.page, index);
                         }
                     }
+                });
+            });
+            ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                ui.horizontal_wrapped(|ui| {
                     if matches!(self.current(), "Overview" | "Requests" | "Active requests" | "Async jobs" | "Work orders" | "Commands" | "Process sessions" | "Recent errors" | "Runtime health" | "Models & search" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture") {
                         let previous = self.metrics_period.clone();
                         egui::ComboBox::from_label("Metrics period").selected_text(if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" }).show_ui(ui, |ui| {
@@ -902,15 +904,25 @@ mod event_follow_tests {
 
         assert!(app.pending.is_none());
         assert!(app.busy.is_none());
-        assert!(app.receiver.is_none());
+        assert!(app.operations.is_empty());
         assert_eq!(app.status, "Operation cancelled before dispatch.");
     }
 
     #[test]
-    fn close_is_cancelled_only_while_operation_is_busy() {
+    fn ui_async_close_is_not_vetoed_while_operation_is_busy() {
         let mut app = Desktop::new();
         app.auto_probe = false;
-        app.busy = Some("Restart Hub".into());
+        let (tx, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "mutation:lifecycle:\"restart\"".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Restart Hub".into(),
+            mutating: true,
+            receiver,
+        });
+        app.sync_busy();
         let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
         input
@@ -921,23 +933,12 @@ mod event_follow_tests {
             .push(egui::ViewportEvent::Close);
 
         let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
-        assert!(output.viewport_output[&egui::ViewportId::ROOT]
-            .commands
-            .contains(&egui::ViewportCommand::CancelClose));
-        assert!(app.status.contains("Finish it before closing"));
-
-        app.busy = None;
-        let mut input = egui::RawInput::default();
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .unwrap()
-            .events
-            .push(egui::ViewportEvent::Close);
-        let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
         assert!(!output.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.busy.as_deref(), Some("Restart Hub"));
+        assert_eq!(app.operations.len(), 1, "close must not claim cancellation");
+        drop(tx);
     }
 
     #[test]

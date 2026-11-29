@@ -8,7 +8,80 @@ fn endpoint_latency_ms(value: &Value) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+fn retained_result_outcome(result: &Result<Value, String>) -> &'static str {
+    match result {
+        Ok(value) if value["success"] == true => "Succeeded",
+        Ok(value) if value["success"] == false => "Failed",
+        Ok(_) => "Response received",
+        Err(error) if error.contains("outcome unknown") => "Outcome unknown",
+        Err(_) => "Error",
+    }
+}
+
+fn retained_result_summary(result: &Result<Value, String>) -> String {
+    match result {
+        Err(error) if error.contains("outcome unknown") => {
+            "The operation outcome could not be confirmed. Refresh to verify its current state."
+                .into()
+        }
+        Err(_) => "The operation failed. Refresh to retry or verify its current state.".into(),
+        Ok(value) if value["success"] == false => {
+            "The service reported a failure. Refresh to inspect the current state.".into()
+        }
+        Ok(value) => {
+            for key in ["total", "count", "created", "updated"] {
+                if let Some(count) = value.get(key).and_then(Value::as_u64) {
+                    return format!("{key}: {count}");
+                }
+            }
+            "Response received. No additional safe summary is available.".into()
+        }
+    }
+}
+
 impl Desktop {
+    fn render_retained_results(&self, ui: &mut egui::Ui) {
+        if self.background_results.is_empty() {
+            return;
+        }
+        ui.collapsing(
+            format!("Retained background results ({})", self.background_results.len()),
+            |ui| {
+                ui.small("Results from requests that finished after you left their view. Open an entry to inspect its summary without replacing this screen.");
+                for result in self.background_results.values().rev().take(8) {
+                    let outcome = retained_result_outcome(&result.result);
+                    let scope = if result.scope_id != self.scope_id {
+                        "previous repository scope"
+                    } else if result.view_id == self.view_id {
+                        "current view"
+                    } else {
+                        "previous view"
+                    };
+                    ui.collapsing(
+                        format!("{} · {outcome} · {scope}", result.label),
+                        |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("Outcome: {outcome}"));
+                                ui.label(format!("Scope: {scope}"));
+                            });
+                            ui.strong("Operation details");
+                            let mut summary = retained_result_summary(&result.result);
+                            ui.add(
+                                egui::TextEdit::multiline(&mut summary)
+                                    .desired_rows(8)
+                                    .interactive(false),
+                            );
+                        },
+                    );
+                }
+                let remaining = self.background_results.len().saturating_sub(8);
+                if remaining > 0 {
+                    ui.small(format!("{remaining} older results omitted from this panel."));
+                }
+            },
+        );
+    }
+
     fn render_endpoint_benchmarks(&self, ui: &mut egui::Ui) {
         let Some(snapshot) = self
             .snapshot
@@ -96,6 +169,7 @@ impl Desktop {
     }
 
     pub(super) fn requests(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.render_retained_results(ui);
         if self.current() == "Recovery journal" {
             ui.small(
                 "Retained request metadata. Request payloads and response bodies are never listed.",
@@ -713,6 +787,7 @@ impl Desktop {
             return;
         }
         if self.current() == "Requests" {
+            ui.small("HTTP request history is global retained telemetry; the selected repository does not filter these rows.");
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_label("Request status")
                     .selected_text(&self.request_status)
@@ -747,7 +822,7 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Selected request ID");
+                let label = ui.label("Selected request (click a row or enter its ID)");
                 ui.text_edit_singleline(&mut self.entity)
                     .labelled_by(label.id);
                 if ui
@@ -758,6 +833,11 @@ impl Desktop {
                     .clicked()
                 {
                     self.open_request_trace_search(ctx, self.entity.clone());
+                }
+                if ui.button("Apply request filters").clicked() {
+                    self.reset_telemetry_paging();
+                    self.clear_response();
+                    self.refresh(ctx);
                 }
             });
         }
@@ -822,6 +902,7 @@ impl Desktop {
             }
         }
         if self.current() == "Trace index" {
+            ui.small("Trace search uses global retained traces. Request ID links narrow results to the selected request.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Kind");
                 egui::ComboBox::from_label("Trace kind")
@@ -944,7 +1025,7 @@ impl Desktop {
             });
             ui.small("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.");
             ui.horizontal_wrapped(|ui| {
-                let label = ui.label("Trace ID");
+                let label = ui.label("Selected trace (click a row or enter its ID)");
                 if ui.text_edit_singleline(&mut self.entity).labelled_by(label.id).changed() { self.trace_cursor = 0; self.trace_before = 0; self.trace_content_offset = 0; self.clear_response(); }
                 ui.label("After sequence");
                 ui.add(egui::DragValue::new(&mut self.trace_cursor).range(0..=i64::MAX));
@@ -976,6 +1057,74 @@ impl Desktop {
                         json!({"id": self.entity, "after": self.trace_cursor, "file": self.archive_path, "confirmed": true})));
                 }
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod retained_result_tests {
+    use super::{retained_result_outcome, retained_result_summary};
+    use serde_json::json;
+
+    #[test]
+    fn retained_result_summary_omits_request_identity_and_keeps_failure_state() {
+        let result = Ok(json!({
+            "success": false,
+            "request_id": "internal-123",
+            "error": "permission denied"
+        }));
+        assert_eq!(retained_result_outcome(&result), "Failed");
+        let summary = retained_result_summary(&result);
+        assert_eq!(
+            summary,
+            "The service reported a failure. Refresh to inspect the current state."
+        );
+        assert!(!summary.contains("internal-123"));
+    }
+
+    #[test]
+    fn retained_result_summary_marks_unknown_outcomes() {
+        let result = Err("outcome unknown: worker disconnected".to_owned());
+        assert_eq!(retained_result_outcome(&result), "Outcome unknown");
+        assert_eq!(
+            retained_result_summary(&result),
+            "The operation outcome could not be confirmed. Refresh to verify its current state."
+        );
+    }
+
+    #[test]
+    fn retained_result_error_details_do_not_render_arbitrary_text() {
+        let result = Err("x".repeat(2_100));
+        let detail = retained_result_summary(&result);
+        assert_eq!(
+            detail,
+            "The operation failed. Refresh to retry or verify its current state."
+        );
+    }
+
+    #[test]
+    fn retained_result_success_summary_uses_only_safe_counts() {
+        let result = Ok(json!({
+            "success": true,
+            "count": 3,
+            "summary": "{\"request_id\":\"internal-123\"}"
+        }));
+        assert_eq!(retained_result_summary(&result), "count: 3");
+    }
+
+    #[test]
+    fn retained_result_details_never_expose_serialized_errors_or_request_ids() {
+        let transport_error = Err(r#"{"error":"failed","request_id":"internal-123"}"#.to_owned());
+        let response_error = Ok(json!({
+            "success": false,
+            "error": "request_id=internal-123 {\"payload\":\"secret\"}"
+        }));
+
+        for result in [&transport_error, &response_error] {
+            let detail = retained_result_summary(result);
+            assert!(!detail.contains("internal-123"));
+            assert!(!detail.contains("request_id"));
+            assert!(!detail.contains("payload"));
         }
     }
 }

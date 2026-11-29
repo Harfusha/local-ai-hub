@@ -108,3 +108,11 @@
 - [ ] Update the authoritative Hub plan with authentic receipts and classify/clean work artifacts safely.
 
 **Acceptance:** PR #10 is merged to master, actual post-merge state is verified, and the final report links evidence and external blockers.
+
+### Addendum: professional UX redesign (2026-11-29)
+
+Retain all original tasks and compatibility decisions. Before UX implementation, produce a source-grounded five-state workflow inventory across the historical dashboard and current native app/CLI/HTTP/MCP; verify whether PR #11/#12 contributions are canonical and present. Then implement compact Home, Projects, Work, Knowledge, Models, Diagnostics and Settings journeys, connecting project identity through plans, tasks, runs, verification, results/errors and traces. Common workflows use backend-supported forms and actions, not CLI/raw JSON/internal identifiers; project settings mutations stay behind the backend allowlist.
+
+Build representative Home, project detail and task/run detail first, then reuse the resulting components. Persist ordinary navigation state, isolate data on scope changes, and use request+scope fencing with per-operation busy/cancellation state. Closing the desktop window never stops Hub. Complete first-run/resume behavior, themes, adaptable panels, tables, long values, accessibility, and explicit empty/loading/error/offline/stale states.
+
+Capture actual UI screenshots and scenario results; measure idle/active/minimized/large-list/long-run behavior on supported platforms. Targets are first window <500 ms, usable <1 s, idle CPU <1% of one core, RSS ~120 MiB. Run only targeted tests during implementation and reserve full suites for the completed implementation.

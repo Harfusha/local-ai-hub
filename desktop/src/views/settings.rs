@@ -259,6 +259,26 @@ impl Desktop {
             return;
         }
         if self.current() == "Settings" {
+            ui.heading("Appearance");
+            ui.small("Choose Light, Dark, or follow the system theme. This preference is stored with eframe's window memory.");
+            let previous = self.appearance;
+            egui::ComboBox::from_label("Theme")
+                .selected_text(self.appearance.label())
+                .show_ui(ui, |ui| {
+                    for appearance in [
+                        crate::settings::Appearance::System,
+                        crate::settings::Appearance::Light,
+                        crate::settings::Appearance::Dark,
+                    ] {
+                        ui.selectable_value(&mut self.appearance, appearance, appearance.label());
+                    }
+                });
+            if self.appearance != previous {
+                ctx.set_theme(self.appearance.preference());
+            }
+            ui.separator();
+            ui.heading("Configuration settings");
+            ui.small("Changes are reviewed and confirmed before they are sent to the Hub.");
             if self.settings_draft.render(ui) {
                 let patch = self.settings_draft.patch();
                 if !patch.is_empty() {
@@ -271,6 +291,9 @@ impl Desktop {
                     );
                 }
             }
+            ui.separator();
+            ui.heading("Telemetry");
+            ui.small("Detailed telemetry may retain sensitive request content.");
             ui.horizontal_wrapped(|ui| {
                 for (title, mode) in [
                     ("Telemetry off", "off"),

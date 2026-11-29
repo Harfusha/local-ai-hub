@@ -19,7 +19,7 @@ use navigation::*;
 use plan_draft::PlanDraft;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -28,6 +28,7 @@ use std::{
 use transport::{Install, TransferProgress};
 
 const PRICING_PROFILE_STORAGE_KEY: &str = "telemetry_pricing_profile";
+const MAX_VIEW_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 fn load_pricing_profile(storage: Option<&dyn eframe::Storage>) -> String {
     storage
@@ -118,11 +119,126 @@ struct Pending {
     label: String,
     payload: Value,
 }
+#[derive(Clone)]
 struct Completed {
+    request_id: u64,
+    scope_id: u64,
+    view_id: u64,
     label: String,
     result: Result<Value, String>,
     probe: bool,
     live: bool,
+}
+#[derive(Clone)]
+struct CachedView {
+    snapshot: Option<Value>,
+    snapshot_view: String,
+    rows: Vec<Row>,
+    visible: Vec<usize>,
+    filter: String,
+    detail: Option<usize>,
+    record_detail: Option<Value>,
+    raw_view: bool,
+    reveal_trace: bool,
+    live_telemetry_samples: Vec<summary::LiveTelemetrySample>,
+    activity_after: i64,
+    activity_events: Vec<Value>,
+    activity_follow: bool,
+    activity_gap: Option<(i64, i64)>,
+    activity_reset_from: Option<i64>,
+    live_events: Vec<Value>,
+    auto_live: bool,
+    auto_log: bool,
+    entity: String,
+    reason: String,
+    description: String,
+    prompt: String,
+    revision: String,
+    settings_draft: settings::Draft,
+    status: String,
+}
+
+impl CachedView {
+    fn estimated_bytes(&self) -> usize {
+        fn json_bytes(value: &Value) -> usize {
+            match value {
+                Value::Null => 1,
+                Value::Bool(_) | Value::Number(_) => 16,
+                Value::String(text) => text.len(),
+                Value::Array(values) => values.iter().map(json_bytes).sum(),
+                Value::Object(values) => values
+                    .iter()
+                    .map(|(key, value)| key.len() + json_bytes(value))
+                    .sum(),
+            }
+        }
+
+        std::mem::size_of::<Self>()
+            + self.snapshot.as_ref().map_or(0, json_bytes)
+            + self
+                .rows
+                .iter()
+                .map(|row| row.path.len() + row.value.len())
+                .sum::<usize>()
+            + self.visible.len() * std::mem::size_of::<usize>()
+            + self
+                .live_telemetry_samples
+                .iter()
+                .map(|sample| {
+                    std::mem::size_of::<summary::LiveTelemetrySample>() + sample.scope.len()
+                })
+                .sum::<usize>()
+            + self
+                .activity_events
+                .iter()
+                .chain(&self.live_events)
+                .map(json_bytes)
+                .sum::<usize>()
+            + [
+                self.snapshot_view.as_str(),
+                self.filter.as_str(),
+                self.entity.as_str(),
+                self.reason.as_str(),
+                self.description.as_str(),
+                self.prompt.as_str(),
+                self.revision.as_str(),
+                self.status.as_str(),
+            ]
+            .iter()
+            .map(|value| value.len())
+            .sum::<usize>()
+    }
+}
+struct RunningOperation {
+    request_id: u64,
+    scope_id: u64,
+    key: String,
+    conflict_scope: String,
+    label: String,
+    mutating: bool,
+    receiver: mpsc::Receiver<Completed>,
+}
+fn request_operation_key(payload: &Value) -> (String, bool) {
+    let operation = payload["op"].as_str().unwrap_or("unknown");
+    let mutating = !matches!(operation, "read" | "probe" | "event_stream");
+    let key = if mutating {
+        format!("mutation:{operation}:{}", payload["args"]["action"])
+    } else {
+        format!("{operation}:{}", payload["args"])
+    };
+    (key, mutating)
+}
+
+fn identity_mismatch_status(label: &str) -> String {
+    format!("{label} response could not be matched; outcome unknown.")
+}
+
+fn retained_result_status(label: &str, outcome: &str, previous_scope: bool) -> String {
+    if previous_scope {
+        format!("{label} {outcome} for a previous repository scope; result retained.")
+    } else {
+        format!("{label} {outcome} for a previous view; result retained.")
+    }
 }
 struct Desktop {
     install: Install,
@@ -156,6 +272,7 @@ struct Desktop {
     evaluation_test_pass: Option<bool>,
     evaluation_duration_ms: i64,
     mode: String,
+    appearance: settings::Appearance,
     settings_draft: settings::Draft,
     metrics_period: String,
     log_lines: i64,
@@ -318,9 +435,16 @@ struct Desktop {
     detail: Option<usize>,
     pending: Option<Pending>,
     busy: Option<String>,
-    receiver: Option<mpsc::Receiver<Completed>>,
+    operations: Vec<RunningOperation>,
+    background_results: BTreeMap<u64, Completed>,
+    next_request_id: u64,
+    scope_id: u64,
+    view_id: u64,
+    view_cache: VecDeque<(u64, String, CachedView)>,
+    evicted_views: VecDeque<(u64, String)>,
+    operation_views: BTreeMap<u64, u64>,
     status: String,
-    transfer_progress: Arc<Mutex<Option<TransferProgress>>>,
+    transfer_progress: Arc<Mutex<BTreeMap<u64, TransferProgress>>>,
     service: Option<bool>,
     last_probe: Instant,
     auto_probe: bool,
@@ -371,6 +495,7 @@ impl Desktop {
             evaluation_test_pass: None,
             evaluation_duration_ms: 0,
             mode: "active".into(),
+            appearance: settings::Appearance::System,
             settings_draft: settings::Draft::default(),
             metrics_period: "process".into(),
             log_lines: 250,
@@ -533,9 +658,16 @@ impl Desktop {
             detail: None,
             pending: None,
             busy: None,
-            receiver: None,
+            operations: Vec::new(),
+            background_results: BTreeMap::new(),
+            next_request_id: 0,
+            scope_id: 0,
+            view_id: 0,
+            view_cache: VecDeque::new(),
+            evicted_views: VecDeque::new(),
+            operation_views: BTreeMap::new(),
             status: "Desktop ready. Check the Hub installation and service.".into(),
-            transfer_progress: Arc::new(Mutex::new(None)),
+            transfer_progress: Arc::new(Mutex::new(BTreeMap::new())),
             service: None,
             last_probe: Instant::now() - Duration::from_secs(30),
             auto_probe: true,
@@ -546,14 +678,157 @@ impl Desktop {
     fn from_creation_context(cc: &eframe::CreationContext<'_>) -> Self {
         let mut desktop = Self::new();
         desktop.selected_pricing_profile = load_pricing_profile(cc.storage);
+        desktop.appearance = settings::Appearance::from_preference(
+            cc.egui_ctx.options(|options| options.theme_preference),
+        );
+        cc.egui_ctx.set_theme(desktop.appearance.preference());
         desktop
     }
 
     fn current(&self) -> &'static str {
         PAGES[self.page].1[self.view]
     }
+    fn sync_busy(&mut self) {
+        self.busy = match self.operations.as_slice() {
+            [] => None,
+            [operation] => Some(operation.label.clone()),
+            operations => Some(format!("{} operations", operations.len())),
+        };
+    }
+    fn cache_current_view(&mut self) {
+        let key = (self.scope_id, self.current().to_owned());
+        self.view_cache
+            .retain(|(scope_id, view, _)| (*scope_id, view.as_str()) != (key.0, key.1.as_str()));
+        self.evicted_views
+            .retain(|(scope_id, view)| (*scope_id, view.as_str()) != (key.0, key.1.as_str()));
+        self.view_cache.push_back((
+            key.0,
+            key.1,
+            CachedView {
+                snapshot: self.snapshot.clone(),
+                snapshot_view: self.snapshot_view.clone(),
+                rows: self.rows.clone(),
+                visible: self.visible.clone(),
+                filter: self.filter.clone(),
+                detail: self.detail,
+                record_detail: self.record_detail.clone(),
+                raw_view: self.raw_view,
+                reveal_trace: self.reveal_trace,
+                live_telemetry_samples: self.live_telemetry_samples.clone(),
+                activity_after: self.activity_after,
+                activity_events: self.activity_events.clone(),
+                activity_follow: self.activity_follow,
+                activity_gap: self.activity_gap,
+                activity_reset_from: self.activity_reset_from,
+                live_events: self.live_events.clone(),
+                auto_live: self.auto_live,
+                auto_log: self.auto_log,
+                entity: self.entity.clone(),
+                reason: self.reason.clone(),
+                description: self.description.clone(),
+                prompt: self.prompt.clone(),
+                revision: self.revision.clone(),
+                settings_draft: self.settings_draft.clone(),
+                status: self.status.clone(),
+            },
+        ));
+        self.trim_view_cache(MAX_VIEW_CACHE_BYTES);
+    }
+    fn trim_view_cache(&mut self, max_bytes: usize) {
+        let max_views = PAGES.iter().map(|(_, views)| views.len()).sum::<usize>();
+        while self.view_cache.len() > max_views
+            || self
+                .view_cache
+                .iter()
+                .map(|(_, _, cached)| cached.estimated_bytes())
+                .sum::<usize>()
+                > max_bytes
+        {
+            let Some((scope_id, view, _)) = self.view_cache.pop_front() else {
+                break;
+            };
+            self.evicted_views.push_back((scope_id, view));
+            while self.evicted_views.len() > max_views {
+                self.evicted_views.pop_front();
+            }
+        }
+    }
+    fn restore_view(&mut self, page: usize, view: usize) {
+        self.clear_response();
+        self.entity.clear();
+        self.reason.clear();
+        self.description.clear();
+        self.prompt.clear();
+        self.revision.clear();
+        self.settings_draft = settings::Draft::default();
+        let target = PAGES[page].1[view];
+        let Some(index) = self
+            .view_cache
+            .iter()
+            .position(|(scope_id, name, _)| *scope_id == self.scope_id && name == target)
+        else {
+            if self
+                .evicted_views
+                .iter()
+                .any(|(scope_id, name)| *scope_id == self.scope_id && name == target)
+            {
+                self.status = format!(
+                    "The saved response for {target} was evicted to stay within the local cache limit. Refresh to load it again."
+                );
+            }
+            return;
+        };
+        let (_, _, cached) = self
+            .view_cache
+            .remove(index)
+            .expect("cached view index exists");
+        self.evicted_views
+            .retain(|(scope_id, name)| *scope_id != self.scope_id || name != target);
+        self.snapshot = cached.snapshot;
+        self.snapshot_view = cached.snapshot_view;
+        self.rows = cached.rows;
+        self.visible = cached.visible;
+        self.filter = cached.filter;
+        self.detail = cached.detail;
+        self.record_detail = cached.record_detail;
+        self.raw_view = cached.raw_view;
+        self.reveal_trace = cached.reveal_trace;
+        self.live_telemetry_samples = cached.live_telemetry_samples;
+        self.activity_after = cached.activity_after;
+        self.activity_events = cached.activity_events;
+        self.activity_follow = cached.activity_follow;
+        self.activity_gap = cached.activity_gap;
+        self.activity_reset_from = cached.activity_reset_from;
+        self.live_events = cached.live_events;
+        self.auto_live = cached.auto_live;
+        self.auto_log = cached.auto_log;
+        self.entity = cached.entity;
+        self.reason = cached.reason;
+        self.description = cached.description;
+        self.prompt = cached.prompt;
+        self.revision = cached.revision;
+        self.settings_draft = cached.settings_draft;
+        self.status = cached.status;
+    }
+    fn retain_background_result(&mut self, result: Completed) {
+        self.background_results.insert(result.request_id, result);
+        while self.background_results.len() > 32 {
+            if let Some(oldest) = self.background_results.keys().next().copied() {
+                self.background_results.remove(&oldest);
+            }
+        }
+    }
     fn submit(&mut self, ctx: &egui::Context, label: String, payload: Value) {
-        if !self.can_edit_context() {
+        if self.pending.is_some() || self.installation_open {
+            return;
+        }
+        let (key, mutating) = request_operation_key(&payload);
+        let conflict_scope = payload["args"]["root"]
+            .as_str()
+            .unwrap_or(&self.repo)
+            .to_owned();
+        if self.operation_conflicts_in_scope(&key, mutating, &conflict_scope) {
+            self.status = format!("{label} already running in this view.");
             return;
         }
         let probe = payload["op"] == "probe";
@@ -562,24 +837,37 @@ impl Desktop {
         if payload["op"] == "lifecycle" {
             self.last_probe = Instant::now() - Duration::from_secs(30);
         }
-        self.busy = Some(label.clone());
-        if let Ok(mut progress) = self.transfer_progress.lock() {
-            *progress = None;
-        }
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        let request_id = self.next_request_id;
+        let scope_id = self.scope_id;
+        let view_id = self.view_id;
+        self.operation_views.insert(request_id, view_id);
         let install = self.install.clone();
         let progress = Arc::clone(&self.transfer_progress);
         let progress_ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
-        self.receiver = Some(rx);
+        self.operations.push(RunningOperation {
+            request_id,
+            scope_id,
+            key,
+            conflict_scope,
+            label: label.clone(),
+            mutating,
+            receiver: rx,
+        });
+        self.sync_busy();
         let ctx = ctx.clone();
         thread::spawn(move || {
             let result = install.call(&payload, |update| {
                 if let Ok(mut progress) = progress.lock() {
-                    *progress = Some(update);
+                    progress.insert(request_id, update);
                 }
                 progress_ctx.request_repaint();
             });
             let _ = tx.send(Completed {
+                request_id,
+                scope_id,
+                view_id,
                 label,
                 result,
                 probe,
@@ -590,6 +878,16 @@ impl Desktop {
     }
     fn confirm(&mut self, label: &str, payload: Value) {
         if !self.can_edit_context() {
+            return;
+        }
+        let (key, mutating) = request_operation_key(&payload);
+        let conflict_scope = payload["args"]["root"]
+            .as_str()
+            .unwrap_or(&self.repo)
+            .to_owned();
+        if self.operation_conflicts_in_scope(&key, mutating, &conflict_scope) {
+            self.status =
+                format!("{label} conflicts with an operation already running in this view.");
             return;
         }
         self.pending = Some(Pending {
@@ -634,296 +932,341 @@ impl Desktop {
             .collect();
     }
     fn receive(&mut self) {
-        let result = self.receiver.as_ref().map(|rx| rx.try_recv());
-        match result {
-            Some(Ok(done)) => {
-                self.receiver = None;
-                self.busy = None;
-                if let Ok(mut progress) = self.transfer_progress.lock() {
-                    *progress = None;
+        let mut ready = None;
+        for (index, operation) in self.operations.iter().enumerate() {
+            match operation.receiver.try_recv() {
+                Ok(done) => {
+                    ready = Some((index, done));
+                    break;
                 }
-                match done.result {
-                    Ok(value) if done.probe => {
-                        self.service = value["online"].as_bool();
-                        self.last_probe = Instant::now();
-                    }
-                    Err(error) if done.probe => {
-                        self.service = None;
-                        self.status = format!("Status check: {error}");
-                        self.last_probe = Instant::now();
-                    }
-                    Ok(mut value) => {
-                        if done.label == "Overview" {
-                            summary::observe_live_telemetry(
-                                &mut self.live_telemetry_samples,
-                                &value,
-                            );
-                        }
-                        if done.label == "Project config" {
-                            let settings = value.get("settings").cloned();
-                            self.project_config_revision =
-                                value["config_revision"].as_str().unwrap_or("").to_owned();
-                            self.project_config_baseline = settings.clone();
-                            self.project_config_exclude_paths = settings
-                                .as_ref()
-                                .and_then(|s| s["exclude_paths"].as_array())
-                                .map(|rows| {
-                                    rows.iter()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                })
-                                .unwrap_or_default();
-                            self.project_config_force_include_paths = settings
-                                .as_ref()
-                                .and_then(|s| s["force_include_paths"].as_array())
-                                .map(|rows| {
-                                    rows.iter()
-                                        .filter_map(Value::as_str)
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                })
-                                .unwrap_or_default();
-                            self.project_config_model_profile = settings
-                                .as_ref()
-                                .and_then(|s| s["model_profile"].as_str())
-                                .unwrap_or("balanced")
-                                .to_owned();
-                        }
-                        if done.label.starts_with("Update .local-ai.toml: ")
-                            && value["success"] == true
-                        {
-                            self.project_config_revision =
-                                value["revision"].as_str().unwrap_or("").to_owned();
-                            self.project_config_baseline = None;
-                        }
-                        if done.label == "Service health" {
-                            self.last_log = Instant::now();
-                        }
-                        if done.live {
-                            self.last_live = Instant::now();
-                            if done.label == "Activity" {
-                                let requested_after = self.activity_after;
-                                let cursor = value["cursor"].as_i64().unwrap_or(requested_after);
-                                let oldest = value["oldest"].as_i64().unwrap_or(cursor);
-                                if cursor < requested_after {
-                                    self.activity_reset_from = Some(requested_after);
-                                    self.activity_gap = None;
-                                    self.activity_events.clear();
-                                } else if let Some(gap) = records::live_event_gap(
-                                    requested_after,
-                                    oldest,
-                                    value["events"][0]["seq"].as_i64(),
-                                ) {
-                                    self.activity_gap = Some(gap);
-                                }
-                                if let Some(events) = value["events"].as_array() {
-                                    records::merge_events(&mut self.activity_events, events, 500);
-                                }
-                                self.activity_after = cursor;
-                                value["events"] = Value::Array(self.activity_events.clone());
-                                value["desktop_event_buffer_limit"] = json!(500);
-                            } else {
-                                if value["controls"].as_array().is_some_and(|controls| {
-                                    controls.iter().any(|c| {
-                                        matches!(
-                                            c["kind"].as_str(),
-                                            Some("cursor_reset" | "replay_cursor_reset")
-                                        )
-                                    })
-                                }) {
-                                    self.live_events.clear();
-                                }
-                                if let Some(events) = value["events"].as_array() {
-                                    records::merge_events(&mut self.live_events, events, 500);
-                                }
-                                value["events"] = Value::Array(self.live_events.clone());
-                                value["desktop_event_buffer_limit"] = json!(500);
-                            }
-                        }
-                        self.rows.clear();
-                        self.reveal_trace = false;
-                        self.detail = None;
-                        self.record_detail = None;
-                        if done.label == "Instruction review" {
-                            let valid = value["success"] == true
-                                && value["action"] == "inspect"
-                                && value["manifest_sha256"].as_str().is_some_and(|d| {
-                                    d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())
-                                })
-                                && value["manifest"].as_str().is_some_and(|p| !p.is_empty());
-                            if valid {
-                                self.entity = value["manifest"].as_str().unwrap().to_owned();
-                                self.revision =
-                                    value["manifest_sha256"].as_str().unwrap().to_owned();
-                            } else {
-                                self.revision.clear();
-                            }
-                        }
-                        if matches!(
-                            done.label.as_str(),
-                            "Apply reviewed instructions" | "Restore original instructions"
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    ready = Some((
+                        index,
+                        Completed {
+                            request_id: operation.request_id,
+                            scope_id: operation.scope_id,
+                            view_id: self
+                                .operation_views
+                                .get(&operation.request_id)
+                                .copied()
+                                .unwrap_or(self.view_id),
+                            label: operation.label.clone(),
+                            result: Err("outcome unknown: worker disconnected".into()),
+                            probe: false,
+                            live: false,
+                        },
+                    ));
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let Some((index, done)) = ready else { return };
+        let operation = self.operations.remove(index);
+        let operation_view_id = self
+            .operation_views
+            .remove(&operation.request_id)
+            .unwrap_or(done.view_id);
+        self.sync_busy();
+        if let Ok(mut progress) = self.transfer_progress.lock() {
+            progress.remove(&operation.request_id);
+        }
+        if done.request_id != operation.request_id
+            || done.scope_id != operation.scope_id
+            || done.view_id != operation_view_id
+        {
+            let label = operation.label.clone();
+            let unknown = Completed {
+                request_id: operation.request_id,
+                scope_id: operation.scope_id,
+                view_id: operation_view_id,
+                label: label.clone(),
+                result: Err("outcome unknown: response identity mismatch".into()),
+                probe: false,
+                live: false,
+            };
+            self.retain_background_result(unknown);
+            self.status = identity_mismatch_status(&label);
+            return;
+        }
+        if done.scope_id != self.scope_id {
+            self.retain_background_result(done.clone());
+            let outcome = match &done.result {
+                Ok(value) if value["success"] == true => "completed successfully",
+                Ok(value) if value["success"] == false => "returned a failure",
+                Ok(_) => "returned a response",
+                Err(error) if error.contains("outcome unknown") => "has unknown outcome",
+                Err(_) => "failed",
+            };
+            self.status = retained_result_status(&done.label, outcome, true);
+            return;
+        }
+        if done.view_id != self.view_id && !done.probe {
+            self.retain_background_result(done.clone());
+            let outcome = match &done.result {
+                Ok(value) if value["success"] == true => "completed successfully",
+                Ok(value) if value["success"] == false => "returned a failure",
+                Ok(_) => "returned a response",
+                Err(error) if error.contains("outcome unknown") => "has unknown outcome",
+                Err(_) => "failed",
+            };
+            self.status = retained_result_status(&done.label, outcome, false);
+            return;
+        }
+        match done.result {
+            Ok(value) if done.probe => {
+                self.service = value["online"].as_bool();
+                self.last_probe = Instant::now();
+            }
+            Err(error) if done.probe => {
+                self.service = None;
+                self.status = format!("Status check: {error}");
+                self.last_probe = Instant::now();
+            }
+            Ok(mut value) => {
+                if done.label == "Overview" {
+                    summary::observe_live_telemetry(&mut self.live_telemetry_samples, &value);
+                }
+                if done.label == "Project config" {
+                    let settings = value.get("settings").cloned();
+                    self.project_config_revision =
+                        value["config_revision"].as_str().unwrap_or("").to_owned();
+                    self.project_config_baseline = settings.clone();
+                    self.project_config_exclude_paths = settings
+                        .as_ref()
+                        .and_then(|s| s["exclude_paths"].as_array())
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default();
+                    self.project_config_force_include_paths = settings
+                        .as_ref()
+                        .and_then(|s| s["force_include_paths"].as_array())
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default();
+                    self.project_config_model_profile = settings
+                        .as_ref()
+                        .and_then(|s| s["model_profile"].as_str())
+                        .unwrap_or("balanced")
+                        .to_owned();
+                }
+                if done.label.starts_with("Update .local-ai.toml: ") && value["success"] == true {
+                    self.project_config_revision =
+                        value["revision"].as_str().unwrap_or("").to_owned();
+                    self.project_config_baseline = None;
+                }
+                if done.label == "Service health" {
+                    self.last_log = Instant::now();
+                }
+                if done.live {
+                    self.last_live = Instant::now();
+                    if done.label == "Activity" {
+                        let requested_after = self.activity_after;
+                        let cursor = value["cursor"].as_i64().unwrap_or(requested_after);
+                        let oldest = value["oldest"].as_i64().unwrap_or(cursor);
+                        if cursor < requested_after {
+                            self.activity_reset_from = Some(requested_after);
+                            self.activity_gap = None;
+                            self.activity_events.clear();
+                        } else if let Some(gap) = records::live_event_gap(
+                            requested_after,
+                            oldest,
+                            value["events"][0]["seq"].as_i64(),
                         ) {
-                            self.revision.clear();
+                            self.activity_gap = Some(gap);
                         }
-                        if done.label == "Plan detail" {
-                            self.plan_draft =
-                                PlanDraft::from_response(&value, &self.entity, &self.plan_task);
-                            self.revision = if value["plan"]["id"].as_str()
-                                == Some(self.entity.as_str())
-                                && value["success"] == true
-                            {
-                                value["file_revision"].as_str().unwrap_or("").to_owned()
-                            } else {
-                                String::new()
-                            };
+                        if let Some(events) = value["events"].as_array() {
+                            records::merge_events(&mut self.activity_events, events, 500);
                         }
-                        if matches!(
-                            done.label.as_str(),
-                            "Update plan"
-                                | "Edit plan task"
-                                | "Add plan task"
-                                | "Delete plan task"
-                                | "Move plan task"
-                                | "Archive plan"
-                                | "Bind execution task"
-                        ) {
-                            self.plan_draft = None;
-                            self.revision.clear();
+                        self.activity_after = cursor;
+                        value["events"] = Value::Array(self.activity_events.clone());
+                        value["desktop_event_buffer_limit"] = json!(500);
+                    } else {
+                        if value["controls"].as_array().is_some_and(|controls| {
+                            controls.iter().any(|c| {
+                                matches!(
+                                    c["kind"].as_str(),
+                                    Some("cursor_reset" | "replay_cursor_reset")
+                                )
+                            })
+                        }) {
+                            self.live_events.clear();
                         }
-                        if done.label == "Settings" {
-                            self.settings_draft = settings::Draft::from_response(&value);
+                        if let Some(events) = value["events"].as_array() {
+                            records::merge_events(&mut self.live_events, events, 500);
                         }
-                        if done.label == "Save settings"
-                            || done.label == "Reset configuration overrides"
-                        {
-                            self.settings_draft = settings::Draft::default();
-                        }
-                        if matches!(done.label.as_str(), "Run events" | "Trace index") {
-                            value = trace::sanitize(&value);
-                        }
-                        if done.label == "Trace content" {
-                            // Do not flatten arbitrary stored text into searchable or copyable rows.
-                            self.rows.clear();
-                        } else if done.label == "Export encrypted diagnostics" {
-                            // Keep the password only in the explicit receipt, never
-                            // in the generic search/filter/copy field projection.
-                            let mut receipt = value.clone();
-                            if let Some(fields) = receipt.as_object_mut() {
-                                fields.remove("archive_password");
-                            }
-                            flatten(&receipt, "", 0, &mut self.rows);
-                        } else if done.label == "Trace detail"
-                            || done.label == "Trace index"
-                            || done.label == "Trace metrics"
-                        {
-                            flatten(&trace::sanitize(&value), "", 0, &mut self.rows);
-                        } else {
-                            flatten(&value, "", 0, &mut self.rows);
-                        }
-                        if done.label == "Operator catalog" {
-                            self.operator_catalog =
-                                value["operations"].as_array().cloned().unwrap_or_default();
-                        }
-                        if let Some((digest, revision)) =
-                            knowledge_preview_values(&done.label, &value)
-                        {
-                            self.knowledge_preview_digest = digest.into();
-                            self.knowledge_handoff_revision = revision.unwrap_or_default().into();
-                        }
-                        if done.label == "Updates" {
-                            self.update_version = value
-                                .pointer("/check/target_version")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .into();
-                            self.update_revision = value
-                                .pointer("/check/revision")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .into();
-                        }
-                        if done.label == "Agent event stream" {
-                            if let Some(cursor) = value["next_seq"].as_i64() {
-                                self.event_cursor = cursor;
-                            }
-                        }
-                        self.snapshot = Some(value);
-                        self.snapshot_view = done.label.clone();
-                        self.refilter();
-                        self.status = format!(
-                            "{}: {}{}",
-                            done.label,
-                            if self
-                                .snapshot
-                                .as_ref()
-                                .is_some_and(|v| v["success"] == false)
-                            {
-                                "operation failed — inspect details"
-                            } else {
-                                "response received"
-                            },
-                            if self.rows.len() >= MAX_ROWS {
-                                " (display capped)"
-                            } else {
-                                ""
-                            }
-                        );
-                        if done.label == "Inspect task contract"
-                            && self
-                                .snapshot
-                                .as_ref()
-                                .is_some_and(|value| value["success"] == true)
-                        {
-                            let task = self
-                                .snapshot
-                                .as_ref()
-                                .and_then(|value| value.get("task"))
-                                .cloned();
-                            let loaded = task.is_some_and(|task| self.load_task_contract(&task));
-                            if loaded {
-                                self.status = format!(
-                                    "Task contract loaded at revision {}",
-                                    self.task_contract_revision,
-                                );
-                            }
-                        }
+                        value["events"] = Value::Array(self.live_events.clone());
+                        value["desktop_event_buffer_limit"] = json!(500);
                     }
-                    Err(error) => {
-                        // A failed load/mutation must not leave a previously
-                        // successful snapshot looking current or enable another
-                        // write against its stale plan revision.
-                        self.clear_response();
-                        if done.label == "Overview" {
-                            self.live_telemetry_samples.clear();
-                        }
-                        self.plan_draft = None;
+                }
+                self.rows.clear();
+                self.reveal_trace = false;
+                self.detail = None;
+                self.record_detail = None;
+                if done.label == "Instruction review" {
+                    let valid = value["success"] == true
+                        && value["action"] == "inspect"
+                        && value["manifest_sha256"].as_str().is_some_and(|d| {
+                            d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                        && value["manifest"].as_str().is_some_and(|p| !p.is_empty());
+                    if valid {
+                        self.entity = value["manifest"].as_str().unwrap().to_owned();
+                        self.revision = value["manifest_sha256"].as_str().unwrap().to_owned();
+                    } else {
                         self.revision.clear();
-                        self.settings_draft = settings::Draft::default();
-                        self.update_version.clear();
-                        self.update_revision.clear();
-                        if done.live {
-                            self.last_live = Instant::now();
-                        }
-                        self.status =
-                            format!("{}: {error} — reload to obtain fresh state", done.label);
+                    }
+                }
+                if matches!(
+                    done.label.as_str(),
+                    "Apply reviewed instructions" | "Restore original instructions"
+                ) {
+                    self.revision.clear();
+                }
+                if done.label == "Plan detail" {
+                    self.plan_draft =
+                        PlanDraft::from_response(&value, &self.entity, &self.plan_task);
+                    self.revision = if value["plan"]["id"].as_str() == Some(self.entity.as_str())
+                        && value["success"] == true
+                    {
+                        value["file_revision"].as_str().unwrap_or("").to_owned()
+                    } else {
+                        String::new()
+                    };
+                }
+                if matches!(
+                    done.label.as_str(),
+                    "Update plan"
+                        | "Edit plan task"
+                        | "Add plan task"
+                        | "Delete plan task"
+                        | "Move plan task"
+                        | "Archive plan"
+                        | "Bind execution task"
+                ) {
+                    self.plan_draft = None;
+                    self.revision.clear();
+                }
+                if done.label == "Settings" {
+                    self.settings_draft = settings::Draft::from_response(&value);
+                }
+                if done.label == "Save settings" || done.label == "Reset configuration overrides" {
+                    self.settings_draft = settings::Draft::default();
+                }
+                if matches!(done.label.as_str(), "Run events" | "Trace index") {
+                    value = trace::sanitize(&value);
+                }
+                if done.label == "Trace content" {
+                    // Do not flatten arbitrary stored text into searchable or copyable rows.
+                    self.rows.clear();
+                } else if done.label == "Export encrypted diagnostics" {
+                    // Keep the password only in the explicit receipt, never
+                    // in the generic search/filter/copy field projection.
+                    let mut receipt = value.clone();
+                    if let Some(fields) = receipt.as_object_mut() {
+                        fields.remove("archive_password");
+                    }
+                    flatten(&receipt, "", 0, &mut self.rows);
+                } else if done.label == "Trace detail"
+                    || done.label == "Trace index"
+                    || done.label == "Trace metrics"
+                {
+                    flatten(&trace::sanitize(&value), "", 0, &mut self.rows);
+                } else {
+                    flatten(&value, "", 0, &mut self.rows);
+                }
+                if done.label == "Operator catalog" {
+                    self.operator_catalog =
+                        value["operations"].as_array().cloned().unwrap_or_default();
+                }
+                if let Some((digest, revision)) = knowledge_preview_values(&done.label, &value) {
+                    self.knowledge_preview_digest = digest.into();
+                    self.knowledge_handoff_revision = revision.unwrap_or_default().into();
+                }
+                if done.label == "Updates" {
+                    self.update_version = value
+                        .pointer("/check/target_version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into();
+                    self.update_revision = value
+                        .pointer("/check/revision")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into();
+                }
+                if done.label == "Agent event stream" {
+                    if let Some(cursor) = value["next_seq"].as_i64() {
+                        self.event_cursor = cursor;
+                    }
+                }
+                self.snapshot = Some(value);
+                self.snapshot_view = done.label.clone();
+                self.refilter();
+                self.status = format!(
+                    "{}: {}{}",
+                    done.label,
+                    if self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|v| v["success"] == false)
+                    {
+                        "operation failed — inspect details"
+                    } else {
+                        "response received"
+                    },
+                    if self.rows.len() >= MAX_ROWS {
+                        " (display capped)"
+                    } else {
+                        ""
+                    }
+                );
+                if done.label == "Inspect task contract"
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|value| value["success"] == true)
+                {
+                    let task = self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|value| value.get("task"))
+                        .cloned();
+                    let loaded = task.is_some_and(|task| self.load_task_contract(&task));
+                    if loaded {
+                        self.status = format!(
+                            "Task contract loaded at revision {}",
+                            self.task_contract_revision,
+                        );
                     }
                 }
             }
-            Some(Err(mpsc::TryRecvError::Disconnected)) => {
-                self.busy = None;
-                self.receiver = None;
+            Err(error) => {
+                // A failed load/mutation must not leave a previously
+                // successful snapshot looking current or enable another
+                // write against its stale plan revision.
                 self.clear_response();
+                if done.label == "Overview" {
+                    self.live_telemetry_samples.clear();
+                }
                 self.plan_draft = None;
                 self.revision.clear();
                 self.settings_draft = settings::Draft::default();
                 self.update_version.clear();
                 self.update_revision.clear();
-                self.status =
-                    "Operation worker disconnected; outcome unknown. Reload before retrying."
-                        .into();
+                if done.live {
+                    self.last_live = Instant::now();
+                }
+                self.status = format!("{}: {error} — reload to obtain fresh state", done.label);
             }
-            _ => {}
         }
     }
     fn lifecycle(&mut self, ctx: &egui::Context, action: &str) {
@@ -954,6 +1297,10 @@ impl Desktop {
     // A root or installation switch invalidates all scope-bound selection and
     // continuation state, not just the visible rows.
     fn reset_scope(&mut self) {
+        self.scope_id = self.scope_id.wrapping_add(1);
+        self.view_id = self.view_id.wrapping_add(1);
+        self.view_cache.clear();
+        self.evicted_views.clear();
         self.clear_response();
         self.pending = None;
         self.entity.clear();
@@ -1120,22 +1467,21 @@ impl Desktop {
         self.task_contract_revision = revision.to_string();
         true
     }
-    // A view change must not reuse a different view's selection, edit draft,
-    // history cursor, or mutation fields. Keep only installation-wide preferences.
     fn navigate(&mut self, page: usize, view: usize) {
-        if !self.can_edit_context() || (self.page == page && self.view == view) {
+        if !self.can_navigate() || (self.page == page && self.view == view) {
             return;
         }
-        self.reset_scope();
-        self.settings_draft = settings::Draft::default();
+        self.cache_current_view();
+        self.view_id = self.view_id.wrapping_add(1);
         self.page = page;
         self.view = view;
+        self.restore_view(page, view);
     }
     fn open_project(&mut self, ctx: &egui::Context, root: String) {
         self.open_project_view(ctx, root, "Project config");
     }
     fn open_project_view(&mut self, ctx: &egui::Context, root: String, target: &str) {
-        if !self.can_edit_context() {
+        if !self.can_navigate() {
             return;
         }
         self.reset_scope();
@@ -1153,16 +1499,11 @@ impl Desktop {
         self.refresh(ctx);
     }
     fn open_linked_trace(&mut self, ctx: &egui::Context, id: String) {
-        if !self.can_edit_context() {
+        if !self.can_navigate() {
             return;
         }
         self.reset_scope();
-        self.page = 1;
-        self.view = PAGES[1]
-            .1
-            .iter()
-            .position(|view| *view == "Trace index")
-            .expect("Trace index view");
+        (self.page, self.view) = view_destination("Trace index").expect("Trace index view");
         self.entity = id;
         self.trace_cursor = 0;
         self.trace_before = 0;
@@ -1179,7 +1520,7 @@ impl Desktop {
         );
     }
     fn open_request_trace_search(&mut self, ctx: &egui::Context, request_id: String) {
-        if !self.can_edit_context() || request_id.trim().is_empty() {
+        if !self.can_navigate() || request_id.trim().is_empty() {
             return;
         }
         let Some((page, view)) = view_destination("Trace index") else {
@@ -1248,7 +1589,28 @@ impl Desktop {
         self.refresh(ctx);
     }
     fn can_edit_context(&self) -> bool {
-        self.busy.is_none() && self.pending.is_none() && !self.installation_open
+        self.pending.is_none() && !self.installation_open
+    }
+    fn operation_conflicts(&self, key: &str) -> bool {
+        key == "mutation" && self.operations.iter().any(|operation| operation.mutating)
+    }
+    fn operation_conflicts_in_scope(
+        &self,
+        key: &str,
+        mutating: bool,
+        conflict_scope: &str,
+    ) -> bool {
+        self.operations.iter().any(|operation| {
+            operation.key == key
+                && if mutating {
+                    operation.mutating && operation.conflict_scope == conflict_scope
+                } else {
+                    operation.scope_id == self.scope_id
+                }
+        })
+    }
+    fn can_navigate(&self) -> bool {
+        self.pending.is_none() && !self.installation_open
     }
     fn memory_args(&self, op: &str) -> Value {
         let mut args = json!({"root": self.repo, "scope": self.memory_scope});
@@ -1560,5 +1922,24 @@ mod bounded_adapter_tests {
             .fraction(),
             1.0
         );
+    }
+}
+
+#[cfg(test)]
+mod async_status_tests {
+    use super::*;
+
+    #[test]
+    fn user_status_uses_operation_labels_without_request_ids() {
+        let mismatch = identity_mismatch_status("Plan board");
+        let previous_view = retained_result_status("Plan board", "completed successfully", false);
+        let previous_scope = retained_result_status("Plan board", "failed", true);
+
+        assert!(mismatch.contains("Plan board") && mismatch.contains("outcome unknown"));
+        assert!(previous_view.contains("previous view; result retained"));
+        assert!(previous_scope.contains("previous repository scope; result retained"));
+        for message in [mismatch, previous_view, previous_scope] {
+            assert!(!message.contains("request "));
+        }
     }
 }

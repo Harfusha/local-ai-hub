@@ -1,5 +1,24 @@
 use super::super::*;
 
+fn knowledge_action_disabled_reason(
+    root_ready: bool,
+    inputs_ready: bool,
+    registered: bool,
+    unique_operation_id: bool,
+) -> Option<&'static str> {
+    if !root_ready {
+        Some("Select a repository root before using this action.")
+    } else if !registered {
+        Some("This action is not available in the loaded Hub operator catalog.")
+    } else if !unique_operation_id {
+        Some("Choose an operation ID that is not assigned to another mutation.")
+    } else if !inputs_ready {
+        Some("Complete the required fields above to enable this action.")
+    } else {
+        None
+    }
+}
+
 impl Desktop {
     fn knowledge_button(
         &mut self,
@@ -25,9 +44,12 @@ impl Desktop {
             self.knowledge_handoff_export_operation_id.as_str(),
         ];
         let unique_operation_id = knowledge_operation_id_is_unique(operation_id, &known_ids);
-        if !unique_operation_id {
-            ui.small("This operation ID is already assigned to another mutation.");
-        }
+        let disabled_reason = knowledge_action_disabled_reason(
+            root_ready,
+            inputs_ready,
+            registered,
+            unique_operation_id,
+        );
         if ui
             .add_enabled(
                 root_ready && inputs_ready && registered && unique_operation_id,
@@ -44,12 +66,17 @@ impl Desktop {
             }
             self.run_operator_operation(ctx, operation, fields);
         }
+        if let Some(reason) = disabled_reason {
+            ui.small(reason);
+        }
     }
 
     pub(super) fn knowledge(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small("Repository knowledge and handoff workflows. Every action uses the fixed local CLI catalog.");
+        ui.heading("Repository knowledge");
+        ui.small("Search, review, and hand off repository knowledge. Actions are limited to the loaded local operator catalog.");
         if self.operator_catalog.is_empty() {
-            if ui.button("Load knowledge workflows").clicked() {
+            ui.label("Knowledge actions have not been loaded.");
+            if ui.button("Load knowledge actions").clicked() {
                 self.refresh(ctx);
             }
             return;
@@ -80,11 +107,13 @@ impl Desktop {
                     true,
                 );
             });
-            ui.horizontal(|ui| {
-                ui.label("Query");
-                ui.text_edit_singleline(&mut self.knowledge_query);
-                ui.label("Limit");
-                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=1000));
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Query");
+                ui.text_edit_singleline(&mut self.knowledge_query)
+                    .labelled_by(label.id);
+                let label = ui.label("Result limit");
+                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=1000))
+                    .labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -97,11 +126,13 @@ impl Desktop {
         });
 
         ui.collapsing("Repository changes", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Base revision");
-                ui.text_edit_singleline(&mut self.knowledge_base);
-                ui.label("Head revision");
-                ui.text_edit_singleline(&mut self.knowledge_head);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Base revision");
+                ui.text_edit_singleline(&mut self.knowledge_base)
+                    .labelled_by(label.id);
+                let label = ui.label("Head revision");
+                ui.text_edit_singleline(&mut self.knowledge_head)
+                    .labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -111,8 +142,9 @@ impl Desktop {
                 json!({"base":self.knowledge_base,"head":self.knowledge_head}),
                 !self.knowledge_base.trim().is_empty(),
             );
-            ui.label("Changed repository-relative paths, one per line");
-            ui.text_edit_multiline(&mut self.knowledge_paths);
+            let label = ui.label("Changed repository-relative paths, one per line");
+            ui.text_edit_multiline(&mut self.knowledge_paths)
+                .labelled_by(label.id);
             self.knowledge_button(
                 ui,
                 ctx,
@@ -124,11 +156,11 @@ impl Desktop {
         });
 
         ui.collapsing("Finding remediation", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Finding ID");
-                ui.text_edit_singleline(&mut self.knowledge_finding);
-                ui.label("Subject digest");
-                ui.text_edit_singleline(&mut self.knowledge_subject);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Finding ID");
+                ui.text_edit_singleline(&mut self.knowledge_finding).labelled_by(label.id);
+                let label = ui.label("Subject digest");
+                ui.text_edit_singleline(&mut self.knowledge_subject).labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -138,9 +170,9 @@ impl Desktop {
                 json!({"finding-id":self.knowledge_finding,"subject-digest":self.knowledge_subject}),
                 !self.knowledge_finding.trim().is_empty() && !self.knowledge_subject.trim().is_empty(),
             );
-            ui.horizontal(|ui| {
-                ui.label("Agent OS task ID");
-                ui.text_edit_singleline(&mut self.knowledge_task_id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Agent OS task ID");
+                ui.text_edit_singleline(&mut self.knowledge_task_id).labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -155,9 +187,9 @@ impl Desktop {
         });
 
         ui.collapsing("Knowledge records", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Project UUID");
-                ui.text_edit_singleline(&mut self.knowledge_project_id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Project UUID");
+                ui.text_edit_singleline(&mut self.knowledge_project_id).labelled_by(label.id);
                 ui.label("Mode");
                 egui::ComboBox::from_label("Knowledge mode")
                     .selected_text(&self.knowledge_mode)
@@ -167,9 +199,9 @@ impl Desktop {
                         }
                     });
             });
-            ui.horizontal(|ui| {
-                ui.label("Initialization operation ID (reuse only to retry)");
-                ui.text_edit_singleline(&mut self.knowledge_init_operation_id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Initialization operation ID (reuse only to retry)");
+                ui.text_edit_singleline(&mut self.knowledge_init_operation_id).labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -180,9 +212,9 @@ impl Desktop {
                 true,
             );
 
-            ui.horizontal(|ui| {
-                ui.label("Record JSON");
-                ui.text_edit_singleline(&mut self.knowledge_record_file);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Record JSON file");
+                ui.text_edit_singleline(&mut self.knowledge_record_file).labelled_by(label.id);
                 if ui.button("Browse…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("JSON files", &["json"])
@@ -192,11 +224,11 @@ impl Desktop {
                     }
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("Expected revision (blank for create)");
-                ui.text_edit_singleline(&mut self.knowledge_revision);
-                ui.label("Save operation ID (reuse only to retry)");
-                ui.text_edit_singleline(&mut self.knowledge_save_operation_id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Expected revision (blank for create)");
+                ui.text_edit_singleline(&mut self.knowledge_revision).labelled_by(label.id);
+                let label = ui.label("Save operation ID (reuse only to retry)");
+                ui.text_edit_singleline(&mut self.knowledge_save_operation_id).labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -215,13 +247,15 @@ impl Desktop {
                 !self.knowledge_record_file.trim().is_empty(),
             );
 
-            ui.horizontal(|ui| {
-                ui.label("Finding ID");
-                ui.text_edit_singleline(&mut self.knowledge_finding);
-                ui.label("Subject digest");
-                ui.text_edit_singleline(&mut self.knowledge_subject);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Finding ID");
+                ui.text_edit_singleline(&mut self.knowledge_finding)
+                    .labelled_by(label.id);
+                let label = ui.label("Subject digest");
+                ui.text_edit_singleline(&mut self.knowledge_subject)
+                    .labelled_by(label.id);
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Decision");
                 egui::ComboBox::from_label("Knowledge decision")
                     .selected_text(&self.knowledge_decision)
@@ -230,14 +264,17 @@ impl Desktop {
                             ui.selectable_value(&mut self.knowledge_decision, decision.into(), decision);
                         }
                     });
-                ui.label("Expected revision");
-                ui.text_edit_singleline(&mut self.knowledge_revision);
+                let label = ui.label("Expected revision");
+                ui.text_edit_singleline(&mut self.knowledge_revision)
+                    .labelled_by(label.id);
             });
-            ui.label("Reason for review decision");
-            ui.text_edit_multiline(&mut self.knowledge_reason);
-            ui.horizontal(|ui| {
-                ui.label("Review operation ID (reuse only to retry)");
-                ui.text_edit_singleline(&mut self.knowledge_review_operation_id);
+            let label = ui.label("Reason for review decision");
+            ui.text_edit_multiline(&mut self.knowledge_reason)
+                .labelled_by(label.id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Review operation ID (reuse only to retry)");
+                ui.text_edit_singleline(&mut self.knowledge_review_operation_id)
+                    .labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -253,15 +290,16 @@ impl Desktop {
 
         ui.collapsing("Batch operations and projection", |ui| {
             ui.label("Preview digest is captured from the latest successful preview.");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Preview digest");
                 ui.monospace(if self.knowledge_preview_digest.is_empty() {
                     "Run preview first"
                 } else {
                     &self.knowledge_preview_digest
                 });
-                ui.label("Batch operation ID (retain for recovery)");
-                ui.text_edit_singleline(&mut self.knowledge_batch_operation_id);
+                let label = ui.label("Batch operation ID (retain for recovery)");
+                ui.text_edit_singleline(&mut self.knowledge_batch_operation_id)
+                    .labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -294,9 +332,10 @@ impl Desktop {
         });
 
         ui.collapsing("Task handoffs", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Maximum handoffs");
-                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=1000));
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Maximum handoffs");
+                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=1000))
+                    .labelled_by(label.id);
                 self.knowledge_button(
                     ui,
                     ctx,
@@ -306,9 +345,10 @@ impl Desktop {
                     true,
                 );
             });
-            ui.horizontal(|ui| {
-                ui.label("Preflight task limit");
-                ui.add(egui::DragValue::new(&mut self.knowledge_handoff_limit).range(1..=64));
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Preflight task limit");
+                ui.add(egui::DragValue::new(&mut self.knowledge_handoff_limit).range(1..=64))
+                    .labelled_by(label.id);
                 self.knowledge_button(
                     ui,
                     ctx,
@@ -318,9 +358,10 @@ impl Desktop {
                     true,
                 );
             });
-            ui.horizontal(|ui| {
-                ui.label("Task ID");
-                ui.text_edit_singleline(&mut self.knowledge_task_id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Task ID");
+                ui.text_edit_singleline(&mut self.knowledge_task_id)
+                    .labelled_by(label.id);
                 ui.checkbox(&mut self.knowledge_historical, "Include historical verification");
             });
             self.knowledge_button(
@@ -331,7 +372,7 @@ impl Desktop {
                 json!({"task-id":self.knowledge_task_id,"include-historical-verification":self.knowledge_historical}),
                 !self.knowledge_task_id.trim().is_empty(),
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Expected revision");
                 ui.monospace(if self.knowledge_handoff_revision.is_empty() {
                     "Run preview first"
@@ -344,8 +385,9 @@ impl Desktop {
                 } else {
                     &self.knowledge_preview_digest
                 });
-                ui.label("Export operation ID (reuse only to retry)");
-                ui.text_edit_singleline(&mut self.knowledge_handoff_export_operation_id);
+                let label = ui.label("Export operation ID (reuse only to retry)");
+                ui.text_edit_singleline(&mut self.knowledge_handoff_export_operation_id)
+                    .labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -359,9 +401,10 @@ impl Desktop {
                     && !self.knowledge_handoff_export_operation_id.trim().is_empty(),
             );
 
-            ui.horizontal(|ui| {
-                ui.label("Handoff ID");
-                ui.text_edit_singleline(&mut self.knowledge_handoff_id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Handoff ID");
+                ui.text_edit_singleline(&mut self.knowledge_handoff_id)
+                    .labelled_by(label.id);
             });
             self.knowledge_button(
                 ui,
@@ -371,9 +414,10 @@ impl Desktop {
                 json!({"handoff-id":self.knowledge_handoff_id}),
                 !self.knowledge_handoff_id.trim().is_empty(),
             );
-            ui.horizontal(|ui| {
-                ui.label("Resume task ID");
-                ui.text_edit_singleline(&mut self.knowledge_task_id);
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Resume task ID");
+                ui.text_edit_singleline(&mut self.knowledge_task_id)
+                    .labelled_by(label.id);
                 ui.label("Expected revision");
                 ui.monospace(if self.knowledge_handoff_revision.is_empty() {
                     "Run preview first"
@@ -393,5 +437,34 @@ impl Desktop {
                     && !self.knowledge_preview_digest.trim().is_empty(),
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::knowledge_action_disabled_reason;
+
+    #[test]
+    fn knowledge_actions_explain_why_they_are_disabled() {
+        assert_eq!(
+            knowledge_action_disabled_reason(false, false, false, false),
+            Some("Select a repository root before using this action.")
+        );
+        assert_eq!(
+            knowledge_action_disabled_reason(true, true, false, true),
+            Some("This action is not available in the loaded Hub operator catalog.")
+        );
+        assert_eq!(
+            knowledge_action_disabled_reason(true, true, true, false),
+            Some("Choose an operation ID that is not assigned to another mutation.")
+        );
+        assert_eq!(
+            knowledge_action_disabled_reason(true, false, true, true),
+            Some("Complete the required fields above to enable this action.")
+        );
+        assert_eq!(
+            knowledge_action_disabled_reason(true, true, true, true),
+            None
+        );
     }
 }

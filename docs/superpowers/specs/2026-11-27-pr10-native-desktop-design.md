@@ -60,3 +60,15 @@ The user's latest instruction overrides any conflicting text in the original goa
 - PR #10 is actually merged to master and current post-merge state is verified.
 
 Any reduction or exception requires direct user instruction. External credentials/platform availability may block only corresponding signing/runtime evidence; finish independent work without inventing evidence.
+
+## Additional UX redesign scope (2026-11-29)
+
+This additive user request preserves every original requirement and the binding no-legacy rule above. Before changing screens, build a workflow inventory from current source and supported CLI/HTTP/MCP contracts. Classify every relevant historic and current workflow as: implemented and verified; implemented but unverified; technically available but UX-incomplete; missing; or not applicable/cancelled. Check PR #11/#12 contributions against canonical current code and integrate verified work rather than duplicating it.
+
+Use a compact information architecture around Home, Projects, Work, Knowledge, Models, Diagnostics, and Settings, changing it only when source evidence warrants. Connect project identity (root, branch, worktree) through plan, task, run, verification, result/error, and trace. Common work must not require CLI, raw JSON, or internal IDs; backend contracts remain authoritative. Extend the backend project-settings allowlist when needed; Rust must not directly write config or databases.
+
+First complete and visually inspect representative Home, project-detail, and task/run-detail flows; then carry their shared components and interaction patterns across all supported workflows. Provide consistent light/dark/system themes, adaptable panels, readable tables and long values, keyboard and screen-reader access, and explicit empty/loading/error/offline/stale states. Include first-run setup and reliable resume state.
+
+Persist view state across ordinary navigation while isolating data when scope changes. Replace the global busy lock with per-operation state: permit navigation during nonconflicting operations; fence late results by request and scope; report cancellation only when the underlying operation actually stopped. Closing the window must not stop the Hub.
+
+Measure idle, active, minimized, large-list, and long-run behavior with platform, method, and concrete results. Targets: first window under 500 ms, usable under 1 s, idle CPU below 1% of one core, RSS near 120 MiB. Record actual UI screenshots and a scenario table. No performance or visual claim without current evidence. Run targeted tests while implementing; defer complete suites until all implementation is done.

@@ -1,5 +1,21 @@
 use super::super::*;
 
+fn ollama_inventory_status(snapshot: Option<&Value>) -> &'static str {
+    match snapshot {
+        None => "Model inventory has not been loaded. Refresh to check installed models.",
+        Some(data) if data["success"] != true => {
+            "Model inventory is unavailable. Check the Hub and Ollama connection, then refresh."
+        }
+        Some(data) => match data["models"].as_array() {
+            Some(models) if models.is_empty() => "No models are installed in Ollama.",
+            Some(_) => {
+                "Installed-model inventory loaded. Configured routes do not confirm availability."
+            }
+            None => "Installed-model inventory is unknown. Refresh to retrieve model data.",
+        },
+    }
+}
+
 fn evaluation_result_select(ui: &mut egui::Ui, label: &str, value: &mut Option<bool>) {
     egui::ComboBox::from_label(label)
         .selected_text(match *value {
@@ -35,19 +51,37 @@ impl Desktop {
                             ui.strong("Configured value");
                             ui.end_row();
                             for (key, value) in entries {
-                                ui.label(key);
-                                ui.monospace(value);
+                                ui.add(egui::Label::new(key).wrap_mode(egui::TextWrapMode::Wrap));
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(value).monospace())
+                                        .wrap_mode(egui::TextWrapMode::Wrap),
+                                );
                                 ui.end_row();
                             }
                         });
                 }
             } else {
-                ui.small("Load / refresh to read the current configuration.");
+                ui.small("Configuration has not been loaded for this view. Use Refresh to read the current values.");
             }
             return;
         }
         if self.current() == "Ollama management" {
-            ui.small("Ollama only. Pull downloads a model through the configured backend; it can take several minutes. Delete is restricted to a confirmed non-resident installed model.");
+            ui.heading("Ollama model management");
+            ui.small("Pull downloads a model through the configured backend and can take several minutes. Delete requires an exact installed model with verified non-resident status.");
+            let inventory = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Ollama management");
+            ui.label(ollama_inventory_status(inventory));
+            if inventory.is_some_and(|data| data["success"] == true) {
+                ui.label(
+                    if inventory.is_some_and(|data| data["running_status_available"] == true) {
+                        "Resident status is available."
+                    } else {
+                        "Resident status is unknown; deletion stays disabled."
+                    },
+                );
+            }
             let label = ui.label("Exact model name (including tag)");
             ui.text_edit_singleline(&mut self.entity)
                 .labelled_by(label.id);
@@ -95,12 +129,6 @@ impl Desktop {
                     );
                 }
             });
-            if self.snapshot.as_ref().is_some_and(|data| {
-                self.snapshot_view == "Ollama management"
-                    && data["running_status_available"] != true
-            }) {
-                ui.small("Resident status unavailable; deletion disabled.");
-            }
             return;
         }
         if self.current() != "Benchmark" {
@@ -339,5 +367,26 @@ impl Desktop {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ollama_inventory_status;
+    use serde_json::json;
+
+    #[test]
+    fn ollama_inventory_states_do_not_infer_availability_from_configuration() {
+        assert!(ollama_inventory_status(None).contains("not been loaded"));
+        assert!(ollama_inventory_status(Some(&json!({"success": false}))).contains("unavailable"));
+        assert!(
+            ollama_inventory_status(Some(&json!({"success": true, "models": []})))
+                .contains("No models")
+        );
+        assert!(ollama_inventory_status(Some(
+            &json!({"success": true, "models": [{"name":"qwen"}]})
+        ))
+        .contains("do not confirm availability"));
+        assert!(ollama_inventory_status(Some(&json!({"success": true}))).contains("unknown"));
     }
 }

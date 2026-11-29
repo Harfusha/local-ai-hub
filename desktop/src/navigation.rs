@@ -1,7 +1,8 @@
 pub(super) const PAGES: &[(&str, &[&str])] = &[
-    ("Overview", &["Overview", "Hardware", "GPU"]),
+    ("Home", &["Overview", "Activity", "Agent event stream"]),
+    ("Projects", &["Projects", "Project config"]),
     (
-        "Requests",
+        "Work",
         &[
             "Requests",
             "Active requests",
@@ -12,36 +13,28 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Trace index",
             "Endpoint analytics",
             "Telemetry history",
-        ],
-    ),
-    (
-        "Tasks",
-        &[
             "Tasks",
-            "Memory",
+            "Run history",
             "Incidents",
             "Vision review",
-            "Run history",
-        ],
-    ),
-    (
-        "Coordination",
-        &[
             "Plans",
             "Plan board",
             "Semaphores",
             "File leases",
             "Worktrees",
             "Session briefing",
+            "Commands",
+            "Approved actions",
         ],
     ),
-    ("Projects", &["Projects", "Project config"]),
-    ("Commands", &["Commands", "Approved actions", "Worktrees"]),
+    ("Knowledge", &["Knowledge", "Memory"]),
     (
-        "Models & search",
+        "Models",
         &[
             "Models & search",
             "Search workspaces",
+            "Hardware",
+            "GPU",
             "Model configuration",
             "Model inventory",
             "Resident inventory",
@@ -58,7 +51,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "Service health",
+        "Diagnostics",
         &[
             "Runtime health",
             "Service health",
@@ -69,6 +62,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Audit",
             "Agent storage",
             "Maintenance",
+            "Project and diagnostics archives",
         ],
     ),
     (
@@ -82,9 +76,6 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "Instruction compression",
         ],
     ),
-    ("Activity", &["Activity", "Agent event stream"]),
-    ("Transfers", &["Project and diagnostics archives"]),
-    ("Knowledge", &["Knowledge"]),
 ];
 
 pub(super) fn knowledge_operation_id_is_unique(operation_id: &str, known_ids: &[&str]) -> bool {

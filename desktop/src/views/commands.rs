@@ -55,20 +55,7 @@ fn command_active_rows(snapshot: &Value) -> Option<Vec<String>> {
                     .and_then(Value::as_u64)
                     .map(|age| format!("{age} ms"))
                     .unwrap_or_else(|| "age unavailable".into());
-                let id: String = entry
-                    .get("execution_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .chars()
-                    .filter(char::is_ascii_hexdigit)
-                    .take(8)
-                    .collect();
-                let id = if id.is_empty() {
-                    "ID unavailable".into()
-                } else {
-                    id
-                };
-                format!("{class} · {age} · {id}")
+                format!("{class} · running · {age}")
             })
             .collect(),
     )
@@ -130,20 +117,7 @@ fn command_recent_rows(snapshot: &Value) -> Option<Vec<String>> {
                     .and_then(Value::as_u64)
                     .map(|ms| format!("{ms} ms ago"))
                     .unwrap_or_else(|| "age unavailable".into());
-                let id: String = entry
-                    .get("execution_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .chars()
-                    .filter(char::is_ascii_hexdigit)
-                    .take(8)
-                    .collect();
-                let id = if id.is_empty() {
-                    "ID unavailable".into()
-                } else {
-                    id
-                };
-                format!("{class} · {outcome} · {duration} · {age} · {id}")
+                format!("{class} · {outcome} · {duration} · {age}")
             })
             .collect(),
     )
@@ -373,7 +347,8 @@ impl Desktop {
             }
         }
         let fields = approved_operation_fields(operation, &self.operator_values);
-        let enabled = self.busy.is_none() && (!required_root || !self.repo.trim().is_empty());
+        let enabled = !self.operation_conflicts("mutation")
+            && (!required_root || !self.repo.trim().is_empty());
         if ui
             .add_enabled(enabled, egui::Button::new("Run approved action"))
             .clicked()
@@ -414,7 +389,7 @@ mod tests {
         }});
         assert_eq!(
             command_active_rows(&snapshot),
-            Some(vec!["write · 1200 ms · 12345678".to_owned()])
+            Some(vec!["write · running · 1200 ms".to_owned()])
         );
         assert_eq!(
             command_blocked_reasons(&snapshot),
@@ -442,7 +417,7 @@ mod tests {
         assert_eq!(
             command_recent_rows(&snapshot),
             Some(vec![
-                "validation · succeeded · 83 ms · 2300 ms ago · 12345678".to_owned()
+                "validation · succeeded · 83 ms · 2300 ms ago".to_owned()
             ])
         );
     }

@@ -3,6 +3,75 @@
 use eframe::egui;
 use serde_json::{Map, Value};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl Appearance {
+    pub fn from_preference(preference: egui::ThemePreference) -> Self {
+        match preference {
+            egui::ThemePreference::Light => Self::Light,
+            egui::ThemePreference::Dark => Self::Dark,
+            egui::ThemePreference::System => Self::System,
+        }
+    }
+
+    pub fn preference(self) -> egui::ThemePreference {
+        match self {
+            Self::Light => egui::ThemePreference::Light,
+            Self::Dark => egui::ThemePreference::Dark,
+            Self::System => egui::ThemePreference::System,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::System => "System",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubEntryStatus {
+    Online,
+    Offline,
+    Checking,
+    Error,
+    Unknown,
+}
+
+impl HubEntryStatus {
+    pub fn from_signals(online: Option<bool>, checking: bool, error: bool) -> Self {
+        if checking {
+            Self::Checking
+        } else if error && online.is_none() {
+            Self::Error
+        } else {
+            match online {
+                Some(true) => Self::Online,
+                Some(false) => Self::Offline,
+                None => Self::Unknown,
+            }
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Offline => "Offline",
+            Self::Checking => "Checking",
+            Self::Error => "Check failed",
+            Self::Unknown => "Not checked",
+        }
+    }
+}
+
 const PROFILES: &[&str] = &[
     "auto",
     "cpu",
@@ -31,7 +100,7 @@ const FLAGS: &[(&str, &str)] = &[
     ("features.work_orchestrator", "Work orchestrator"),
 ];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Draft {
     original: Map<String, Value>,
     edited: Map<String, Value>,
@@ -222,6 +291,49 @@ impl Draft {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn appearance_round_trips_eframe_theme_preferences() {
+        for appearance in [Appearance::Light, Appearance::Dark, Appearance::System] {
+            assert_eq!(
+                Appearance::from_preference(appearance.preference()),
+                appearance
+            );
+        }
+        let ctx = egui::Context::default();
+        ctx.set_theme(Appearance::Dark.preference());
+        let memory = ctx.memory(|memory| memory.clone());
+        let restored = egui::Context::default();
+        restored.memory_mut(|restored| *restored = memory);
+        assert_eq!(
+            Appearance::from_preference(restored.options(|options| options.theme_preference)),
+            Appearance::Dark
+        );
+    }
+
+    #[test]
+    fn home_status_keeps_unknown_offline_error_and_checking_distinct() {
+        assert_eq!(
+            HubEntryStatus::from_signals(Some(true), false, false),
+            HubEntryStatus::Online
+        );
+        assert_eq!(
+            HubEntryStatus::from_signals(Some(false), false, false),
+            HubEntryStatus::Offline
+        );
+        assert_eq!(
+            HubEntryStatus::from_signals(None, true, false),
+            HubEntryStatus::Checking
+        );
+        assert_eq!(
+            HubEntryStatus::from_signals(None, false, true),
+            HubEntryStatus::Error
+        );
+        assert_eq!(
+            HubEntryStatus::from_signals(None, false, false),
+            HubEntryStatus::Unknown
+        );
+    }
 
     #[test]
     fn only_changed_observed_fields_are_written() {
