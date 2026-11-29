@@ -1295,9 +1295,25 @@ mod event_follow_tests {
                     })
                     .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
                     .collect();
+                let unlabelled_inputs: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        matches!(
+                            node.role(),
+                            egui::accesskit::Role::TextInput
+                                | egui::accesskit::Role::MultilineTextInput
+                        ) && node.labelled_by().is_empty()
+                    })
+                    .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
+                    .collect();
                 assert!(
                     unnamed.is_empty(),
                     "{title} has unnamed inputs: {unnamed:?}"
+                );
+                assert!(
+                    unlabelled_inputs.is_empty(),
+                    "{title} has text inputs without linked labels: {unlabelled_inputs:?}"
                 );
             }
         }
