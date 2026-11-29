@@ -8,6 +8,92 @@ import zipfile
 import pytest
 
 from tools.verify_desktop_release import _verify_mac_app, _verify_windows_attestation
+from tools import verify_desktop_release
+from tools.desktop_sbom import RUST_TARGETS, bind_sbom, verify_sbom
+
+
+def test_desktop_sbom_targets_match_the_release_matrix():
+    assert set(RUST_TARGETS) == set(verify_desktop_release.TARGETS)
+
+
+def test_desktop_sbom_rejects_duplicate_json_fields(tmp_path):
+    from tools.desktop_sbom import _load
+
+    path = tmp_path / "duplicate.sbom.cdx.json"
+    path.write_text(
+        '{"bomFormat":"Other","bomFormat":"CycloneDX","specVersion":"1.5",'
+        '"metadata":{"component":{"name":"local-ai-hub-desktop"}},'
+        '"components":[{"name":"egui","version":"0.37.0"}]}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid desktop SBOM JSON"):
+        _load(path)
+
+
+def test_desktop_sbom_binds_the_exact_release_inputs(tmp_path):
+    binary = tmp_path / "local-ai-hub-desktop"
+    binary.write_bytes(b"release binary")
+    lock = tmp_path / "Cargo.lock"
+    lock.write_text('version = 4\n', encoding="utf-8")
+    path = tmp_path / "desktop.sbom.cdx.json"
+    path.write_text(json.dumps({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "metadata": {"component": {"type": "application", "name": "local-ai-hub-desktop", "version": "0.1.0"}},
+        "components": [{"type": "library", "name": "egui", "version": "0.37.0", "purl": "pkg:cargo/egui@0.37.0"}],
+        "dependencies": [{"ref": "pkg:cargo/egui@0.37.0", "dependsOn": []}],
+    }), encoding="utf-8")
+
+    bind_sbom(path, binary_path=binary, cargo_lock=lock, revision="a" * 40,
+              target="x86_64-unknown-linux-gnu")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    properties = {item["name"]: item["value"] for item in document["metadata"]["properties"]}
+    assert properties["local-ai-hub:repository_revision"] == "a" * 40
+    assert properties["local-ai-hub:target"] == "x86_64-unknown-linux-gnu"
+    assert properties["local-ai-hub:cargo_lock_sha256"] == hashlib.sha256(lock.read_bytes()).hexdigest()
+    assert properties["local-ai-hub:binary_sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
+    verify_sbom(path, binary=binary.read_bytes(), cargo_lock=lock, revision="a" * 40,
+                target="x86_64-unknown-linux-gnu")
+
+    with pytest.raises(ValueError, match="binary"):
+        verify_sbom(path, binary=b"different binary", cargo_lock=lock,
+                    revision="a" * 40, target="x86_64-unknown-linux-gnu")
+    other_lock = tmp_path / "other-Cargo.lock"
+    other_lock.write_text('version = 3\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="cargo_lock_sha256"):
+        verify_sbom(path, binary=binary.read_bytes(), cargo_lock=other_lock,
+                    revision="a" * 40, target="x86_64-unknown-linux-gnu")
+
+
+def test_release_staging_requires_and_copies_the_bound_platform_sbom(tmp_path, monkeypatch):
+    binary = b"CI-built desktop"
+    revision = "b" * 40
+    source = tmp_path / "artifacts"
+    target = source / "desktop-Linux-X64" / "desktop"
+    target.mkdir(parents=True)
+    (target / "local-ai-hub-desktop-Linux-X64.zip").write_bytes(b"verified package bytes")
+    binary_file = tmp_path / "desktop-binary"
+    binary_file.write_bytes(binary)
+    sbom = target / "local-ai-hub-desktop-Linux-X64.sbom.cdx.json"
+    sbom.write_text(json.dumps({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "metadata": {"component": {"type": "application", "name": "local-ai-hub-desktop", "version": "0.1.0"}},
+        "components": [{"type": "library", "name": "egui", "version": "0.37.0", "purl": "pkg:cargo/egui@0.37.0"}],
+        "dependencies": [{"ref": "pkg:cargo/egui@0.37.0", "dependsOn": []}],
+    }), encoding="utf-8")
+    bind_sbom(sbom, binary_path=binary_file,
+              cargo_lock=verify_desktop_release.ROOT / "desktop" / "Cargo.lock",
+              revision=revision, target="x86_64-unknown-linux-gnu")
+    monkeypatch.setattr(verify_desktop_release, "TARGETS", (("Linux", "X64"),))
+    monkeypatch.setattr(verify_desktop_release, "verify_archive", lambda *args, **kwargs: ({"format": 2}, binary))
+    destination = tmp_path / "release"
+    destination.mkdir()
+
+    verify_desktop_release.stage(source, destination, "8.2.2", revision)
+
+    staged = destination / sbom.name
+    assert staged.read_bytes() == sbom.read_bytes()
 
 
 def test_windows_attestation_must_bind_to_the_signed_binary():

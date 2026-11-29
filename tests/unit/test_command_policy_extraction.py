@@ -18,15 +18,18 @@ from local_ai_hub.command_validation import _validation_classification
 from local_ai_hub.command_broker import CommandBroker
 
 
-def test_command_broker_keeps_compatibility_aliases_for_extracted_policy():
-    assert CommandBroker.READ_ONLY is READ_ONLY
-    assert CommandBroker.READ_FILTERS is READ_FILTERS
-    assert CommandBroker.VOLATILE_READS is VOLATILE_READS
-    assert CommandBroker.VALIDATORS is VALIDATORS
-    assert CommandBroker.PURE_VALIDATORS is PURE_VALIDATORS
-    assert CommandBroker.KNOWN_PYTHON_MODULES is KNOWN_PYTHON_MODULES
-    assert CommandBroker.MUTATING_WORDS is MUTATING_WORDS
-    assert CommandBroker.DANGEROUS_EXES is DANGEROUS_EXES
+def test_command_policy_lives_in_its_canonical_module():
+    for name in (
+        "READ_ONLY",
+        "READ_FILTERS",
+        "VOLATILE_READS",
+        "VALIDATORS",
+        "PURE_VALIDATORS",
+        "KNOWN_PYTHON_MODULES",
+        "MUTATING_WORDS",
+        "DANGEROUS_EXES",
+    ):
+        assert not hasattr(CommandBroker, name)
 
 
 def test_extracted_command_policy_retains_fail_closed_classification_sets():

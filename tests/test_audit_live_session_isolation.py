@@ -24,8 +24,16 @@ from local_ai_hub.command_broker import CommandBroker
 @pytest.fixture
 def isolated_hub(tmp_path, monkeypatch):
     roots = [tmp_path / "repository-a", tmp_path / "repository-b"]
-    for root in roots:
+    for index, root in enumerate(roots):
         root.mkdir()
+        metadata = root / ".local-ai-hub"
+        metadata.mkdir()
+        project_id = f"00000000-0000-0000-0000-{index + 1:012d}"
+        (metadata / "project.json").write_text(json.dumps({
+            "schema_version": 1,
+            "project_id": project_id,
+            "mode": "read_only",
+        }), encoding="utf-8")
     config = tmp_path / "config.toml"
 
     def write_config(port):
@@ -86,8 +94,8 @@ def isolated_hub(tmp_path, monkeypatch):
     try:
         for index, root in enumerate(roots):
             payload = {
-                "root": str(root), "action": "create", "task_id": f"isolated-task-{index}",
-                "goal": "Isolated fixture task",
+                "root": str(root), "repo_root": str(root), "action": "create",
+                "task_id": f"isolated-task-{index}",
                 "context": {"session_id": f"isolated-chat-{index}"},
                 "contract": {"goal": "Isolated fixture task", "acceptance_criteria": []},
             }

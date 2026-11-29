@@ -261,68 +261,24 @@ def local_ai_coord(
                 or projected.get("plans") != result["plans"]
             )
         ):
-            plans = result["plans"]
-            page_offset = result.get("offset", offset if isinstance(offset, int) else 0)
-            page_limit = result.get("limit", limit if isinstance(limit, int) else len(plans))
-            page_offset = page_offset if isinstance(page_offset, int) and not isinstance(page_offset, bool) else 0
-            page_limit = page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) else len(plans)
-            source_has_more = result.get("has_more") is True
-
-            def fitting_page(source_plans: list[Any], omitted: bool) -> dict[str, Any] | None:
-                low, high = 1, len(source_plans)
-                best = None
-                while low <= high:
-                    count = (low + high) // 2
-                    has_more = source_has_more or count < len(plans)
-                    candidate = {
-                        key: services_module.copy.deepcopy(result[key])
-                        for key in ("root", "request_id", "context_id")
-                        if key in result
-                    }
-                    candidate.update({
-                        "success": True,
-                        "plans": source_plans[:count],
-                        "count": count,
-                        "offset": page_offset,
-                        "limit": page_limit,
-                        "has_more": has_more,
-                        "partial": has_more,
-                        "truncated": has_more,
-                        "complete": not has_more,
-                    })
-                    if has_more:
-                        candidate["next_offset"] = page_offset + count
-                    if omitted:
-                        candidate["omitted_fields"] = ["plan descriptions and optional metadata"]
-                    compacted = services_module._compact(candidate, "coord", plan_extra)
-                    fits = (
-                        isinstance(compacted, dict)
-                        and compacted.get("success") is True
-                        and services_module.json_tokens(
-                            services_module._mcp_wire_view(compacted, structured=True)
-                        ) <= requested
-                    )
-                    if fits:
-                        best = compacted
-                        low = count + 1
-                    else:
-                        high = count - 1
-                return best
-
-            bounded = fitting_page(plans, False)
-            if bounded is None:
-                minimal_plans = [
-                    {
-                        key: plan[key]
-                        for key in ("id", "title", "lifecycle", "task_count", "file_revision", "rel_path", "updated_at")
-                        if key in plan
-                    }
-                    if isinstance(plan, dict) else plan
-                    for plan in plans
-                ]
-                bounded = fitting_page(minimal_plans, True)
-            if bounded is not None:
-                return bounded
+            original_tokens = services_module.json_tokens(
+                services_module._mcp_wire_view(result, structured=True)
+            )
+            rejection = services_module._budget_rejection(
+                requested=requested,
+                original=original_tokens,
+                source={
+                    "success": False,
+                    "status_code": 413,
+                    "terminal": True,
+                    "retryable": False,
+                    "error": "The requested plan list exceeds the response budget. Reduce limit or narrow query.",
+                },
+                protected_keys=("status_code", "error"),
+            )
+            if not services_module.detailed_diagnostics_enabled({}):
+                rejection.get("response_budget", {}).pop("original_tokens", None)
+            return rejection
         if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
             if (final_wire_over_budget or not isinstance(projected, dict) or projected.get("success") is not True or
                 projected.get("plan") != result.get("plan") or
@@ -354,7 +310,9 @@ def local_ai_coord(
                 rel_path = result.get("rel_path")
                 resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
                 partial = {
-                    "success": True, "partial": True, "truncated": True, "complete": False,
+                    "success": False, "status_code": 502, "terminal": True, "retryable": False,
+                    "error": "plan_get projection is incomplete; use plan_board_view or bounded artifact slices",
+                    "partial": True, "truncated": True, "complete": False,
                     "plan": plan, "plan_id": resolved_plan_id,
                     "next_action": "Use plan_board_view for the exact task; read omitted plan details with bounded artifact slices.",
                 }
@@ -414,7 +372,11 @@ def local_ai_coord(
                     return bounded_summary
 
                 minimal_partial = {
-                    "success": True,
+                    "success": False,
+                    "status_code": 502,
+                    "terminal": True,
+                    "retryable": False,
+                    "error": "plan_get projection is incomplete; use plan_board_view or bounded artifact slices",
                     "partial": True,
                     "truncated": True,
                     "complete": False,

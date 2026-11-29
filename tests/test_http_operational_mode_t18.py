@@ -112,7 +112,7 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
         state_store = SimpleNamespace(enabled=True)
 
         def list_tasks(self, **_kwargs):
-            return http_server.TaskPage()
+            return http_server.TaskPage(total_count=0, active_count=0)
 
         def count(self, *_args, **_kwargs):
             return 0

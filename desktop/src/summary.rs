@@ -474,18 +474,264 @@ pub fn resident_inventory(snapshot: &Value) -> &'static str {
     }
 }
 
-fn recent_durations(snapshot: &Value) -> Vec<f64> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveTelemetrySample {
+    pub scope: String,
+    pub requests: Option<u64>,
+    pub p95_ms: Option<f64>,
+    pub queue_ms: Option<f64>,
+}
+
+pub fn observe_live_telemetry(samples: &mut Vec<LiveTelemetrySample>, snapshot: &Value) {
+    let Some(observability) = snapshot.get("observability") else {
+        samples.clear();
+        return;
+    };
+    if observability["data_available"] != true
+        || observability["stale"] == true
+        || observability["summary_cache_stale"] == true
+    {
+        samples.clear();
+        return;
+    }
+    let Some(scope) = observability["scope"]
+        .as_str()
+        .filter(|scope| !scope.is_empty())
+    else {
+        samples.clear();
+        return;
+    };
+    let nonnegative = |value: &Value| {
+        value
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    let sample = LiveTelemetrySample {
+        scope: scope.to_owned(),
+        requests: observability
+            .pointer("/cohorts/agent_http/events")
+            .and_then(Value::as_u64),
+        p95_ms: nonnegative(&observability["cohorts"]["agent_http"]["p95_duration_ms"]),
+        queue_ms: nonnegative(&observability["avg_queue_wait_ms"]),
+    };
+    if sample.requests.is_none() && sample.p95_ms.is_none() && sample.queue_ms.is_none() {
+        return;
+    }
+    if samples
+        .last()
+        .is_some_and(|last| last.scope != sample.scope)
+    {
+        samples.clear();
+    }
+    samples.push(sample);
+    if samples.len() > 30 {
+        samples.remove(0);
+    }
+}
+
+fn render_live_series(
+    ui: &mut egui::Ui,
+    label: &str,
+    values: &[Option<f64>],
+    color: egui::Color32,
+) {
+    let measured: Vec<_> = values.iter().flatten().copied().collect();
+    if measured.is_empty() {
+        ui.label(format!("{label}: unavailable"));
+        return;
+    }
+    let latest = measured.last().copied().unwrap_or_default();
+    ui.label(format!(
+        "{label}: last reported {latest:.1} · {} measured samples",
+        measured.len()
+    ));
+    let min = measured.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = measured.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let range = (max - min).max(1.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(100.0), 36.0),
+        egui::Sense::hover(),
+    );
+    let positions: Vec<_> = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value.map(|value| {
+                let x = rect.left() + rect.width() * index as f32 / values.len().max(1) as f32;
+                let y = rect.bottom() - ((value - min) / range) as f32 * rect.height();
+                egui::pos2(x, y)
+            })
+        })
+        .collect();
+    for pair in positions.windows(2) {
+        if let [Some(from), Some(to)] = pair {
+            ui.painter()
+                .line_segment([*from, *to], egui::Stroke::new(1.5, color));
+        }
+    }
+    if positions.len() == 1 {
+        if let Some(point) = positions[0] {
+            ui.painter().circle_filled(point, 2.0, color);
+        }
+    }
+}
+
+pub fn render_live_telemetry(ui: &mut egui::Ui, samples: &[LiveTelemetrySample], sampling: bool) {
+    egui::CollapsingHeader::new("Live telemetry samples")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label("Up to 30 focused Overview observations · current app session only · not complete server history.");
+            if !sampling {
+                ui.weak("Automatic sampling paused; Load / refresh can add a sample.");
+            }
+            if samples.is_empty() {
+                ui.label("No current telemetry samples.");
+                return;
+            }
+            ui.label(format!("{} samples · {} scope", samples.len(), samples.last().unwrap().scope));
+            render_live_series(
+                ui,
+                "Reported HTTP event total",
+                &samples.iter().map(|sample| sample.requests.map(|value| value as f64)).collect::<Vec<_>>(),
+                egui::Color32::from_rgb(52, 211, 153),
+            );
+            render_live_series(
+                ui,
+                "HTTP p95 latency (ms)",
+                &samples.iter().map(|sample| sample.p95_ms).collect::<Vec<_>>(),
+                egui::Color32::from_rgb(239, 183, 111),
+            );
+            render_live_series(
+                ui,
+                "Average queue wait (ms)",
+                &samples.iter().map(|sample| sample.queue_ms).collect::<Vec<_>>(),
+                egui::Color32::from_rgb(52, 189, 248),
+            );
+        });
+}
+
+pub fn render_realtime_watch_status(ui: &mut egui::Ui, snapshot: &Value) {
+    egui::CollapsingHeader::new("Live service status")
+        .default_open(true)
+        .show(ui, |ui| {
+            if snapshot["success"] != true {
+                ui.label("Live service status unavailable.");
+                return;
+            }
+            let (health_label, notes) = health(snapshot);
+            ui.strong(format!("Hub: {health_label}"));
+            for note in notes {
+                ui.label(note);
+            }
+            let headless = snapshot.get("headless").unwrap_or(&Value::Null);
+            let scheduler = &snapshot["scheduler"];
+            let observability = &snapshot["observability"];
+            let preprocessing = &snapshot["preprocessing"];
+            let observability_state =
+                if observability["stale"] == true || snapshot["summary_cache_stale"] == true {
+                    "Stale; displayed values are last reported"
+                } else if observability["enabled"] == false {
+                    "Disabled"
+                } else if observability["data_available"] == true {
+                    "Current sample"
+                } else {
+                    "Unavailable"
+                };
+            ui.label(format!("Observability: {observability_state}"));
+            for (label, value) in [
+                ("Ollama", &snapshot["ollama_online"]),
+                ("Supervisor", &headless["state"]),
+                ("Supervisor restarts", &headless["restarts"]),
+                ("Active model", &scheduler["active_model"]),
+                ("Queue", &scheduler["queued"]),
+                ("Inflight", &scheduler["inflight"]),
+                ("Background queue", &scheduler["background_queued"]),
+                ("Active requests", &observability["active_request_count"]),
+                ("Cache hits", &observability["cache_hits"]),
+                ("Fallbacks", &observability["fallback_count"]),
+                (
+                    "Net cloud token delta",
+                    &observability["net_cloud_token_delta_est"],
+                ),
+                (
+                    "Agent protocol tokens",
+                    &observability["agent_protocol_tokens_est"],
+                ),
+                ("Preprocessing paused", &preprocessing["paused"]),
+                ("Preprocessing steps", &preprocessing["steps"]),
+                ("Preprocessing errors", &preprocessing["errors"]),
+                ("Preprocessing yields", &preprocessing["yields"]),
+            ] {
+                ui.label(format!("{label}: {}", crate::records::display(value)));
+            }
+            if let Some(projects) = preprocessing["projects"].as_array() {
+                ui.collapsing(format!("Projects ({})", projects.len()), |ui| {
+                    for project in projects.iter().take(12) {
+                        ui.label(format!(
+                            "{} · {} · {} · progress {}",
+                            crate::records::display(&project["project"]),
+                            crate::records::display(&project["status"]),
+                            crate::records::display(&project["phase"]),
+                            crate::records::display(&project["overall_progress_pct"]),
+                        ));
+                    }
+                    if projects.len() > 12 {
+                        ui.label(format!("{} more projects omitted", projects.len() - 12));
+                    }
+                });
+            } else {
+                ui.label("Projects: Unavailable");
+            }
+        });
+}
+
+fn recent_durations(snapshot: &Value, period: &str, now_epoch_seconds: f64) -> Vec<f64> {
     snapshot
         .pointer("/observability/recent_http")
         .and_then(Value::as_array)
         .map(|rows| {
             rows.iter()
                 .take(200)
+                .filter(|row| {
+                    crate::records::request_period_matches(row, period, now_epoch_seconds)
+                })
                 .filter_map(|row| row["duration_ms"].as_f64())
                 .filter(|ms| ms.is_finite() && *ms >= 0.0)
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn gpu_reservation_lines(status: &Value) -> Vec<String> {
+    if status["success"] != true {
+        return vec!["GPU reservation status unavailable".into()];
+    }
+    let mut lines = vec![format!(
+        "State: {}",
+        status["state"].as_str().unwrap_or("unknown")
+    )];
+    if let Some(owner) = status["owner"].as_str() {
+        lines.push(format!("Owner: {owner}"));
+    }
+    if let Some(generation) = status["generation"].as_str() {
+        lines.push(format!("Generation: {generation}"));
+    }
+    if let Some(expires_at) = status["expires_at"].as_f64() {
+        lines.push(format!(
+            "Expires at: {}",
+            crate::records::display(&Value::from(expires_at))
+        ));
+    }
+    if status["manual_intervention_required"] == true {
+        lines.push("Manual intervention required".into());
+    }
+    if status["reaped"] == true {
+        lines.push("Expired reservation was cleared".into());
+    }
+    if let Some(reason) = status["reason_code"].as_str() {
+        lines.push(format!("Reason: {reason}"));
+    }
+    lines
 }
 
 pub fn completion(ui: &mut egui::Ui, completion: &Value) {
@@ -526,7 +772,9 @@ pub fn render(
     view: &str,
     snapshot: &Value,
     selected_pricing_profile: &mut String,
-) {
+    request_period: &mut String,
+) -> bool {
+    let mut open_filtered_requests = false;
     if matches!(view, "Overview" | "Runtime health") {
         let (label, notes) = health(snapshot);
         ui.group(|ui| {
@@ -601,15 +849,31 @@ pub fn render(
             render_hardware(ui, snapshot);
         });
         ui.collapsing("Recent request durations (ms)", |ui| {
-            let samples = recent_durations(snapshot);
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label("Request period")
+                    .selected_text(crate::records::request_period_label(request_period))
+                    .show_ui(ui, |ui| {
+                        for (period, label) in crate::records::REQUEST_PERIODS {
+                            ui.selectable_value(&mut *request_period, period.into(), label);
+                        }
+                    });
+                if ui.button("Open filtered Requests").clicked() {
+                    open_filtered_requests = true;
+                }
+            });
+            let now_epoch_seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |duration| duration.as_secs_f64());
+            let samples = recent_durations(snapshot, request_period, now_epoch_seconds);
             if samples.is_empty() {
-                ui.label("No recorded duration samples in this response");
+                ui.label("No loaded duration samples in the selected period");
                 return;
             }
             let max = samples.iter().copied().fold(0.0, f64::max).max(1.0);
             ui.label(format!(
-                "{} recorded samples · max {:.2} ms · server response window",
+                "{} loaded samples · {} · max {:.2} ms · bounded server response",
                 samples.len(),
+                crate::records::request_period_label(request_period),
                 max
             ));
             let (rect, _) = ui.allocate_exact_size(
@@ -634,6 +898,14 @@ pub fn render(
     }
     if matches!(view, "Hardware" | "GPU") {
         ui.group(|ui| render_hardware(ui, snapshot));
+    }
+    if view == "GPU" {
+        ui.group(|ui| {
+            ui.strong("External GPU reservation");
+            for line in gpu_reservation_lines(&snapshot["gpu_reservation"]) {
+                ui.label(line);
+            }
+        });
     }
     if view == "Overview" {
         ui.collapsing("Request telemetry", |ui| {
@@ -1005,6 +1277,7 @@ pub fn render(
             }
         }
     }
+    open_filtered_requests
 }
 
 #[cfg(test)]
@@ -1260,9 +1533,287 @@ mod tests {
     fn chart_excludes_missing_and_invalid_samples() {
         assert_eq!(
             recent_durations(
-                &json!({"observability":{"recent_http":[{"duration_ms":0.25},{},{"duration_ms":-1},{"duration_ms":"unknown"}]}})
+                &json!({"observability":{"recent_http":[{"duration_ms":0.25},{},{"duration_ms":-1},{"duration_ms":"unknown"}]}}),
+                "",
+                0.0
             ),
             vec![0.25]
+        );
+    }
+
+    #[test]
+    fn duration_chart_filters_loaded_samples_by_selected_time_window() {
+        let now = 1_800_000_000.0;
+        let snapshot = json!({"observability":{"recent_http":[
+            {"duration_ms":20.0,"created_at":now-30.0},
+            {"duration_ms":40.0,"created_at":now-3_601.0},
+            {"duration_ms":100.0,"created_at":now-432_000.0},
+            {"duration_ms":200.0,"created_at":now-2_678_400.0},
+            {"duration_ms":999.0}
+        ]}});
+        assert_eq!(recent_durations(&snapshot, "3600", now), vec![20.0]);
+        assert_eq!(
+            recent_durations(&snapshot, "604800", now),
+            vec![20.0, 40.0, 100.0]
+        );
+        assert_eq!(
+            recent_durations(&snapshot, "", now),
+            vec![20.0, 40.0, 100.0, 200.0, 999.0]
+        );
+    }
+
+    #[test]
+    fn live_telemetry_samples_are_bounded_scoped_and_cleared_when_stale() {
+        let mut samples = Vec::new();
+        for events in 0..31 {
+            observe_live_telemetry(
+                &mut samples,
+                &json!({"observability":{
+                    "data_available":true,"scope":"process","stale":false,
+                    "cohorts":{"agent_http":{"events":events,"p95_duration_ms":15.0}},
+                    "avg_queue_wait_ms":4.0
+                }}),
+            );
+        }
+        assert_eq!(samples.len(), 30);
+        assert_eq!(samples[0].requests, Some(1));
+        assert_eq!(samples[29].p95_ms, Some(15.0));
+
+        observe_live_telemetry(
+            &mut samples,
+            &json!({"observability":{
+                "data_available":true,"scope":"window","stale":false,
+                "cohorts":{"agent_http":{"events":3,"p95_duration_ms":20.0}},
+                "avg_queue_wait_ms":5.0
+            }}),
+        );
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].scope, "window");
+
+        observe_live_telemetry(
+            &mut samples,
+            &json!({"observability":{
+                "data_available":true,"scope":"window","stale":true,
+                "cohorts":{"agent_http":{"events":4,"p95_duration_ms":22.0}},
+                "avg_queue_wait_ms":6.0
+            }}),
+        );
+        assert!(samples.is_empty());
+    }
+
+    #[test]
+    fn live_telemetry_chart_labels_session_scope_and_unknown_metrics() {
+        let samples = [LiveTelemetrySample {
+            scope: "process".into(),
+            requests: Some(42),
+            p95_ms: None,
+            queue_ms: Some(5.0),
+        }];
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_live_telemetry(ui, &samples, true);
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashSet<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("current app session only")));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("HTTP p95 latency (ms): unavailable")));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("last reported 42.0")));
+    }
+
+    #[test]
+    fn realtime_watch_status_renders_health_and_keeps_missing_metrics_unavailable() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let snapshot = json!({
+            "success": true, "hub_online": true, "ollama_online": true,
+            "scheduler": {"active_model": "qwen-local", "queued": 2, "inflight": 1},
+            "observability": {"active_request_count": 4},
+            "preprocessing": {"paused": false, "steps": 9, "errors": 0, "yields": 1}
+        });
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_realtime_watch_status(ui, &snapshot);
+        });
+        let labels: std::collections::HashSet<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        for expected in [
+            "Hub: Live",
+            "Ollama: true",
+            "Active model: qwen-local",
+            "Queue: 2",
+            "Inflight: 1",
+            "Active requests: 4",
+            "Background queue: Unavailable",
+            "Preprocessing errors: 0",
+        ] {
+            assert!(
+                labels.contains(expected),
+                "missing {expected:?} in {labels:?}"
+            );
+        }
+        let stale = json!({
+            "success": true,
+            "observability": {"enabled": true, "data_available": true, "stale": true}
+        });
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_realtime_watch_status(ui, &stale);
+        });
+        let labels: std::collections::HashSet<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(labels.contains("Observability: Stale; displayed values are last reported"));
+    }
+
+    #[test]
+    fn gpu_reservation_status_keeps_unknown_and_owner_evidence_visible() {
+        assert_eq!(
+            gpu_reservation_lines(&json!({"success": false})),
+            ["GPU reservation status unavailable"]
+        );
+        let lines = gpu_reservation_lines(&json!({
+            "success": true, "state": "unknown", "reservation_present": true,
+            "manual_intervention_required": true, "reason_code": "reservation_fence_unreadable"
+        }));
+        assert!(lines.iter().any(|line| line == "State: unknown"));
+        assert!(lines
+            .iter()
+            .any(|line| line == "Manual intervention required"));
+        assert!(lines
+            .iter()
+            .any(|line| line == "Reason: reservation_fence_unreadable"));
+        let active = gpu_reservation_lines(&json!({
+            "success": true, "state": "reserved", "owner": "benchmark:123",
+            "generation": "gen_1", "expires_at": 1234.0
+        }));
+        assert!(active.iter().any(|line| line == "Owner: benchmark:123"));
+        assert!(active.iter().any(|line| line == "Generation: gen_1"));
+        assert!(active.iter().any(|line| line.starts_with("Expires at: ")));
+    }
+
+    #[test]
+    fn gpu_view_renders_the_canonical_reservation_status() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let snapshot = json!({
+            "hardware": {"gpus": []},
+            "gpu_reservation": {
+                "success": true, "state": "reserved", "owner": "benchmark:123",
+                "generation": "gen_1", "expires_at": 1234.0
+            }
+        });
+        let mut profile = String::new();
+        let mut period = String::new();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            let _ = render(ui, "GPU", &snapshot, &mut profile, &mut period);
+        });
+        let labels: std::collections::HashSet<_> = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(labels.contains("External GPU reservation"));
+        assert!(labels.contains("State: reserved"));
+        assert!(labels.contains("Owner: benchmark:123"));
+        assert!(labels.contains("Generation: gen_1"));
+        assert!(labels.iter().any(|label| label.starts_with("Expires at: ")));
+    }
+
+    #[test]
+    fn overview_duration_controls_expose_period_and_filtered_request_drilldown() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 1600.0),
+        ));
+        let snapshot = json!({"observability":{"recent_http":[{"duration_ms":12.0}]}});
+        let mut profile = String::new();
+        let mut period = "604800".to_owned();
+        let mut initial = egui::RawInput {
+            screen_rect,
+            ..Default::default()
+        };
+        initial.focused = true;
+        let output = crate::run_ui_frame(&ctx, initial, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                let _ = render(ui, "Overview", &snapshot, &mut profile, &mut period);
+            });
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashSet<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().map(str::to_owned))
+            .collect();
+        assert!(labels.contains("Request period"));
+        let button = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Open filtered Requests"))
+                .then(|| node.bounds().unwrap())
+            })
+            .expect("filtered Requests drilldown should be accessible");
+        let pos = egui::pos2(
+            ((button.x0 + button.x1) / 2.0) as f32,
+            ((button.y0 + button.y1) / 2.0) as f32,
+        );
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let down = egui::RawInput {
+            screen_rect,
+            events: vec![egui::Event::PointerMoved(pos), pointer(true)],
+            ..Default::default()
+        };
+        let _ = crate::run_ui_frame(&ctx, down, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                let _ = render(ui, "Overview", &snapshot, &mut profile, &mut period);
+            });
+        });
+        let up = egui::RawInput {
+            screen_rect,
+            events: vec![egui::Event::PointerMoved(pos), pointer(false)],
+            ..Default::default()
+        };
+        let mut open_requests = false;
+        let _ = crate::run_ui_frame(&ctx, up, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                open_requests = render(ui, "Overview", &snapshot, &mut profile, &mut period);
+            });
+        });
+        assert!(
+            open_requests,
+            "button click requests filtered Requests view"
         );
     }
 }

@@ -3,8 +3,9 @@ use super::super::*;
 impl Desktop {
     pub(super) fn transfers(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label("ZIP path (export requires a new file)");
-            ui.text_edit_singleline(&mut self.archive_path);
+            let label = ui.label("ZIP path (export requires a new file)");
+            ui.text_edit_singleline(&mut self.archive_path)
+                .labelled_by(label.id);
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button("Choose ZIP to import…").clicked() {

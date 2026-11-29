@@ -45,10 +45,6 @@ from .repo_tools import RepositoryTools
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .scheduler import SchedulerCancelledError, SchedulerTimeoutError
 from .router import ModelRouter, review_diff_complexity
-from .evidence_merge import (
-    merge_overlapping_evidence as _merge_overlapping_evidence,
-    merge_overlapping_line_ranges as _merge_overlapping_line_ranges,
-)
 from .sqlite_support import connect_sqlite
 from .adoption_metrics import AdoptionMetricsStore
 from .state_paths import configured_state_dir
@@ -256,18 +252,6 @@ def _active_sqlite_databases(state_dir: Path) -> list[Path]:
     )
 
 
-def merge_overlapping_line_ranges(
-    ranges: list[tuple[int, int]], *, max_gap: int = 1
-) -> list[tuple[int, int]]:
-    return _merge_overlapping_line_ranges(ranges, max_gap=max_gap)
-
-
-def merge_overlapping_evidence(
-    evidence: list[dict[str, Any]], root: str | Path | None = None
-) -> list[dict[str, Any]]:
-    return _merge_overlapping_evidence(evidence, root=root)
-
-
 # _SOURCE_FOCUS_TERMS / _context_path_priority re-exported above
 
 
@@ -323,10 +307,6 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
                 state = {"lock": threading.Lock(), "until": 0.0, "reason": "backend_queue_full"}
                 self._adaptive_relevance_queue_backoff = state
         return state
-
-    @staticmethod
-    def merge_overlapping_evidence(evidence: list[dict[str, Any]], root: str | Path | None = None) -> list[dict[str, Any]]:
-        return merge_overlapping_evidence(evidence, root=root)
 
     def __init__(
         self,
@@ -1185,8 +1165,6 @@ __all__ = [
     'logger',
     'logging',
     'math',
-    'merge_overlapping_evidence',
-    'merge_overlapping_line_ranges',
     'normalize_changed_paths',
     'normalize_context_for_hash',
     'normalize_generation_cache_prompt',

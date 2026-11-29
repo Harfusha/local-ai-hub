@@ -427,6 +427,8 @@ class TaskPage:
 
     tasks: tuple[TaskState, ...] = ()
     query_truncated: bool = False
+    total_count: int | None = None
+    active_count: int | None = None
 
 
 def _validate_checkpoint_memory_context(

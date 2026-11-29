@@ -163,17 +163,23 @@ def _find_repository_memory(env, context, *, key: str) -> dict:
     )
 
 
-def test_repo_memory_bridges_same_git_common_and_namespace_worktrees(coordination_bridge):
+def _assert_repository_memory_route_retired(result: dict) -> None:
+    assert result["success"] is False
+    assert result["status_code"] == 409
+    assert "published through /api/repo/knowledge/manage" in result["error"]
+
+
+def test_repository_memory_writes_require_canonical_knowledge_route(coordination_bridge):
     env = coordination_bridge
     worktree_a = env.project("worktree-a", common="repo-common", namespace="team")
     worktree_b = env.project("worktree-b", common="repo-common", namespace="team")
     assert _coordination_id(worktree_a) == _coordination_id(worktree_b)
 
     written = _record_repository_memory(env, worktree_a, key="shared-rule")
-    assert written["success"] is True
+    _assert_repository_memory_route_retired(written)
 
     found = _find_repository_memory(env, worktree_b, key="shared-rule")
-    assert [record.value for record in found] == ["shared repo rule"]
+    assert found == []
 
 
 @pytest.mark.parametrize(
@@ -190,9 +196,9 @@ def test_repo_memory_does_not_cross_repository_or_namespace(
         "worktree-unrelated", common=right_common, namespace=right_namespace
     )
     assert _coordination_id(worktree_a) != _coordination_id(unrelated)
-    assert _record_repository_memory(
-        env, worktree_a, key="private-rule"
-    )["success"] is True
+    _assert_repository_memory_route_retired(
+        _record_repository_memory(env, worktree_a, key="private-rule")
+    )
 
     found = _find_repository_memory(
         env, unrelated, key="private-rule"
@@ -269,15 +275,13 @@ def test_lease_renew_and_release_require_the_owner(coordination_bridge):
     assert released["released_rows"] == 1
 
 
-def test_repository_memory_coord_wrapper_create_find_get_delete(coordination_bridge):
+def test_repository_memory_coord_wrapper_rejects_retired_write(coordination_bridge):
     env = coordination_bridge
     repository = env.project("repo-crud", common="repo-common", namespace="team")
     created = _record_repository_memory(
         env, repository, key="crud-rule", value="stored"
     )
-    assert created["success"] is True
-    created_raw = env.clients[-1].last_coord_result
-    record_id = created_raw["record"]["record_id"]
+    _assert_repository_memory_route_retired(created)
 
     found = env.coord(
         repository,
@@ -285,40 +289,14 @@ def test_repository_memory_coord_wrapper_create_find_get_delete(coordination_bri
         scope="repository",
         key="crud-rule",
     )
-    found_raw = env.clients[-1].last_coord_result
-    assert found["success"] is True
-    assert [record["record_id"] for record in found_raw["records"]] == [record_id]
+    assert found["success"] is False
+    assert found["status_code"] == 400
 
-    fetched = env.coord(
-        repository,
-        "memory_get",
-        scope="repository",
-        record_id=record_id,
-    )
-    assert fetched["success"] is True
-    assert env.clients[-1].last_coord_result["record"]["value"] == "stored"
-
-    deleted = env.coord(
-        repository,
-        "memory_delete",
-        scope="repository",
-        record_id=record_id,
-    )
-    assert deleted["success"] is True
-    assert env.clients[-1].last_coord_result["deleted"] is True
-
-    missing = env.coord(
-        repository,
-        "memory_get",
-        scope="repository",
-        record_id=record_id,
-    )
-    assert missing["success"] is False
+    fetched = env.coord(repository, "memory_get", scope="repository", record_id="retired")
+    assert fetched["success"] is False
 
 
-def test_repository_memory_coord_wrapper_preserves_correction_lineage(
-    coordination_bridge,
-):
+def test_repository_memory_coord_wrapper_rejects_retired_correction_writes(coordination_bridge):
     env = coordination_bridge
     repository = env.project("repo-correction", common="repo-common", namespace="team")
     created = _record_repository_memory(
@@ -328,24 +306,14 @@ def test_repository_memory_coord_wrapper_preserves_correction_lineage(
         value="original",
         record_fields={"status": "confirmed"},
     )
-    assert created["success"] is True
-    original_id = env.clients[-1].last_coord_result["record"]["record_id"]
+    _assert_repository_memory_route_retired(created)
 
-    corrected = _record_repository_memory(
-        env,
-        repository,
-        key="corrected-rule",
-        value="corrected",
-        record_fields={
-            "status": "confirmed",
-            "contradicts_record_id": original_id,
-            "supersedes_record_id": original_id,
-        },
+    _assert_repository_memory_route_retired(
+        _record_repository_memory(
+            env, repository, key="corrected-rule", value="corrected",
+            record_fields={"status": "confirmed"},
+        )
     )
-    assert corrected["success"] is True, corrected
-    corrected_record = env.clients[-1].last_coord_result["record"]
-    assert corrected_record["contradicts_record_id"] == original_id
-    assert corrected_record["supersedes_record_id"] == original_id
 
 
 def test_client_cannot_override_repository_scope_for_memory_find(
@@ -358,7 +326,7 @@ def test_client_cannot_override_repository_scope_for_memory_find(
     created = _record_repository_memory(
         env, victim, key="private-rule", value="secret"
     )
-    assert created["success"] is True
+    _assert_repository_memory_route_retired(created)
 
     result = env.coord(
         attacker,
@@ -369,7 +337,8 @@ def test_client_cannot_override_repository_scope_for_memory_find(
         coordination_id_override=_coordination_id(victim),
     )
     raw = env.clients[-1].last_coord_result
-    assert result["success"] is True, result
+    assert result["success"] is False, result
+    assert result["status_code"] == 400
     assert raw.get("records", []) == []
 
 

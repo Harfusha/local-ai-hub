@@ -37,6 +37,41 @@ def test_read_never_autostarts_or_calls_offline_hub():
         factory.return_value.close.assert_called_once()
 
 
+def test_gpu_read_includes_canonical_reservation_status():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "hardware": {"gpus": []}}
+        status = {"success": True, "reservation_present": True, "state": "reserved",
+                  "owner": "benchmark:123", "generation": "gen_1", "expires_at": 1234.0}
+        client.post.return_value = status
+
+        result = desktop.HubControl().read("GPU")
+
+        assert result["gpu_reservation"] == status
+        client.post.assert_called_once_with(
+            "/api/gpu-reservation", {"action": "status"}, timeout=15.0,
+        )
+        client.close.assert_called_once()
+
+
+def test_gpu_read_preserves_hardware_when_reservation_status_is_unavailable():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "hardware": {"gpus": []}}
+        client.post.side_effect = RuntimeError("status endpoint unavailable")
+
+        result = desktop.HubControl().read("GPU")
+
+        assert result["hardware"] == {"gpus": []}
+        assert result["gpu_reservation"] == {
+            "success": False, "state": "unknown",
+            "error": "GPU reservation status unavailable",
+        }
+        client.close.assert_called_once()
+
+
 def test_scoped_read_requires_explicit_root():
     control = desktop.HubControl()
     with patch.object(desktop, "HubClient") as factory:
@@ -1143,9 +1178,45 @@ def test_activity_read_uses_the_requested_sequence_cursor():
         client._online.return_value = True
         client.get.return_value = {"success": True, "cursor": 42, "events": []}
         desktop.HubControl().read("Activity", after=17)
-        client.get.assert_called_once_with("/api/live?after=17&limit=50",
-                                           timeout=15.0, requires_heavy_work=False)
+        assert [call.args[0] for call in client.get.call_args_list] == [
+            "/api/live?after=17&limit=50",
+            "/api/live/status?light=1&scope=process",
+        ]
         client.close.assert_called_once()
+
+
+def test_activity_watch_reads_live_status_alongside_cursor_events():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        events = {"success": True, "cursor": 42, "events": [{"seq": 42}]}
+        status = {"success": True, "scheduler": {"queued": 3}}
+        client.get.side_effect = [events, status]
+
+        result = desktop.HubControl().read("Activity", period="window", after=17)
+
+        assert result["events"] == events["events"]
+        assert result["watch_status"] == status
+        assert [call.args[0] for call in client.get.call_args_list] == [
+            "/api/live?after=17&limit=50",
+            "/api/live/status?light=1&scope=window",
+        ]
+        client.close.assert_called_once()
+
+
+def test_activity_watch_keeps_events_when_live_status_is_unavailable():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        events = {"success": True, "cursor": 42, "events": [{"seq": 42}]}
+        client.get.side_effect = [events, RuntimeError("offline status")]
+
+        result = desktop.HubControl().read("Activity", after=17)
+
+        assert result["events"] == events["events"]
+        assert result["watch_status"] == {
+            "success": False, "error": "Live status unavailable",
+        }
 
 
 @pytest.mark.parametrize("after", [-1, True, "17"])

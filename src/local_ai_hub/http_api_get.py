@@ -195,8 +195,11 @@ class HttpGetMixin:
                 task_query = (query.get("query") or [""])[0]
                 from .agent_tasks import _task_matches_scope
                 from .http_scoped_tasks import page_scoped_tasks
+                def scoped_task_list(**kwargs):
+                    return services_module.APP.agent_tasks.list_tasks(**kwargs, include_counts=True)
+
                 page = page_scoped_tasks(
-                    services_module.APP.agent_tasks.list_tasks,
+                    scoped_task_list,
                     lambda task: _task_matches_scope(task, request_root),
                     status=status_filter,
                     limit=limit,
@@ -214,8 +217,8 @@ class HttpGetMixin:
                 response = {
                     "success": True,
                     "tasks": [task.to_dict() for task in page["tasks"]],
-                    "total_count": services_module.APP.agent_tasks.count(repo_root=request_root),
-                    "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE, repo_root=request_root),
+                    "total_count": page["total_count"],
+                    "active_count": page["active_count"],
                     "global_total_count": services_module.APP.agent_tasks.count(),
                     "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
                     "count_scope": "repository",

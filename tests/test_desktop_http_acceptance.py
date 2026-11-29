@@ -104,6 +104,8 @@ def test_work_order_inventory_live_http_and_ipc_is_root_scoped_and_metadata_only
             server.shutdown()
             thread.join(timeout=3)
         server.server_close()
+        if app is not None:
+            app.close()
 
 
 def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):

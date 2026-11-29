@@ -31,6 +31,36 @@ def test_cli_options_stay_in_native_parity_inventory():
     assert not missing, f"CLI options missing from native parity crosswalk: {missing}"
 
 
+def test_cli_actions_stay_in_native_parity_inventory():
+    source = (hubctl.ROOT / "tools" / "hubctl.py").read_text(encoding="utf-8")
+    parser = ast.parse(source)
+    actions = {
+        option.value
+        for node in ast.walk(parser)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_argument"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value == "action"
+        for keyword in node.keywords
+        if keyword.arg == "choices" and isinstance(keyword.value, (ast.List, ast.Tuple))
+        for option in keyword.value.elts
+        if isinstance(option, ast.Constant) and isinstance(option.value, str)
+    }
+    parity = (hubctl.ROOT / "docs" / "DESKTOP_PARITY.md").read_text(encoding="utf-8")
+    inventory = parity.split("## CLI entrypoint inventory", 1)[1].split("\n## ", 1)[0]
+    documented = set()
+    for line in inventory.splitlines():
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        if len(cells) >= 3 and cells[0].startswith("`") and cells[0].endswith("`"):
+            documented.add(cells[0][1:-1])
+
+    assert actions <= documented, f"CLI actions missing from native parity inventory: {sorted(actions - documented)}"
+    assert documented - actions == {"caveman-compress"}
+    assert "Retired alias" in inventory and "no compatibility path" in inventory
+
+
 @pytest.mark.parametrize("retired_alias", ["dashboard", "caveman-compress"])
 def test_retired_cli_aliases_are_removed(monkeypatch, capsys, retired_alias):
     monkeypatch.setattr(sys, "argv", ["hubctl", retired_alias])

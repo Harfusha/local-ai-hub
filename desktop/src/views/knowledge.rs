@@ -159,7 +159,7 @@ impl Desktop {
                 ui.label("Project UUID");
                 ui.text_edit_singleline(&mut self.knowledge_project_id);
                 ui.label("Mode");
-                egui::ComboBox::from_id_salt("knowledge_mode")
+                egui::ComboBox::from_label("Knowledge mode")
                     .selected_text(&self.knowledge_mode)
                     .show_ui(ui, |ui| {
                         for mode in ["shared", "review_only", "read_only"] {
@@ -223,7 +223,7 @@ impl Desktop {
             });
             ui.horizontal(|ui| {
                 ui.label("Decision");
-                egui::ComboBox::from_id_salt("knowledge_decision")
+                egui::ComboBox::from_label("Knowledge decision")
                     .selected_text(&self.knowledge_decision)
                     .show_ui(ui, |ui| {
                         for decision in ["acceptable", "expected", "confirmed_issue", "false_positive", "deferred"] {

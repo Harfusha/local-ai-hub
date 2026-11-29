@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import plistlib
@@ -16,6 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.install_desktop import verify_archive
+from tools.desktop_sbom import RUST_TARGETS, verify_sbom
 
 TARGETS = (("Linux", "X64"), ("Windows", "X64"), ("macOS", "ARM64"), ("macOS", "X64"))
 
@@ -30,6 +32,13 @@ def stage(source: Path, destination: Path, version: str, revision: str) -> None:
         if receipt["format"] != 2:
             raise ValueError(f"New desktop release requires license and lock evidence: {name}")
         shutil.copyfile(matches[0], destination / name)
+        sbom_name = f"local-ai-hub-desktop-{system}-{arch}.sbom.cdx.json"
+        sboms = list(source.rglob(sbom_name))
+        if len(sboms) != 1 or sboms[0].stat().st_size > 32 * 1024 * 1024:
+            raise ValueError(f"Missing, duplicate or oversized desktop SBOM: {sbom_name}")
+        verify_sbom(sboms[0], binary=_binary, cargo_lock=ROOT / "desktop" / "Cargo.lock",
+                    revision=revision, target=RUST_TARGETS[(system, arch)])
+        shutil.copyfile(sboms[0], destination / sbom_name)
         if system == "Windows":
             attestation_name = f"local-ai-hub-desktop-{system}-{arch}.authenticode.json"
             attestations = list(source.rglob(attestation_name))
@@ -59,11 +68,12 @@ def _verify_windows_attestation(evidence: object, binary: bytes) -> None:
         raise ValueError("Windows Authenticode evidence is missing or not bound to the release binary")
 
 
-def _verify_mac_app(path: Path, *, version: str, binary: bytes) -> None:
+def _verify_mac_app(path: Path | bytes, *, version: str, binary: bytes) -> None:
     executable = "Local AI Hub.app/Contents/MacOS/local-ai-hub-desktop"
     required = {executable, "Local AI Hub.app/Contents/Info.plist",
                 "Local AI Hub.app/Contents/_CodeSignature/CodeResources", "notarization-receipt.json"}
-    with zipfile.ZipFile(path) as archive:
+    source = io.BytesIO(path) if isinstance(path, bytes) else path
+    with zipfile.ZipFile(source) as archive:
         infos = archive.infolist()
         entries = [item.filename for item in infos]
         if (len(entries) > 4096 or len(entries) != len(set(entries))

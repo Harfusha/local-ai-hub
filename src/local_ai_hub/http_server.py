@@ -41,11 +41,6 @@ from .features import FeatureSet  # noqa: F401
 from .http_transport import RequestHeadReader  # noqa: F401
 from .http_headers import apply_cors_headers  # noqa: F401
 from .operation_contracts import capability_feature_gate, capability_minimum_profile, capability_profile_available
-from .http_event_cursor import (
-    MAX_EVENT_SEQUENCE,  # noqa: F401
-    encode_agent_event_cursor as _encode_agent_event_cursor,  # noqa: F401
-    parse_agent_event_cursor as _parse_agent_event_cursor,  # noqa: F401
-)
 from .http_transcription import (
     _ActiveTranscriptionRegistry,
     _invoke_cancellable_request,  # noqa: F401
@@ -1232,8 +1227,6 @@ def _telemetry_http_outcome(status: int, data: Any, path: str = "") -> tuple[boo
     success = status < 400 and payload.get("success") is not False
     if payload.get("policy_blocked"):
         return True, "policy_block", False
-    if status == 404 and str(path).startswith("/" + "v" + "1/"):
-        return True, "compatibility_404", False
     if payload.get("in_progress"):
         return True, "in_progress", False
     if payload.get("terminal") and status < 500:
@@ -1677,7 +1670,6 @@ __all__ = [
     'IncidentFingerprint',
     'LocalAIApp',
     'LocalAIHTTPServer',
-    'MAX_EVENT_SEQUENCE',
     'MAX_HTTP_PAGE_RESPONSE_BYTES',
     'MAX_MEMORY_QUERY_LIMIT',
     'MAX_PAGE_SIZE',
@@ -1737,7 +1729,6 @@ __all__ = [
     '_bound_agent_event_page_impl',
     '_completion_revision_or_stop',
     '_config_update_failure_payload',
-    '_encode_agent_event_cursor',
     '_get_mode_unload_status',
     '_http_admin_action',
     '_http_hardware_capability_error',
@@ -1761,7 +1752,6 @@ __all__ = [
     '_normalize_trace_content',
     '_ollama_runner_present',
     '_operational_mode_api',
-    '_parse_agent_event_cursor',
     '_parse_include_body',
     '_parse_memory_scope',
     '_perform_deferred_gaming_release',

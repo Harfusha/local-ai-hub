@@ -46,6 +46,7 @@ def test_summary_labels_policy_block_separately_from_operational_failure(tmp_pat
 
     assert summary["cohorts"]["policy_rejection"]["events"] == 1
     assert summary["cohorts"]["agent_http"]["failures"] == 1
+    assert set(summary["cohorts"]) == {"agent_http", "inference", "policy_rejection", "internal"}
 
 
 def test_realtime_summary_exposes_agent_and_inference_cohorts(tmp_path):

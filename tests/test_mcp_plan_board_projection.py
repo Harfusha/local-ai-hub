@@ -90,8 +90,8 @@ def test_plan_list_budget_rejection_reports_size_before_inner_clipping(
         "response_profile": "minimal",
     }))
 
-    assert result["success"] is False
-    assert result["status_code"] == 413
+    assert result["success"] is False, result
+    assert result.get("status_code") == 413, repr(result)
     assert "Reduce limit or narrow query" in result["error"]
     assert "plans" not in result
     budget = result["response_budget"]

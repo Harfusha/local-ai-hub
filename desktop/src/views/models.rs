@@ -125,10 +125,12 @@ impl Desktop {
             });
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
-                ui.label("Model (empty uses the configured default)");
-                ui.text_edit_singleline(&mut self.benchmark_model);
-                ui.label("Prompt sent to the benchmark model");
-                ui.text_edit_multiline(&mut self.benchmark_prompt);
+                let label = ui.label("Model (empty uses the configured default)");
+                ui.text_edit_singleline(&mut self.benchmark_model)
+                    .labelled_by(label.id);
+                let label = ui.label("Prompt sent to the benchmark model");
+                ui.text_edit_multiline(&mut self.benchmark_prompt)
+                    .labelled_by(label.id);
                 ui.horizontal(|ui| {
                     ui.label("Output tokens");
                     ui.add(egui::DragValue::new(&mut self.benchmark_num_tokens).range(1..=1000));
@@ -157,10 +159,12 @@ impl Desktop {
                 }
             }
             "Evaluation suite" => {
-                ui.label("History label for the built-in evaluation suite");
-                ui.text_edit_singleline(&mut self.benchmark_suite_name);
-                ui.label("Model override (empty uses configured default)");
-                ui.text_edit_singleline(&mut self.benchmark_model);
+                let label = ui.label("History label for the built-in evaluation suite");
+                ui.text_edit_singleline(&mut self.benchmark_suite_name)
+                    .labelled_by(label.id);
+                let label = ui.label("Model override (empty uses configured default)");
+                ui.text_edit_singleline(&mut self.benchmark_model)
+                    .labelled_by(label.id);
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
                 if ui
@@ -174,10 +178,12 @@ impl Desktop {
                 }
             }
             "Prompt evaluation" => {
-                ui.label("Prompt template");
-                ui.text_edit_multiline(&mut self.benchmark_prompt);
-                ui.label("Variables (JSON object of scalar values)");
-                ui.text_edit_multiline(&mut self.prompt_eval_variables);
+                let label = ui.label("Prompt template");
+                ui.text_edit_multiline(&mut self.benchmark_prompt)
+                    .labelled_by(label.id);
+                let label = ui.label("Variables (JSON object of scalar values)");
+                ui.text_edit_multiline(&mut self.prompt_eval_variables)
+                    .labelled_by(label.id);
                 let variables_valid = serde_json::from_str::<Value>(&self.prompt_eval_variables)
                     .is_ok_and(|value| value.as_object().is_some());
                 if !variables_valid {
@@ -206,8 +212,9 @@ impl Desktop {
                 }
             }
             "Evaluation drift" => {
-                ui.label("History label for the built-in evaluation suite");
-                ui.text_edit_singleline(&mut self.benchmark_suite_name);
+                let label = ui.label("History label for the built-in evaluation suite");
+                ui.text_edit_singleline(&mut self.benchmark_suite_name)
+                    .labelled_by(label.id);
                 ui.small("Runs the suite and records its result in evaluation history.");
                 let enabled =
                     self.can_edit_context() && !self.benchmark_suite_name.trim().is_empty();
@@ -228,8 +235,9 @@ impl Desktop {
             }
             "Compare model routes" => {
                 ui.small("Sends the prompt through the automatic and high-complexity routes (two inference requests).");
-                ui.label("Comparison prompt");
-                ui.text_edit_multiline(&mut self.benchmark_prompt);
+                let label = ui.label("Comparison prompt");
+                ui.text_edit_multiline(&mut self.benchmark_prompt)
+                    .labelled_by(label.id);
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
                 if ui
                     .add_enabled(enabled, egui::Button::new("Compare model routes"))
@@ -265,8 +273,9 @@ impl Desktop {
                 }
             }
             "Record evaluation result" => {
-                ui.label("Existing task ID");
-                ui.text_edit_singleline(&mut self.evaluation_task_id);
+                let label = ui.label("Existing task ID");
+                ui.text_edit_singleline(&mut self.evaluation_task_id)
+                    .labelled_by(label.id);
                 egui::ComboBox::from_label("Evaluation cohort")
                     .selected_text(&self.evaluation_cohort)
                     .show_ui(ui, |ui| {

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from local_ai_hub.async_jobs import AsyncJobManager
 from local_ai_hub.delivery import decide_delivery
-from local_ai_hub.mcp_server import _task_delivery_contract
+from local_ai_hub.mcp_lifecycle_contracts import task_delivery_contract
 from local_ai_hub.telemetry import TelemetryStore
 from local_ai_hub import http_server
 
@@ -88,7 +88,7 @@ def test_install_and_update_prompts_cover_async_and_conversation_contracts():
 
 
 def test_mcp_task_description_exposes_async_and_conversation_contracts():
-    contract = _task_delivery_contract()
+    contract = task_delivery_contract()
     for phrase in (
         "`POST /api/async-jobs`",
         "`local_ai_task(action=submit|status|wait|result|cancel, ...)`",

@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -235,9 +235,34 @@ pub(crate) struct Install {
     pub(crate) config: Option<PathBuf>,
 }
 impl Install {
+    fn bundled_install_root(executable: &Path) -> Option<PathBuf> {
+        let bundle = executable.ancestors().find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".app"))
+        })?;
+        let name = bundle.file_name()?.to_str()?;
+        let owner = bundle.with_file_name(format!("{name}.local-ai-hub-owner.json"));
+        let metadata = std::fs::symlink_metadata(&owner).ok()?;
+        if !metadata.file_type().is_file() || metadata.len() > 8_192 {
+            return None;
+        }
+        let record: Value = serde_json::from_slice(&std::fs::read(owner).ok()?).ok()?;
+        if record["format"].as_u64() != Some(1) {
+            return None;
+        }
+        let root = PathBuf::from(record["install_root"].as_str()?);
+        (root.is_absolute() && root.is_dir()).then_some(root)
+    }
+
     pub(crate) fn from_env() -> Self {
         let root = std::env::var_os("LOCAL_AI_HUB_ROOT")
             .map(PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|executable| Self::bundled_install_root(&executable))
+            })
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
         let venv = root.join(if cfg!(windows) {
@@ -316,5 +341,61 @@ impl Install {
                 .to_owned());
         }
         Ok(envelope["result"].clone())
+    }
+}
+
+#[cfg(test)]
+mod install_discovery_tests {
+    use super::Install;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn macos_bundle_uses_its_owned_hub_install_root() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!("local-ai-hub-test-{nonce}"));
+        let root = temp.join("hub");
+        let bundle = temp.join("Local AI Hub.app");
+        let executable = bundle.join("Contents/MacOS/local-ai-hub-desktop");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            bundle.with_file_name("Local AI Hub.app.local-ai-hub-owner.json"),
+            serde_json::json!({"format": 1, "install_root": root}).to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            Install::bundled_install_root(&executable),
+            Some(root.clone())
+        );
+
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn macos_bundle_ignores_invalid_ownership_record() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!("local-ai-hub-invalid-{nonce}"));
+        let bundle = temp.join("Local AI Hub.app");
+        let executable = bundle.join("Contents/MacOS/local-ai-hub-desktop");
+        fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        fs::write(
+            bundle.with_file_name("Local AI Hub.app.local-ai-hub-owner.json"),
+            b"{invalid",
+        )
+        .unwrap();
+
+        assert_eq!(Install::bundled_install_root(&executable), None);
+
+        fs::remove_dir_all(temp).unwrap();
     }
 }

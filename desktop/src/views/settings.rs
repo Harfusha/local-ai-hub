@@ -125,13 +125,15 @@ impl Desktop {
         if self.current() == "Instruction compression" {
             ui.small("Stage generates a local candidate and semantic review without replacing source files. Inspect the exact manifest before apply or restore; the reviewed digest must match.");
             ui.horizontal(|ui| {
-                ui.label("Model override (optional)");
-                ui.text_edit_singleline(&mut self.compression_model);
+                let label = ui.label("Model override (optional)");
+                ui.text_edit_singleline(&mut self.compression_model)
+                    .labelled_by(label.id);
             });
             ui.horizontal(|ui| {
-                ui.label("Staging directory override (optional)");
+                let label = ui.label("Staging directory override (optional)");
                 if ui
                     .text_edit_singleline(&mut self.compression_staging_dir)
+                    .labelled_by(label.id)
                     .changed()
                 {
                     self.revision.clear();

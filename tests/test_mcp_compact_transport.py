@@ -790,7 +790,7 @@ def test_local_ai_repo_context_enforces_pack_budget_and_identity_types(monkeypat
     calls = _capture_client(monkeypatch, {"success": True}, capture_accounting=True)
 
     below_minimum = local_ai_mcp.local_ai_repo(
-        action="context", root="C:/repo", query="check context", task_id="task-1", phase="review", max_tokens=127,
+        action="context", root="C:/repo", query="check context", task_id="task-1", phase="review", max_response_tokens=127,
     )
     mismatched = local_ai_mcp.local_ai_repo(
         action="context", root="C:/repo", query="check context", task_id="task-1", phase="review",
@@ -807,7 +807,7 @@ def test_local_ai_repo_context_enforces_pack_budget_and_identity_types(monkeypat
     assert "must match" in mismatched["error"]
     assert "branch must be string" in malformed_identity["error"]
     assert "context mode must be adaptive" in invalid_mode["error"]
-    assert len(calls) == 4
+    assert len(calls) == 3
     for accounting_path, accounting_payload, accounting_timeout in calls:
         assert accounting_path == "/api/telemetry/tool-accounting"
         assert isinstance(accounting_payload["batch_id"], str)

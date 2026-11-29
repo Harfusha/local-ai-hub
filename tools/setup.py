@@ -5975,7 +5975,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             binary = install_release(install_dir, version, args.expected_revision)
             log(f"Verified native desktop installed: {binary}")
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
-            log(f"Native desktop not installed (Hub remains usable headlessly): {exc}")
+            log(f"Native desktop install incomplete (Hub remains usable headlessly): {exc}")
     log("Desktop: python tools/hubctl.py desktop (build/install native binary first if absent)")
     return 0
 

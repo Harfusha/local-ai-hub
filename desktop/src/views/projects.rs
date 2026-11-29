@@ -1,5 +1,7 @@
 use super::super::*;
 
+const PROJECT_PAGE_SIZE: usize = 100;
+
 impl Desktop {
     pub(super) fn projects(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Project config" {
@@ -179,11 +181,43 @@ impl Desktop {
                 "{} repository group(s) · {project_count} project entries",
                 matching.len()
             ));
-            for group in matching.iter().take(100) {
+            let page_count = project_count.saturating_sub(1) / PROJECT_PAGE_SIZE + 1;
+            self.project_page = self.project_page.min(page_count - 1);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(self.project_page > 0, egui::Button::new("Previous page"))
+                    .clicked()
+                {
+                    self.project_page -= 1;
+                }
+                ui.label(format!("Page {} of {page_count}", self.project_page + 1));
+                if ui
+                    .add_enabled(
+                        self.project_page + 1 < page_count,
+                        egui::Button::new("Next page"),
+                    )
+                    .clicked()
+                {
+                    self.project_page += 1;
+                }
+            });
+            let page_range =
+                records::project_page_range(project_count, self.project_page, PROJECT_PAGE_SIZE);
+            let page_projects = matching
+                .iter()
+                .flatten()
+                .skip(page_range.start)
+                .take(page_range.len())
+                .cloned()
+                .collect();
+            let mut page_groups =
+                records::group_project_rows(page_projects, self.project_group_worktrees);
+            records::sort_project_groups(&mut page_groups, &self.project_sort);
+            for group in &page_groups {
                 if group.len() > 1 {
                     ui.group(|ui| {
                         ui.strong(format!(
-                            "{} · {} worktree entries",
+                            "{} · {} entries on this page",
                             records::project_group_identity(&group[0]),
                             group.len()
                         ));
@@ -194,11 +228,6 @@ impl Desktop {
                 } else if let Some(project) = group.first() {
                     self.project_entry(ui, ctx, project);
                 }
-            }
-            if matching.len() > 100 {
-                ui.small(
-                    "Showing the first 100 matches; narrow the filter to find another project.",
-                );
             }
         } else {
             ui.label("Project inventory is unavailable or has not been loaded.");

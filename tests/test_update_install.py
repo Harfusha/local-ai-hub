@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -326,3 +327,62 @@ def test_update_lock_blocks_other_operations(tmp_path):
         thread.start()
         thread.join(timeout=2)
     assert attempted == [True]
+
+
+@pytest.mark.parametrize(
+    ("service_success", "headless", "desktop_error"),
+    [(True, False, None), (True, True, None), (False, False, None), (True, False, "release unavailable")],
+)
+def test_update_main_installs_desktop_only_after_service_success(
+    tmp_path, monkeypatch, capsys, service_success, headless, desktop_error
+):
+    from tools import install_desktop
+
+    install = tmp_path / "install"
+    install.mkdir()
+    wheel = tmp_path / "release.whl"
+    wheel.write_bytes(b"verified wheel")
+    report = tmp_path / "install-report.json"
+    revision, version, previous = "a" * 40, "8.2.3", "8.2.2"
+    if headless:
+        (install / ".desktop-disabled").touch()
+
+    events, reports, desktop_calls = [], [], []
+    monkeypatch.setattr(update_install, "managed_target", lambda _: None)
+    monkeypatch.setattr(update_install, "verify_source_revision", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_install, "installed_version", lambda _: version)
+    monkeypatch.setattr(update_install, "_has_link_component", lambda _: False)
+    monkeypatch.setattr(update_install, "configured_state", lambda _: install / "state")
+
+    def install_candidate(*args):
+        events.append("service")
+        return {"success": service_success}
+
+    def install_release(*args):
+        desktop_calls.append(args)
+        events.append("desktop")
+        if desktop_error:
+            raise RuntimeError(desktop_error)
+        return install / "bin" / "desktop" / version / "local-ai-hub-desktop"
+
+    monkeypatch.setattr(update_install, "install_candidate", install_candidate)
+    monkeypatch.setattr(install_desktop, "install_release", install_release)
+    monkeypatch.setattr(update_install, "write_install_report", lambda path, result: reports.append((path, result)))
+    monkeypatch.setattr("sys.argv", [
+        "update_install.py", str(install), str(wheel),
+        hashlib.sha256(wheel.read_bytes()).hexdigest(), revision, version, previous, str(report),
+    ])
+
+    exit_code = update_install.main()
+    printed = json.loads(capsys.readouterr().out)
+    assert reports == [(report, printed)]
+    assert events == ["service"] + (["desktop"] if service_success and not headless else [])
+    assert desktop_calls == ([(install, version, revision)] if service_success and not headless else [])
+    assert exit_code == (0 if service_success else 1)
+    if not service_success:
+        assert "desktop" not in printed
+    if headless:
+        assert printed["desktop"] == {"skipped": True, "reason": "headless installation preference"}
+    elif desktop_error:
+        assert printed["desktop"] == {"success": False, "error": desktop_error}
+        assert printed["success"] is True

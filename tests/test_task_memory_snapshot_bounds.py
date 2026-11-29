@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,27 +12,30 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import project_config, trace_context
+from local_ai_hub import project_config, repo_project_incidents, trace_context
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_memory import MemoryStatus
-from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStore
+from local_ai_hub.agent_memory import MemoryStore
 from local_ai_hub.agent_context import ContextCompiler
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
 from local_ai_hub.token_accounting import json_tokens
 
 
 guard_state = contextvars.ContextVar("test_snapshot_guard", default=None)
+PROJECT_ID = "00000000-0000-0000-0000-0000000000a1"
 
 
 class Memory:
     def __init__(self, root):
         self.records = [SimpleNamespace(
             record_id="memory-1", status=MemoryStatus.CONFIRMED,
-            scope=AgentScope.REPOSITORY, scope_id=str(root), expires_at=None,
+            scope=AgentScope.SESSION, scope_id="session-a", expires_at=None,
             sensitivity="normal", source="user", confidence=1.0,
             created_at=1.0, updated_at=2.0, evidence_ids=(),
-            provenance={"root": str(root), "version": "v1", "repository_id": "snapshot-repository"},
+            provenance={"root": str(root), "version": "v1"},
         )]
         self.observed = []
 
@@ -81,12 +85,19 @@ class Compiler:
 def setup(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
+    project_dir = root / ".local-ai-hub"
+    (project_dir / "agent-os" / "memory").mkdir(parents=True)
+    (project_dir / "agent-os" / "incidents").mkdir(parents=True)
+    (project_dir / "project.json").write_text(
+        json.dumps({"schema_version": 1, "project_id": PROJECT_ID, "mode": "shared"}),
+        encoding="utf-8",
+    )
     tasks = TaskStore(AgentStateStore(tmp_path / "state.sqlite3"))
     memory = Memory(root)
     compiler = Compiler(memory)
-    incidents = SimpleNamespace(find_negative_knowledge=lambda *args, **kwargs: [])
+    incidents = SimpleNamespace()
     tasks.set_memory_adoption(memory_store=memory, context_compiler=compiler, incident_store=incidents)
-    monkeypatch.setattr(project_config, "resolve_project_context", lambda *args: SimpleNamespace(coordination_id="snapshot-repository"))
+    monkeypatch.setattr(project_config, "resolve_project_context", lambda *args: SimpleNamespace(coordination_id=PROJECT_ID))
     context = ScopeContext(repository_id=str(root), task_id="snapshot-task", session_id="session-a", branch="main")
     return tasks, memory, compiler, incidents, root, context
 
@@ -111,7 +122,7 @@ def test_deadline_bounds_real_blocking_backend_at_every_lookup_stage(setup, monk
         "find": (memory, "find"),
         "second_find": (memory, "find_for_context"),
         "ranking": (memory, "task_relevance_score"),
-        "negative": (incidents, "find_negative_knowledge"),
+        "negative": (repo_project_incidents, "list_project_incidents"),
     }
     target, name = targets[stage]
     original = getattr(target, name)
@@ -195,7 +206,7 @@ def test_metadata_heavy_snapshot_budget_counts_entire_serialized_envelope(setup)
     compiler.content = "verified useful fact " * 500
     snapshot = lookup(setup)
     assert json_tokens(snapshot) <= 512
-    assert snapshot["items"]
+    assert snapshot["items"], repr(snapshot)
     item = snapshot["items"][0]
     assert item["id"] == record.record_id
     assert item["scope_id"] == record.scope_id
@@ -206,20 +217,17 @@ def test_metadata_heavy_snapshot_budget_counts_entire_serialized_envelope(setup)
     assert snapshot["estimated_tokens"] == json_tokens(snapshot)
 
 
-def test_negative_knowledge_preserves_version_expiry_and_skips_invalid_expired(setup):
-    _, memory, _, incidents, _, _ = setup
+def test_negative_knowledge_uses_canonical_project_incident_revision(setup, monkeypatch):
+    _, memory, _, _, _, _ = setup
     memory.records = []
-    expiry = time.time() + 600
-    base = {"verified_fix": "confirmed reusable recovery", "error_class": "failure", "state_revision": "rev-7", "updated_at": 2.0, "confidence": 1.0, "provenance": {"repository_key": "r"}}
-    incidents.find_negative_knowledge = lambda *args, **kwargs: [
-        {**base, "incident_id": "fresh", "expires_at": expiry},
-        {**base, "incident_id": "expired", "expires_at": time.time() - 1},
-        {**base, "incident_id": "invalid", "expires_at": "broken"},
-    ]
+    payload = {"verified_fix": "verified reusable recovery", "error_class": "failure", "updated_at": 2.0, "confidence": 1.0}
+    monkeypatch.setattr(repo_project_incidents, "list_project_incidents", lambda *_args, **_kwargs: [
+        {"id": "fresh", "project_id": PROJECT_ID, "payload": payload,
+         "provenance": {"repository_revision": "rev-7"}},
+    ])
     snapshot = lookup(setup)
     assert [item["id"] for item in snapshot["items"]] == ["fresh"]
     assert snapshot["items"][0]["version"] == "rev-7"
-    assert snapshot["items"][0]["validity"]["expires_at"] == expiry
     assert json_tokens(snapshot) <= 512
 
 
@@ -281,7 +289,10 @@ def test_task_creation_continues_when_real_backend_is_blocked(setup, monkeypatch
     monkeypatch.setattr(tasks, "_commit_create", delayed_commit)
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
-        task = tasks.create(GoalContract(goal="use verified fact"), context, task_id="snapshot-task", repo_root=str(root))
+        task = tasks.create(
+            GoalContract(goal="use verified fact", acceptance_criteria=("verified memory context",)),
+            context, task_id="snapshot-task", repo_root=str(root),
+        )
         # The lookup owns the one-second deadline. Durable SQLite commits run
         # afterwards and must not be mistaken for a blocked memory backend.
         assert timings["memory_lookup_seconds"] < 1.2, timings
@@ -327,23 +338,27 @@ def test_deadline_covers_relevance_guard_entry_without_late_compile(setup, monke
     assert calls == []
 
 
-def test_negative_expiry_uses_full_scoped_incident_when_finder_omits_it(setup):
-    _, memory, _, incidents, _, _ = setup
+def test_negative_snapshot_uses_full_canonical_incident_record(setup, monkeypatch):
+    _, memory, _, _, _, _ = setup
     memory.records = []
-    expiry = time.time() + 600
-    incidents.find_negative_knowledge = lambda *args, **kwargs: [{
-        "incident_id": "full-incident", "verified_fix": "verified fix", "state_revision": "rev-9",
-        "provenance": {"repository_key": "r"},
-    }]
-    incidents.get = lambda record_id: SimpleNamespace(repository_key="r", expires_at=expiry)
+    monkeypatch.setattr(repo_project_incidents, "list_project_incidents", lambda *_args, **_kwargs: [{
+        "id": "full-incident", "project_id": PROJECT_ID,
+        "payload": {"verified_fix": "verified fix", "error_class": "RuntimeError", "updated_at": 2.0},
+        "provenance": {"repository_revision": "rev-9"},
+    }])
     snapshot = lookup(setup)
     assert snapshot["items"][0]["version"] == "rev-9"
-    assert snapshot["items"][0]["validity"]["expires_at"] == expiry
 
 
 def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_conventions(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
+    project_dir = root / ".local-ai-hub"
+    (project_dir / "agent-os" / "memory").mkdir(parents=True)
+    (project_dir / "project.json").write_text(
+        json.dumps({"schema_version": 1, "project_id": PROJECT_ID, "mode": "shared"}),
+        encoding="utf-8",
+    )
     state = AgentStateStore(tmp_path / "ranked-state.sqlite3")
     tasks = TaskStore(state)
     memory = MemoryStore(state)
@@ -351,18 +366,18 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
     tasks.set_memory_adoption(memory_store=memory, context_compiler=compiler)
     repository_id = project_config.resolve_project_context(root, tmp_path).coordination_id
     assert repository_id
-    wanted = memory.record(MemoryRecord.create(
-        kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, scope_id=repository_id,
-        key="renderer theme cache invalidation", value="Renderer theme cache invalidation uses the theme revision",
-        status=MemoryStatus.CONFIRMED, confidence=1.0, source="user",
-        provenance={"root": str(root), "repository_id": repository_id},
-    ), actor="user")
+    wanted = build_project_memory_record(RepoKnowledgeStore(root), {
+        "record_id": "mem-renderer-theme", "kind": "fact", "scope": "project",
+        "key": "renderer theme cache invalidation",
+        "value": "Renderer theme cache invalidation uses the theme revision",
+    })
+    memory_file_path(root, wanted["id"]).write_text(json.dumps(wanted), encoding="utf-8")
     for index in range(25):
-        memory.record(MemoryRecord.create(
-            kind=MemoryKind.CONVENTION, scope=AgentScope.REPOSITORY, scope_id=repository_id,
-            key=f"rule{index}", value="Keep files immutable", status=MemoryStatus.CONFIRMED,
-            confidence=1.0, source="user", provenance={"root": str(root), "repository_id": repository_id},
-        ), actor="user")
+        convention = build_project_memory_record(RepoKnowledgeStore(root), {
+            "record_id": f"mem-rule-{index}", "kind": "rule", "scope": "project",
+            "key": f"rule{index}", "value": "Keep files immutable",
+        })
+        memory_file_path(root, convention["id"]).write_text(json.dumps(convention), encoding="utf-8")
     compiled_ids = []
     compile_context = compiler.compile
 
@@ -375,18 +390,21 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
-            GoalContract(goal="Fix renderer theme cache invalidation"),
+            GoalContract(
+                goal="Fix renderer theme cache invalidation",
+                acceptance_criteria=("renderer theme invalidation is verified",),
+            ),
             ScopeContext(repository_id=repository_id, task_id="ranked-snapshot"),
             task_id="ranked-snapshot", repo_root=str(root),
         )
-        assert wanted.record_id in compiled_ids[-1]
+        assert wanted["id"] in compiled_ids[-1]
         created_snapshot = task.checkpoint.state_data["memory_context"]
-        assert created_snapshot["items"][0]["id"] == wanted.record_id
+        assert created_snapshot["items"][0]["id"] == wanted["id"]
         assert json_tokens(created_snapshot) <= 512
         resumed = tasks.resume(task.task_id, actor="user", idempotency_key="ranked-resume")
-        assert wanted.record_id in compiled_ids[-1]
+        assert wanted["id"] in compiled_ids[-1]
         snapshot = resumed.checkpoint.state_data["memory_context"]
-        assert snapshot["items"][0]["id"] == wanted.record_id
+        assert snapshot["items"][0]["id"] == wanted["id"]
         assert json_tokens(snapshot) <= 512
     finally:
         trace_context.reset_context(token)

@@ -177,6 +177,25 @@ class HubControl:
             data = client.get(path, timeout=15.0, requires_heavy_work=False)
             if data.get("success") is False or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
+            if view == "Activity":
+                status_path = "/api/live/status?" + urlencode({"light": 1, "scope": period})
+                try:
+                    watch_status = client.get(status_path, timeout=15.0, requires_heavy_work=False)
+                    if watch_status.get("success") is False or watch_status.get("outcome_unknown"):
+                        watch_status = {"success": False, "error": "Live status unavailable"}
+                except Exception:
+                    watch_status = {"success": False, "error": "Live status unavailable"}
+                data["watch_status"] = watch_status
+            if view == "GPU":
+                try:
+                    data["gpu_reservation"] = client.post(
+                        "/api/gpu-reservation", {"action": "status"}, timeout=15.0,
+                    )
+                except Exception:
+                    data["gpu_reservation"] = {
+                        "success": False, "state": "unknown",
+                        "error": "GPU reservation status unavailable",
+                    }
             return data
         finally:
             client.close()

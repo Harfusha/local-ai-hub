@@ -13,18 +13,25 @@ on:
       - 'tests/test_dashboard_operational_surfaces.py'
       - 'tests/test_operator_settings_contract.py'
       - 'src/local_ai_hub/http_*.py'
+      - 'src/local_ai_hub/config.py'
       - 'src/local_ai_hub/desktop_updates.py'
       - 'tools/hubctl.py'
       - 'tools/service.py'
       - 'src/local_ai_hub/supervisor.py'
       - 'src/local_ai_hub/shutdown.py'
       - 'tools/install_desktop.py'
+      - 'tools/config_migrations.py'
+      - 'tools/setup.py'
       - 'tools/package_desktop.py'
+      - 'tools/desktop_sbom.py'
+      - 'tools/verify_desktop_release.py'
       - 'tools/verify_desktop_release.py'
       - 'src/local_ai_hub/caveman_instructions.py'
       - 'LICENSE'
       - 'tools/check_desktop_cutover.py'
       - 'tests/test_desktop_install.py'
+      - 'tests/test_desktop_release.py'
+      - 'tests/test_config_migrations.py'
       - 'tests/test_desktop_release.py'
       - 'tests/test_desktop_updates.py'
       - 'pyproject.toml'
@@ -58,6 +65,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  rust-dependency-audit:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked --version 0.22.2
+      - run: cargo audit --file desktop/Cargo.lock
   desktop:
     strategy:
       fail-fast: false
@@ -184,17 +198,32 @@ jobs:
           cargo metadata --locked --format-version 1 > cargo-metadata.json
           python ../tools/package_desktop.py "$binary" "local-ai-hub-desktop-${RUNNER_OS}-${RUNNER_ARCH}.zip" --revision "$GITHUB_SHA" --cargo-metadata cargo-metadata.json
           rm cargo-metadata.json
+      - name: Generate and bind platform CycloneDX SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          binary=target/release/local-ai-hub-desktop
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          generated="local-ai-hub-desktop_bin_${target}.cdx.json"
+          sbom="local-ai-hub-desktop-${RUNNER_OS}-${RUNNER_ARCH}.sbom.cdx.json"
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          cargo cyclonedx --manifest-path Cargo.toml --format json --describe binaries --spec-version 1.5 --target "$target" --target-in-filename
+          python ../tools/desktop_sbom.py --sbom "$generated" --binary "$binary" --cargo-lock Cargo.lock --revision "$GITHUB_SHA" --target "$target"
+          mv -- "$generated" "$sbom"
       - name: Linux native window and idle measurement (isolated Xvfb)
         if: runner.os == 'Linux'
         run: |
           python -m pip install -e .. psutil
           set -o pipefail
-          xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py target/release/local-ai-hub-desktop | tee desktop-smoke.json
-          xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py target/release/local-ai-hub-desktop --online-hub-root .. | tee desktop-online-smoke.json
+          for sample in 1 2 3; do
+            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py target/release/local-ai-hub-desktop | tee "desktop-smoke-${sample}.json"
+            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py target/release/local-ai-hub-desktop --online-hub-root .. | tee "desktop-online-smoke-${sample}.json"
+          done
       - name: Native Win32 or macOS window acceptance (offline and online)
         if: runner.os != 'Linux'
         shell: bash
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           python -m pip install -e .. psutil
           binary=target/release/local-ai-hub-desktop
@@ -204,8 +233,10 @@ jobs:
             python -m pip install pyobjc-framework-Quartz pyobjc-framework-Cocoa
           fi
           set -o pipefail
-          python -u ../tools/desktop_smoke.py "$binary" | tee desktop-smoke.json
-          python -u ../tools/desktop_smoke.py "$binary" --online-hub-root .. | tee desktop-online-smoke.json
+          for sample in 1 2 3; do
+            python -u ../tools/desktop_smoke.py "$binary" | tee "desktop-smoke-${sample}.json"
+            python -u ../tools/desktop_smoke.py "$binary" --online-hub-root .. | tee "desktop-online-smoke-${sample}.json"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -215,10 +246,11 @@ jobs:
             desktop/target/release/local-ai-hub-desktop.exe
             desktop/Cargo.lock
             desktop/local-ai-hub-desktop-*.zip
+            desktop/local-ai-hub-desktop-*.sbom.cdx.json
             desktop/desktop/*.app.zip
             desktop/local-ai-hub-desktop-Windows-*.authenticode.json
-            desktop/desktop-smoke.json
-            desktop/desktop-online-smoke.json
+            desktop/desktop-smoke-*.json
+            desktop/desktop-online-smoke-*.json
           if-no-files-found: error
   bridge:
     strategy:
@@ -234,7 +266,7 @@ jobs:
       - run: python tools/check_desktop_cutover.py
       - run: python -m pip install -e . pytest
       - run: python -m compileall -q tools/desktop.py tests/test_desktop_control.py
-      - run: python -m pytest tests/test_desktop_control.py tests/test_desktop_http_acceptance.py tests/test_dashboard_operational_surfaces.py::test_retired_dashboard_and_update_routes_have_no_compatibility_handler tests/test_packaging_assets.py tests/test_desktop_updates.py tests/test_operator_settings_contract.py tests/test_desktop_install.py tests/test_endpoint_stats_integration.py -q
+      - run: python -m pytest tests/test_desktop_control.py tests/test_desktop_http_acceptance.py tests/test_dashboard_operational_surfaces.py::test_retired_dashboard_and_update_routes_have_no_compatibility_handler tests/test_packaging_assets.py tests/test_desktop_updates.py tests/test_operator_settings_contract.py tests/test_desktop_install.py tests/test_config_migrations.py tests/test_endpoint_stats_integration.py -q
       - name: Real isolated supervisor lifecycle (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 10

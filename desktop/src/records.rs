@@ -4,11 +4,39 @@ use serde_json::{json, Value};
 pub struct Records<'a> {
     pub columns: &'static [&'static str],
     pub values: Vec<&'a Value>,
+    pub present: bool,
+}
+
+pub const REQUEST_PERIODS: [(&str, &str); 5] = [
+    ("", "All loaded"),
+    ("3600", "Last hour"),
+    ("86400", "Last 24 hours"),
+    ("604800", "Last 7 days"),
+    ("2592000", "Last 30 days"),
+];
+
+pub fn request_period_label(period: &str) -> &'static str {
+    REQUEST_PERIODS
+        .iter()
+        .find_map(|(value, label)| (*value == period).then_some(*label))
+        .unwrap_or("Unknown period")
 }
 
 pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
     if view == "Semaphores" {
-        let semaphores = response.get("semaphores")?.as_object()?;
+        let Some(semaphores) = response.get("semaphores").and_then(Value::as_object) else {
+            return Some(Records {
+                columns: &[
+                    "name",
+                    "capacity",
+                    "active_count",
+                    "queue_length",
+                    "updated_at",
+                ],
+                values: Vec::new(),
+                present: false,
+            });
+        };
         return Some(Records {
             columns: &[
                 "name",
@@ -18,6 +46,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "updated_at",
             ],
             values: semaphores.values().take(12_000).collect(),
+            present: true,
         });
     }
     let (paths, columns): (&[&str], &[&str]) = match view {
@@ -28,6 +57,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "project",
                 "agent",
                 "action",
+                "outcome",
                 "status_code",
                 "duration_ms",
                 "error_type",
@@ -364,7 +394,14 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
     }
     let values = paths
         .iter()
-        .find_map(|p| response.pointer(p).and_then(Value::as_array))?;
+        .find_map(|p| response.pointer(p).and_then(Value::as_array));
+    let Some(values) = values else {
+        return Some(Records {
+            columns,
+            values: Vec::new(),
+            present: false,
+        });
+    };
     let values = if view == "Laya capture" && values.is_empty() {
         response
             .pointer("/observability/laya_capture_stages")
@@ -376,6 +413,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
     Some(Records {
         columns,
         values: values.iter().take(12_000).collect(),
+        present: true,
     })
 }
 
@@ -645,6 +683,13 @@ pub fn group_project_rows(projects: Vec<Value>, grouped: bool) -> Vec<Vec<Value>
     groups
 }
 
+pub fn project_page_range(total: usize, page: usize, page_size: usize) -> std::ops::Range<usize> {
+    let page_size = page_size.max(1);
+    let last_page = total.saturating_sub(1) / page_size;
+    let start = page.min(last_page) * page_size;
+    start..start.saturating_add(page_size).min(total)
+}
+
 pub fn sort_project_groups(groups: &mut [Vec<Value>], sort: &str) {
     groups.sort_by(|a, b| match (a.first(), b.first()) {
         (Some(a), Some(b)) => compare_project_rows(a, b, sort),
@@ -729,6 +774,24 @@ pub fn request_matches(item: &Value, status: &str, action: &str) -> bool {
     }
 }
 
+pub fn request_outcome(item: &Value) -> String {
+    let code = item["status_code"].as_u64();
+    let success = item["success"].as_bool();
+    let failed = success == Some(false) || code.is_some_and(|status| status >= 400);
+    let label = if failed {
+        "Failed"
+    } else if success == Some(true) {
+        "Succeeded"
+    } else {
+        "Result unreported"
+    };
+    match code {
+        Some(status) => format!("{label} · HTTP {status}"),
+        None if success.is_some() => format!("{label} · HTTP status unknown"),
+        None => label.to_owned(),
+    }
+}
+
 pub fn request_period_matches(item: &Value, period: &str, now_epoch_seconds: f64) -> bool {
     let window_seconds = match period {
         "" => return true,
@@ -758,6 +821,34 @@ pub fn endpoint_matches(item: &Value, scope: &str) -> bool {
 
 pub fn endpoint_type_matches(item: &Value, kind: &str) -> bool {
     kind == "all" || item["type"].as_str() == Some(kind)
+}
+
+fn active_endpoint_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let Some(mut rows) = records("Endpoint analytics", response).map(|records| records.values)
+    else {
+        return Vec::new();
+    };
+    rows.retain(|item| endpoint_matches(item, "active") && endpoint_type_matches(item, kind));
+    rows
+}
+
+pub fn endpoint_latency_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let mut rows = active_endpoint_rows(response, kind);
+    rows.retain(|item| {
+        item["p95_ms"]
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value >= 0.0)
+    });
+    sort_records(&mut rows, "p95_ms", true);
+    rows.truncate(5);
+    rows
+}
+
+pub fn endpoint_traffic_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let mut rows = active_endpoint_rows(response, kind);
+    sort_records(&mut rows, "calls", true);
+    rows.truncate(5);
+    rows
 }
 
 pub fn sort_records(values: &mut [&Value], key: &str, descending: bool) {
@@ -944,7 +1035,7 @@ mod tests {
     fn semaphore_and_lease_tables_use_canonical_shapes() {
         let response = json!({"semaphores":{"gpu":{"name":"gpu","capacity":1}}});
         assert_eq!(records("Semaphores", &response).unwrap().values.len(), 1);
-        assert!(records("Semaphores", &json!({})).is_none());
+        assert!(!records("Semaphores", &json!({})).unwrap().present);
         let leases = json!({"leases":[{"lease_id":"lease_a","owner":"writer"}]});
         assert_eq!(
             records("File leases", &leases).unwrap().values[0]["owner"],
@@ -953,8 +1044,12 @@ mod tests {
     }
     #[test]
     fn missing_is_not_empty() {
-        assert!(records("Requests", &json!({})).is_none());
-        assert!(records("Requests", &json!({"observability":{"recent_http":[]}})).is_none());
+        assert!(!records("Requests", &json!({})).unwrap().present);
+        assert!(
+            !records("Requests", &json!({"observability":{"recent_http":[]}}))
+                .unwrap()
+                .present
+        );
         assert!(records("Requests", &json!({"timeline":[]}))
             .unwrap()
             .values
@@ -1096,6 +1191,24 @@ mod tests {
             "info",
             ""
         ));
+        assert!(event_matches_filters(
+            &json!({"kind":"admin.authorization"}),
+            "",
+            "info",
+            ""
+        ));
+        assert!(event_matches_filters(
+            &json!({"success":true,"status_code":503}),
+            "",
+            "failure",
+            ""
+        ));
+        assert!(event_matches_filters(
+            &json!({"success":false}),
+            "",
+            "failure",
+            ""
+        ));
         assert!(!event_matches_filters(
             &json!({"kind":"result"}),
             "",
@@ -1112,7 +1225,7 @@ mod tests {
     }
     #[test]
     fn workspace_inventory_is_read_only_and_missing_is_unknown() {
-        assert!(records("Search workspaces", &json!({})).is_none());
+        assert!(!records("Search workspaces", &json!({})).unwrap().present);
         let response = json!({"workspaces":[{"root":"/project","root_available":false,"last_verified_at":1700000000.0,"status":"unknown"}]});
         let table = records("Search workspaces", &response).unwrap();
         assert_eq!(table.values[0]["status"], "unknown");
@@ -1225,6 +1338,14 @@ mod tests {
     }
 
     #[test]
+    fn project_page_range_bounds_and_clamps_large_inventories() {
+        assert_eq!(project_page_range(0, 4, 100), 0..0);
+        assert_eq!(project_page_range(250, 1, 100), 100..200);
+        assert_eq!(project_page_range(250, 9, 100), 200..250);
+        assert_eq!(project_page_range(3, 2, 0), 2..3);
+    }
+
+    #[test]
     fn projects_group_by_git_common_directory_and_keep_highest_priority_first() {
         let rows = vec![
             json!({"root":"C:/repo/.worktrees/a", "git_common_dir":"C:/repo/.git", "status":"running"}),
@@ -1273,6 +1394,35 @@ mod endpoint_filter_tests {
     }
 
     #[test]
+    fn endpoint_benchmarks_show_top_five_active_rows_without_fabricating_latency() {
+        let response = json!({"items":[
+            {"name":"http-slowest","type":"endpoint","calls":5,"p95_ms":900},
+            {"name":"mcp-2","type":"mcp","calls":10,"p95_ms":800},
+            {"name":"http-3","type":"endpoint","calls":15,"p95_ms":700},
+            {"name":"mcp-4","type":"mcp","calls":20,"p95_ms":600},
+            {"name":"http-5","type":"endpoint","calls":25,"p95_ms":500},
+            {"name":"mcp-6","type":"mcp","calls":30,"p95_ms":400},
+            {"name":"http-7","type":"endpoint","calls":35,"p95_ms":300},
+            {"name":"no-latency","type":"mcp","calls":100},
+            {"name":"unused","type":"endpoint","calls":0,"p95_ms":10000}
+        ]});
+
+        let names = |rows: Vec<&Value>| {
+            rows.iter()
+                .map(|row| row["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(endpoint_latency_rows(&response, "all")),
+            ["http-slowest", "mcp-2", "http-3", "mcp-4", "http-5"]
+        );
+        assert_eq!(
+            names(endpoint_traffic_rows(&response, "endpoint")),
+            ["http-7", "http-5", "http-3", "http-slowest"]
+        );
+    }
+
+    #[test]
     fn missing_metric_sorts_after_measured_zero_in_both_directions() {
         let a = json!({"calls": 0});
         let b = json!({});
@@ -1314,6 +1464,27 @@ mod request_filter_tests {
             "re"
         ));
         assert!(request_matches(&json!({"success":false}), "failed", ""));
+    }
+
+    #[test]
+    fn request_outcome_separates_http_and_operation_results() {
+        assert_eq!(
+            request_outcome(&json!({"success":false,"status_code":200})),
+            "Failed · HTTP 200"
+        );
+        assert_eq!(
+            request_outcome(&json!({"success":true,"status_code":503})),
+            "Failed · HTTP 503"
+        );
+        assert_eq!(
+            request_outcome(&json!({"success":true,"status_code":200})),
+            "Succeeded · HTTP 200"
+        );
+        assert_eq!(
+            request_outcome(&json!({"status_code":200})),
+            "Result unreported · HTTP 200"
+        );
+        assert_eq!(request_outcome(&json!({})), "Result unreported");
     }
 }
 

@@ -1,6 +1,100 @@
 use super::super::*;
 
+fn endpoint_latency_ms(value: &Value) -> String {
+    value
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| format!("{value:.1}"))
+        .unwrap_or_else(|| "unknown".into())
+}
+
 impl Desktop {
+    fn render_endpoint_benchmarks(&self, ui: &mut egui::Ui) {
+        let Some(snapshot) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Endpoint analytics")
+        else {
+            return;
+        };
+        let latency = records::endpoint_latency_rows(snapshot, &self.endpoint_type);
+        let traffic = records::endpoint_traffic_rows(snapshot, &self.endpoint_type);
+        ui.separator();
+        ui.columns(2, |columns| {
+            columns[0].heading("Latency · highest p95");
+            if latency.is_empty() {
+                columns[0].weak("No active endpoints with measured p95 latency.");
+            } else {
+                let maximum = latency[0]["p95_ms"].as_f64().unwrap_or(1.0).max(1.0);
+                for item in latency {
+                    let kind = match item["type"].as_str() {
+                        Some("endpoint") => "HTTP",
+                        Some("mcp") => "MCP",
+                        _ => "Unknown type",
+                    };
+                    columns[0].label(format!(
+                        "{kind} · {}",
+                        item["name"].as_str().unwrap_or("Unnamed endpoint")
+                    ));
+                    let values = format!(
+                        "p50 {} ms · p95 {} ms · p99 {} ms",
+                        endpoint_latency_ms(&item["p50_ms"]),
+                        endpoint_latency_ms(&item["p95_ms"]),
+                        endpoint_latency_ms(&item["p99_ms"]),
+                    );
+                    columns[0].add(
+                        egui::ProgressBar::new(
+                            (item["p95_ms"].as_f64().unwrap_or_default() / maximum).clamp(0.0, 1.0)
+                                as f32,
+                        )
+                        .text(values),
+                    );
+                }
+            }
+
+            columns[1].heading("Traffic · most calls");
+            if traffic.is_empty() {
+                columns[1].weak("No active endpoints with measured calls.");
+            } else {
+                let maximum = traffic[0]["calls"].as_u64().unwrap_or(1).max(1);
+                for item in traffic {
+                    let kind = match item["type"].as_str() {
+                        Some("endpoint") => "HTTP",
+                        Some("mcp") => "MCP",
+                        _ => "Unknown type",
+                    };
+                    columns[1].label(format!(
+                        "{kind} · {}",
+                        item["name"].as_str().unwrap_or("Unnamed endpoint")
+                    ));
+                    let calls = item["calls"].as_u64().unwrap_or_default();
+                    let success = item["success_rate"]
+                        .as_f64()
+                        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+                    let (color, success_text) = match success {
+                        Some(value) if value >= 98.0 => (
+                            egui::Color32::from_rgb(16, 185, 129),
+                            format!("{value:.1}%"),
+                        ),
+                        Some(value) if value >= 90.0 => (
+                            egui::Color32::from_rgb(245, 158, 11),
+                            format!("{value:.1}%"),
+                        ),
+                        Some(value) => {
+                            (egui::Color32::from_rgb(239, 68, 68), format!("{value:.1}%"))
+                        }
+                        None => (egui::Color32::GRAY, "unknown".into()),
+                    };
+                    columns[1].add(
+                        egui::ProgressBar::new(calls as f32 / maximum as f32)
+                            .fill(color)
+                            .text(format!("{calls} calls · success {success_text}")),
+                    );
+                }
+            }
+        });
+    }
+
     pub(super) fn requests(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Recovery journal" {
             ui.small(
@@ -10,7 +104,7 @@ impl Desktop {
             let previous_action = self.recovery_journal_action.clone();
             let previous_period = self.recovery_journal_since_seconds;
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("recovery_journal_state")
+                egui::ComboBox::from_label("Recovery journal state")
                     .selected_text(if self.recovery_journal_state.is_empty() {
                         "All states"
                     } else {
@@ -34,7 +128,7 @@ impl Desktop {
                         .char_limit(128)
                         .hint_text("Exact action"),
                 );
-                egui::ComboBox::from_id_salt("recovery_journal_period")
+                egui::ComboBox::from_label("Recovery journal period")
                     .selected_text(match self.recovery_journal_since_seconds {
                         3600 => "Last hour",
                         86400 => "Last 24 hours",
@@ -105,7 +199,7 @@ impl Desktop {
             }
             ui.horizontal_wrapped(|ui| {
                 let previous = self.telemetry_limit;
-                egui::ComboBox::from_id_salt("request_page_size")
+                egui::ComboBox::from_label("Request page size")
                     .selected_text(format!("{} rows", self.telemetry_limit))
                     .show_ui(ui, |ui| {
                         for limit in [50, 100, 250] {
@@ -126,15 +220,26 @@ impl Desktop {
                         *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
                     });
                 let newest = ui.button("Newest requests").clicked();
+                let newer = ui
+                    .add_enabled(
+                        !self.telemetry_page_back.is_empty(),
+                        egui::Button::new("Newer requests"),
+                    )
+                    .clicked();
                 let older = ui
                     .add_enabled(next.is_some(), egui::Button::new("Older requests"))
                     .clicked();
                 if newest || previous != self.telemetry_limit {
-                    self.telemetry_before = 0;
+                    self.reset_telemetry_paging();
                     self.clear_response();
                     self.refresh(ctx);
+                } else if newer {
+                    if self.telemetry_page_newer() {
+                        self.clear_response();
+                        self.refresh(ctx);
+                    }
                 } else if older {
-                    self.telemetry_before = next.expect("enabled only with cursor");
+                    self.telemetry_page_older(next.expect("enabled only with cursor"));
                     self.clear_response();
                     self.refresh(ctx);
                 }
@@ -144,7 +249,7 @@ impl Desktop {
             ui.small("Installation-wide retained diagnostic events. The search applies to the loaded page only.");
             ui.horizontal_wrapped(|ui| {
                 let previous = self.telemetry_limit;
-                egui::ComboBox::from_id_salt("telemetry_page_size")
+                egui::ComboBox::from_label("Telemetry page size")
                     .selected_text(format!("{} rows", self.telemetry_limit))
                     .show_ui(ui, |ui| {
                         for limit in [50, 100, 250] {
@@ -165,15 +270,26 @@ impl Desktop {
                         *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
                     });
                 let newest = ui.button("Newest page").clicked();
+                let newer = ui
+                    .add_enabled(
+                        !self.telemetry_page_back.is_empty(),
+                        egui::Button::new("Newer page"),
+                    )
+                    .clicked();
                 let older = ui
                     .add_enabled(next.is_some(), egui::Button::new("Older page"))
                     .clicked();
                 if newest || previous != self.telemetry_limit {
-                    self.telemetry_before = 0;
+                    self.reset_telemetry_paging();
                     self.clear_response();
                     self.refresh(ctx);
+                } else if newer {
+                    if self.telemetry_page_newer() {
+                        self.clear_response();
+                        self.refresh(ctx);
+                    }
                 } else if older {
-                    self.telemetry_before = next.expect("enabled only with cursor");
+                    self.telemetry_page_older(next.expect("enabled only with cursor"));
                     self.clear_response();
                     self.refresh(ctx);
                 }
@@ -195,7 +311,7 @@ impl Desktop {
                 let previous_sort = self.async_job_sort.clone();
                 let previous_descending = self.async_job_descending;
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("async_job_state")
+                    egui::ComboBox::from_label("Async job state")
                         .selected_text(if self.async_job_state.is_empty() {
                             "All states"
                         } else {
@@ -223,7 +339,7 @@ impl Desktop {
                                 );
                             }
                         });
-                    egui::ComboBox::from_id_salt("async_job_action")
+                    egui::ComboBox::from_label("Async job action")
                         .selected_text(if self.async_job_action.is_empty() {
                             "All actions"
                         } else {
@@ -254,7 +370,7 @@ impl Desktop {
                                 );
                             }
                         });
-                    egui::ComboBox::from_id_salt("async_job_period")
+                    egui::ComboBox::from_label("Async job period")
                         .selected_text(match self.async_job_since_seconds {
                             3600 => "Last hour",
                             86400 => "Last 24 hours",
@@ -277,7 +393,7 @@ impl Desktop {
                                 );
                             }
                         });
-                    egui::ComboBox::from_id_salt("async_job_page_size")
+                    egui::ComboBox::from_label("Async job page size")
                         .selected_text(format!("{} rows", self.async_job_limit))
                         .show_ui(ui, |ui| {
                             for limit in [25, 50, 100] {
@@ -288,7 +404,7 @@ impl Desktop {
                                 );
                             }
                         });
-                    egui::ComboBox::from_id_salt("async_job_sort")
+                    egui::ComboBox::from_label("Async job sort")
                         .selected_text(match self.async_job_sort.as_str() {
                             "updated_at" => "Last updated",
                             "state" => "State",
@@ -427,7 +543,7 @@ impl Desktop {
                 let previous_sort = self.work_order_sort.clone();
                 let previous_descending = self.work_order_descending;
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("work_order_status")
+                    egui::ComboBox::from_label("Work order status")
                         .selected_text(if self.work_order_status.is_empty() {
                             "All states"
                         } else {
@@ -458,7 +574,7 @@ impl Desktop {
                                 );
                             }
                         });
-                    egui::ComboBox::from_id_salt("work_order_page_size")
+                    egui::ComboBox::from_label("Work order page size")
                         .selected_text(format!("{} rows", self.work_order_limit))
                         .show_ui(ui, |ui| {
                             for limit in [25, 50, 100] {
@@ -469,7 +585,7 @@ impl Desktop {
                                 );
                             }
                         });
-                    egui::ComboBox::from_id_salt("work_order_sort")
+                    egui::ComboBox::from_label("Work order sort")
                         .selected_text(match self.work_order_sort.as_str() {
                             "updated_at" => "Last updated",
                             "state" => "State",
@@ -571,15 +687,17 @@ impl Desktop {
                     return;
                 }
             }
-            ui.label(if async_job {
+            let label = ui.label(if async_job {
                 "Async job ID"
             } else {
                 "Work order ID"
             });
-            ui.text_edit_singleline(&mut self.entity);
+            ui.text_edit_singleline(&mut self.entity)
+                .labelled_by(label.id);
             if !async_job {
-                ui.label("Answer for continuation");
-                ui.text_edit_multiline(&mut self.reason);
+                let label = ui.label("Answer for continuation");
+                ui.text_edit_multiline(&mut self.reason)
+                    .labelled_by(label.id);
             }
             ui.horizontal_wrapped(|ui| {
                 let actions: &[(&str, &str)] = if async_job { &[("Status", "status"), ("Result", "result"), ("Cancel", "cancel")] }
@@ -596,36 +714,25 @@ impl Desktop {
         }
         if self.current() == "Requests" {
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("request_status")
+                egui::ComboBox::from_label("Request status")
                     .selected_text(&self.request_status)
                     .show_ui(ui, |ui| {
                         for status in ["all", "failed", "2xx", "4xx", "5xx"] {
                             ui.selectable_value(&mut self.request_status, status.into(), status);
                         }
                     });
-                ui.label("Exact action");
-                ui.text_edit_singleline(&mut self.request_action);
+                let label = ui.label("Exact action");
+                ui.text_edit_singleline(&mut self.request_action)
+                    .labelled_by(label.id);
                 ui.label("Time period");
-                egui::ComboBox::from_id_salt("request_period")
-                    .selected_text(match self.request_period.as_str() {
-                        "3600" => "Last hour",
-                        "86400" => "Last 24 hours",
-                        "604800" => "Last 7 days",
-                        "2592000" => "Last 30 days",
-                        _ => "All loaded",
-                    })
+                egui::ComboBox::from_label("Request period")
+                    .selected_text(records::request_period_label(&self.request_period))
                     .show_ui(ui, |ui| {
-                        for (period, label) in [
-                            ("", "All loaded"),
-                            ("3600", "Last hour"),
-                            ("86400", "Last 24 hours"),
-                            ("604800", "Last 7 days"),
-                            ("2592000", "Last 30 days"),
-                        ] {
+                        for (period, label) in records::REQUEST_PERIODS {
                             ui.selectable_value(&mut self.request_period, period.into(), label);
                         }
                     });
-                egui::ComboBox::from_id_salt("request_sort")
+                egui::ComboBox::from_label("Request sort")
                     .selected_text(&self.request_sort)
                     .show_ui(ui, |ui| {
                         for key in ["created_at", "duration_ms", "status_code", "action"] {
@@ -640,8 +747,9 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Selected request ID");
-                ui.text_edit_singleline(&mut self.entity);
+                let label = ui.label("Selected request ID");
+                ui.text_edit_singleline(&mut self.entity)
+                    .labelled_by(label.id);
                 if ui
                     .add_enabled(
                         !self.entity.trim().is_empty(),
@@ -655,7 +763,7 @@ impl Desktop {
         }
         if self.current() == "Endpoint analytics" {
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("endpoint_type")
+                egui::ComboBox::from_label("Endpoint type")
                     .selected_text(match self.endpoint_type.as_str() {
                         "endpoint" => "HTTP endpoints",
                         "mcp" => "MCP tools",
@@ -670,14 +778,14 @@ impl Desktop {
                         );
                         ui.selectable_value(&mut self.endpoint_type, "mcp".into(), "MCP tools");
                     });
-                egui::ComboBox::from_id_salt("endpoint_scope")
+                egui::ComboBox::from_label("Endpoint scope")
                     .selected_text(&self.endpoint_scope)
                     .show_ui(ui, |ui| {
                         for scope in ["all", "active", "unused"] {
                             ui.selectable_value(&mut self.endpoint_scope, scope.into(), scope);
                         }
                     });
-                egui::ComboBox::from_id_salt("endpoint_sort")
+                egui::ComboBox::from_label("Endpoint sort")
                     .selected_text(&self.endpoint_sort)
                     .show_ui(ui, |ui| {
                         for key in [
@@ -709,11 +817,14 @@ impl Desktop {
                     );
                 }
             });
+            if self.endpoint_scope != "unused" {
+                self.render_endpoint_benchmarks(ui);
+            }
         }
         if self.current() == "Trace index" {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Kind");
-                egui::ComboBox::from_id_salt("trace_kind")
+                egui::ComboBox::from_label("Trace kind")
                     .selected_text(if self.trace_kind.is_empty() {
                         "All"
                     } else {
@@ -729,7 +840,7 @@ impl Desktop {
                         }
                     });
                 ui.label("State");
-                egui::ComboBox::from_id_salt("trace_state")
+                egui::ComboBox::from_label("Trace state")
                     .selected_text(if self.trace_state.is_empty() {
                         "All"
                     } else {
@@ -751,15 +862,18 @@ impl Desktop {
                             );
                         }
                     });
-                ui.label("Action");
-                ui.text_edit_singleline(&mut self.trace_action);
-                ui.label("Request ID");
-                ui.text_edit_singleline(&mut self.trace_request_id);
+                let label = ui.label("Action");
+                ui.text_edit_singleline(&mut self.trace_action)
+                    .labelled_by(label.id);
+                let label = ui.label("Request ID");
+                ui.text_edit_singleline(&mut self.trace_request_id)
+                    .labelled_by(label.id);
                 ui.label("Minimum ms");
                 ui.add(egui::DragValue::new(&mut self.trace_min_ms).range(0..=86400000));
-                ui.label("Search");
-                ui.text_edit_singleline(&mut self.trace_query);
-                egui::ComboBox::from_id_salt("trace_sort")
+                let label = ui.label("Search");
+                ui.text_edit_singleline(&mut self.trace_query)
+                    .labelled_by(label.id);
+                egui::ComboBox::from_label("Trace sort")
                     .selected_text(match self.trace_sort.as_str() {
                         "oldest" => "Oldest first",
                         "action" => "Action A–Z",
@@ -830,8 +944,8 @@ impl Desktop {
             });
             ui.small("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.");
             ui.horizontal_wrapped(|ui| {
-                ui.label("Trace ID");
-                if ui.text_edit_singleline(&mut self.entity).changed() { self.trace_cursor = 0; self.trace_before = 0; self.trace_content_offset = 0; self.clear_response(); }
+                let label = ui.label("Trace ID");
+                if ui.text_edit_singleline(&mut self.entity).labelled_by(label.id).changed() { self.trace_cursor = 0; self.trace_before = 0; self.trace_content_offset = 0; self.clear_response(); }
                 ui.label("After sequence");
                 ui.add(egui::DragValue::new(&mut self.trace_cursor).range(0..=i64::MAX));
                 ui.label("Before sequence (0 = unset)");
@@ -845,8 +959,8 @@ impl Desktop {
                 if ui.button("Trace metrics").clicked() {
                     self.submit(ctx, "Trace metrics".into(), request("trace_metrics", json!({"id": self.entity})));
                 }
-                ui.label("Content field");
-                ui.text_edit_singleline(&mut self.trace_content_field);
+                let label = ui.label("Content field");
+                ui.text_edit_singleline(&mut self.trace_content_field).labelled_by(label.id);
                 ui.label("Offset");
                 ui.add(egui::DragValue::new(&mut self.trace_content_offset).range(0..=i64::MAX));
                 if ui.button("Read stored content page").clicked() {
@@ -855,8 +969,8 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Redacted export file");
-                ui.text_edit_singleline(&mut self.archive_path);
+                let label = ui.label("Redacted export file");
+                ui.text_edit_singleline(&mut self.archive_path).labelled_by(label.id);
                 if ui.button("Export redacted trace page").clicked() {
                     self.confirm("Export server-redacted trace page to a new file", request("trace_export",
                         json!({"id": self.entity, "after": self.trace_cursor, "file": self.archive_path, "confirmed": true})));

@@ -259,8 +259,6 @@ class TelemetryAggregateMixin:
             return "inference"
         if event_type == "http" and error_type == "policy_block":
             return "policy_rejection"
-        if event_type == "http" and error_type == "compatibility_404":
-            return "compatibility"
         if event_type == "http":
             return "agent_http"
         return "internal"
@@ -276,7 +274,7 @@ class TelemetryAggregateMixin:
                 "degraded_count": 0,
                 "durations": [],
             }
-            for name in ("agent_http", "inference", "policy_rejection", "compatibility", "internal")
+            for name in ("agent_http", "inference", "policy_rejection", "internal")
         }
         for row in rows:
             cohort = cohorts[cls._event_cohort(str(row[0]), str(row[1]))]

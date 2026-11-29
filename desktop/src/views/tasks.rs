@@ -9,8 +9,9 @@ impl Desktop {
         if self.current() == "Vision review" {
             ui.small("Raster images are not semantically indexed. Review is opt-in and sends the selected PNG/JPEG to the configured vision route.");
             ui.horizontal(|ui| {
-                ui.label("Image file (PNG or JPEG, maximum 8 MiB)");
-                ui.text_edit_singleline(&mut self.vision_path);
+                let label = ui.label("Image file (PNG or JPEG, maximum 8 MiB)");
+                ui.text_edit_singleline(&mut self.vision_path)
+                    .labelled_by(label.id);
                 if ui.button("Browse…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("Images", &["png", "jpg", "jpeg"])
@@ -21,8 +22,9 @@ impl Desktop {
                     }
                 }
             });
-            ui.label("Review prompt");
-            ui.text_edit_multiline(&mut self.prompt);
+            let label = ui.label("Review prompt");
+            ui.text_edit_multiline(&mut self.prompt)
+                .labelled_by(label.id);
             if ui
                 .add_enabled(
                     !self.vision_path.trim().is_empty(),
@@ -93,7 +95,7 @@ impl Desktop {
         if self.view == 1 {
             let previous_scope = self.memory_scope.clone();
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("memory_scope")
+                egui::ComboBox::from_label("Memory scope")
                     .selected_text(&self.memory_scope)
                     .show_ui(ui, |ui| {
                         for scope in [
@@ -108,7 +110,7 @@ impl Desktop {
                             ui.selectable_value(&mut self.memory_scope, scope.into(), scope);
                         }
                     });
-                egui::ComboBox::from_id_salt("memory_kind")
+                egui::ComboBox::from_label("Memory kind")
                     .selected_text(&self.memory_kind)
                     .show_ui(ui, |ui| {
                         for kind in [
@@ -144,8 +146,12 @@ impl Desktop {
                 self.memory_scope.as_str(),
                 "task" | "session" | "clone" | "worktree" | "branch"
             ) {
-                ui.label(format!("Exact {} identity", self.memory_scope));
-                if ui.text_edit_singleline(&mut self.memory_scope_id).changed() {
+                let label = ui.label(format!("Exact {} identity", self.memory_scope));
+                if ui
+                    .text_edit_singleline(&mut self.memory_scope_id)
+                    .labelled_by(label.id)
+                    .changed()
+                {
                     self.memory_record_id.clear();
                     self.memory_key.clear();
                     self.memory_value.clear();
@@ -154,15 +160,19 @@ impl Desktop {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Server search");
-                let query_changed = ui.text_edit_singleline(&mut self.memory_query).changed();
-                ui.label("Exact key");
+                let label = ui.label("Server search");
+                let query_changed = ui
+                    .text_edit_singleline(&mut self.memory_query)
+                    .labelled_by(label.id)
+                    .changed();
+                let label = ui.label("Exact key");
                 let key_changed = ui
                     .text_edit_singleline(&mut self.memory_search_key)
+                    .labelled_by(label.id)
                     .changed();
                 let previous_status = self.memory_status.clone();
                 let previous_limit = self.memory_limit;
-                egui::ComboBox::from_id_salt("memory_status")
+                egui::ComboBox::from_label("Memory status")
                     .selected_text(if self.memory_status.is_empty() {
                         "Any status"
                     } else {
@@ -190,7 +200,7 @@ impl Desktop {
                             );
                         }
                     });
-                egui::ComboBox::from_id_salt("memory_limit")
+                egui::ComboBox::from_label("Memory limit")
                     .selected_text(format!("Up to {}", self.memory_limit))
                     .show_ui(ui, |ui| {
                         for limit in [25, 50, 100] {
@@ -216,9 +226,12 @@ impl Desktop {
                     self.refresh(ctx);
                 }
             });
-            ui.label("New memory key and value (text or JSON)");
-            ui.text_edit_singleline(&mut self.memory_key);
-            ui.text_edit_multiline(&mut self.memory_value);
+            let label = ui.label("New memory key");
+            ui.text_edit_singleline(&mut self.memory_key)
+                .labelled_by(label.id);
+            let label = ui.label("New memory value (text or JSON)");
+            ui.text_edit_multiline(&mut self.memory_value)
+                .labelled_by(label.id);
             if self.memory_scope == "repository" {
                 ui.small("Repository facts use the versioned Knowledge preview and save workflow.");
                 if ui.button("Open repository Knowledge").clicked() {
@@ -240,9 +253,10 @@ impl Desktop {
                     request("memory_record", self.memory_args("memory_record")),
                 );
             }
-            ui.label("Exact record ID (select a row or enter the ID)");
+            let label = ui.label("Exact record ID (select a row or enter the ID)");
             if ui
                 .text_edit_singleline(&mut self.memory_record_id)
+                .labelled_by(label.id)
                 .changed()
             {
                 self.reason.clear();
@@ -259,8 +273,9 @@ impl Desktop {
                     request("memory_get", self.memory_args("memory_get")),
                 );
             }
-            ui.label("Quarantine reason");
-            ui.text_edit_multiline(&mut self.reason);
+            let label = ui.label("Quarantine reason");
+            ui.text_edit_multiline(&mut self.reason)
+                .labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
                 let mutable = selected && self.memory_scope != "worktree";
                 if ui
@@ -295,7 +310,7 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 let previous = self.incident_status.clone();
                 let previous_limit = self.incident_limit;
-                egui::ComboBox::from_id_salt("incident_status")
+                egui::ComboBox::from_label("Incident status")
                     .selected_text(if self.incident_status.is_empty() {
                         "All states"
                     } else {
@@ -314,7 +329,7 @@ impl Desktop {
                             );
                         }
                     });
-                egui::ComboBox::from_id_salt("incident_limit")
+                egui::ComboBox::from_label("Incident limit")
                     .selected_text(format!("Up to {}", self.incident_limit))
                     .show_ui(ui, |ui| {
                         for limit in [25, 50, 100] {
@@ -333,8 +348,9 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Search prior failures and lessons");
-                ui.text_edit_singleline(&mut self.incident_query);
+                let label = ui.label("Search prior failures and lessons");
+                ui.text_edit_singleline(&mut self.incident_query)
+                    .labelled_by(label.id);
                 if ui
                     .add_enabled(
                         !self.incident_query.trim().is_empty(),
@@ -368,19 +384,26 @@ impl Desktop {
                                 .changed();
                         }
                     });
-                ui.label("Error class");
+                let label = ui.label("Error class");
                 changed |= ui
                     .text_edit_singleline(&mut self.incident_error_class)
+                    .labelled_by(label.id)
                     .changed();
-                ui.label("Redacted failure description (do not include secrets or raw dumps)");
-                changed |= ui.text_edit_multiline(&mut self.incident_message).changed();
-                ui.label("Root cause");
+                let label =
+                    ui.label("Redacted failure description (do not include secrets or raw dumps)");
+                changed |= ui
+                    .text_edit_multiline(&mut self.incident_message)
+                    .labelled_by(label.id)
+                    .changed();
+                let label = ui.label("Root cause");
                 changed |= ui
                     .text_edit_multiline(&mut self.incident_root_cause)
+                    .labelled_by(label.id)
                     .changed();
-                ui.label("Verified fix");
+                let label = ui.label("Verified fix");
                 changed |= ui
                     .text_edit_multiline(&mut self.incident_verified_fix)
+                    .labelled_by(label.id)
                     .changed();
                 changed |= ui
                     .checkbox(&mut self.incident_resolved, "Resolved")
@@ -475,11 +498,14 @@ impl Desktop {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Server-side task search");
-            let query_changed = ui.text_edit_singleline(&mut self.task_query).changed();
+            let label = ui.label("Server-side task search");
+            let query_changed = ui
+                .text_edit_singleline(&mut self.task_query)
+                .labelled_by(label.id)
+                .changed();
             let previous_status = self.task_status.clone();
             let previous_limit = self.task_limit;
-            egui::ComboBox::from_id_salt("task_status_filter")
+            egui::ComboBox::from_label("Task status filter")
                 .selected_text(if self.task_status.is_empty() {
                     "All states"
                 } else {
@@ -510,7 +536,7 @@ impl Desktop {
                         );
                     }
                 });
-            egui::ComboBox::from_id_salt("task_page_size")
+            egui::ComboBox::from_label("Task page size")
                 .selected_text(format!("{} rows", self.task_limit))
                 .show_ui(ui, |ui| {
                     for size in [25, 50, 100, 250] {
@@ -577,7 +603,12 @@ impl Desktop {
             ui.label(
                 "Select a task from the table or enter its ID. History stays repository-scoped.",
             );
-            if ui.text_edit_singleline(&mut self.entity).changed() {
+            let label = ui.label("Task ID");
+            if ui
+                .text_edit_singleline(&mut self.entity)
+                .labelled_by(label.id)
+                .changed()
+            {
                 self.history_cursor = 0;
                 self.clear_response();
             }
@@ -602,28 +633,28 @@ impl Desktop {
         }
         ui.collapsing("Create task contract", |ui| {
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("task_scope").selected_text(&self.task_scope).show_ui(ui, |ui| {
+                egui::ComboBox::from_label("Contract scope").selected_text(&self.task_scope).show_ui(ui, |ui| {
                     for scope in ["task", "session", "repository", "branch", "worktree", "clone", "global"] { ui.selectable_value(&mut self.task_scope, scope.into(), scope); }
                 });
-                egui::ComboBox::from_id_salt("task_risk").selected_text(&self.task_risk).show_ui(ui, |ui| {
+                egui::ComboBox::from_label("Risk profile").selected_text(&self.task_risk).show_ui(ui, |ui| {
                     for risk in ["low", "normal", "high", "critical"] { ui.selectable_value(&mut self.task_risk, risk.into(), risk); }
                 });
             });
-            ui.label("Goal");
-            ui.text_edit_multiline(&mut self.goal);
-            ui.label("Acceptance criteria (one per line)");
-            ui.text_edit_multiline(&mut self.criteria);
+            let label = ui.label("Goal");
+            ui.text_edit_multiline(&mut self.goal).labelled_by(label.id);
+            let label = ui.label("Acceptance criteria (one per line)");
+            ui.text_edit_multiline(&mut self.criteria).labelled_by(label.id);
             ui.collapsing("Additional contract fields", |ui| {
-                ui.label("Description");
-                ui.text_edit_multiline(&mut self.description);
-                ui.label("Non-goals (one per line)");
-                ui.text_edit_multiline(&mut self.task_non_goals);
-                ui.label("Constraints (one per line)");
-                ui.text_edit_multiline(&mut self.task_constraints);
-                ui.label("Session ID (optional; required for plan binding)");
-                ui.text_edit_singleline(&mut self.task_session);
-                ui.label("SLO profile (optional JSON object)");
-                ui.text_edit_multiline(&mut self.task_slo);
+                let label = ui.label("Description");
+                ui.text_edit_multiline(&mut self.description).labelled_by(label.id);
+                let label = ui.label("Non-goals (one per line)");
+                ui.text_edit_multiline(&mut self.task_non_goals).labelled_by(label.id);
+                let label = ui.label("Constraints (one per line)");
+                ui.text_edit_multiline(&mut self.task_constraints).labelled_by(label.id);
+                let label = ui.label("Session ID (optional; required for plan binding)");
+                ui.text_edit_singleline(&mut self.task_session).labelled_by(label.id);
+                let label = ui.label("SLO profile (optional JSON object)");
+                ui.text_edit_multiline(&mut self.task_slo).labelled_by(label.id);
             });
             ui.small("Goal scope describes the contract; repository authorization still uses the explicit selected root.");
             if let Some(error) = &self.task_form_error {
@@ -674,17 +705,21 @@ impl Desktop {
                 }
             }
         });
-        ui.label("Task ID and reason (repository required)");
-        ui.text_edit_singleline(&mut self.entity);
-        ui.text_edit_singleline(&mut self.reason);
-        ui.label("Expected contract revision (from Inspect)");
-        ui.text_edit_singleline(&mut self.task_contract_revision);
+        let label = ui.label("Task ID (repository required)");
+        ui.text_edit_singleline(&mut self.entity)
+            .labelled_by(label.id);
+        let label = ui.label("Transition reason");
+        ui.text_edit_singleline(&mut self.reason)
+            .labelled_by(label.id);
+        let label = ui.label("Expected contract revision (from Inspect)");
+        ui.text_edit_singleline(&mut self.task_contract_revision)
+            .labelled_by(label.id);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Check completion receipts").clicked() {
                 self.submit(ctx, "Completion gate".into(), request("task_gate",
                     json!({"root": self.repo, "id": self.entity})));
             }
-            egui::ComboBox::from_id_salt("task_target").selected_text(&self.task_target).show_ui(ui, |ui| {
+            egui::ComboBox::from_label("Task target").selected_text(&self.task_target).show_ui(ui, |ui| {
                 for state in ["active", "verifying", "blocked", "planned", "waiting", "cancelled", "abandoned"] {
                     ui.selectable_value(&mut self.task_target, state.into(), state);
                 }

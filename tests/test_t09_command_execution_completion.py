@@ -14,6 +14,7 @@ from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.command_broker import CommandBroker
+from local_ai_hub.project_identity import persist_git_project_id
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -38,6 +39,7 @@ def _actual_broker_task(tmp_path: Path):
     )
     _git(repo, "add", "test_smoke.py")
     _git(repo, "commit", "-qm", "seed")
+    persist_git_project_id(repo, "00000000-0000-0000-0000-000000000009")
     revision = _git(repo, "rev-parse", "HEAD")
 
     state_dir = tmp_path / "state"

@@ -467,7 +467,7 @@ def main() -> int:
                 )
                 tasks = response.get("tasks")
                 if response.get("success") is not True or not isinstance(tasks, list):
-                    print(json.dumps({"success": False, "error": "Scoped legacy task inventory unavailable"}))
+                    print(json.dumps({"success": False, "error": "Scoped task inventory unavailable"}))
                     return 1
                 result = preflight_task_handoffs(
                     store, tasks[:args.limit],

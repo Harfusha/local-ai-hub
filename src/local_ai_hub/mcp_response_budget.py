@@ -554,6 +554,8 @@ def _validate_context_pack_inputs(
             return services_module._context_input_error(f"{name} must be integer")
         if value < 0:
             return services_module._context_input_error(f"{name} must be non-negative")
+    if max_tokens and token_budget and max_tokens != token_budget:
+        return services_module._context_input_error("max_tokens and token_budget must match")
     if not isinstance(include_diagnostics, bool):
         return services_module._context_input_error("include_diagnostics must be boolean")
     guarded_requested = (

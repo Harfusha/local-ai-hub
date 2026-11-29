@@ -27,6 +27,8 @@ get_user_homes = _skill_ownership_module.get_user_homes
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -493,6 +495,16 @@ def main() -> int:
         print(f"uninstall refused: Hub stop could not be reconfirmed ({post_service_stop.detail}); no install files removed")
         return 1
 
+    remove_platform_launcher = None
+    if not args.keep_install:
+        try:
+            from tools.install_desktop import remove_platform_launcher as remove_launcher
+
+            remove_platform_launcher = remove_launcher
+        except ImportError as exc:
+            print(f"uninstall refused: desktop launcher cleanup is unavailable ({exc}); no files removed")
+            return 1
+
     home = Path.home()
     codex_home = Path(os.environ.get("CODEX_HOME", str(home / ".codex")))
     devin_home = (
@@ -536,8 +548,10 @@ def main() -> int:
                 print("uninstall refused: ownership marker changed after preflight")
                 return 1
             shutil.rmtree(install)
+            if remove_platform_launcher is not None:
+                remove_platform_launcher(install)
             print(f"removed {install}")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             print(
                 f"could not remove {install}: {exc}\n"
                 "Run this script from the original unpacked bundle using a Python executable outside the install directory, or remove the directory manually."

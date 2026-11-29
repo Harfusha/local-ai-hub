@@ -3,12 +3,15 @@ use super::super::*;
 impl Desktop {
     pub(super) fn coordination(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Semaphores" {
-            ui.label("Semaphore name");
-            ui.text_edit_singleline(&mut self.semaphore);
-            ui.label("Exact owner ID");
-            ui.text_edit_singleline(&mut self.lease_owner);
-            ui.label("Lease ID (release only)");
-            ui.text_edit_singleline(&mut self.entity);
+            let label = ui.label("Semaphore name");
+            ui.text_edit_singleline(&mut self.semaphore)
+                .labelled_by(label.id);
+            let label = ui.label("Exact owner ID");
+            ui.text_edit_singleline(&mut self.lease_owner)
+                .labelled_by(label.id);
+            let label = ui.label("Lease ID (release only)");
+            ui.text_edit_singleline(&mut self.entity)
+                .labelled_by(label.id);
             ui.label("Capacity (slots, 1–100)");
             ui.add(egui::DragValue::new(&mut self.capacity).range(1..=100));
             ui.label("Lease TTL (seconds, 1–3600)");
@@ -43,9 +46,12 @@ impl Desktop {
             return;
         }
         if self.current() == "File leases" {
-            ui.label("Lease ID and exact writer owner");
-            ui.text_edit_singleline(&mut self.entity);
-            ui.text_edit_singleline(&mut self.lease_owner);
+            let label = ui.label("Lease ID");
+            ui.text_edit_singleline(&mut self.entity)
+                .labelled_by(label.id);
+            let label = ui.label("Exact writer owner");
+            ui.text_edit_singleline(&mut self.lease_owner)
+                .labelled_by(label.id);
             if ui
                 .add_enabled(
                     !self.repo.is_empty()
@@ -77,10 +83,11 @@ impl Desktop {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Server-side search");
-            ui.text_edit_singleline(&mut self.plan_query);
+            let label = ui.label("Server-side search");
+            ui.text_edit_singleline(&mut self.plan_query)
+                .labelled_by(label.id);
             if self.current() == "Plans" {
-                egui::ComboBox::from_id_salt("plan_lifecycle")
+                egui::ComboBox::from_label("Plan lifecycle")
                     .selected_text(if self.plan_lifecycle.is_empty() {
                         "All lifecycles"
                     } else {
@@ -107,7 +114,7 @@ impl Desktop {
                             );
                         }
                     });
-                egui::ComboBox::from_id_salt("plan_limit")
+                egui::ComboBox::from_label("Plan limit")
                     .selected_text(format!("{} plans", self.plan_limit))
                     .show_ui(ui, |ui| {
                         for limit in [25, 100, 250] {
@@ -119,16 +126,22 @@ impl Desktop {
                         }
                     });
             } else {
-                ui.label("Board plan filter (blank = all non-archived, non-cancelled plans)");
-                ui.text_edit_singleline(&mut self.board_plan_filter);
+                let label =
+                    ui.label("Board plan filter (blank = all non-archived, non-cancelled plans)");
+                ui.text_edit_singleline(&mut self.board_plan_filter)
+                    .labelled_by(label.id);
             }
             if ui.button("Apply plan filters").clicked() {
                 self.clear_response();
                 self.refresh(ctx);
             }
         });
-        ui.label("Selected plan ID (independent of board filter)");
-        if ui.text_edit_singleline(&mut self.entity).changed() {
+        let label = ui.label("Selected plan ID (independent of board filter)");
+        if ui
+            .text_edit_singleline(&mut self.entity)
+            .labelled_by(label.id)
+            .changed()
+        {
             self.revision.clear();
             self.plan_draft = None;
             self.plan_task.clear();
@@ -136,8 +149,12 @@ impl Desktop {
             self.plan_title.clear();
             self.description.clear();
         }
-        ui.label("Task ID (empty for plan-level edit)");
-        if ui.text_edit_singleline(&mut self.plan_task).changed() {
+        let label = ui.label("Task ID (empty for plan-level edit)");
+        if ui
+            .text_edit_singleline(&mut self.plan_task)
+            .labelled_by(label.id)
+            .changed()
+        {
             self.plan_draft = None;
             self.plan_title.clear();
             self.description.clear();
@@ -196,8 +213,8 @@ impl Desktop {
         });
         ui.collapsing("Bind existing execution task", |ui| {
             ui.small("The task must belong to this repository, have a persisted session and matching acceptance criteria. Binding synchronizes its checkpoint into the plan.");
-            ui.label("Exact Agent OS execution task ID");
-            ui.text_edit_singleline(&mut self.plan_execution_id);
+            let label = ui.label("Exact Agent OS execution task ID");
+            ui.text_edit_singleline(&mut self.plan_execution_id).labelled_by(label.id);
             let ready = self.plan_draft.as_ref().is_some_and(|draft|
                 !draft.task_id.is_empty() && draft.matches(&self.entity, &self.plan_task, &self.revision));
             if ui.add_enabled(ready && !self.plan_execution_id.trim().is_empty(), egui::Button::new("Bind execution task")).clicked() {
@@ -243,9 +260,10 @@ impl Desktop {
             self.confirm(title, payload);
         }
         ui.collapsing("Create new plan or task", |ui| {
-            ui.label("New title and description");
-            ui.text_edit_singleline(&mut self.plan_title);
-            ui.text_edit_multiline(&mut self.description);
+            let label = ui.label("New title");
+            ui.text_edit_singleline(&mut self.plan_title).labelled_by(label.id);
+            let label = ui.label("Description");
+            ui.text_edit_multiline(&mut self.description).labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Create plan").clicked() {
                     self.confirm("Create plan", request("plan_create", json!({"root": self.repo,
@@ -269,7 +287,7 @@ impl Desktop {
                 "id": self.entity, "revision": self.revision, "task_id": self.plan_task, "confirmed": true})));
         }
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("plan_move")
+            egui::ComboBox::from_label("Plan move")
                 .selected_text(&self.plan_status)
                 .show_ui(ui, |ui| {
                     for status in ["planned", "ready", "in_progress", "blocked"] {

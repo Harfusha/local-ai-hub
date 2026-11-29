@@ -751,9 +751,12 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         if isinstance(candidate, dict):
             previous_meta = candidate.get("response_budget")
             previous_meta = previous_meta if isinstance(previous_meta, dict) else {}
+            detail_checker = getattr(services_module, "detailed_diagnostics_enabled", None)
+            include_original_tokens = bool(detail_checker and detail_checker(services_module.CFG))
             candidate["response_budget"] = {
                 "requested_tokens": requested,
-                "original_tokens": previous_meta.get("original_tokens", original_tokens),
+                **({"original_tokens": previous_meta.get("original_tokens", original_tokens)}
+                   if include_original_tokens else {}),
                 "returned_tokens": 0,
                 "truncated": previous_meta.get("truncated", original_tokens > requested),
                 "reused": bool(previous_meta.get("reused")),

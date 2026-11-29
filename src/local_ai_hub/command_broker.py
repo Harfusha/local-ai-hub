@@ -273,16 +273,6 @@ from .command_output import CommandOutputMixin
 class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, CommandCacheMixin, CommandDiagnosticsMixin, CommandPatchMixin, CommandOutputMixin, CommandRunMixin, CommandExecuteMixin, CommandRepairMixin, CommandTransactionJournalMixin, CommandTransactionExecuteMixin, CommandVerificationMixin, CommandDaemonLifecycleMixin, CommandDaemonRegistryMixin):
     """Safe shared command runner with repo-state-aware cache and single-flight."""
 
-    # Keep the historical class-level surface while policy data lives separately.
-    READ_ONLY = READ_ONLY
-    READ_FILTERS = READ_FILTERS
-    VOLATILE_READS = VOLATILE_READS
-    VALIDATORS = VALIDATORS
-    PURE_VALIDATORS = PURE_VALIDATORS
-    KNOWN_PYTHON_MODULES = KNOWN_PYTHON_MODULES
-    MUTATING_WORDS = MUTATING_WORDS
-    DANGEROUS_EXES = DANGEROUS_EXES
-
     def __init__(self, config: dict[str, Any], artifacts: Any = None, repo_state: Any = None):
         self.config = config
         self.artifacts = artifacts

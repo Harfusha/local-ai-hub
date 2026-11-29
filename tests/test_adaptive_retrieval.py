@@ -11,6 +11,7 @@ import pytest
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.retrieval import fuse_ranked_paths, prioritize_source_context_paths
 from local_ai_hub.evidence import EvidenceStore
+from local_ai_hub.external_candidate_paths import collect_external_candidate_paths
 from local_ai_hub.services import LocalAIServices
 
 
@@ -456,7 +457,8 @@ def test_external_candidate_extractor_accepts_nested_backend_payload(tmp_path: P
 
     payload = {"data": {"matches": [{"file_path": "src/routes.py"}]}}
 
-    result = LocalAIServices._external_candidate_paths(str(tmp_path), payload)
+    assert not hasattr(LocalAIServices, "_external_candidate_paths")
+    result = collect_external_candidate_paths(str(tmp_path), payload)
 
     assert result == ["src/routes.py"]
 
@@ -477,7 +479,7 @@ def test_external_candidate_extractor_accepts_serena_path_key_mapping(tmp_path: 
         }
     }
 
-    result = LocalAIServices._external_candidate_paths(str(tmp_path), payload)
+    result = collect_external_candidate_paths(str(tmp_path), payload)
 
     assert result == ["src/slash.py", "src/backslash.py"]
 

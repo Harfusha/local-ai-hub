@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Runtime smoke needs a foreground-capable interactive desktop session; current agent session returned foreground handle 0x0. Continue code work and do not repeat without environment change.",
+      "blocker": "Local Windows native smoke could not verify foreground activation (SetForegroundWindow=False, foreground=0x0); F5 and local idle resource measurements remain unverified. CUA cursor access is denied. Exact-head Windows, Linux, and macOS CI/runtime receipts remain required.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -79,7 +79,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Hardware/GPU tabs consume canonical system/GPU endpoints; telemetry is platform-aware and preserves stale, inventory-only, zero-sentinel and measured/derived distinctions. Desktop guide now describes available readings and RAM estimate. Focused Rust summary/payload 1/1, all-view offline render 1/1, Python GPU 20/20, lifecycle/start/mode 287/287, CLI/operator 9/9, migration/recovery 23/23; cutover guard passes. No full suites. Remaining parity, interactive/cross-platform runtime, security/performance, installer/signing, current-head CI, independent audit and PR integration remain.",
+      "next_action": "Native watch parity now combines /api/live/status with cursor-based Activity events in one focused page. Manual refresh reads both; opt-in one-second follow pauses unfocused and does not duplicate the 30-second probe. Missing/stale observability stays labeled, event cursor/gap handling remains intact. Targeted receipts: `python -m pytest tests/test_desktop_control.py -q -k \"activity_read or activity_watch\"` 6 passed; `cargo test --locked --manifest-path desktop/Cargo.toml realtime_watch_status` 1 passed; cargo fmt check and desktop Clippy (-D warnings) passed; scoped diff check passed. Physical runtime and long-duration load remain unverified. Continue remaining parity, platform, performance, CI, release and independent audit; full suites deferred until implementation completion.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -111,7 +111,7 @@
       "depends_on": [],
       "description": "Integrate the latest origin/master into feat/native-desktop-hub. Preserve both sides of every overlapping change in HTTP/MCP, scheduler, configuration, setup and tests. Run focused checks for resolved contracts.",
       "kind": "code",
-      "next_action": "Master synchronization verified at eda8fca18d8241b13d42e30de93a87d8e7ce08ce; scheduler contract tests passed 9/9 and audit context transport tests passed 11/11. Continue PR parity audit.",
+      "next_action": "Fresh read-only remote verification on 2026-11-29: origin/master and PR base both equal 8fa0dbf3c411618bb1b01ea86f007ea400e52fbc; origin/feat and GitHub PR #10 head both equal 3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c; local HEAD bc18f9d85dad333e604a5079556ae2548a47daa2 is a descendant of both origin/master and PR head. Earlier focused overlap checks passed scheduler 9/9 and audit-context 11/11. Recheck before final push/merge if remote master moves.",
       "title": "Synchronize PR branch with current master",
       "work_phase": "verification",
       "work_status": "completed"

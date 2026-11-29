@@ -73,8 +73,9 @@ impl Desktop {
         }
     }
     pub(super) fn worktrees(&mut self, ui: &mut egui::Ui) {
-        ui.label("Worktree path (release); repository root above");
-        ui.text_edit_singleline(&mut self.entity);
+        let label = ui.label("Worktree path (release); repository root above");
+        ui.text_edit_singleline(&mut self.entity)
+            .labelled_by(label.id);
         ui.horizontal(|ui| {
             for (title, op) in [
                 ("Prune stale worktrees", "worktree_prune"),

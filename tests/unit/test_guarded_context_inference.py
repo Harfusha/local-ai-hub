@@ -53,8 +53,6 @@ def context_http_hub(tmp_path, monkeypatch):
             'bind = "127.0.0.1"',
             "port = 11435",
             f'state_dir = "{state_dir.as_posix()}"',
-            "[local_ai_hub]",
-            "config_schema_version = 1",
             "[security]",
             f'allowed_roots = ["{tmp_path.as_posix()}"]',
             "[telemetry]",

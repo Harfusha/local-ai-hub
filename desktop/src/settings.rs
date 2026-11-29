@@ -168,7 +168,7 @@ impl Draft {
         if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
             ui.horizontal(|ui| {
                 ui.label("Hardware profile");
-                egui::ComboBox::from_id_salt("draft_profile")
+                egui::ComboBox::from_label("Draft profile")
                     .selected_text(profile.as_str())
                     .show_ui(ui, |ui| {
                         for candidate in PROFILES {

@@ -277,3 +277,6 @@ def test_count_matches_task_list_status_and_staleness_filters(store: TaskStore) 
     assert store.count(TaskStatus.ACTIVE, include_stale=False) == len(
         store.list_tasks(status=TaskStatus.ACTIVE, include_stale=False).tasks
     )
+    summary = store.list_tasks(include_counts=True)
+    assert summary.total_count == 2
+    assert summary.active_count == 1

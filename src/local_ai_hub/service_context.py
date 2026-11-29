@@ -362,11 +362,6 @@ class ServiceContextMixin:
         from .service_hybrid_context import _rrf_fuse as _impl_rrf_fuse
         return _impl_rrf_fuse(*args, **kwargs)
 
-    @staticmethod
-    def _external_candidate_paths(*args: Any, **kwargs: Any) -> Any:
-        from .service_hybrid_context import _external_candidate_paths as _impl_ext_paths
-        return _impl_ext_paths(*args, **kwargs)
-
     def _external_context_candidates(self, *args: Any, **kwargs: Any) -> Any:
         from .service_hybrid_context import _external_context_candidates as _impl_ext_cand
         return _impl_ext_cand(self, *args, **kwargs)
