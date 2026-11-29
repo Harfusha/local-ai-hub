@@ -7,6 +7,20 @@ from .http_route_registry import POST_ROUTE_SERVICE_METHODS
 
 
 class HttpPostHelpersMixin:
+    def _handle_post_recovery_journal(self, payload: Any) -> None:
+        if not isinstance(payload, dict) or payload.get("action") != "inventory":
+            self._send(400, {"success": False, "error": "unsupported recovery journal action", "terminal": True, "retryable": False}); return
+        try:
+            result = services_module.APP.recovery.inventory(
+                state=payload.get("state", ""), action=payload.get("journal_action", ""),
+                since_seconds=payload.get("since_seconds", 0), limit=payload.get("limit", 50),
+                offset=payload.get("offset", 0), sort=payload.get("sort", "updated_at"),
+                descending=payload.get("descending", True),
+            )
+        except (TypeError, ValueError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+        self._send(200, result)
+
     def _handle_post_laya_decision(self, payload: dict[str, Any]) -> None:
         operation = payload.get("laya_operation")
         if type(operation) is not dict:
@@ -154,6 +168,13 @@ class HttpPostHelpersMixin:
 
         if action == "submit":
             self._send(200, services_module.APP.work_orchestrator.submit(payload)); return
+        if action == "inventory":
+            result = services_module.APP.work_orchestrator.inventory(
+                str(payload.get("root", "")), status=str(payload.get("status", "")),
+                limit=payload.get("limit", 50), offset=payload.get("offset", 0),
+                sort=payload.get("sort", "created_at"), descending=payload.get("descending", True),
+            )
+            self._send(200, result); return
         if action == "status":
             send_work_result(services_module.APP.work_orchestrator.status(work_id)); return
         if action == "wait":
@@ -195,7 +216,7 @@ class HttpPostHelpersMixin:
             if status_code != 200 and isinstance(response, dict):
                 response = {**response, "status_code": status_code}
             self._send(status_code, response); return
-        if action in {"status", "wait", "result", "cancel"}:
+        if action in {"status", "wait", "result", "cancel", "retry"}:
             raw_job_id = payload.get("job_id")
             if not isinstance(raw_job_id, str) or not raw_job_id.strip():
                 self._send(400, {
@@ -212,6 +233,13 @@ class HttpPostHelpersMixin:
                 response = {**response, "status_code": status_code}
             self._send(status_code, response)
 
+        if action == "inventory":
+            send_async_job_response(services_module.APP.async_jobs.inventory(
+                str(payload.get("root", "")), state=str(payload.get("state", "")),
+                action=str(payload.get("job_action", "")), since_seconds=payload.get("since_seconds", 0),
+                limit=payload.get("limit", 50), offset=payload.get("offset", 0),
+                sort=payload.get("sort", "created_at"), descending=payload.get("descending", True),
+            )); return
         if action == "status":
             send_async_job_response(services_module.APP.async_jobs.status(job_id)); return
         if action == "wait":
@@ -252,6 +280,15 @@ class HttpPostHelpersMixin:
             send_async_job_response(services_module.APP.async_jobs.result(job_id)); return
         if action == "cancel":
             send_async_job_response(services_module.APP.async_jobs.cancel(job_id)); return
+        if action == "retry":
+            if set(payload) != {"action", "job_id", "root", "confirmed"}:
+                self._send(400, {"success": False, "error": "safe retry accepts only job_id, root, and confirmation", "terminal": True, "retryable": False}); return
+            if payload.get("confirmed") is not True:
+                self._send(400, {"success": False, "error": "explicit retry confirmation required", "terminal": True, "retryable": False}); return
+            root = payload.get("root")
+            if not isinstance(root, str):
+                self._send(400, {"success": False, "error": "retry root must be a string", "terminal": True, "retryable": False}); return
+            send_async_job_response(services_module.APP.async_jobs.retry(job_id, root)); return
         self._send(400, {"success": False, "error": "unknown async job action", "terminal": True, "retryable": False}); return
 
     def _handle_post_db_query(self, payload: Any) -> None:
@@ -481,6 +518,7 @@ class HttpPostHelpersMixin:
         aggregate_report = response_path in {"/api/metrics", "/api/telemetry/report"}
         config = getattr(services_module.APP, "config", {})
         explicit_detail_request = response_path.startswith("/api/debug-traces") or aggregate_report
+        projection_fields = ("request_id",) if response_path == "/api/recovery-journal" else None
         if response_path == "/api/live/status":
             query = services_module.parse_qs(services_module.urlparse(str(getattr(self, "path", ""))).query)
             explicit_detail_request = explicit_detail_request or any(
@@ -505,7 +543,9 @@ class HttpPostHelpersMixin:
             else services_module.project_pubsub_poll_response(data, enabled=detail_enabled) if response_path == "/api/coord/pubsub_poll"
             else services_module.project_wait_event_response(data, enabled=detail_enabled) if response_path == "/api/coord/wait_for_event"
             else services_module.project_aggregate_response(data, enabled=detail_enabled) if aggregate_report
-            else services_module.project_agent_response(data, enabled=detail_enabled)
+            else services_module.project_agent_response(
+                data, enabled=detail_enabled, extra_fields=projection_fields,
+            )
         )
         if isinstance(wire_data, dict) and "returned_tokens" in (wire_data.get("response_budget") or {}):
             wire_data = services_module._reconcile_existing_budget(wire_data) or wire_data
@@ -517,7 +557,9 @@ class HttpPostHelpersMixin:
             elif response_path == "/api/coord/wait_for_event":
                 wire_data = services_module.project_wait_event_response(wire_data, enabled=detail_enabled)
             else:
-                wire_data = services_module.project_agent_response(wire_data, enabled=detail_enabled)
+                wire_data = services_module.project_agent_response(
+                    wire_data, enabled=detail_enabled, extra_fields=projection_fields,
+                )
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
             wire_data = {**wire_data, "request_id": data["request_id"]}
         # Request identity remains protocol metadata; phase timings stay toggle-gated.
@@ -663,6 +705,8 @@ class HttpPostHelpersMixin:
             self._close_trace_context()
 
     def _claim_recovery(self, path: str, payload: Any) -> bool:
+        if path == "/api/recovery-journal":
+            return True
         if services_module.APP is None:
             return True
         recovery = getattr(services_module.APP, "recovery", None)

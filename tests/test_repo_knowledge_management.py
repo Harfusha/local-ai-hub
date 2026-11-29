@@ -38,6 +38,45 @@ def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path
                                        authorize_operator_write=lambda: True)["status_code"] == 403
 
 
+def test_manual_incident_preview_and_save_use_scoped_knowledge_contract(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".local-ai-hub").mkdir()
+    project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project, "mode": "shared",
+    }))
+    incident = {
+        "operation_class": "command",
+        "error_class": "RuntimeError",
+        "redacted_message": "Build failed because the configured path was missing",
+        "root_cause": "The project path was not configured.",
+        "verified_fix": "Set the project path and rerun the command.",
+        "resolved": True,
+        "confidence": 0.9,
+    }
+    preview_request = {"root": str(root), "action": "preview_incident", "incident": incident}
+    preview = manage_repository_knowledge({}, preview_request, authorize_operator_write=lambda: False)
+    assert preview["success"] is True
+    record = preview["after"]
+    assert record["kind"] == "incident"
+    assert record["project_id"] == project
+    assert record["payload"]["verified_fix"] == incident["verified_fix"]
+    assert not (root / ".local-ai-hub/agent-os/incidents").exists()
+
+    save_request = {
+        **preview_request,
+        "action": "save_incident",
+        "expected_revision": preview["expected_revision"],
+        "preview_digest": preview["preview_digest"],
+        "operation_id": "op_incident_1",
+        "apply": True,
+    }
+    assert manage_repository_knowledge({}, save_request, authorize_operator_write=lambda: False)["status_code"] == 403
+    assert manage_repository_knowledge({}, save_request, authorize_operator_write=lambda: True)["success"] is True
+    assert RepoKnowledgeStore(root).get("incident", record["id"])["record"] == record
+
+
 def test_legacy_record_publication_is_not_a_runtime_knowledge_action(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

@@ -52,6 +52,13 @@ def test_request_history_keeps_latency_when_detailed_diagnostics_are_disabled():
     assert "trace" not in projected
 
 
+def test_recovery_inventory_can_preserve_record_ids_through_agent_projection():
+    result = {"requests": [{"request_id": "req-record-1", "action": "/api/status"}]}
+    assert "request_id" not in project_agent_response(result, enabled=False)["requests"][0]
+    projected = project_agent_response(result, enabled=False, extra_fields=["request_id"])
+    assert projected["requests"][0]["request_id"] == "req-record-1"
+
+
 def test_diagnostic_mode_keeps_detail_but_never_exposes_private_accounting():
     result = {"success": True, "debug": {"trace": "complete"}, "_token_accounting": {"internal": 1}}
     assert project_agent_response(result, enabled=True) == {

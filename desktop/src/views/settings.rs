@@ -128,6 +128,23 @@ impl Desktop {
                 ui.label("Model override (optional)");
                 ui.text_edit_singleline(&mut self.compression_model);
             });
+            ui.horizontal(|ui| {
+                ui.label("Staging directory override (optional)");
+                if ui
+                    .text_edit_singleline(&mut self.compression_staging_dir)
+                    .changed()
+                {
+                    self.revision.clear();
+                    self.clear_response();
+                }
+                if ui.button("Choose folder…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                        self.compression_staging_dir = path.to_string_lossy().into_owned();
+                        self.revision.clear();
+                        self.clear_response();
+                    }
+                }
+            });
             ui.checkbox(
                 &mut self.compression_all_agents,
                 "Scan configured agent directories across detected user homes",
@@ -153,6 +170,7 @@ impl Desktop {
                     instruction_stage_request(
                         &self.repo,
                         &self.compression_model,
+                        &self.compression_staging_dir,
                         self.compression_all_agents,
                     ),
                 );
@@ -207,6 +225,7 @@ impl Desktop {
                     if ui.add_enabled(allowed && !self.revision.is_empty(), egui::Button::new(title)).clicked() {
                         self.confirm(title, request("instruction_manifest", json!({
                             "root":self.repo, "manifest":self.entity, "manifest_sha256":self.revision,
+                            "staging_dir":self.compression_staging_dir,
                             "action":action,"confirmed":true})));
                     }
                 }
@@ -245,7 +264,7 @@ impl Desktop {
                         "Save settings",
                         request(
                             "settings_batch",
-                            json!({"settings": patch, "confirmed": true}),
+                            json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true}),
                         ),
                     );
                 }
@@ -256,17 +275,17 @@ impl Desktop {
                     ("Minimal telemetry", "minimal"),
                     ("Detailed telemetry", "full"),
                 ] {
-                    if ui.button(title).clicked() {
+                    if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(title)).clicked() {
                         self.confirm(
                             &format!("{title} (may retain sensitive request content)"),
-                            request("telemetry", json!({"mode": mode, "confirmed": true})),
+                            request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})),
                         );
                     }
                 }
-                if ui.button("Reset configuration overrides").clicked() {
+                if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new("Reset configuration overrides")).clicked() {
                     self.confirm(
                         "Reset configuration overrides",
-                        request("config_reset", json!({"confirmed": true})),
+                        request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})),
                     );
                 }
             });

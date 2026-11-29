@@ -35,6 +35,8 @@ const FLAGS: &[(&str, &str)] = &[
 pub struct Draft {
     original: Map<String, Value>,
     edited: Map<String, Value>,
+    provenance: Vec<(String, String, String, String)>,
+    revision: String,
 }
 
 impl Draft {
@@ -57,10 +59,69 @@ impl Draft {
                 original.insert((*key).into(), Value::Bool(value));
             }
         }
+        let allowed_sources = [
+            "defaults",
+            "runtime overrides",
+            "user config",
+            "hardware profile",
+            "active runtime",
+            "file changed since Hub load",
+        ];
+        let provenance = response["settings_provenance"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let key = entry["key"].as_str()?;
+                if key != "hardware.profile"
+                    && key != "telemetry.mode"
+                    && !FLAGS.iter().any(|(allowed, _)| *allowed == key)
+                {
+                    return None;
+                }
+                let display = |value: &Value| {
+                    if key == "hardware.profile" {
+                        value
+                            .as_str()
+                            .filter(|profile| PROFILES.contains(profile))
+                            .map(str::to_owned)
+                    } else if key == "telemetry.mode" {
+                        value
+                            .as_str()
+                            .filter(|mode| ["off", "minimal", "full"].contains(mode))
+                            .map(str::to_owned)
+                    } else {
+                        value.as_bool().map(|enabled| enabled.to_string())
+                    }
+                };
+                let default = display(&entry["default"])?;
+                let effective = display(&entry["effective"])?;
+                let source = entry["source"].as_str()?;
+                allowed_sources
+                    .contains(&source)
+                    .then(|| (key.to_owned(), default, effective, source.to_owned()))
+            })
+            .collect();
+        let revision = response["settings_provenance"]["revision"]
+            .as_str()
+            .filter(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            })
+            .unwrap_or_default()
+            .to_owned();
         Self {
             edited: original.clone(),
             original,
+            provenance,
+            revision,
         }
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
     }
 
     pub fn patch(&self) -> Map<String, Value> {
@@ -77,6 +138,33 @@ impl Draft {
             return false;
         }
         ui.small("Edit loaded settings. Saving writes only changed overrides; server validates the batch. Telemetry changes use separate live controls.");
+        if !self.provenance.is_empty() {
+            egui::CollapsingHeader::new("Defaults and active sources").show(ui, |ui| {
+                egui::Grid::new("settings_provenance")
+                    .num_columns(4)
+                    .show(ui, |ui| {
+                        for heading in ["Setting", "Default", "Effective", "Source"] {
+                            ui.strong(heading);
+                        }
+                        ui.end_row();
+                        for (key, default, effective, source) in &self.provenance {
+                            ui.label(key);
+                            ui.label(default);
+                            ui.label(effective);
+                            ui.label(source);
+                            ui.end_row();
+                        }
+                    });
+            });
+        } else {
+            ui.small("Setting source details are unavailable.");
+        }
+        if self.revision.is_empty() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Reload settings before changing or resetting overrides.",
+            );
+        }
         if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
             ui.horizontal(|ui| {
                 ui.label("Hardware profile");
@@ -120,7 +208,10 @@ impl Draft {
                 self.edited = self.original.clone();
             }
             save = ui
-                .add_enabled(count > 0, egui::Button::new("Review and save overrides"))
+                .add_enabled(
+                    count > 0 && !self.revision.is_empty(),
+                    egui::Button::new("Review and save overrides"),
+                )
                 .clicked();
         });
         save
@@ -145,5 +236,29 @@ mod tests {
             draft.patch(),
             json!({"features.tasks":false}).as_object().unwrap().clone()
         );
+    }
+
+    #[test]
+    fn settings_source_metadata_is_displayed_as_typed_safe_rows() {
+        let draft = Draft::from_response(&json!({
+            "success":true,
+            "config":{"features":{"tasks":false},"hardware":{"profile":"high"}},
+            "settings_provenance":{"available":true,"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","entries":[
+                {"key":"features.tasks","default":true,"effective":false,"source":"user config"},
+                {"key":"features.secret","default":"x","effective":"x","source":"user config"},
+                {"key":"features.rag","default":true,"effective":false,"source":"untrusted path"}
+            ]}
+        }));
+        assert_eq!(draft.revision(), "a".repeat(64));
+        assert_eq!(
+            draft.provenance,
+            vec![(
+                "features.tasks".into(),
+                "true".into(),
+                "false".into(),
+                "user config".into()
+            )]
+        );
+        assert!(draft.patch().is_empty());
     }
 }

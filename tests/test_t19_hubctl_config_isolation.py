@@ -46,3 +46,31 @@ def test_service_status_honors_explicit_config(tmp_path, monkeypatch, capsys):
     assert hubctl.main() == 0
 
     assert json.loads(capsys.readouterr().out) == {"source": "explicit-config"}
+
+
+def test_plans_uses_explicit_config_instead_of_environment(tmp_path, monkeypatch, capsys):
+    explicit_config = tmp_path / "explicit.toml"
+    environment_config = tmp_path / "environment.toml"
+    explicit_config.write_text("", encoding="utf-8")
+    environment_config.write_text("", encoding="utf-8")
+    seen: list[str | None] = []
+
+    class Client:
+        def list_plans(self, *, root):
+            return {"plans": [], "root": root}
+
+    def client_factory(*, config_path=None, **_kwargs):
+        seen.append(config_path)
+        return Client()
+
+    monkeypatch.setattr(hubctl, "HubClient", client_factory)
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(environment_config))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["hubctl.py", "--config", str(explicit_config), "--root", str(tmp_path), "--json", "plans"],
+    )
+
+    assert hubctl.main() == 0
+    assert json.loads(capsys.readouterr().out)["root"] == str(tmp_path)
+    assert seen == [str(explicit_config)]

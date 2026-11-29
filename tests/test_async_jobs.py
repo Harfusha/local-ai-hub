@@ -100,6 +100,10 @@ def test_failed_rag_job_exposes_only_bounded_sqlite_timeout_detail(tmp_path):
         detail = "SQLite write transaction exceeded its duration budget (RAG " + ("x" * 700)
         with closing(manager._connect()) as con:
             con.execute(
+                "UPDATE async_jobs SET error=?,result_json=? WHERE job_id=?",
+                ("stale previous error", json.dumps({"error_code": "stale_code"}), first["job_id"]),
+            )
+            con.execute(
                 "UPDATE async_jobs SET state='failed',error=?,result_json=? WHERE job_id=?",
                 ("SQLite write transaction exceeded its duration budget", json.dumps({"error_detail": detail}), job_id),
             )
@@ -286,6 +290,199 @@ def _manager(tmp_path):
         lambda action, payload: {"success": True, "action": action, "task": payload.get("task")},
     )
     return manager, scheduler
+
+
+def test_async_job_inventory_is_root_scoped_paginated_and_metadata_only(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    root = str(tmp_path.resolve())
+    other = str(other_root.resolve())
+    try:
+        first = manager.submit(
+            "reason", {"root": root, "task_id": "task-1", "task": "private prompt one"},
+            dispatch_delay_seconds=30,
+        )
+        second = manager.submit(
+            "reason", {"root": root, "task_id": "task-2", "task": "private prompt two"},
+            dispatch_delay_seconds=30,
+        )
+        manager.submit(
+            "reason", {"root": other, "task_id": "other-task", "task": "other root"},
+            dispatch_delay_seconds=30,
+        )
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state='failed',error=?,result_json=? WHERE job_id=?",
+                ("private error body", json.dumps({"error_code": "safe_code", "error_detail": "private error body"}), second["job_id"]),
+            )
+            con.commit()
+
+        page = manager.inventory(root, limit=1, sort="created_at", descending=False)
+        next_page = manager.inventory(root, limit=1, offset=1, sort="created_at", descending=False)
+        filtered = manager.inventory(root, state="running")
+        failed = manager.inventory(root, state="failed")
+        action_period = manager.inventory(root, action="reason", since_seconds=86400)
+
+        assert page["success"] is True
+        assert page["total"] == 2
+        assert page["has_more"] is True
+        assert page["next_offset"] == 1
+        assert page["async_jobs"][0]["job_id"] == first["job_id"]
+        assert page["async_jobs"][0]["task_id"] == "task-1"
+        assert page["async_jobs"][0]["state"] == "queued"
+        assert page["async_jobs"][0]["attempts"] == 0
+        assert page["async_jobs"][0]["progress_available"] is True
+        assert page["async_jobs"][0]["progress_percent"] == 0.0
+        assert page["async_jobs"][0]["error_available"] is False
+        assert "error_code" not in page["async_jobs"][0]
+        assert next_page["async_jobs"][0]["job_id"] == second["job_id"]
+        assert next_page["has_more"] is False
+        assert filtered["total"] == 0
+        assert failed["async_jobs"][0]["error_available"] is True
+        assert failed["async_jobs"][0]["error_code"] == "safe_code"
+        assert "private error body" not in json.dumps(failed["async_jobs"])
+        assert action_period["total"] == 2
+        assert all("payload" not in item and "result" not in item for item in page["async_jobs"])
+    finally:
+        manager.close()
+
+
+def test_async_job_inventory_rejects_unscoped_or_unbounded_filters(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    try:
+        for args in (
+            {"root": "relative/root"}, {"state": "invented"}, {"action": "shell"},
+            {"since_seconds": True}, {"limit": True}, {"sort": "created_at;DROP TABLE async_jobs"},
+        ):
+            scoped_root = args.pop("root", str(tmp_path.resolve()))
+            with pytest.raises(ValueError):
+                manager.inventory(scoped_root, **args)
+    finally:
+        manager.close()
+
+
+def test_async_job_retry_requires_known_safe_review_failure_and_deduplicates(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    root = str(tmp_path.resolve())
+    try:
+        original = manager.submit(
+            "review", {"root": root, "task": "review this patch"}, dispatch_delay_seconds=30,
+        )
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state='failed',error=?,result_json=? WHERE job_id=?",
+                (
+                    "scheduler full",
+                    json.dumps({
+                        "success": False, "state": "failed", "error_code": "scheduler_queue_full",
+                        "safe_to_retry": True, "retryable": False,
+                    }),
+                    original["job_id"],
+                ),
+            )
+            con.commit()
+
+        listed = manager.inventory(root, state="failed")
+        assert listed["async_jobs"][0]["safe_to_retry"] is True
+        first = manager.retry(original["job_id"], root)
+        second = manager.retry(original["job_id"], root)
+
+        assert first["success"] is True
+        assert first["job_id"] != original["job_id"]
+        assert first["retried_from_job_id"] == original["job_id"]
+        assert second["job_id"] == first["job_id"]
+        with closing(manager._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_jobs").fetchone()[0] == 2
+            retried = con.execute(
+                "SELECT payload_json FROM async_jobs WHERE job_id=?", (first["job_id"],)
+            ).fetchone()
+        retry_payload = json.loads(retried[0])
+        assert retry_payload["request_id"] != json.loads(manager._row(original["job_id"])["payload_json"])["request_id"]
+        assert retry_payload["task"] == "review this patch"
+    finally:
+        manager.close()
+
+
+def test_async_job_retry_can_follow_real_safe_scheduler_exhaustion(tmp_path):
+    def reject_review(_action, _payload):
+        raise async_jobs_module.QueueFullError("scheduler queue limit reached")
+
+    scheduler = _Scheduler()
+    manager = AsyncJobManager(
+        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 1}},
+        scheduler, _Artifacts(), reject_review,
+    )
+    root = str(tmp_path.resolve())
+    try:
+        submitted = manager.submit(
+            "review_diff", {"root": root, "task": "review this patch"}, dispatch_delay_seconds=30,
+        )
+        timer = manager._delayed_dispatch.pop(submitted["job_id"])
+        timer.cancel()
+        manager._execute(submitted["job_id"])
+
+        failed = manager.result(submitted["job_id"])
+        assert failed["state"] == "failed"
+        stored_failure = json.loads(manager._row(submitted["job_id"])["result_json"])
+        assert stored_failure["safe_to_retry"] is True
+        assert stored_failure["retryable"] is False
+
+        retried = manager.retry(submitted["job_id"], root)
+
+        assert retried["success"] is True
+        assert retried["retried_from_job_id"] == submitted["job_id"]
+    finally:
+        manager.close()
+
+
+def test_async_job_retry_rejects_unknown_unsafe_and_cross_root(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    root = str(tmp_path.resolve())
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    try:
+        original = manager.submit(
+            "review", {"root": root, "task": "review this patch"}, dispatch_delay_seconds=30,
+        )
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state='outcome_unknown',error=?,result_json=? WHERE job_id=?",
+                (
+                    "unknown",
+                    json.dumps({"outcome_unknown": True, "safe_to_retry": True, "error_code": "scheduler_queue_full"}),
+                    original["job_id"],
+                ),
+            )
+            con.commit()
+        assert manager.retry(original["job_id"], root)["outcome_unknown"] is True
+
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state='failed',result_json=? WHERE job_id=?",
+                (json.dumps({"safe_to_retry": False, "error_code": "scheduler_queue_full"}), original["job_id"]),
+            )
+            con.commit()
+        assert manager.retry(original["job_id"], root)["success"] is False
+
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET result_json=? WHERE job_id=?",
+                (json.dumps({"safe_to_retry": True, "error_code": "scheduler_queue_full"}), original["job_id"]),
+            )
+            con.commit()
+        assert manager.retry(original["job_id"], str(other_root.resolve()))["success"] is False
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET action='reason',result_json=? WHERE job_id=?",
+                (json.dumps({"safe_to_retry": True, "error_code": "scheduler_queue_full"}), original["job_id"]),
+            )
+            con.commit()
+        assert manager.retry(original["job_id"], root)["success"] is False
+        with closing(manager._connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_jobs").fetchone()[0] == 1
+    finally:
+        manager.close()
 
 
 @pytest.mark.parametrize(

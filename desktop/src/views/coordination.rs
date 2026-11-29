@@ -9,13 +9,34 @@ impl Desktop {
             ui.text_edit_singleline(&mut self.lease_owner);
             ui.label("Lease ID (release only)");
             ui.text_edit_singleline(&mut self.entity);
+            ui.label("Capacity (slots, 1–100)");
             ui.add(egui::DragValue::new(&mut self.capacity).range(1..=100));
+            ui.label("Lease TTL (seconds, 1–3600)");
+            ui.add(egui::DragValue::new(&mut self.semaphore_ttl_seconds).range(1..=3600));
+            ui.label("Wait timeout (seconds, 0–600)");
+            ui.add(egui::DragValue::new(&mut self.semaphore_timeout).range(0..=600));
             ui.horizontal(|ui| {
-                for (title, op) in [("Acquire", "semaphore_acquire"), ("Release", "semaphore_release")] {
+                for (title, op) in [
+                    ("Acquire", "semaphore_acquire"),
+                    ("Release", "semaphore_release"),
+                ] {
                     if ui.button(title).clicked() {
-                        self.confirm(title, request(op, json!({"name": self.semaphore,
-                            "id": if op == "semaphore_acquire" { &self.lease_owner } else { &self.entity },
-                            "owner": self.lease_owner, "capacity": self.capacity, "confirmed": true})));
+                        let payload = if op == "semaphore_acquire" {
+                            semaphore_acquire_request(
+                                &self.semaphore,
+                                &self.lease_owner,
+                                self.capacity,
+                                self.semaphore_ttl_seconds,
+                                self.semaphore_timeout,
+                            )
+                        } else {
+                            request(
+                                op,
+                                json!({"name": self.semaphore, "id": self.entity,
+                                "owner": self.lease_owner, "confirmed": true}),
+                            )
+                        };
+                        self.confirm(title, payload);
                     }
                 }
             });

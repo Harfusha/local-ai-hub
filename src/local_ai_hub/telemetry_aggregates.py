@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import sqlite3
 import time
 from typing import Any, Iterable
@@ -21,6 +22,46 @@ from .telemetry import (
     _tail_latency,
 )
 from . import telemetry as services_module
+
+
+def _savings_by_pricing_profile(
+    profiles: dict[str, dict[str, Any]],
+    *,
+    pricing_complete: bool,
+    gross_input_tokens: int,
+    gross_output_tokens: int,
+    tool_request_tokens: int,
+    tool_response_tokens: int,
+    avoided_turns: int,
+    dynamic_depth_tokens: int,
+) -> dict[str, dict[str, float | None]]:
+    estimates: dict[str, dict[str, float | None]] = {}
+    for profile_id, profile in profiles.items():
+        try:
+            input_rate = float(profile["input"])
+            output_rate = float(profile["output"])
+            cache_read_rate = float(profile["cache_read"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(map(math.isfinite, (input_rate, output_rate, cache_read_rate))):
+            continue
+        if not pricing_complete:
+            estimates[profile_id] = {"strict_min_usd": None, "realistic_usd": None}
+            continue
+        strict_min = (
+            (gross_input_tokens - tool_response_tokens) * input_rate
+            + (gross_output_tokens - tool_request_tokens) * output_rate
+        ) / 1_000_000
+        realistic = (
+            (gross_output_tokens + avoided_turns * 250 - tool_request_tokens) * output_rate
+            + avoided_turns * dynamic_depth_tokens * cache_read_rate
+            + (gross_input_tokens + avoided_turns * 600 - tool_response_tokens) * input_rate
+        ) / 1_000_000
+        estimates[profile_id] = {
+            "strict_min_usd": round(strict_min, 4),
+            "realistic_usd": round(realistic, 4),
+        }
+    return estimates
 
 
 class TelemetryAggregateMixin:
@@ -823,6 +864,17 @@ class TelemetryAggregateMixin:
             flush_complete=flush_complete,
             writer=writer,
         )
+        pricing_profiles = {
+            profile_id: dict(profile)
+            for profile_id, profile in services_module.CLOUD_PRICING_PROFILES.items()
+        }
+        if "custom" in pricing_profiles:
+            pricing_profiles["custom"].update({
+                "input": self.cloud_input_token_cost_usd_per_million,
+                "output": self.cloud_output_token_cost_usd_per_million,
+                "cache_read": self.cloud_cache_read_token_cost_usd_per_million,
+                "cache_write": self.cloud_cache_write_token_cost_usd_per_million,
+            })
         res = {
             "enabled": True, "window_days": max(1, int(days)), "scope": scope,
             "process_started_at": self.process_started_at if scope == "process" else None, "events": total,
@@ -868,7 +920,17 @@ class TelemetryAggregateMixin:
             "dynamic_depth_tokens": dynamic_depth_tokens,
             "call_categories": call_categories,
             "active_pricing_profile": self.pricing_profile,
-            "pricing_profiles": services_module.CLOUD_PRICING_PROFILES,
+            "pricing_profiles": pricing_profiles,
+            "estimated_savings_by_pricing_profile": _savings_by_pricing_profile(
+                pricing_profiles,
+                pricing_complete=pricing_mode != "incomplete",
+                gross_input_tokens=gross_input_tokens_avoided,
+                gross_output_tokens=gross_output_tokens_avoided,
+                tool_request_tokens=priced_tool_request_tokens,
+                tool_response_tokens=priced_tool_response_tokens,
+                avoided_turns=avoided_turns,
+                dynamic_depth_tokens=dynamic_depth_tokens,
+            ),
 
             "estimated_input_savings_usd": estimated_input_savings_usd,
             "estimated_output_savings_usd": estimated_output_savings_usd,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import ipaddress
 import math
 import os
@@ -16,6 +17,10 @@ from .file_locks import exclusive_file_update
 
 class ConfigError(ValueError):
     """Raised when a Local AI Hub configuration cannot be parsed or validated."""
+
+
+class RuntimeOverrideConflict(ConfigError):
+    """Raised when an operator submits a stale runtime override snapshot."""
 
 
 def _expand(value: Any) -> Any:
@@ -534,11 +539,28 @@ def runtime_override_path(config_path: str | os.PathLike[str]) -> Path:
     return path.with_name("config.runtime.toml")
 
 
-def save_runtime_overrides(config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False) -> Path:
+def runtime_override_revision(config_path: str | os.PathLike[str]) -> str:
+    target = runtime_override_path(config_path)
+    return hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
+
+
+def save_runtime_overrides(
+    config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False,
+    expected_revision: str | None = None,
+) -> Path:
     """Atomically persist desktop-managed overrides without rewriting config.toml."""
+    if expected_revision is not None and (
+        len(expected_revision) != 64
+        or any(char not in "0123456789abcdef" for char in expected_revision)
+    ):
+        raise ConfigError("runtime override revision is invalid")
     target = runtime_override_path(config_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_update(target):
+        if expected_revision is not None:
+            current_revision = hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
+            if current_revision != expected_revision:
+                raise RuntimeOverrideConflict("runtime overrides changed since they were loaded")
         if reset:
             target.unlink(missing_ok=True)
             return target

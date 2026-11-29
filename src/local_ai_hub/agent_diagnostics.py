@@ -223,7 +223,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key != "routing")
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
-            if key == "request_id" and value.get("outcome_unknown") is True:
+            if key == "request_id" and (value.get("outcome_unknown") is True or key in requested_extra):
                 pass
             elif key == "selection_complete" and item is False:
                 pass
@@ -348,7 +348,12 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             # Memory snapshots are canonical task inputs. Their instruction,
             # provenance and empty fields are part of the contract and must
             # survive response projection unchanged.
-        projected[key] = item if key in _DOCUMENT_FIELDS else project_agent_response(item, enabled=enabled, _aggregate=_aggregate)
+        projected[key] = (
+            item if key in _DOCUMENT_FIELDS else project_agent_response(
+                item, enabled=enabled, _aggregate=_aggregate,
+                extra_fields=extra_fields if key == "requests" else None,
+            )
+        )
     return projected
 
 

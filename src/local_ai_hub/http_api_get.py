@@ -114,11 +114,14 @@ class HttpGetMixin:
             return
         if path in {"/api/agent-state/tasks", "/api/agent-state/incidents"}:
             roots = query.get("root", [])
-            if roots and roots[0] not in ("", "all", "__all__"):
-                if not self._bind_repository_root_query(query):
-                    return
-            else:
-                query["root"] = [""]
+            if not roots or not roots[0]:
+                name = "task" if path == "/api/agent-state/tasks" else "incident"
+                self._send(400, {
+                    "success": False, "error": f"canonical {name} listing requires root",
+                    "error_code": "root_required", "terminal": True, "retryable": False,
+                }); return
+            if not self._bind_repository_root_query(query):
+                return
         try:
             get_handler_name = services_module.select_get_handler(path)
             if get_handler_name is not None:
@@ -160,11 +163,11 @@ class HttpGetMixin:
                 if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
                 request_root = (query.get("root") or [""])[0]
-                if request_root in ("all", "__all__"):
-                    request_root = ""
+                if not request_root:
+                    self._send(400, {"success": False, "error": "canonical task listing requires root", "error_code": "root_required", "terminal": True, "retryable": False}); return
                 task_id = (query.get("task_id") or [""])[0]
                 if task_id:
-                    task = self._request_task(task_id, request_root) if request_root else services_module.APP.agent_tasks.get(task_id)
+                    task = self._request_task(task_id, request_root)
                     if task is None:
                         self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
                     self._send(200, {"success": True, "task": task.to_dict()}); return
@@ -190,61 +193,39 @@ class HttpGetMixin:
                     }); return
                 include_stale = str((query.get("include_stale") or ["false"])[0]).lower() in ("true", "1", "yes")
                 task_query = (query.get("query") or [""])[0]
-                if request_root:
-                    from .agent_tasks import _task_matches_scope
-                    from .http_scoped_tasks import page_scoped_tasks
-                    page = page_scoped_tasks(
-                        services_module.APP.agent_tasks.list_tasks,
-                        lambda task: _task_matches_scope(task, request_root),
-                        status=status_filter,
-                        limit=limit,
-                        offset=offset,
-                        include_stale=include_stale,
-                        query=task_query,
-                        repo_root=request_root,
-                    )
-                    # The query root was authorized before scanning. Revalidate the returned page before disclosure.
-                    if any(not self._task_matches_request(task, request_root) for task in page["tasks"]):
-                        self._send(409, {
-                            "success": False, "error": "repository scope changed during task paging",
-                            "terminal": True, "retryable": False,
-                        }); return
-                    response = {
-                        "success": True,
-                        "tasks": [task.to_dict() for task in page["tasks"]],
-                        "total_count": services_module.APP.agent_tasks.count(repo_root=request_root),
-                        "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE, repo_root=request_root),
-                        "global_total_count": services_module.APP.agent_tasks.count(),
-                        "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
-                        "count_scope": "repository",
-                        "root": request_root,
-                        "offset": offset,
-                        "limit": limit,
-                        "next_offset": page["next_offset"],
-                        "has_more": page["has_more"],
-                        "query_truncated": page["incomplete"],
-                    }
-                else:
-                    task_page = services_module.APP.agent_tasks.list_tasks(
-                        status=status_filter,
-                        limit=limit + 1,
-                        offset=offset,
-                        include_stale=include_stale,
-                        query=task_query,
-                    )
-                    has_more = len(task_page.tasks) > limit
-                    response = {
-                        "success": True,
-                        "tasks": [t.to_dict() for t in task_page.tasks[:limit] if not request_root or self._task_matches_request(t, request_root)],
-                        "total_count": services_module.APP.agent_tasks.count(),
-                        "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
-                        "offset": offset,
-                        "limit": limit,
-                        "next_offset": offset + min(len(task_page.tasks), limit),
-                        "has_more": has_more,
-                    }
-                    if task_page.query_truncated:
-                        response["query_truncated"] = True
+                from .agent_tasks import _task_matches_scope
+                from .http_scoped_tasks import page_scoped_tasks
+                page = page_scoped_tasks(
+                    services_module.APP.agent_tasks.list_tasks,
+                    lambda task: _task_matches_scope(task, request_root),
+                    status=status_filter,
+                    limit=limit,
+                    offset=offset,
+                    include_stale=include_stale,
+                    query=task_query,
+                    repo_root=request_root,
+                )
+                # The query root was authorized before scanning. Revalidate the returned page before disclosure.
+                if any(not self._task_matches_request(task, request_root) for task in page["tasks"]):
+                    self._send(409, {
+                        "success": False, "error": "repository scope changed during task paging",
+                        "terminal": True, "retryable": False,
+                    }); return
+                response = {
+                    "success": True,
+                    "tasks": [task.to_dict() for task in page["tasks"]],
+                    "total_count": services_module.APP.agent_tasks.count(repo_root=request_root),
+                    "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE, repo_root=request_root),
+                    "global_total_count": services_module.APP.agent_tasks.count(),
+                    "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
+                    "count_scope": "repository",
+                    "root": request_root,
+                    "offset": offset,
+                    "limit": limit,
+                    "next_offset": page["next_offset"],
+                    "has_more": page["has_more"],
+                    "query_truncated": page["incomplete"],
+                }
                 self._send(200, response); return
             if path == "/api/agent-state/incidents":
                 if not getattr(services_module.APP, "agent_incidents", None) or not services_module.APP.agent_incidents.state_store.enabled:
@@ -252,8 +233,6 @@ class HttpGetMixin:
                 limit = int((query.get("limit") or [100])[0])
                 resolved_raw = (query.get("resolved") or [None])[0]
                 request_root = (query.get("root") or [""])[0]
-                if request_root in ("all", "__all__"):
-                    request_root = ""
                 if not request_root:
                     self._send(400, {"success": False, "error": "canonical incident listing requires root", "terminal": True, "retryable": False}); return
                 from .http_post_agent_state import _canonical_project_incidents
@@ -839,17 +818,19 @@ class HttpGetMixin:
                 if not canonical:
                     self._send(400, {"success": False, "error": "root is required for project configuration", "terminal": True, "retryable": False})
                     return
-                from .project_config import resolve_project_config
+                from .project_config import project_config_file_revision, resolve_project_config
                 try:
                     resolution = resolve_project_config(canonical)
                     settings = resolution.settings
                     config_file = services_module.Path(canonical) / ".local-ai.toml"
+                    config_revision = project_config_file_revision(canonical)
                     sources = list(getattr(resolution, "active_sources", getattr(resolution, "sources", ())))
                     self._send(200, {
                         "success": True,
                         "root": canonical,
                         "config_file": str(config_file),
                         "config_exists": config_file.is_file(),
+                        "config_revision": config_revision,
                         "sources": sources,
                         "settings": {
                             "exclude_paths": list(settings.exclude_paths),

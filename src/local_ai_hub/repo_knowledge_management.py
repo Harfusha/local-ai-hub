@@ -6,6 +6,7 @@ never grants a permission or creates current verification.
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -28,6 +29,8 @@ _FIELDS = {
     "save_batch_recovery": {"action", "root", "records", "preview_digest", "operation_id", "apply"},
     "preview_edit": {"action", "root", "record", "expected_revision"},
     "save_edit": {"action", "root", "record", "expected_revision", "preview_digest", "operation_id", "apply"},
+    "preview_incident": {"action", "root", "incident"},
+    "save_incident": {"action", "root", "incident", "expected_revision", "preview_digest", "operation_id", "apply"},
     "preview_review": {"action", "root", "finding_id", "subject_digest", "decision", "note"},
     "save_review": {"action", "root", "finding_id", "subject_digest", "decision", "note", "expected_revision", "preview_digest", "operation_id", "apply"},
     "preview_remediation": {"action", "root", "finding_id", "subject_digest"},
@@ -120,6 +123,39 @@ def manage_repository_knowledge(
         if action.endswith("_review"):
             record = build_finding_review(store.catalog(), payload["finding_id"], payload["subject_digest"],
                                           payload["decision"], payload["note"])
+        elif action.endswith("_incident"):
+            incident = payload["incident"]
+            allowed = {
+                "operation_class", "error_class", "redacted_message", "root_cause",
+                "verified_fix", "resolved", "confidence", "affected_paths",
+            }
+            if (
+                not isinstance(incident, dict) or set(incident) - allowed
+                or not {"operation_class", "error_class", "redacted_message", "resolved"} <= set(incident)
+                or not all(isinstance(incident.get(key), str) for key in (
+                    "operation_class", "error_class", "redacted_message",
+                ))
+                or type(incident.get("resolved")) is not bool
+                or any(key in incident and not isinstance(incident[key], str) for key in ("root_cause", "verified_fix"))
+                or "affected_paths" in incident and (
+                    not isinstance(incident["affected_paths"], list)
+                    or any(not isinstance(path, str) for path in incident["affected_paths"])
+                )
+                or "confidence" in incident and (
+                    type(incident["confidence"]) not in (int, float)
+                    or not math.isfinite(incident["confidence"])
+                    or not 0.0 <= incident["confidence"] <= 1.0
+                )
+            ):
+                return _error(400, "Invalid structured incident fields")
+            from .agent_incidents import _normalize_signature
+            from .repo_project_incidents import build_project_incident_record
+
+            if not incident["redacted_message"].strip():
+                return _error(400, "A redacted failure description is required")
+            record = build_project_incident_record(store, {
+                **incident, "signature_hash": _normalize_signature(incident["redacted_message"]),
+            }, provenance={"origin_kind": "manual"})
         else:
             record = payload["record"]
             if not isinstance(record, dict) or record.get("kind") in {"handoff", "review"}:

@@ -578,6 +578,140 @@ def test_http_task_create_rejects_conflicting_goal_sources():
         _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
 
 
+def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    current = SimpleNamespace(owner="agent")
+    updated = SimpleNamespace(task_id="task-revise", to_dict=lambda: {"task_id": "task-revise"})
+    calls = []
+    task_store = SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True),
+        revise_contract=lambda *args, **kwargs: calls.append((args, kwargs)) or updated,
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
+    handler = SimpleNamespace(
+        _send=lambda status, body: calls.append((status, body)),
+        _agent=lambda: "agent",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: current,
+    )
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": "task-revise", "contract": {
+            "goal": "Updated", "description": "", "acceptance_criteria": ["criterion"],
+            "scope": "task", "non_goals": [], "constraints": [],
+            "risk_profile": "normal", "slo_profile": {},
+        }, "context": {"session_id": "session-2"},
+        "reason": "requirements clarified", "expected_revision": 3,
+    })
+
+    assert calls[0][0] == ("task-revise", GoalContract(goal="Updated", acceptance_criteria=("criterion",)))
+    assert calls[0][1] == {
+        "actor": "agent", "reason": "requirements clarified", "expected_revision": 3,
+        "session_id": "session-2",
+    }
+    assert calls[1][0] == 200
+    assert calls[1][1]["task"]["task_id"] == "task-revise"
+
+
+def test_http_task_contract_revision_rejects_incomplete_and_extra_fields(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    writes = []
+    task_store = SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True),
+        revise_contract=lambda *args, **kwargs: writes.append((args, kwargs)),
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
+    responses = []
+    handler = SimpleNamespace(
+        _send=lambda status, body: responses.append((status, body)),
+        _agent=lambda: "agent",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: SimpleNamespace(owner="agent"),
+    )
+    contract = {
+        "goal": "goal", "description": "", "acceptance_criteria": [], "scope": "task",
+        "non_goals": [], "constraints": [], "risk_profile": "normal", "slo_profile": {},
+    }
+    for invalid in ({key: value for key, value in contract.items() if key != "description"},
+                    {**contract, "title": "legacy alias"}):
+        handle_agent_state_tasks(handler, {
+            "action": "revise", "task_id": "task-revise", "contract": invalid,
+            "reason": "update", "expected_revision": 1,
+        })
+        assert responses[-1][0] == 400
+        assert responses[-1][1]["terminal"] is True
+    assert not writes
+
+
+def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidation(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    store = _store(tmp_path)
+    task = store.create(
+        GoalContract(goal="Revise safely", acceptance_criteria=("old criterion",)),
+        ScopeContext(repository_id=str(tmp_path.resolve()), session_id="session-1"),
+        actor="owner", task_id="task-revise-real",
+    )
+    store.add_verification_receipt(task.task_id, "old criterion", "receipt-old")
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
+    responses = []
+    handler = SimpleNamespace(
+        _send=lambda status, body: responses.append((status, body)),
+        _agent=lambda: "owner",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: store.get(task.task_id),
+    )
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": {
+            "goal": "Updated safely", "description": "New details",
+            "acceptance_criteria": ["new criterion"], "scope": "repository",
+            "non_goals": ["unrelated"], "constraints": ["stay local"],
+            "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+        }, "context": {"session_id": "session-2"},
+        "reason": "requirements clarified", "expected_revision": 1,
+    })
+
+    revised = store.get(task.task_id)
+    assert responses[-1][0] == 200
+    assert revised.contract.to_dict() == {
+        "goal": "Updated safely", "description": "New details",
+        "acceptance_criteria": ["new criterion"], "scope": "repository",
+        "non_goals": ["unrelated"], "constraints": ["stay local"],
+        "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+    }
+    assert revised.context.session_id == "session-2"
+    assert revised.context.repository_id == str(tmp_path.resolve())
+    assert revised.checkpoint.state_data["contract_revision"] == 2
+    assert revised.verification_receipts == {}
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": revised.contract.to_dict(),
+        "context": {"session_id": "session-2"},
+        "reason": "stale edit", "expected_revision": 1,
+    })
+    assert responses[-1][0] == 409
+    assert store.get(task.task_id).contract.goal == "Updated safely"
+
+    handler._agent = lambda: "different-owner"
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": {
+            "goal": "Unsafe", "description": "", "acceptance_criteria": ["unsafe"],
+            "scope": "task", "non_goals": [], "constraints": [],
+            "risk_profile": "normal", "slo_profile": {},
+        }, "context": {"session_id": "session-3"},
+        "reason": "wrong owner", "expected_revision": 2,
+    })
+    assert responses[-1][0] == 403
+    assert store.get(task.task_id).contract.goal == "Updated safely"
+    assert store.get(task.task_id).context.session_id == "session-2"
+
+
 def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
     tmp_path, monkeypatch
 ):

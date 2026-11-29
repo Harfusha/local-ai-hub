@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import tomllib
 import pytest
 import local_ai_hub.config as config
@@ -79,3 +80,20 @@ def test_new_runtime_override_is_written_in_current_schema(tmp_path):
     assert tomllib.loads(runtime_path.read_text(encoding="utf-8"))["local_ai_hub"] == {
         "config_schema_version": 1,
     }
+
+
+def test_runtime_override_update_rejects_stale_revision_without_overwriting(tmp_path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("", encoding="utf-8")
+    runtime_path = tmp_path / "config.runtime.toml"
+    runtime_path.write_text('[local_ai_hub]\nconfig_schema_version = 1\n[features]\ntasks = true\n', encoding="utf-8")
+    stale_revision = hashlib.sha256(runtime_path.read_bytes()).hexdigest()
+    runtime_path.write_text(runtime_path.read_text(encoding="utf-8") + "# concurrent edit\n", encoding="utf-8")
+    changed = runtime_path.read_bytes()
+
+    with pytest.raises(config.RuntimeOverrideConflict):
+        save_runtime_overrides(
+            config_path, {"features": {"tasks": False}}, expected_revision=stale_revision
+        )
+
+    assert runtime_path.read_bytes() == changed

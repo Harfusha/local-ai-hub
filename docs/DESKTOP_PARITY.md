@@ -68,7 +68,10 @@ No arbitrary route, shell, executable, or caller-provided command is exposed;
 native UI actions come from the fixed, typed local operator catalog. Each operation uses
 a short-lived adapter process; it delegates to HubClient(auto_start=False)
 or the existing lifecycle CLI. There is no resident Python GUI or bridge
-while idle. No new network listener or secret storage is introduced.
+while idle. Rust subprocess deadlines, bounded pipe draining and transfer
+progress parsing live in `desktop/src/transport.rs`; `main.rs` owns app state
+and views remain split by surface. No new network listener or secret storage
+is introduced.
 
 One operation runs in a worker thread; the renderer is event-driven apart
 from a 30-second focused-window health probe, which can be disabled. Views
@@ -89,30 +92,31 @@ parity and native runtime acceptance across its listed workflows.
 
 | Dashboard page / workflow | Desktop location | Current coverage | Acceptance verification still required |
 |---|---|---|---|
-| Overview: live workload, health, metrics, hotspots | Overview, Hardware | Partial: endpoint snapshot, health, active API, scheduler queue/running, async job and work-order counts, request failure/rate/latency/queue-wait telemetry, and duration plot; workload counts preserve missing/unknown/stale states; six links open active requests, queue, running work, async jobs, work orders and runtime health | Verify click behavior in desktop runtime; compare cards, periods, health/warming/stale states and complete workload/hotspot drilldowns |
-| Requests: scheduler, active API, async jobs, work orders, history | Requests, Trace index | Partial native recent-request and trace tables with text search, status/action/time filters, sorting and reset; before/after event paging, metrics, opt-in stored content paging and redacted trace export, endpoint analytics; selected request ID opens Trace index filtered by exact request ID | Verify search, time presets, reset, paging, cancellation, retry and job failures in desktop runtime |
-| Tasks: contracts, tasks, memory, incidents, run history, trace inspector, vision review, endpoint analytics | Tasks, Memory, Incidents | Partial scoped lists, canonical nested task-contract creation, exact nested contract/session shown in mutation confirmation, get/complete/fail/transition, verification completion gate, run history with retention gaps, repository fact record/delete, incident record, bounded trace event pages | Exercise task creation and completion through native UI and receipt gate; verify memory/incident forms, trajectories, trace and vision review |
+| Overview: live workload, health, metrics, hotspots | Overview, Hardware | Partial: endpoint snapshot, health, active API, scheduler queue/running, async job and work-order counts, request failure/rate/latency/queue-wait telemetry, and duration plot; workload counts preserve missing/unknown/stale states; drilldowns now include active requests, queue, running work, async jobs, work orders, runtime health, endpoint analytics, model statistics, cache, token efficiency, hardware and preprocessing projects. Rust drilldown destinations pass 1/1. | Verify click behavior in desktop runtime; compare cards, periods, health/warming/stale states and complete workload/hotspot drilldowns |
+| Requests: scheduler, active API, async jobs, work orders, history | Requests, Trace index | Partial native recent-request and trace tables with text search, status/action/time filters, sorting and reset; before/after event paging, metrics, opt-in stored content paging and redacted trace export, endpoint analytics; selected request ID opens Trace index filtered by exact request ID. Async jobs now have explicit-root metadata inventory with state/action/time filters, stable sorting and paging; rows show ID, action, state, attempts, progress, timestamps, cancellation and error presence, plus linked task ID, without payload/result. Status/result/cancel remain available by exact ID. Work orders expose root-scoped metadata inventory with state filter, bounded paging, created/updated/state sorting, related task navigation, then status/get/cancel and confirmed continuation with answer. Recovery journal now has metadata-only state/action/age filters, stable paging and native page navigation; table includes timestamps, HTTP status and bounded detail, never request payload or response JSON. The journal read route excludes itself to avoid returning its in-progress row. Recovery row IDs survive the diagnostics projection only for this route. Focused journal/schema tests pass 11/11, route/mode/bridge/projection cases 22/22, recovery Rust cases 2/2, all-view render 1/1, and real desktop IPC→HTTP inventory acceptance passes 1/1 with the PR worktree `src` explicitly selected. Retry trace rows show the recorded attempt count; focused Rust regression passes 1/1. The focused work-orchestrator module passes 89/89, including inventory, rollback, continuation, unknown-outcome and receipt gates; bridge and mode-policy checks pass. | Verify search, time presets, reset, paging, cancellation, continuation and job failures in desktop runtime. Manual retry is exposed only for known safe scheduler-queue-full review failures; automatic retries remain backend-owned and trace-visible. |
+| Tasks: contracts, tasks, memory, incidents, run history, trace inspector, vision review, endpoint analytics | Tasks, Memory, Incidents, Knowledge | Partial scoped lists: task and incident GET require an explicit repository root; global `all`/`__all__` task aliases and rootless global inventory are rejected. Full canonical task-contract create/edit (goal, description, criteria, non-goals, constraints, risk, SLO, contract scope and session scope); Inspect preloads only the exact selected task and revision. Edits require that inspected revision, owner-bound CAS and invalidate prior receipt mappings. Confirmation shows exact revision and contract. Also get/complete/fail/transition, verification completion gate, run history with retention gaps, task/session memory record and canonical incident `inventory`/`find`; inventory is root-scoped, while `find` still requires a non-empty query. The retired incident `list` and `record` actions remain rejected; incident GET requires a root and no longer maps `all`/`__all__` to global scope. Repository incident writes use versioned Knowledge preview/save. Focused incident/API regressions pass 21/21; broader incident contract/selector checks pass 75/75. Focused contract/security/bridge tests pass 47/47; focused task mutation preflight tests pass 101/101 and desktop contract check 1/1; the live multi-root HTTP/IPC roundtrip passes 1/1 (142.19 s). | Exercise task creation, contract revision and completion through native UI and receipt gate; verify memory, Knowledge incident preview/save, trajectories, trace and vision review |
 | Coordination: plans, board, dependencies, locks, semaphore | Plans, Plan board, Semaphores, File leases, Worktrees | Partial native Kanban and verified progress, plan create/update and task edit/delete with expected revision, semaphore/lease/worktree actions and briefing | Scope isolation, revision conflict, board editing, semaphores, worktree release, lease owner checks |
-| Projects & preprocessing | Projects | Partial status and project config reads, register/reindex/pause/resume/unregister with explicit purge option and global controls | Register, configure, remove, pause, resume, progress and unavailable indexes |
-| Commands | Commands, Approved actions, Worktrees | Partial running/recent command metadata, counters, blocked reasons, scoped worktree actions, and typed form backed by fixed approved-operation catalog; no free-form shell or executable input | Verify approved-action fields, broker outcomes and worktree actions in desktop runtime; never bypass policy |
-| Models & search | Search workspaces, Hardware, Overview | Partial snapshots, model inventory, benchmark and telemetry report, two-route comparison | Model compare, runtime inventory, statistics, profiles, cache, agents, route/token/latency metrics, evals, benchmarks, Laya, embedding/rerank, optimization |
-| Service health | Service health, Maintenance, Diagnostics, toolbar | Partial log tail/doctor + start/stop/restart, process-session and error tables, encrypted diagnostics export in Transfers, named maintenance operations | Counters, fingerprints, circuits, crash journal, process history, export/password, log search/copy, actual service lifecycle |
-| Settings | Settings — activity mode, Instruction compression, toolbar | Partial typed draft for the complete operator-override allowlist (hardware profile and supported boolean flags), changed-key batch save, activity mode, separate live telemetry mode, override reset; instruction stage, native manifest picker, side-by-side exact-byte review, digest-bound apply/restore | Verify roundtrip, server validation, redaction, persistence, reset/restart-required and partial failures; verify instruction workflow in native runtime |
-| Transfers | Transfers | Partial bounded ZIP export/import and encrypted diagnostics export with returned password | Export/import ZIP, scope, password, integrity, failure and cancellation |
-| Activity | Activity | Partial bounded event snapshot and focus-only SSE follow with cursor/deduplication; event-kind and text filters; record detail modal; focused Rust tests cover exact kind matching, opt-in follow and unfocused pause | Verify filtering, cursor resets, retention gaps, SSE reconnect and detail interaction in desktop runtime |
+| Projects & preprocessing | Projects | Partial searchable project inventory shows enabled/paused state, phase, measured progress, file/card/hash/RAG counts, progress age, waiting/error reason, and external-index status; opens exact project config and links the project root to plans, tasks, memory, incidents, worktrees, and endpoint analytics; register/reindex/pause/resume/unregister with explicit purge and global controls remain available. The desktop edits only `exclude_paths`, `force_include_paths`, and `model_profile` through the authenticated canonical endpoint after explicit confirmation and raw-file SHA-256 revision check; comments and unrelated TOML stay intact. UI caps rendered inventory at 100 rows. Focused project-config/bridge/route checks: 90 passed; Rust patch builder 1 passed. Interactive navigation is not verified. | Verify project navigation, missing roots, progress freshness, embedding/RAG availability, invalidation, and global controls |
+| Commands | Commands, Approved actions, Worktrees | Partial running/recent command metadata, counters, blocked reasons, scoped worktree actions, and typed form backed by fixed approved-operation catalog; file/directory fields open native pickers; no free-form shell or executable input | Focused picker-kind test passes; verify file/folder selection, approved-action fields, broker outcomes and worktree actions in desktop runtime |
+| Models & search | Search workspaces, Model configuration, Hardware, Overview, Ollama management, Benchmark | Partial: a redacted allowlisted configuration view lists model-role defaults, embedding/reranker preferences, provider enablement/fallback, cloud-vision preference and execution-profile values from `/api/config`; installed and resident inventory remain distinct. Ollama pull/delete use the configured backend; delete requires fresh exact non-resident status. Benchmark exposes hardware benchmark, built-in evaluation suite, prompt evaluation, drift evaluation, evaluation report/record and existing automatic/high route comparison. Runs are button-triggered; inference and telemetry writes require confirmation with exact input shown. Latest stored metrics stay separate from live model inventory. Focused benchmark/evaluation, install and release checks: 20 Python and 1 Rust pass. | Verify live configuration, inference routes, model residency, statistics, profile/cache/agent/route/token/latency metrics, eval history, benchmarks, Laya, embedding/rerank, RAG and optimization in native runtime |
+| Search workspaces / index review | Search workspaces | Read-only workspace inventory; **Review indexes** opens the reported rows with an explicit no-cleanup scope and preserves unknown status | Focused Rust inventory/review tests pass 2/2; interactive modal and large-inventory performance remain unverified |
+| Service health | Service health, Runtime health, Process sessions, Recent errors, Recovery journal, Maintenance, Diagnostics, toolbar | Partial bounded log tail with filtering/copy; Runtime health counters and circuit breakers; process-session table from the selected-scope metrics endpoint; recent errors expose server fingerprint and type; recovery journal; encrypted diagnostics export in Transfers; named maintenance operations | Interactive runtime smoke and actual service lifecycle across supported platforms |
+| Updates | Updates | Explicit release check; install is shown only for an eligible `update_available` result from the current view, and confirmation includes the exact version and revision before the canonical update endpoint is called | Focused Rust request/candidate tests pass 3/3; payload transaction/install/update checks pass 31 with 1 Windows symlink-privilege skip. Rollback unit-tested; actual managed update launch, service restoration and interactive UI acceptance remain unverified |
+| Settings | Settings — activity mode, Instruction compression, toolbar | Partial typed draft for the complete operator-override allowlist (hardware profile and supported boolean flags), path-free default/effective/source metadata, changed-key batch save, revision-fenced native save/reset/telemetry, activity mode, separate live telemetry mode, override reset; instruction stage, native manifest picker, side-by-side exact-byte review, digest-bound apply/restore | Verify roundtrip, server validation, redaction, persistence, reset/restart-required and partial failures; verify instruction workflow in native runtime |
+| Transfers | Transfers | Partial bounded ZIP export/import and encrypted diagnostics export with returned password; byte progress reports through stderr IPC to the native status bar without changing the JSON response | Exercise file dialogs, progress and malformed/partial archive failures across platforms; cancellation is disabled after dispatch because server mutation outcome could become unknown |
+| Activity | Activity | Partial bounded event snapshot and cursor-based replay/follow; sequence deduplication, reset/gap warnings and a process-local buffer; event-kind and text filters; record detail modal | Verify filtering, cursor resets, retention gaps, reconnect and detail interaction in desktop runtime |
 | Global control menu | Toolbar + Service health | Partial: activity mode and telemetry controls in toolbar, five named confirmation-gated service-health maintenance actions, global preprocessing | Verify telemetry consent/purge, stats purge, preprocessing pause/resume, diagnostic results and failure states |
 | Service unavailable | Toolbar | Explicit Start and unreachable state; no implicit autostart | Cold start, supervisor already warming, permission failure, timeout, restart failure, close during transition |
 | Desktop and service independence | Window close | No stop on close; busy close blocked | Start/stop via CLI, externally stopped Hub, desktop relaunch, concurrent operations |
-| Web UI cutover | HTTP server, packaging, CLI | Runtime disconnected in draft: old GET paths return JSON 404, UI mixin removed, package data excludes static assets, CLI launches desktop. HTML/TypeScript, frontend build and DOM-only tests deleted; no served fallback | Complete equivalent native regression coverage; verify clean package and API/MCP compatibility |
+| Web UI cutover | HTTP server, packaging, CLI | Runtime disconnected in draft: old GET paths return JSON 404, UI mixin removed, package data excludes static assets, CLI launches desktop. HTML/TypeScript, frontend build and DOM-only tests deleted; no served fallback. Focused CLI launch/missing-binary and retired-route checks: 5 passed. | Complete equivalent native regression coverage; verify clean package and API/MCP compatibility |
 
 ## CLI entrypoint inventory
 
-The following commands were extracted from the current `tools/hubctl.py` argparse
-registry. Subcommands/flags still need full contract inventory. Every supported
-user or operator capability must map to a native page or bounded typed operation
-catalog. Do not carry forward retired aliases or legacy runtime behavior. The
-"candidate" column identifies the current desktop surface or required future
-surface, not a completed implementation.
+The following commands and options were extracted from the current
+`tools/hubctl.py` argparse registry. Their native mappings are inventoried below;
+runtime acceptance still appears as an open gate in the page matrix. Every
+supported user or operator capability must map to a native page or bounded typed
+operation catalog. Retired aliases have no compatibility path.
 
 | CLI command | Candidate desktop surface | Verification / status |
 |---|---|---|
@@ -128,114 +132,200 @@ surface, not a completed implementation.
 | `clean` | Maintenance: clean build/cache files | Implemented surface (not all flags); real integration and acceptance pending |
 | `generate` | Settings → Agent setup | Implemented surface (not all flags); real integration and acceptance pending |
 | `tasks` | Scoped paged Tasks with mutations | Implemented surface (not all flags); real integration and acceptance pending |
-| `plans` | Plans / Plan board with revision-aware actions | Implemented surface (not all flags); real integration and acceptance pending |
-| `memory` | Scoped Memory list/record/delete | Implemented surface (not all flags); real integration and acceptance pending |
+| `plans` | Plans / Plan board with revision-aware actions | Explicit `--config` now overrides `LOCAL_AI_CONFIG` consistently; focused regression: 1 passed. Real live API integration and acceptance pending |
+| `memory` | Scoped Memory list/record/delete; repository facts via Knowledge preview/save; confirmed bounded compaction via Approved actions | Task/session and other permitted Agent OS scopes use Memory; repository records use the versioned Knowledge workflow and cannot be written through Agent OS Memory. Compaction maps `--scope` and `--limit` through the fixed operator catalog; focused argv/confirmation test added |
 | `doctor` | Diagnostics | Controller present; run focused tests and real CLI/API integration |
 | `logs` | Service health log tail | Controller present; run focused tests and real CLI/API integration |
 | `pause` | Activity mode selector; explicit confirmation | Implemented surface (not all flags); real integration and acceptance pending |
 | `resume` | Activity mode selector; explicit confirmation | Implemented surface (not all flags); real integration and acceptance pending |
 | `mode` | Activity mode selector | Controller present; run focused tests and real CLI/API integration |
-| `compress-instructions` | Settings → Instruction compression: stage with configured-model default or model override, single selected root or explicit all-agent scan; review, digest-bound apply and restore exact staged manifest; direct `--apply` removed | All-agent/model argv and confirmation scope have focused tests; native runtime acceptance pending |
+| `caveman-compress` | Retired alias; its capability is provided by the staged instruction workflow below | Not in the current parser; focused CLI contract now asserts rejection. No compatibility alias is retained. |
+| `compress-instructions` | Settings → Instruction compression: stage with configured-model default or model override, single selected root or explicit all-agent scan, optional `--staging-dir`; review, digest-bound apply and restore exact staged manifest | The same staging root now flows through stage/review/apply/restore and appears in confirmation. Targeted CLI/bridge/Rust checks recorded below; native runtime acceptance pending |
 | `client` | Settings → Client integrations: status/detect/preview/inject/remove/config | Implemented surface (not all flags); real integration and acceptance pending |
 | `knowledge` | Knowledge: typed catalog, query, audit, validation, mutations, batches, migration and handoff | Implemented surface (not all flags); real integration and acceptance pending |
 
+## CLI option contract crosswalk
+
+This crosswalk covers every current argparse option. CLI presentation-only behavior is represented by native structured results; the desktop does not launch the terminal CLI for unrestricted input.
+
+| CLI options | Native counterpart | Evidence and remaining acceptance |
+|---|---|---|
+| positional `action`, `sub_arg` | Dedicated pages for common operations; fixed typed operation catalog for administrative subcommands (`client`, `knowledge`, instruction manifests, storage inventory) | `tools/desktop_operator.py` allowlists operations and fields; verify each operation in native runtime |
+| `--root`, `--config` | Selected installation/configuration and repository root in the toolbar; scope-bound requests carry the chosen root | Root-scoped bridge and configuration tests exist; installation/config switch and multi-root UI acceptance remain open |
+| `--client`, `--dry-run`, `--apply` | Client integrations offers detected clients, read-only previews and confirmed writes; Knowledge writes are separate typed, revision-aware actions | Fixed client catalog and knowledge tests exist; operation-by-operation interactive acceptance remains open |
+| `--install` | Agent setup checkbox controls deployment after generated artifacts are reviewed | Catalog exposes only the named deploy boolean; verify client destinations in runtime |
+| `--all-agents`, `--model`, `--staging-dir` | Instruction Compression selects one repository or explicit all-agent scope, optional model and staging directory; the path is reused for manifest review/apply/restore | All-agent confirmation and staging-directory argv/bridge tests pass; folder selection and full lifecycle interaction remain open |
+| `--manifest`, `--manifest-sha256` | Native manifest picker, exact-byte review, digest-bound apply/restore confirmation | Focused manifest bridge tests pass; interactive selection and conflict recovery remain open |
+| `--task-id`, `--status`, `--complete`, `--fail`, `--reason` | Scoped Tasks list, exact task inspection, canonical transitions and verification gate | Task contract/preflight and completion tests exist; native end-to-end task acceptance remains open |
+| `--scope`, `--key`, `--compact` | Memory view filters exact permitted Agent OS scopes/keys; confirmed bounded compaction is a typed approved action | Memory filter/delete and compaction contracts have focused tests; live compaction remains unverified |
+| `--query`, `--record-file`, `--expected-revision`, `--operation-id`, `--project-id`, `--knowledge-mode`, `--preview-digest`, `--include-historical-verification`, `--handoff-id`, `--base`, `--head`, repeatable `--changed-path`, `--finding-id`, `--subject-digest`, `--decision` | Knowledge view and typed operations cover catalog/query/diff/impact, validated save/review/batch workflows, remediation and portable handoffs | Fixed catalog rejects unknown fields; targeted contract tests exist; interactive operation-by-operation and live authorization acceptance remain open |
+| `--limit` | Bounded page-size controls on native lists and reports | UI-specific bounds preserve server maximums; verify large-result rendering and paging on supported platforms |
+| `--vacuum`, `--ports` | Confirmed offline database optimization; read-only listener inspection through Maintenance | Named operations are in the fixed catalog; live permission/error acceptance remains open |
+| `-f` / `--follow` | Service Health has opt-in log following while focused; event follow is separately opt-in and pauses when hidden | Focus behavior has Rust regression coverage; real-time runtime behavior remains open |
+| `--json` | Structured adapter responses feed typed tables and the inspector; raw fields remain available for diagnostics | Adapter output limits and parsing are covered; complete per-command presentation parity remains open |
+| `--no-auto-start` | Fixed desktop policy never implicitly starts the Hub; lifecycle controls are explicit | Bridge commands append `--no-auto-start`; cold-start and supervisor runtime acceptance remain open |
+| `watch` terminal loop | Focused native health polling and opt-in event stream | Equivalent status visibility exists; terminal refresh cadence and shutdown behavior are not copied as CLI presentation |
+| `caveman-compress` | Historical alias retired; staged instruction workflow is `compress-instructions` | Current parser rejection is tested; no compatibility alias remains |
+
 ## Static dashboard control inventory
 
-Extracted from literal button markup in `dashboard.html`. Each listed control
-requires a native counterpart and a behavior/error regression test. Where the
-page-level matrix lists partial coverage, only the named native operations
-are present. Dynamic controls/templates and TypeScript modules must be
-reconciled separately before declaring the inventory exhaustive.
+Extracted from the literal controls in the historical `dashboard.html`. A fresh
+parse of `dacc0525^:src/local_ai_hub/ui_static/dashboard.html` found 129 unique
+IDs across buttons, inputs, selects, text areas, disclosure controls and
+dialogs; all 129 appear in this table. This closes the static-ID inventory gap.
+It does not prove behavior parity: each row still needs its stated native
+behavior/error evidence. The historical TypeScript templates now have a separate
+60-ID inventory below; native interaction parity remains unverified.
 
 | Existing control ID | Label | Verification |
 |---|---|---|
-| `detailedTelemetryToggle` | Detailed telemetry: Off | Reconcile native control; test handler, cancellation/confirmation and error |
-| `purgeDebugTracesBtn` | Purge detailed traces | Reconcile native control; test handler, cancellation/confirmation and error |
-| `optDbBtn` | Optimize databases | Reconcile native control; test handler, cancellation/confirmation and error |
-| `doctorBtn` | Run diagnostics | Reconcile native control; test handler, cancellation/confirmation and error |
+| `detailedTelemetryToggle` | Detailed telemetry: Off | Settings offers Telemetry off/minimal/detailed through confirmed `/api/config/update`; focused bridge tests cover all three modes and confirmation. Interactive selection and resulting retention display remain unverified. |
+| `purgeDebugTracesBtn` | Purge detailed traces | Maintenance uses the fixed `/api/debug-traces/purge` action with confirmation; named maintenance route mapping is covered by the focused bridge test. Interactive confirmation/result remains unverified. |
+| `optDbBtn` | Optimize databases | Maintenance uses the fixed offline-database operation; bridge mapping and success/error handling are covered. Interactive confirmation/result remains unverified. |
+| `doctorBtn` | Run diagnostics | Diagnostics posts `/api/doctor` and preserves failed checks; focused bridge test passes. Interactive result rendering remains unverified. |
 | `pauseEvents` | Pause live events | Native toolbar checkbox “Follow live SSE while focused”; focused Rust test verifies opt-in and unfocused pause, interactive click still needs runtime acceptance |
-| `activityModeActive` | Active | Reconcile native control; test handler, cancellation/confirmation and error |
-| `activityModeGaming` | Gaming | Reconcile native control; test handler, cancellation/confirmation and error |
-| `activityModeMaintenance` | Maintenance | Reconcile native control; test handler, cancellation/confirmation and error |
-| `activityModePreprocessing` | Preprocessing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `prepToggle` | Pause preprocessing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `purgeCacheBtn` | Purge expired cache | Reconcile native control; test handler, cancellation/confirmation and error |
-| `purgeStatsBtn` | Purge all statistics | Reconcile native control; test handler, cancellation/confirmation and error |
-| `overviewHealthAction` | Open details | Reconcile native control; test handler, cancellation/confirmation and error |
-| `requestHistoryReset` | Reset | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsRefresh` | ↻ Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsCleanup` | 🧹 Cleanup stale state | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabTasks` | Tasks &amp; Contracts | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabMemory` | Memory &amp; Facts | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabIncidents` | Incidents &amp; lessons | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabTrajectories` | Run history | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabEndpointStatsJump` | 📊 Endpoint &amp; MCP Analytics ↓ | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsCreateTaskBtn` | + Create Task | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsTasksMore` | Load next tasks | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsRecordMemBtn` | + Record Memory | Reconcile native control; test handler, cancellation/confirmation and error |
-| `agentOsRecordIncBtn` | + Record incident | Reconcile native control; test handler, cancellation/confirmation and error |
-| `trajRefreshBtn` | ↻ Refresh Run History | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionReviewOpen` | Frontend vision review | Reconcile native control; test handler, cancellation/confirmation and error |
-| `traceRefresh` | Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epStatsRefreshBtn` | ↻ Obnovit | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epStatsResetBtn` | Resetovat | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epScopeActive` | Aktivní (0) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epScopeAll` | Všechny (0) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `epScopeUnused` | Nepoužité (0) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordBoard` | Project Board (Kanban) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordSemaphores` | Resource Semaphores | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordPlanProgress` | Plan Progress | Reconcile native control; test handler, cancellation/confirmation and error |
-| `subtabCoordBriefing` | Session Briefing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordNewPlanBtn` | + New Plan | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordEditPlanBtn` | Edit Plan | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordNewCardBtn` | + Add Task | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordRefreshBoardBtn` | ↻ Refresh Board | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordCompactBtn` | ▤ Compact (On) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordAcquireSemBtn` | + Acquire Semaphore | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordRefreshSemBtn` | ↻ Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordRefreshPlanProgressBtn` | ↻ Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `coordGenerateBriefingBtn` | ⚡ Generate Session Briefing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `prepAllToggle` | Pause all projects | Reconcile native control; test handler, cancellation/confirmation and error |
-| `regProjectBtn` | + Register | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cleanMissingBtn` | 🧹 Clean missing | Reconcile native control; test handler, cancellation/confirmation and error |
-| `refreshWorktreesBtn` | ↻ Refresh Worktrees | Reconcile native control; test handler, cancellation/confirmation and error |
-| `pruneWorktreesBtn` | 🧹 Prune Stale Worktrees | Reconcile native control; test handler, cancellation/confirmation and error |
-| `residentInventoryRefresh` | Refresh resident inventory | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagramVisionReviewOpen` | Review raster with vision | Reconcile native control; test handler, cancellation/confirmation and error |
-| `ragWorkspaceReviewBtn` | Review indexes | Reconcile native control; test handler, cancellation/confirmation and error |
-| `arenaRunBtn` | Run comparison | Reconcile native control; test handler, cancellation/confirmation and error |
-| `reliabilityAction` | Open request history | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagnosticsExportBtn` | Download full support ZIP | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagnosticsCopyPassword` | Copy password | Reconcile native control; test handler, cancellation/confirmation and error |
-| `diagnosticsClosePassword` | Close | Reconcile native control; test handler, cancellation/confirmation and error |
-| `loadLogs` | Refresh | Reconcile native control; test handler, cancellation/confirmation and error |
-| `copyLogsBtn` | Copy | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cfgSave` | Save overrides (restart required) | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cfgReload` | Reload view | Reconcile native control; test handler, cancellation/confirmation and error |
-| `cfgReset` | Reset dashboard overrides | Reconcile native control; test handler, cancellation/confirmation and error |
-| `bundleImport` | Import selected ZIP | Reconcile native control; test handler, cancellation/confirmation and error |
-| `modalClose` | Close | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionReviewClose` | Close | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionCaptureCurrentTab` | Capture current tab | Reconcile native control; test handler, cancellation/confirmation and error |
-| `visionReviewSubmit` | Run vision review | Reconcile native control; test handler, cancellation/confirmation and error |
-| `taskCriteriaRefresh` | Refresh status | Reconcile native control; test handler, cancellation/confirmation and error |
-| `trajEventPager` | ${trajectoryPageError?'Retry page':'Load next events'} | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmDeleteProjectBtn` | Confirm Unregister / Purge | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmCleanMissingBtn` | 🧹 Prune Missing Projects | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmConfigReset` | Reset overrides | Reconcile native control; test handler, cancellation/confirmation and error |
-| `confirmControlAction` | ${esc(details.title)} | Reconcile native control; test handler, cancellation/confirmation and error |
-| `workReset` | Reset | Reconcile native control; test handler, cancellation/confirmation and error |
-| `traceTableReset` | Reset | Reconcile native control; test handler, cancellation/confirmation and error |
+| `activityModeActive` | Active | Top toolbar mode selector; fixed `mode active` dispatch is confirmation-gated and tested with the other accepted modes. Interactive transition remains unverified. |
+| `activityModeGaming` | Gaming | Top toolbar mode selector; fixed `mode gaming` dispatch is confirmation-gated and tested with the other accepted modes. Interactive transition remains unverified. |
+| `activityModeMaintenance` | Maintenance | Top toolbar mode selector; fixed `mode maintenance` dispatch is confirmation-gated and tested with the other accepted modes. Interactive transition remains unverified. |
+| `activityModePreprocessing` | Preprocessing | Top toolbar mode selector; fixed `mode preprocessing` dispatch is confirmation-gated and tested with the other accepted modes. Interactive transition remains unverified. |
+| `prepToggle` | Pause preprocessing | Projects provides per-project and global pause/resume; bridge sends only fixed `/api/preprocess` actions and requires confirmation. Focused pause/resume tests pass; interactive state refresh remains unverified. |
+| `purgeCacheBtn` | Purge expired cache | Maintenance sends fixed `/api/maintenance/purge_cache` with the seven-day window; bridge mapping and failure handling are covered. Interactive confirmation/result remains unverified. |
+| `purgeStatsBtn` | Purge all statistics | Endpoint analytics reset requires explicit repository or global scope; focused tests verify both exact payloads and confirmation. Interactive result remains unverified. |
+| `overviewHealthAction` | Open details | Overview's **Health and dependencies** drilldown opens native Runtime health; destination coverage is in `overview_workload_drilldowns_resolve_to_existing_native_views`. Actual click remains unverified. |
+| `pricingProfileSelect` | Cloud pricing profile | Native **Recorded token efficiency** uses the Hub-reported pricing catalog and server-calculated strict-minimum/realistic estimates. Selection persists as a desktop preference and never changes Hub configuration; incomplete accounting stays unknown. Focused telemetry and Rust persistence tests cover calculations and saved choice; interactive selection remains unverified. |
+| `sloScope` | Metrics period | Native toolbar selects **Since restart** or **Last 30 days** and reloads the corresponding process/window snapshot; period labels preserve the server scope. Interactive selection remains unverified. |
+| `eventSeverity`, `eventSource` | Activity severity and source filters | Agent event stream restores the historical failure/warning/success/info classification and case-insensitive agent/kind/type/action/stage/model search. Targeted Rust filter test passes; interactive filtering remains unverified. |
+| `projectSearch` | Project search | Projects search name, root, activity and phase. |
+| `projectFilter` | Project status | Projects filters running, waiting, error, paused and ready states using the historical priority rules; focused state test passes. |
+| `projectSort` | Project sort | Projects supports operational priority, name, measured progress and recent activity; unmeasured progress sorts after measured values. Focused sort test passes. |
+| `projectGroupWorktrees` | Group worktrees | Native Projects groups entries by server-reported Git common directory, prioritizes the operationally highest state, and keeps every checkout's controls available. The toggle can show separate entries. `group_project_rows` has focused Rust coverage; interactive grouping remains unverified. |
+| `bundleFile`, `bundleTargetRoot` | Bundle import file and target root | Transfers uses the native ZIP picker; toolbar supplies repository scope. Interactive picker/result remains unverified. |
+| `cfgFeatDashboard` | Retired dashboard feature toggle | No native toggle or runtime compatibility path. Updater removes the retired key once; current config rejects it. Migration and rejection tests cover the cutover. |
+| `requestHistoryReset` | Reset | Requests → Reset filters clears search/status/action/time, restores created-at descending order, resets the before-cursor, and refreshes. Focused Rust state test passes 1/1; interactive click remains unverified. |
+| `agentOsRefresh` | ↻ Refresh | Native **Load / refresh** button and F5 reload the selected view. Exact screen data contracts have focused tests; keyboard/button interaction itself remains unverified. |
+| `agentOsCleanup` | 🧹 Cleanup stale state | Maintenance maps this name to the fixed `/api/agent-state/cleanup` action; focused bridge coverage verifies route and failed-result handling. Interactive result remains unverified. |
+| `subtabTasks` | Tasks &amp; Contracts | Native left-navigation **Tasks** page and Tasks view selector; task destination is covered by the Rust native-view map. Interactive selection remains unverified. |
+| `subtabMemory` | Memory &amp; Facts | Native left-navigation **Tasks** page and Memory view selector; scope-aware Memory view replaces the old subtab. Interactive selection remains unverified. |
+| `subtabIncidents` | Incidents &amp; lessons | Native left-navigation **Tasks** page and Incidents view selector; repository writes go through Knowledge preview/save, with legacy direct-record action rejected. Interactive selection remains unverified. |
+| `subtabTrajectories` | Run history | Native **Run history** view; repository-scoped event inspection, cursor paging and next-page control replace the old trajectory subtab. Interactive selection remains unverified. |
+| `subtabEndpointStatsJump` | 📊 Endpoint &amp; MCP Analytics ↓ | Native **Requests → Endpoint analytics** view selector; the old cross-page jump is not retained. View exists in the native destination map; interactive navigation remains unverified. |
+| `agentOsCreateTaskBtn` | + Create Task | Native Tasks **Create task contract** form; canonical nested payload, field validation and explicit confirmation are implemented. Rust payload test: `task_creation_sends_canonical_nested_contract`; actual click remains unverified. |
+| `agentOsTasksMore` | Load next tasks | Native Tasks **Next page / Previous page** use server `has_more` and advancing `next_offset`; filter and root changes reset paging. Interactive paging remains unverified. |
+| `agentOsRecordMemBtn` | + Record Memory | Native Memory form writes only supported explicit scopes; repository facts use Knowledge preview/save. Desktop guards and live HTTP/IPC memory roundtrip are covered; interactive result remains unverified. |
+| `agentOsRecordIncBtn` | + Record incident | Removed as direct legacy write. Native Incidents view routes repository writes through Knowledge preview/save; the desktop rejects the retired `incident` operation, and HTTP rejects unversioned `record`. Focused desktop and incident API regressions are green; interactive Knowledge save remains open. |
+| `trajRefreshBtn` | ↻ Refresh Run History | Native **Load / refresh** and F5 reload the selected Run history view; event cursor controls remain scoped to selected task/root. Interactive refresh remains unverified. |
+| `visionReviewOpen` | Frontend vision review | Native Tasks navigation opens **Vision review**, with PNG/JPEG path entry and OS file picker. Submission stays opt-in; inspected digest is bound to the exact path and bytes. Focused inspection checks pass 5/5; interactive picker remains unverified. |
+| `traceRefresh` | Refresh | Native **Load / refresh** and F5 reload the selected Trace index; bounded trace filters and paging remain available. Interactive refresh remains unverified. |
+| `epStatsRefreshBtn` | ↻ Obnovit | Native **Load / refresh** and F5 reload Endpoint analytics snapshot. Interactive refresh remains unverified. |
+| `epStatsTypeSelect` | Type filter | Native Endpoint analytics **All types / HTTP endpoints / MCP tools** selector; `endpoint_type_matches` has focused Rust coverage. Interactive filtering remains unverified. |
+| `epStatsResetBtn` | Resetovat | Native **Reset selected statistics** requires explicit confirmation and exact repository/global scope; focused bridge and loopback tests cover payload and isolation. Interactive confirmation remains unverified. |
+| `epScopeActive` | Aktivní (0) | Native Endpoint analytics scope selector includes `active`; route rendering and telemetry scope need interactive acceptance. |
+| `epScopeAll` | Všechny (0) | Native Endpoint analytics scope selector includes `all`; route rendering and telemetry scope need interactive acceptance. |
+| `epScopeUnused` | Nepoužité (0) | Native Endpoint analytics scope selector includes `unused`; route rendering and telemetry scope need interactive acceptance. |
+| `subtabCoordBoard` | Project Board (Kanban) | Native Coordination → **Plan board** shows bounded status columns, task selection and verified-completion progress. The native destination exists; interactive navigation remains unverified. |
+| `subtabCoordSemaphores` | Resource Semaphores | Native Coordination → **Semaphores** provides exact name/owner/capacity fields and confirmed acquire/release; interactive navigation remains unverified. |
+| `subtabCoordPlanProgress` | Plan Progress | Native **Plan board** shows total, declared-done and verified-done counts with progress bar; no separate duplicate screen. Interactive acceptance remains unverified. |
+| `subtabCoordBriefing` | Session Briefing | Native Coordination → **Session briefing** loads repository-scoped board/plans/active-task summary and marks partial responses. Interactive navigation remains unverified. |
+| `coordNewPlanBtn` | + New Plan | Native Plans → **Create new plan or task** sends the exact repository root and asks confirmation before create. Real two-root create/read acceptance exists; interactive form remains unverified. |
+| `coordEditPlanBtn` | Edit Plan | Native Plans loads the exact plan/task revision before editing; save requires that revision and confirmation. Focused stale-revision and live acceptance checks exist; interactive conflict presentation remains unverified. |
+| `coordNewCardBtn` | + Add Task | Native Plans → **Add plan task** requires selected task ID and observed plan revision, then confirms exact create request. Backend and two-root HTTP/IPC acceptance cover operation; interactive response remains unverified. |
+| `coordRefreshBoardBtn` | ↻ Refresh Board | Native **Load / refresh** and F5 reload the selected root-scoped board with current plan filter. Interactive refresh remains unverified. |
+| `coordCompactBtn` | ▤ Compact (On) | Native Plan board **Compact cards** defaults on; toggle narrows columns/cards, shortens titles and reduces vertical spacing. Focused Rust density test passes 1/1; clicking remains unverified. |
+| `coordAcquireSemBtn` | + Acquire Semaphore | Native Semaphores **Acquire** requires exact owner/name/capacity and explicit confirmation; bridge validates acquired lease. Focused bridge coverage exists; interactive outcome remains unverified. |
+| `coordRefreshSemBtn` | ↻ Refresh | Native **Load / refresh** and F5 reload semaphore inventory; interactive refresh remains unverified. |
+| `coordRefreshPlanProgressBtn` | ↻ Refresh | Native **Load / refresh** reloads Plan board counts and verified progress from the same scoped response. Interactive refresh remains unverified. |
+| `coordGenerateBriefingBtn` | ⚡ Generate Session Briefing | Native **Load / refresh** calls root-scoped `session_briefing` and renders board summary, plan preview, warnings and partial state. Focused bridge and live multi-root acceptance exist; interactive result remains unverified. |
+| `prepAllToggle` | Pause all projects | Projects exposes confirmation-gated **Pause all** / **Resume all** actions through the canonical global preprocessing endpoint. `test_global_preprocess_pause_and_resume_use_canonical_actions` covers both payloads; interactive state refresh remains unverified. |
+| `regProjectBtn` | + Register | Projects exposes confirmation-gated **Register** for the selected explicit repository root; bridge sends the canonical `/api/preprocess` `register` action. `test_project_register_requires_confirmation_and_uses_explicit_root` covers the payload. Interactive completion and error states remain unverified. |
+| `cleanMissingBtn` | 🧹 Clean missing | Projects → **Cleanup missing** runs confirmed `cleanup_deleted`; focused bridge test verifies the exact `/api/preprocess` action and rejects missing confirmation/unknown actions. Native dialog interaction remains unverified. |
+| `refreshWorktreesBtn` | ↻ Refresh Worktrees | Native Commands/Coordination → **Worktrees** uses Load / refresh and F5 for the selected repository root; bridge inventory regression passes. Interactive navigation remains unverified. |
+| `pruneWorktreesBtn` | 🧹 Prune Stale Worktrees | Native Worktrees → **Prune stale worktrees** asks for confirmation and sends only the selected repository root; focused confirmation/payload regression passes. |
+| `residentInventoryRefresh` | Refresh resident inventory | Native Models & search → **Resident inventory** loads root-independent process status and loaded-model details; it labels stale snapshots and unavailable inventory as **Stale**/**Unknown** rather than inventing an empty result. Focused Rust test covers stale/unknown/empty states. |
+| `diagramVisionReviewOpen` | Review raster with vision | Native **Vision review** accepts selected PNG/JPEG files and checks decoded format, dimensions, size and content hash before showing the explicit transmission confirmation. |
+| `ragWorkspaceReviewBtn` | Review indexes | Native read-only modal shows the exact reported workspace rows; unknown stays unknown and no cleanup is proposed or performed; focused Rust regression passes |
+| `ragWorkspaceSearch` | Search RAG workspaces | Native **Search response** filters the bounded workspace inventory, including identity, root, state and model fields; interactive filtering remains unverified. |
+| `ragWorkspaceStateFilter` | Workspace root availability | Native **Search workspaces** filters server-reported `available`/`missing`, derived `unverified`, or `unknown`; focused workspace Rust tests pass 3/3 and missing is never inferred from no verification. |
+| `ragWorkspaceReview` | Index review disclosure | Native **Review indexes** opens a read-only detail modal over the same response; no cleanup is proposed. Focused Rust inventory/review checks pass; interaction remains unverified. |
+| `agentOsRepoSelect`, `agentOsRoot` | Agent OS repository scope | Native repository-root field scopes Agent OS views; Projects can select a registered root through **Inspect configuration**. Interactive root selection remains unverified. |
+| `agentOsSearch` | Agent OS search | Native **Search response** filters the currently loaded bounded page; Memory and Incidents also have server-side query fields. Interactive search remains unverified. |
+| `agentOsTaskStatus` | Agent OS task status | Native Tasks and Run history expose server-side status filters; focused task-page request tests cover filters, interactive selection remains unverified. |
+| `agentOsMemSearch`, `agentOsMemScope`, `agentOsMemKind` | Memory search and filters | Native Memory exposes server query, exact scope identity, key, status, scope and kind controls. Bridge and memory tests cover request scoping; interactive filtering remains unverified. |
+| `agentOsIncSearch`, `agentOsIncFilter` | Incident search and status | Native Incidents exposes negative-knowledge search and status filtering; focused bridge tests cover canonical scoped search, interactive filtering remains unverified. |
+| `arenaPromptInput` | Arena comparison prompt | Native Benchmark uses the same bounded prompt for explicit `auto` and `high` route comparison; confirmation binds the prompt and selected limits. Focused confirmation test passes; live inference remains unverified. |
+| `cfgProfile`, `cfgFeatStatus`, `cfgFeatRepo`, `cfgFeatTasks`, `cfgFeatRag`, `cfgFeatCommands`, `cfgFeatCoord`, `cfgFeatArtifacts`, `cfgFeatAgentOs`, `cfgFeatSubagents`, `cfgIntel`, `cfgPreprocess`, `cfgSerena` | Runtime configuration controls | Native Settings uses typed profile/feature fields, provenance, revision fencing and explicit review/save. `cfgFeatDashboard` is retired with the web UI. Focused settings contract tests pass; interactive save remains unverified. |
+| `controlMenu` | Dashboard control menu | Native navigation and top-level activity-mode controls replace the web popover; no HTML menu or WebView route remains. Interactive navigation remains unverified. |
+| `coordBoardRoot`, `coordBoardPlan`, `coordBoardSearch` | Project board scope and filters | Native Plan board uses the selected repository root, plan filter and server-side task search; focused plan/board HTTP acceptance covers scope and response. Interactive filtering remains unverified. |
+| `coordBriefingAgentId` | Briefing agent label | Native Session briefing is bound to the selected repository and canonical server session. The old free-form ID only labeled the generated heading; that arbitrary presentation field is retired. |
+| `detailedTelemetryConfirm` | Detailed telemetry risk confirmation | Native Settings requires an explicit confirmation before enabling full telemetry and names the sensitive retention risk. Focused settings bridge tests pass; interactive dialog remains unverified. |
+| `diagnosticsExportDialog`, `diagnosticsExportPassword` | Encrypted archive password disclosure | Native export receipt keeps the password out of generic searchable rows; explicit reveal/copy controls expose it and navigation clears the receipt. Focused Rust secret-isolation test passes; interactive disclosure remains unverified. |
+| `epStatsProjectSelect`, `epStatsSortSelect` | Endpoint analytics scope and sort | Native Endpoint analytics uses selected repository scope and explicit name/type/call/success/latency sort controls. Type filter has focused Rust coverage; interactive scope/sort remains unverified. |
+| `logFilterInput`, `logLinesSelect` | Log search and page size | Native Service health filters the bounded tail with case-insensitive search and selects 100/250/500 lines; copy is explicit. Focused log-filter tests pass; live log tail remains unverified. |
+| `requestHistorySearch`, `requestHistoryAction`, `requestHistoryStatus`, `requestHistoryPeriod` | Request history search and filters | Native Requests has loaded-page search, exact action, status and time-window filters with paging/reset. Focused predicate and paging tests pass; live retained telemetry remains unverified. |
+| `traceKind` | Trace kind filter | Native Trace index filters API request or async-job traces and preserves the selected repository/request scope; interactive filtering remains unverified. |
+| `trajSearch` | Task run search | Native Run history sends the server-side task query with status and repository scope. Interactive search remains unverified. |
+| `visionScreenshot`, `visionPrompt`, `visionFindingId` | Vision review input and identity | Native Vision review uses a native image picker, prompt, and exact inspected-file SHA-256 receipt; the hidden frontend finding ID is not a trusted identity and is retired. Focused integrity tests pass; interactive review remains unverified. |
+| `worktreeRoot` | Worktree repository root | Native Worktrees uses the selected repository-root field and reports exact scoped inventory; focused bridge inventory regression passes, interactive root selection remains unverified. |
+| `arenaRunBtn` | Run comparison | Models & search → **Benchmark** asks confirmation, then runs the same prompt through named `auto` and `high` routes and displays both responses and elapsed time. Focused test verifies confirmation and exact two requests; wider benchmark/evaluation parity remains open. |
+| `reliabilityAction` | Open failed request history | Native Overview link clears prior request filters, selects `failed`, resets paging and opens Requests; focused Rust regression passes |
+| `diagnosticsExportBtn` | Download full support ZIP | Transfers → **Export encrypted diagnostics** uses the selected export destination, requires confirmation, and calls the canonical encrypted support export. Bridge tests cover valid ZIP and reject invalid archives; transfer progress now reaches the native status bar, while cancellation remains disabled after dispatch because the server result can be unknown. |
+| `diagnosticsCopyPassword` | Copy password | Export receipt exposes the password only after explicit **Reveal archive password**; **Copy archive password** copies it directly. Rust regression confirms the secret is excluded from generic search rows. |
+| `diagnosticsClosePassword` | Close | Uncheck **Reveal archive password** to hide the export password; navigating away invalidates the receipt. |
+| `loadLogs` | Refresh | Service health → **Load / refresh** reloads diagnostics; focused window refresh remains available. Interactive refresh remains unverified. |
+| `copyLogsBtn` | Copy | Service health filters the loaded log page and offers **Copy filtered logs** only when matches exist; Rust filter test covers case-insensitive matching and unavailable data. |
+| `cfgSave` | Save overrides (restart required) | Native Settings edits only observed, allowlisted fields and submits changed values after confirmation; server validates the batch. Focused bridge and allowlist tests cover the contract; interactive persistence remains unverified. |
+| `cfgReload` | Reload view | Native **Load / refresh** and F5 reload the current Settings snapshot and rebuild the typed draft. |
+| `cfgReset` | Reset dashboard overrides | Settings → **Reset configuration overrides** asks confirmation and calls the canonical config reset operation; it does not expose arbitrary dashboard settings. |
+| `bundleImport` | Import selected ZIP | Transfers → **Choose ZIP to import…** uses the OS file picker; import still requires the selected repository root and explicit confirmation. Archive validation is covered by focused bridge tests; interaction/cancellation remain unverified. |
+| `modalClose` | Close | Native confirmation and record-detail windows use the window close control; mutation confirmation remains explicit and can be dismissed without submitting. |
+| `visionReviewClose` | Close | Native navigation switches away from the Vision review page; no modal is opened. |
+| `visionCaptureCurrentTab` | Capture current tab | Browser-tab capture is not part of the native desktop workflow; use the native local-image picker. This retires the dashboard-only capture control and avoids an implicit browser dependency. |
+| `visionReviewSubmit` | Run vision review | Native **Inspect image locally** produces a SHA-256 receipt without sending bytes; **Run vision review** requires a prompt and explicit confirmation, re-reads and revalidates the file, rejects changed bytes, then sends the exact inspected image. A successful response exposes **Open related request trace**, filtered by the exact bounded server request ID. Focused bridge and Rust request-ID tests cover integrity, confirmation and link validation. |
+| `taskCriteriaRefresh` | Refresh status | Tasks → **Check completion receipts** reloads the selected task’s server-side completion gate; **Inspect task contract** reloads the exact current revision. |
+| `trajEventPager` | ${trajectoryPageError?'Retry page':'Load next events'} | Run history → **Inspect run events** retries the current cursor; **Next event page** advances only to the returned `next_seq` and keeps the selected repository/task stream. |
+| `confirmDeleteProjectBtn` | Confirm Unregister / Purge | Projects → **Unregister and purge project data** opens the shared exact-payload confirmation before the canonical project action. Focused bridge tests cover purge flag and confirmation. |
+| `confirmCleanMissingBtn` | 🧹 Prune Missing Projects | The native confirmation submits only `cleanup_deleted`; focused bridge regression passes. Interactive error presentation remains unverified. |
+| `confirmConfigReset` | Reset overrides | Confirmation window submits only the already reviewed native configuration reset request; closing the window cancels it. |
+| `confirmControlAction` | ${esc(details.title)} | All native mutations use **Confirm operation**, which shows the exact target/settings/approved parameters; Cancel or Escape closes without submitting. |
+| `workReset` | Reset | Work orders → **Reset filters** clears status/cursor and restores default page size and sort. Focused Rust reset-state test passes. |
+| `traceTableReset` | Reset | Trace index → **Reset** clears query, kind/state/action/request filters, duration and sort, resets cursor, then reloads. |
+
+## TypeScript-generated control inventory
+
+A fresh scan of the 20 historical TypeScript modules found 188 literal
+interactive markup occurrences and 60 unique control IDs. Eight IDs already
+have rows above; the remaining 52 are crosswalked here. This is source inventory
+evidence, not proof of native click/keyboard parity. The static HTML ID count
+above excludes controls created from these TypeScript templates.
+
+| Historical generated control IDs | Native surface | Current coverage and open verification |
+|---|---|---|
+| `newPlanTitle`, `newPlanId`, `newPlanDescription`, `editPlanTitle`, `editPlanDescription` | Plans / Plan board | Native typed create/edit fields in `desktop/src/views/coordination.rs`; exact plan ID and revision fences are enforced by the bridge. Contract and live HTTP test modules exist; interactive editing remains open. |
+| `newCardTitle`, `newCardDescription`, `newCardStatus`, `newCardOwner`, `newCardNextAction`, `newCardAcceptance`, `editTaskStatus`, `editTaskTitle`, `editTaskDescription`, `editTaskOwner`, `editTaskNextAction`, `editTaskBlocker`, `editTaskAcceptance` | Plan task create/edit | Native draft editor and create/edit actions use the current observed plan revision. Contract and HTTP acceptance tests exist; interactive editing remains open. |
+| `newSemName`, `newSemOwner`, `newSemCapacity`, `newSemTtl`, `newSemTimeout` | Semaphores | Native form now preserves capacity, TTL 1–3600 seconds, and wait timeout 0–600 seconds. Targeted bridge tests passed 10/10; Rust request-shape test passed 1/1. Interactive acquisition remains open. |
+| `regProjRoot`, `regProjForce`, `delOpt1`, `delOpt2` | Projects | Native registration, explicit force, unregister and purge choices are scoped to the selected project operation. Bridge tests exist; interactive file/path acceptance remains open. |
+| `taskTransStatus`, `failTaskReason`, `newTaskRoot`, `newTaskGoal`, `newTaskCriteria`, `newTaskScope`, `newTaskRisk` | Agent OS Tasks | Native task contract form exposes scope, goal, criteria, risk and scoped transitions/failure. Payload and mutation tests exist; interactive form acceptance remains open. |
+| `newMemKey`, `newMemVal`, `newMemScope`, `newMemKind`, `newMemTaskId` | Memory / Knowledge | Native memory form is scope-bound; repository knowledge writes use the versioned Knowledge workflow. Worktree writes remain fail-closed without verified scope. Contract tests exist; interactive form acceptance remains open. |
+| `newIncClass`, `newIncMsg`, `newIncCause`, `newIncFix` | Incidents / Knowledge | Added a dedicated repository incident form with operation/error class, redacted description, root cause, verified fix, resolution and confidence. Preview/save go through the existing local-owner authorization and exact Knowledge revision/digest contract. Targeted incident bridge/helper cases passed 9/9; Knowledge preview/save passed 1/1. Interactive acceptance remains open. |
+| `traceHistorySearch`, `traceHistoryState`, `requestHistorySort`, `workSearch`, `workState`, `traceTableSearch`, `traceTableState`, `traceTableSort`, `traceTechnicalDetails` | Requests, Work orders, Trace | Native typed filters, sort, and technical-detail disclosure are present in the corresponding views. State regressions exist; interactive filter behavior remains open. |
+
+The eight generated IDs already represented in the static table are
+`confirmCleanMissingBtn`, `confirmConfigReset`, `confirmControlAction`,
+`confirmDeleteProjectBtn`, `taskCriteriaRefresh`, `traceTableReset`,
+`trajEventPager`, and `workReset`.
 
 Inline handler names found in HTML (including generated templates):
 `$`, `checkTaskCompletionGate`, `completeTaskAction`, `confirmCleanMissing`, `confirmDeleteProject`, `copyText`, `deleteMemoryAction`, `deletePlanTask`, `deleteProjectDialog`, `editPlanTask`, `executeCleanupAction`, `exportBundle`, `openDoctorModal`, `openTaskById`, `openTrace`, `pollStatus`, `projectAction`, `quickAcquireSem`, `releaseLeaseAction`, `releaseSemaphore`, `requestFrontendVisionRepair`, `setEpTableSort`, `setPreprocessing`, `showFailTaskInput`, `submitFailTask`, `toggleCardCompact`, `transitionTaskAction`.
 
 ## Literal API references in dashboard HTML
 
-The desktop consumes only fixed/named operations in `VIEWS`,
-`MAINTENANCE`, `dispatch` and `transfer` in `tools/desktop.py`; other API routes must be inventoried
-with their schemas, auth, scope, payload, responses, binary/SSE contracts and
-callers. Preserve the backend routes unless proven presentation-only.
+The desktop consumes only fixed/named operations in `VIEWS` and `MAINTENANCE`
+from `tools/desktop.py`, with operation routing isolated in
+`tools/desktop_dispatch.py`. Activity/trace, coordination, Agent OS/Knowledge,
+and model/evaluation operations live in focused `desktop_dispatch_*` modules;
+checked HTTP and transfer helpers remain in the bridge module. Other API routes
+must be inventoried with their schemas, auth, scope, payload, responses,
+binary/SSE contracts and callers. Preserve backend routes unless proven
+presentation-only.
 This list is lexical, not a complete route registry.
 
 - `/api/admin/mode`
@@ -332,7 +422,7 @@ actual results plus hardware/OS/Rust/eframe/Python versions. No threshold claime
 ## Current cutover blockers
 
 - Legacy dashboard sources and frontend build references were physically deleted; DOM-only tests were retired and mixed tests migrated to preserve backend assertions. Native behavior coverage is not yet equivalent to the historical browser suite. The old implementation and tests remain available in Git history.
-- Update controls, detailed vision review, complete settings/editor flows, live event streaming, trace/history linking, advanced command/agent controls, and full packaging are not complete. Existing backend endpoints remain intact; do not weaken auth or remove backend tests to force a green suite.
+- Native flows now exist for update checking/install confirmation, vision review, typed settings, live events, trace/history linking and approved command/agent operations; operation-by-operation interactive acceptance remains open. Managed update execution/rollback, complete packaging and service lifecycle still require verification. Existing backend endpoints remain intact; do not weaken auth or remove backend tests to force a green suite.
 - Current head has not passed the full targeted CI after these changes; no full service lifecycle, API/MCP regression, or actual cross-platform runtime verification is available. Draft must not be merged as finished.
 
 ## Latest implementation evidence
@@ -354,6 +444,10 @@ actual results plus hardware/OS/Rust/eframe/Python versions. No threshold claime
 
 - Added scoped task run history, nonterminal task transitions and server completion receipts, explicit endpoint resets, project purge confirmation, observed-value settings drafts and changed-field batch saves.
 - Added request filtering, scheduler queued/running records, recovery journal, trace server-side filters and bounded paging, token efficiency and circuit breaker summaries. Trace-index and run-event search use sanitized data.
+
+Recovery journal now has a metadata-only inventory API with stable paging and native older/newer navigation. Request payloads and retained response bodies are excluded; the table includes creation/update time, HTTP status, and bounded detail.
+- Desktop filters cover state, exact action and age. Focused checks: request-journal and closed HTTP payload tests 11/11; route, operational-mode and bridge cases 21/21; Rust journal cases 2/2; all-view offline render 1/1; targeted Clippy, Python compilation, cutover guard, formatting and diff checks passed. Full suites remain deferred until implementation completion.
+- Recovery inventory is classified as an existing-job read: gaming mode permits it and maintenance mode blocks it. Request bodies and retained response bodies never enter inventory results.
 - On 96a66b3, 264 focused Python tests passed. The new real HTTP/subprocess acceptance test subsequently failed on an incorrect positional assumption about unused endpoint rows; assertions now identify the exact recorded endpoint and check both roots before and after reset. Re-run required.
 - A syntax error in the analytics column list was corrected in 9fbd6ed. Linux X11 runtime dependency correction is present; latest native matrix and resource measurements remain unverified.
 - Parallel branch updates were preserved with expected-head leases. Full behavioral parity, lifecycle and installer acceptance, and release readiness remain gates; the PR stays draft.
@@ -407,6 +501,7 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 - The Tasks and Run history lists expose all canonical task statuses and 25/50/100/250-row pages. They use the reported next offset and a bounded back stack, invalidate old pages when filters change, reject malformed page metadata, and indicate incomplete bounded searches rather than guessing completeness.
 - New live two-root HTTP/IPC cases exercise repository-scoped memory record, find, unauthorized cross-root delete, explicit confirmation, successful deletion and briefing. Timeline SQLite failure now reaches the existing retryable HTTP error boundary rather than masquerading as an empty terminal page. The unused unpaged timeline helper is removed; native history uses the canonical cursor-paged endpoint.
 - ZIP import streams at most 64 KiB per read and announces a bounded Content-Length; short reads fail and growth cannot exceed the announced byte count. Validate ZIP signatures/central-directory markers without extracting content. Export requires a complete ZIP and removes invalid partial output. The encrypted support receipt does not put its password into generic search fields; reveal and copy are explicit. Server-side archive validation remains authoritative.
+- Import and download byte counts now flow as bounded progress frames on adapter stderr; JSON response framing stays intact. Targeted transfer tests verify monotonic final counts and separate framing. No cancellation is offered after dispatch because an interrupted import/export can leave the server outcome unknown.
 - Optional focused log following refreshes the bounded tail every five seconds and stops on navigation or error. It is not a gap-free stream. Ordinary successful reads no longer force an additional health-probe process; lifecycle operations still schedule a fresh probe.
 - New tests and code require a completed CI run. Intermediate runs have been superseded by subsequent commits. Main critical regression, latest native matrix including real online smoke, real supervisor lifecycle, physical Windows/macOS interaction, accessibility, exhaustive CLI/historical UI equivalence and installer/release acceptance are not verified. The PR remains draft. Local Cargo, direct Git checkout DNS and active Hub planner are unavailable; no direct plan-store edits or merge.
 
@@ -426,7 +521,8 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 - [Native desktop at 519150c](https://github.com/Harfusha/local-ai-hub/actions/runs/45986772510) passed all five jobs, including 358 Python bridge tests and 33 Rust tests on Linux. Linux isolated smoke: offline first window 1.978633 s, mean RSS 110,379,008 bytes, CPU 0.483332% of one core; online first window 0.211610 s, first readiness request 0.617146 s, mean RSS 109,264,896 bytes, CPU 0.516666% of one core, Hub ready after desktop exit. Compared with the preceding single online measurement (4.466658% CPU), the nonanimated probe is promising; the measurements are not a controlled hardware benchmark.
 - [Main CI at 519150c](https://github.com/Harfusha/local-ai-hub/actions/runs/45986772228): all platform smoke jobs, lint, types and fast-contract passed. Critical regression tests: 1121 passed / 6 skipped; the coverage ratchet failed due to moved command broker and authorization implementations and shutdown coverage 8/12 versus 10/12. Scheduled full integrations were superseded. No claim of complete CI success.
 - Coverage thresholds and historical baseline provenance remain unchanged. Explicit mappings bind the old command broker module threshold to the aggregate measured implementation modules and function thresholds to the actual authorization/run mixin methods, with required presence and fail-closed regression checks. New regression cases exercise missing/weak relocated measurements and shutdown timeout, retry, incomplete receipt and reentrant behavior. Fresh CI must verify the thresholds; no measured counts were invented.
-- Desktop task contract creation now uses canonical AgentScope values, includes description, non-goals, constraints, critical risk and optional SLO JSON. Exact task IDs and expected state are required for successful mutations; transition cannot bypass completion receipts. Added real two-root HTTP/IPC task creation, filtered 25-row continuation, unauthorized task lookup, rejected completion without receipts, and incident recording/list/search isolation. The additional task rows are seeded in the real store, not simulated responses.
+- Desktop task contract creation now uses canonical AgentScope values, includes description, non-goals, constraints, critical risk and optional SLO JSON. Exact task IDs and expected state are required for successful mutations; transition cannot bypass completion receipts. Added real two-root HTTP/IPC task creation, filtered 25-row continuation, unauthorized task lookup, rejected completion without receipts, and canonical incident list/search isolation. Incident writes use the versioned Knowledge workflow. The additional task rows are seeded in the real store, not simulated responses.
+- The incident view uses the explicit root-scoped `inventory` action; non-empty `find` remains strict and the retired `list` action remains rejected. Payload, handler, replay-safety and desktop bridge checks pass 47/47; the live two-root HTTP/IPC acceptance passes 1/1 on this contract.
 - Adapter stdout retention is bounded during streaming reads, with overflow rejection before JSON decoding and unused stderr discarded. This avoids allocating arbitrary stdout/stderr buffers; it is not a subprocess execution deadline. Native input guards reject submissions while a confirmation or installation dialog is active; failed workers clear stale settings/update revisions. Archive export uses exclusive creation with owner-only requested POSIX mode; this is not a Windows ACL guarantee.
 - CLI stop no longer terminates a raw PID obtained from status HTTP. It requires the existing service controller's owned-shutdown acknowledgment and a non-autostart readiness check. A detached Linux/macOS supervisor without an installed user service is accepted only when the explicit missing-registration reason and all stopped-role/port receipts agree; failures remain failures. Added isolated Linux detached supervisor acceptance exercising IPC start, repeat start, confirmation rejection, restart, stop, repeat stop, exact process-owner records, readiness and port release. CI runs it separately, using a temporary home, state and ephemeral port with inference, preprocessing and MCP HTTP disabled. Registered OS service manager interaction and configuration binding across multiple real installations are not covered by this fixture.
 - Latest changes need fresh CI. Full historical UI/CLI parity, platform-specific interactive accessibility and release/installer signing and acceptance remain incomplete. Local Cargo and direct checkout DNS were unavailable; the active Hub planner was unavailable; no direct plan-store writes or merge.
@@ -449,9 +545,9 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 - [Native desktop at da04f26](https://github.com/Harfusha/local-ai-hub/actions/runs/45994031916) passed all eight jobs: 38 Rust tests, 377 Python bridge tests passed / one opt-in skip on each of Linux, Windows, macOS Intel and macOS ARM64, plus the Linux isolated supervisor lifecycle passed separately. Linux Xvfb with the Hub running: first window 0.210130 s, mean desktop RSS 108,961,792 bytes, CPU 0.499998% of one core, Hub ready after desktop exit. Offline first window 1.555538 s, mean RSS 110,966,921 bytes, CPU 0.483332%. These are individual measurements, not hardware-wide performance claims.
 - [Main CI at da04f26](https://github.com/Harfusha/local-ai-hub/actions/runs/45994031976): 1140 critical regression tests passed / 6 skipped, coverage ratchet passed, v3 exact-source goldset passed, and six source-intent/entrypoint regressions passed. Lint, typing, fast-contract and platform smoke succeeded; full integration matrix not confirmed complete at inspection. No threshold was reduced.
 - Added a distinct Ollama administration view (not a replacement for the provider-neutral and resident inventories). Pull/delete are explicitly confirmed, use the canonical authenticated admin endpoint, require enabled backend and exact receipt. Delete performs fresh exact-name non-resident inventory preflight; missing /ps is unknown, never unloaded, and no VRAM value is manufactured. This preflight is not an atomic reservation against another process loading a model between requests. A real HTTP/IPC test uses a bounded local Ollama protocol fixture with no external download or inference.
-- Keyboard shortcuts F5, Command/Ctrl+F and Command/Ctrl+L, Escape cancellation, selected AccessKit label relationships, and bounded scrollable mutation confirmation now include exact model, execution, manifest and plan metadata. The confirmation excludes arbitrary image/secret payloads. This is not a complete screen-reader accessibility audit.
+- Keyboard shortcuts F5, Command/Ctrl+F and Command/Ctrl+L, Escape cancellation, selected AccessKit label relationships, and bounded scrollable mutation confirmation now include exact model, execution, manifest and plan metadata. A focused egui render-event test verifies Escape cancels pending confirmation without dispatch (1 passed). The confirmation excludes arbitrary image/secret payloads. This is not a complete screen-reader accessibility audit.
 - Native smoke now has Win32 owned visible window detection and macOS CoreGraphics window ownership, foreground focus via the OS, actual isolated Hub readiness, and separate idle CPU/RSS samples. CI exercises offline and online modes for all four targets; no silent skip on missing interactive session. Linux also sends real F5 keyboard input and waits for the actual live-status HTTP route. These new checks have not yet passed at the current revision; runner display/activation support is a remaining gate.
-- Instruction compression stages candidates, prints durable manifest paths, and offers exact review, apply and restore through both the CLI and native desktop. Source eligibility, explicit repository and configured staging folder, exact manifest digest, backup/candidate/source hashes, deterministic preservation and clean advisory semantic review are checked. Apply/restore do not invoke inference or regenerate text. Native side-by-side full text review is virtualized; no write without explicit consent. Source reads are bounded. Existing atomic file replacement does not provide an OS-wide lock against unrelated concurrent editors; reload on conflicts. CLI counts backup failures as failures. The old direct `--apply` compression path is removed; the current CLI uses staged candidates and explicit `--apply-caveman` only after successful semantic review.
+- Instruction compression stages candidates, prints durable manifest paths, and offers exact review, apply and restore through both the CLI and native desktop. Source eligibility, explicit repository and configured or selected staging folder, exact manifest digest, backup/candidate/source hashes, deterministic preservation and clean advisory semantic review are checked. Apply/restore do not invoke inference or regenerate text. Native side-by-side full text review is virtualized; no write without explicit consent. Source reads are bounded. Existing atomic file replacement does not provide an OS-wide lock against unrelated concurrent editors; reload on conflicts. CLI counts backup failures as failures. The old direct `--apply` path is removed; current CLI operations are `review-staged`, `apply-staged`, and `restore-staged`, bound to the manifest SHA-256. `--staging-dir` is an optional shared override; no `--apply-caveman` argument exists.
 - Portable archive format 2 includes project LICENSE, Cargo.lock and collected upstream dependency license/notice texts and expressions from actual locked Cargo metadata. Binary and evidence digests and exact SHA256SUMS are verified; the installer requires format 2 and rejects format 1. Missing upstream license texts are explicitly marked for review; this is not a legal compatibility verdict or code signature. No signing keys/certificates were available and no signed release is claimed.
 - New contract and fixture tests need completed CI at the new head. No local Cargo or direct GitHub checkout DNS; active repository planner unavailable. Remaining acceptance gates include full latest main/native CI, exact remaining historical UI/CLI parity (including policy-constrained operations), physical OS/screen-reader and registered service manager acceptance, real signed release/installer and dependency legal/security review. PR remains draft; no direct plan-store edits, merge or release publication.
 
@@ -465,9 +561,11 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 - Working tree is beyond PR commit `3d1a450`; these results are local focused checks, not exact-head CI receipts.
 - Retired `/`, `/dashboard`, `/dashboard/` and `/favicon.ico` paths now return JSON 404 even before the Hub application is ready. The desktop workflow targets the current updater test file and the current retired-route test name.
 - Current targeted results: desktop bridge subset 393 passed / 1 Linux-only skip; Rust desktop 53 passed; the annotated Python CI failure cohort 142 passed; config migration 19 passed; updater/install/transaction 48 passed / 1 Windows symlink-privilege skip; desktop cutover guard passed. A locked Windows release build succeeded.
-- The current native Win32 smoke found the visible owned window, but could not verify focus. A separate local probe showed `GetForegroundWindow()` returning null in this session; this does not establish the hosted runner's cause. Public CI reports the Windows native acceptance step failed, while its detailed job logs require authentication. No UI acceptance is claimed.
-- Public PR #10 remains draft at `3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c`. The current run reports Windows native desktop acceptance failed, plus integration failures on Ubuntu 3.14, Windows 3.11 and Windows 3.14. GitHub denied job-log access (403) and artifact download (401); exact remote failure details remain unverified.
+- The current native Win32 smoke found the visible owned window, but could not verify focus. A separate local probe showed `GetForegroundWindow()` returning null in this session; this does not establish the hosted runner's cause. The inspected Windows job log at old PR head `3d1a450c` failed before its first window because WGPU found no suitable adapter. The current source uses Glow, so that specific renderer failure predates the fix; exact-head CI must still verify it.
+- Public PR #10 remains draft at `3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c`. The inspected Windows job failed at native window acceptance, and the integration jobs failed on Ubuntu 3.14 and Windows 3.11/3.14. The Windows native failure was `Wgpu(NoSuitableAdapterFound)`; the Python integration log reports failures across stale fixtures/contracts, including config-schema fixtures, MCP response metadata and preprocessing schema assumptions. Targeted current-tree cohorts are recorded separately above; these old-head failures are not exact-head evidence. Artifact download was denied (401). Exact-head CI remains required.
 - Full tests remain deferred until implementation is complete, per the user's instruction. Exact-head CI, complete historical UI/CLI parity, interactive platform and accessibility acceptance, release signing/notarization and PR integration remain open.
+- Tagged release automation now signs the Windows executable with Authenticode and creates, signs, notarizes, staples and verifies macOS app bundles. The release verifier requires receipts bound to the portable binaries and stages those signed assets; absent credentials or any failed native verification blocks publication. No real signing or notarization receipt has been produced in this checkout.
+- Focused release/install verification: `python -m pytest tests/test_desktop_release.py tests/test_desktop_install.py -q` — 10 passed; `py_compile`, workflow YAML parsing and `git diff --check` passed. This checks receipt and package bindings only; it does not run signing tools or contact Apple's notarization service. Full test suites remain deferred until implementation is complete.
 - Request-to-trace linking now filters by the exact request ID through the native selection, desktop bridge, authenticated HTTP route and parameterized trace-store query. The two targeted Python modules passed 264/264, the native selection test passed 1/1, and `cargo fmt --check` passed. These checks do not verify the interactive click; the Win32 foreground gate remains unavailable in this session.
 ## Commands view — targeted parity update (2026-11-28)
 
@@ -509,3 +607,102 @@ At `48c5722`, the [Native desktop workflow](https://github.com/Harfusha/local-ai
 
 - Reviewed all `run_config_migrations` callers: updater runs it before strict runtime config loading; setup invokes it only when it identifies an existing installation. Migration keeps a verified backup, rewrites atomically, and a subsequent run reports `current` without another rewrite. The native runtime rejects retired dashboard settings; retired dashboard HTTP paths return JSON 404. No runtime compatibility route or fallback was found in this scope.
 - Targeted migration and cutover tests: `python -m pytest tests/test_config_migrations.py tests/test_dashboard_operational_surfaces.py -q` — 21 passed. Full suite remains deferred until implementation is complete.
+
+## Native updater controls (2026-11-28)
+
+- The Updates view now exposes an explicit release check and an install action only for an eligible `update_available` candidate in the current view. The confirmation binds the exact target version and revision; the existing Hub endpoint independently requires restart confirmation, a current matching candidate and an unexpired check before it queues installation.
+- Focused Rust tests: `cargo test --locked --manifest-path desktop/Cargo.toml update_` — 3 passed; `cargo fmt --manifest-path desktop/Cargo.toml --check` and scoped `git diff --check` passed. No update was downloaded or installed. Managed updater migration, rollback, and interactive cross-platform acceptance remain open; full tests stay deferred.
+
+## RAG index review parity (2026-11-28)
+
+- Search workspaces now exposes **Review indexes** as a read-only modal over the exact inventory response. It marks that no cleanup is proposed or performed and preserves unknown status; no root availability or ownership is inferred from an opaque workspace ID.
+- Focused Rust tests: `cargo test --locked --manifest-path desktop/Cargo.toml workspace_` — 2 passed; format and scoped diff checks passed. Full tests remain deferred. Modal interaction and large-inventory performance are not yet verified.
+
+## Failed request history shortcut (2026-11-28)
+
+- Overview now opens Requests with only the `failed` status filter, clears prior search/action/time filters, restores newest ordering and resets the paging cursor.
+- Focused Rust test: `cargo test --locked --manifest-path desktop/Cargo.toml failed_request_history` — 1 passed; formatting and scoped diff checks passed. Interactive navigation remains unverified; full tests stay deferred.
+
+## Benchmark, evaluation and stale metric handling (2026-11-29)
+
+- Benchmark now offers explicit hardware benchmark, built-in eval suite, prompt template evaluation, drift run, evaluation report/record and existing automatic/high route comparison. UI never launches these on load. Bridge requires confirmation for inference and telemetry writes; canonical endpoints, bounded prompt/model/token/variables and finite JSON values. Confirmation displays the reviewed inference/record fields.
+- Latest stored benchmark metrics render separately. Old non-streaming rows no longer reinterpret `ttft_ms` as `call_latency_ms`; unknown latency stays unknown.
+- Targeted checks: 9 desktop bridge cases, 1 benchmark summary regression, 10 installer/release cases and 1 Rust confirmation test pass. `cargo fmt --check`, scoped Python compilation and `git diff --check` pass. Interactive inference, provider routing, persisted drift and benchmark history rendering remain unverified. Full suites stay deferred.
+
+## Latest remote CI and current local follow-up (2026-11-29)
+
+- Refreshed refs: `origin/master` is `8fa0dbf3c411618bb1b01ea86f007ea400e52fbc` and an ancestor of this worktree; `origin/feat/native-desktop-hub` is `3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c`. Local `HEAD` is `20a1e738590576e55108e26c841f8671b90cc2e9`, 51 commits ahead, with uncommitted edits; these local checks do not apply to the remote PR head.
+- [Native desktop run 46088194965](https://github.com/Harfusha/local-ai-hub/actions/runs/46088194965) failed Windows window acceptance with Wgpu `NoSuitableAdapterFound`. Local `HEAD` already uses Glow; focused renderer test and `cargo check` passed. Fresh CI/runtime proof for that candidate is still required.
+- [CI run 46088195302](https://github.com/Harfusha/local-ai-hub/actions/runs/46088195302) failed Windows 3.11 integration: 478 failed, 18,375 passed, 153 skipped, 22 errors. Five specific failures were checked locally; three passed unchanged. Two stale test assumptions were corrected: call the lexical hint proxy through an instance and use an explicitly ownerless semaphore lease when testing ownerless release. Those regressions plus owner-validation checks now pass 4/4.
+- Settings show typed default/effective/source metadata and native writes use revision fencing. Focused current-worktree checks: 185 Python cases, 1 Rust test, plus separate feature-toggle and telemetry checks passed. Full suites remain deferred until implementation is complete. PR stays draft; remote CI does not verify the local edits.
+
+## CLI memory compaction — targeted parity update (2026-11-29)
+
+- The fixed native operator catalog now exposes `hubctl memory --compact` with explicit confirmation, selected repository root, optional Agent OS scope, and bounded `--limit` (1–1000). Unknown scopes and unconfirmed mutations fail closed.
+- `python -m pytest tests/test_desktop_operator_catalog.py tests/test_desktop_control.py::test_operator_catalog_is_available_without_hub -q` — 4 passed; scoped `git diff --check` passed. This verifies catalog exposure and argv contract, not an interactive compaction or live Agent OS result. Full suites remain deferred until implementation is complete.
+
+## One-time desktop update migration — targeted parity update (2026-11-29)
+
+- The first versioned install removes the retired unversioned binary and atomically records `.unversioned-binary-migration-v1`. A running Windows binary leaves migration unmarked for the next update to retry; completed migration is not repeated. Launch has no fallback to the retired path.
+- `python -m pytest tests/test_desktop_install.py -q` — 10 passed, including first migration, no repeat, and retry after interrupted cleanup. This is installer-level evidence, not an actual managed update on Windows. Full suites remain deferred until implementation is complete.
+
+## Instruction compression staging-directory parity — targeted update (2026-11-29)
+
+- Settings can select an optional staging directory. The exact directory now flows through stage, inspect, apply, and restore; stage accepts a new path beneath an existing non-link parent, while manifest operations require an existing non-link directory. The configured state directory remains the default.
+- Focused Python operator-catalog tests passed 4/4 and manifest bridge tests passed 7/7; native confirmation test passed 1/1. Full desktop suites remain deferred; interactive folder-picker acceptance is still open.
+
+## Settings contract rename and Windows smoke follow-up — targeted update (2026-11-29)
+
+- Renamed the shared settings contract module from `dashboard_contracts.py` to `operator_settings_contracts.py`; updated callers, tests, type-check config and coverage-baseline relocation. No import shim or runtime compatibility behavior remains. The historical coverage baseline key is retained only as measurement provenance.
+- `python -m pytest tests/test_audit_critical_coverage_contract.py -q` — 19 passed, including the historical-threshold/no-old-module regression. `python tools/check_desktop_cutover.py` passed. The selected settings contract/control tests passed 172/172.
+- `cargo build --locked --manifest-path desktop/Cargo.toml --release` succeeded without warnings after removing an unused project-row sorter; its focused Rust regression passed 1/1.
+- `cargo fmt --manifest-path desktop/Cargo.toml --check` and `cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings` passed.
+- `python tools/desktop_smoke.py desktop/target/release/local-ai-hub-desktop.exe --idle-seconds 60` found the owned native window but exited before idle measurement: `SetForegroundWindow=False`, foreground handle `0x0`. The process was cleaned up; startup timing, idle CPU/RSS and foreground interaction remain unverified in this agent session. Do not repeat without a foreground-capable interactive session.
+- Full suites remain deferred until implementation is complete, per user instruction. Cross-platform runtime, fresh CI and release acceptance remain open.
+
+## Desktop dispatch module split — targeted verification (2026-11-29)
+
+- The Python bridge keeps HubClient setup, checked HTTP helpers and bounded transfers in `tools/desktop.py`; fixed named operation routing is split across `desktop_dispatch.py` plus focused activity/trace, coordination, Agent OS/Knowledge and model/evaluation modules. Dispatch receives the loaded bridge module, preserving test/runtime helper overrides without an import cycle.
+- `python -m py_compile tools/desktop.py tools/desktop_dispatch.py` passed. `python -m pytest tests/test_desktop_control.py tests/test_desktop_operator_catalog.py -q` passed 269/269, including retired setting rejection before revision lookup. Full suites and interactive bridge behavior remain open.
+- After the domain splits, `python -m pytest tests/test_desktop_http_acceptance.py::test_desktop_bridge_roundtrip_and_scoped_reset -q --tb=short` passed 1/1 in 130.66 seconds with an isolated local Hub and two temporary repository roots.
+- `python -m pytest tests/test_packaging_assets.py -q --tb=short` passed 5/5; `MANIFEST.in` recursively includes the new Python bridge modules.
+- Fixture-backed `python -m pytest tests/test_desktop_http_acceptance.py::test_desktop_ollama_management_through_real_http_and_ipc -q --tb=short` passed 1/1 without downloads or inference. Detached supervisor lifecycle acceptance is Linux-only and skipped on this Windows host.
+
+## Async job inventory — targeted parity update (2026-11-29)
+
+- `/api/async-jobs` now supports explicit-root, bounded inventory with allowlisted state/action/time filters, stable sorting and pagination. Results contain operational metadata, progress and task linkage only; request payload and result body stay private. The desktop filter set and page cursor use the selected repository root.
+- Targeted receipts: manager root/isolation/paging/privacy and filter validation 2/2; HTTP action contract 1/1; desktop bridge route contract 1/1; Rust request/root-guard tests 2/2; offline rendering of all native views 1/1; Python compilation, desktop cutover guard, `cargo fmt --check`, targeted Clippy with warnings denied and scoped diff check pass. Full tests remain deferred until all implementation is complete; interactive runtime remains open.
+
+## Recovery journal trace navigation — targeted parity update (2026-11-29)
+
+- Recovery journal rows use request IDs for stable selection. Record details offer a trace search only for bounded ASCII request IDs and respect the existing navigation permission gate.
+- Targeted receipts: `cargo test recovery_journal --bin local-ai-hub-desktop` passed 2/2; bounded ASCII request-ID validation passed 1/1; offline rendering of all native views passed 1/1; `cargo fmt --check` and desktop-bin Clippy with warnings denied passed. Full suites remain deferred until implementation is complete; interactive navigation remains open.
+
+## CLI contract inventory — targeted verification (2026-11-29)
+
+- `PYTHONPATH=<this worktree>\src python -m pytest tests/test_desktop_cli_contract.py -q --tb=short` passed 5/5 against the PR worktree. This covers catalog/CLI contract tests only; full command-by-command parity and interactive acceptance remain open. Full suites remain deferred until implementation is complete.
+
+## Safe async-job retry — targeted parity update (2026-11-29)
+
+- The native Async jobs view offers retry only for known failed `review`/`review_diff` work exposed as `safe_to_retry` after scheduler queue-full exhaustion. The authenticated endpoint rechecks stored result, exact repository root and original stored payload; it uses a stable retry request ID so repeated activation returns the same job. Other actions, unknown outcomes, expired jobs and cross-root requests fail closed.
+- Targeted receipts: manager retry/idempotency/scope tests 3 passed; HTTP action/confirmation and operational-mode cases, bridge contract and existing-job policy together 20 passed; native retry eligibility 1 passed; offline all-view render 1 passed; `py_compile`, `cargo fmt --check`, desktop-bin Clippy with warnings denied and scoped diff check passed. Full suites remain deferred until implementation is complete.
+
+## Installer transaction — targeted verification (2026-11-29)
+
+- `tests/unit/test_update_transaction.py`, `tests/test_desktop_install.py` and `tests/test_desktop_release.py`: 20 passed, 1 skipped because Windows denied directory symlink creation. `tests/test_auto_update.py -k "desktop or installer"`: 11 passed, 10 deselected.
+- These cover staged payload rollback, versioned installation, one-time legacy-binary migration and installer-attempt recovery contracts. No release was downloaded or installed; managed service restart and cross-platform runtime acceptance remain unverified. Full suites stay deferred until implementation completion.
+
+## Dashboard cutover and package contents — targeted verification (2026-11-29)
+
+- `python tools/check_desktop_cutover.py` passed its source/import guard; `tests/test_packaging_assets.py` passed 5/5 against the PR worktree. This verifies the guarded retired dashboard references and package asset contract, not complete historical behavior parity or a built release. Full suites remain deferred.
+
+## Scoped telemetry and stale CI contract follow-up (2026-11-29)
+
+- Process sessions now read `/api/metrics` with the selected `process` or `window` scope; the light live-status payload intentionally omits stored session rows. Recent errors now render the server fingerprint, error type and retryable count. Targeted receipts: process-session desktop scope 2/2, Rust session mapping 1/1, telemetry lifecycle 2/2, fingerprint table 1/1, and `cargo fmt --check` passed.
+- The latest remote PR head (`3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c`) still has failed integration and Windows desktop jobs and does not contain this worktree's edits. Its annotated failures exposed an obsolete one-token budget expectation, direct repository-memory writes, and a rollback fixture missing required task criteria. Updated the local regressions to use the supported 128-token minimum, assert retired memory writes return 409, and supply the required criterion. The selected current-worktree CI regressions pass 9/9; the app rollback parameter matrix passes 4/4 after correction; persistent diagnostic-toggle passes 1/1; exact artifact paging tests pass 8/8.
+- This is targeted regression evidence only. PR-head workflow run `46088195302` for `3d1a450c` reports 478 failed tests, 18,375 passed, 153 skipped and 22 errors on Windows integration; failure IDs are not individually audited against the current worktree. Full suites remain deferred until implementation is complete; no local edits have been pushed.
+
+## Activity cursor and replay — targeted parity update (2026-11-29)
+
+- Activity reads now carry the requested sequence cursor through the desktop bridge to `/api/live`; the native view supports explicit replay and opt-in focus-only follow. The bounded local feed deduplicates sequences and reports resets/gaps. UI text states that this buffer is process-local and non-durable, and that omitted sequences may be skipped or unavailable through the bounded feed.
+- Targeted receipts: Activity Python controller/IPC tests 5/5; Rust request, gap-range and focus-follow tests 3/3; `cargo fmt --check` passed. Full suites remain deferred until implementation completion; interactive desktop acceptance remains unverified.

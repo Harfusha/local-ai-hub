@@ -149,6 +149,14 @@ fn command_recent_rows(snapshot: &Value) -> Option<Vec<String>> {
     )
 }
 
+fn path_picker_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        "file" => Some("Choose file…"),
+        "directory" => Some("Choose folder…"),
+        _ => None,
+    }
+}
+
 impl Desktop {
     pub(super) fn commands(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
         if self.current() == "Commands" {
@@ -321,6 +329,33 @@ impl Desktop {
                     self.operator_values
                         .insert(name.to_owned(), Value::String(value));
                 }
+                "file" | "directory" => {
+                    let kind = field["kind"].as_str().unwrap_or_default();
+                    let mut value = self
+                        .operator_values
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.text_edit_singleline(&mut value);
+                        if let Some(button_label) = path_picker_label(kind) {
+                            if ui.button(button_label).clicked() {
+                                let selected = if kind == "file" {
+                                    rfd::FileDialog::new().pick_file()
+                                } else {
+                                    rfd::FileDialog::new().pick_folder()
+                                };
+                                if let Some(path) = selected {
+                                    value = path.to_string_lossy().into_owned();
+                                }
+                            }
+                        }
+                    });
+                    self.operator_values
+                        .insert(name.to_owned(), Value::String(value));
+                }
                 _ => {
                     let mut value = self
                         .operator_values
@@ -353,7 +388,7 @@ impl Desktop {
 mod tests {
     use super::{
         approved_operation_fields, command_active_rows, command_blocked_reasons, command_metrics,
-        command_recent_rows,
+        command_recent_rows, path_picker_label,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -423,5 +458,12 @@ mod tests {
             approved_operation_fields(&operation, &values),
             json!({"client": "codex"})
         );
+    }
+
+    #[test]
+    fn approved_file_and_directory_fields_use_native_picker_actions() {
+        assert_eq!(path_picker_label("file"), Some("Choose file…"));
+        assert_eq!(path_picker_label("directory"), Some("Choose folder…"));
+        assert_eq!(path_picker_label("text"), None);
     }
 }

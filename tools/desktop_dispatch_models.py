@@ -1,0 +1,152 @@
+"""Local model administration, benchmarking and evaluation operations."""
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Any
+
+
+def dispatch_models(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
+    if op == "model_manage":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        action = args.get("action")
+        if action not in ("pull", "delete"):
+            raise ValueError("Unsupported model operation")
+        name = bridge.text_field(args, "model", 256)
+        # Accept registry/model identifiers, never local paths or URLs.
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}", name)
+                or ".." in name or "//" in name or name.endswith(("/", ":"))):
+            raise ValueError("Invalid Ollama model identifier")
+        # Use the canonical installation and admin authorization, not a
+        # direct call to an arbitrary model server. Disabled Ollama is not
+        # enabled as an incidental side effect of desktop management.
+        config = control.read("Settings")
+        if config.get("config", {}).get("ollama", {}).get("enabled") is not True:
+            raise RuntimeError("Ollama is disabled in the active Hub configuration")
+        if action == "delete":
+            inventory = control.read("Ollama management")
+            rows = inventory.get("models")
+            matches = [row for row in rows if isinstance(row, dict) and row.get("name") == name] if isinstance(rows, list) else []
+            if len(matches) != 1 or inventory.get("running_status_available") is not True or matches[0].get("running") is not False:
+                raise RuntimeError("Delete requires an exact installed model with verified non-resident status")
+        result = bridge.checked_post(control, "/api/models/manage", {"action": action, "model": name},
+                              timeout=630.0 if action == "pull" else 30.0)
+        field = "pulled" if action == "pull" else "deleted"
+        if result.get("success") is not True or result.get(field) != name:
+            raise RuntimeError("Model receipt incomplete; reload inventory before retrying")
+        return result
+
+    if op == "compare":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required before running two inference requests")
+        prompt = bridge.text_field(args, "prompt", 12000)
+        results = {}
+        for tier in ("auto", "high"):
+            import time
+            start = time.monotonic()
+            result = bridge.checked_post(control, "/api/delegate", {"task": prompt, "complexity": tier},
+                                  timeout=360.0)
+            results[tier] = {"elapsed_seconds": time.monotonic() - start, "result": result}
+        return results
+
+    if op == "benchmark_run":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required before running a hardware benchmark")
+        model = args.get("model", "")
+        if not isinstance(model, str) or len(model) > 160:
+            raise ValueError("Invalid benchmark model")
+        model = model.strip()
+        if model and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}", model)
+                      or ".." in model or "//" in model):
+            raise ValueError("Invalid benchmark model")
+        prompt = bridge.text_field(args, "prompt", 12000)
+        num_tokens = args.get("num_tokens")
+        context_tokens = args.get("context_tokens")
+        if type(num_tokens) is not int or not 1 <= num_tokens <= 1000:
+            raise ValueError("num_tokens must be an integer from 1 to 1000")
+        if type(context_tokens) is not int or not 4096 <= context_tokens <= 32768:
+            raise ValueError("context_tokens must be an integer from 4096 to 32768")
+        return bridge.checked_post(control, "/api/benchmark/run", {
+            "model": model, "prompt": prompt, "num_tokens": num_tokens,
+            "context_tokens": context_tokens,
+        }, timeout=900.0)
+
+    if op in {"eval_suite", "eval_drift"}:
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required before running evaluation inference")
+        suite_name = args.get("suite_name", "default")
+        if not isinstance(suite_name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,63}", suite_name):
+            raise ValueError("Invalid evaluation suite name")
+        payload = {"suite_name": suite_name}
+        route = "/api/task/eval_drift" if op == "eval_drift" else "/api/task/eval_suite"
+        timeout = 900.0
+        if op == "eval_suite":
+            model = args.get("model", "")
+            if not isinstance(model, str) or len(model) > 160:
+                raise ValueError("Invalid evaluation model")
+            model = model.strip()
+            if model and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}", model)
+                          or ".." in model or "//" in model):
+                raise ValueError("Invalid evaluation model")
+            if model:
+                payload["model"] = model
+        return bridge.checked_post(control, route, payload, timeout=timeout)
+
+    if op == "prompt_eval":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required before evaluating a prompt")
+        template = bridge.text_field(args, "template", 12000)
+        raw_variables = bridge.text_field(args, "variables_json", 16384)
+
+        def reject_constant(value: str) -> None:
+            raise ValueError(f"Invalid JSON number: {value}")
+
+        try:
+            variables = json.loads(raw_variables, parse_constant=reject_constant)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Prompt variables must be a JSON object") from exc
+        if (not isinstance(variables, dict) or len(variables) > 32
+                or any(not isinstance(key, str) or not 1 <= len(key) <= 128
+                       or type(value) not in (str, int, float, bool)
+                       or (isinstance(value, str) and len(value) > 2048)
+                       or (isinstance(value, float) and not math.isfinite(value))
+                       for key, value in variables.items())):
+            raise ValueError("Prompt variables must be a bounded JSON object of scalar values")
+        return bridge.checked_post(control, "/api/task/prompt_eval",
+                            {"template": template, "variables": variables}, timeout=60.0)
+
+    if op == "evaluation_report":
+        days = args.get("days")
+        if type(days) is not int or not 1 <= days <= 365:
+            raise ValueError("days must be an integer from 1 to 365")
+        return bridge.checked_post(control, "/api/evaluation", {"action": "report", "days": days})
+
+    if op == "evaluation_record":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required before recording evaluation results")
+        task_id = bridge.text_field(args, "task_id", 96)
+        if not re.fullmatch(r"[A-Za-z0-9._:-]+", task_id):
+            raise ValueError("Invalid evaluation task identifier")
+        cohort = args.get("cohort")
+        if not isinstance(cohort, str) or cohort not in {"hub_on", "hub_off"}:
+            raise ValueError("cohort must be hub_on or hub_off")
+        quality_pass = args.get("quality_pass")
+        test_pass = args.get("test_pass")
+        if quality_pass is not None and type(quality_pass) is not bool:
+            raise ValueError("quality_pass must be boolean or unreported")
+        if test_pass is not None and type(test_pass) is not bool:
+            raise ValueError("test_pass must be boolean or unreported")
+        duration_ms = args.get("duration_ms")
+        if (type(duration_ms) not in (int, float) or not math.isfinite(duration_ms)
+                or not 0 <= duration_ms <= 86_400_000):
+            raise ValueError("duration_ms must be finite and between 0 and 86400000")
+        result = bridge.checked_post(control, "/api/evaluation", {
+            "action": "record", "task_id": task_id, "cohort": cohort,
+            "quality_pass": quality_pass, "test_pass": test_pass, "duration_ms": duration_ms,
+        })
+        if (result.get("success") is not True or result.get("task_id") != task_id
+                or result.get("cohort") != cohort):
+            raise RuntimeError("Evaluation record receipt is incomplete; reload before retrying")
+        return result

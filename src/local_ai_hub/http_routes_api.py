@@ -36,6 +36,7 @@ class Handler(HttpRequestMixin, HttpIdentityMixin, HttpAuthorizationMixin, HttpP
         "config.read": ({"GET"}, "/api/config", None),
         "config.update": ({"POST"}, "/api/config/update", "update"),
         "config.reset": ({"POST"}, "/api/config/update", "reset"),
+        "project.config.update": ({"POST"}, "/api/project/config", "update"),
         "maintenance.optimize_db": ({"POST"}, "/api/maintenance/optimize_db", None),
         "maintenance.purge_cache": ({"POST"}, "/api/maintenance/purge_cache", None),
         "maintenance.resolve_errors": ({"POST"}, "/api/maintenance/resolve_errors", None),

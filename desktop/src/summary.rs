@@ -258,7 +258,12 @@ pub fn completion(ui: &mut egui::Ui, completion: &Value) {
     });
 }
 
-pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
+pub fn render(
+    ui: &mut egui::Ui,
+    view: &str,
+    snapshot: &Value,
+    selected_pricing_profile: &mut String,
+) {
     if matches!(view, "Overview" | "Runtime health") {
         let (label, notes) = health(snapshot);
         ui.group(|ui| {
@@ -377,6 +382,56 @@ pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
                     "Current aggregate unavailable or stale. No zero-value estimate inferred.",
                 );
                 return;
+            }
+            if let Some(profiles) = obs["pricing_profiles"].as_object() {
+                let active = obs["active_pricing_profile"].as_str().unwrap_or_default();
+                let selected = if profiles.contains_key(selected_pricing_profile.as_str()) {
+                    selected_pricing_profile.as_str()
+                } else if profiles.contains_key(active) {
+                    active
+                } else {
+                    ""
+                };
+                let mut profile_id = selected.to_owned();
+                egui::ComboBox::from_label("Pricing profile for estimated cloud savings")
+                    .selected_text(
+                        profiles
+                            .get(selected)
+                            .and_then(|profile| profile["name"].as_str())
+                            .unwrap_or("Unavailable"),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, profile) in profiles {
+                            ui.selectable_value(
+                                &mut profile_id,
+                                id.clone(),
+                                profile["name"].as_str().unwrap_or(id),
+                            );
+                        }
+                    });
+                if profile_id != selected {
+                    *selected_pricing_profile = profile_id.clone();
+                }
+                if let Some(estimate) = obs["estimated_savings_by_pricing_profile"].get(&profile_id)
+                {
+                    let amount = |key| {
+                        estimate[key]
+                            .as_f64()
+                            .filter(|value| value.is_finite())
+                            .map(|value| format!("${value:.4}"))
+                            .unwrap_or_else(|| "Unknown".into())
+                    };
+                    ui.label(format!(
+                        "Strict minimum estimate: {}",
+                        amount("strict_min_usd")
+                    ));
+                    ui.label(format!("Realistic estimate: {}", amount("realistic_usd")));
+                } else {
+                    ui.label("Estimated savings unavailable for the selected profile");
+                }
+                ui.small(
+                    "Profile changes affect this estimate only; Hub configuration stays unchanged.",
+                );
             }
             for (label, key) in [
                 (

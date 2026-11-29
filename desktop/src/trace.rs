@@ -98,6 +98,17 @@ fn recorded(value: Option<&Value>) -> Option<&Value> {
     value.filter(|v| capture_state(Some(v), "") == "Produced")
 }
 
+pub fn retry_attempt_label(event: &Value) -> Option<String> {
+    if event.get("event_type")?.as_str()? != "retry" {
+        return None;
+    }
+    let payload = event.get("payload").unwrap_or(event);
+    Some(format!(
+        "Retry · attempt {}",
+        payload.get("attempts")?.as_u64()?
+    ))
+}
+
 fn first_event_value<'a>(events: &'a [Value], keys: &[&str]) -> Option<&'a Value> {
     events.iter().find_map(|event| {
         let payload = event.get("payload").unwrap_or(event);
@@ -171,6 +182,26 @@ mod tests {
         assert_eq!(capture_state(Some(&json!([])), ""), "Empty");
         assert_eq!(capture_state(Some(&json!(false)), ""), "Produced");
         assert_eq!(capture_state(Some(&json!("<redacted>")), ""), "Redacted");
+    }
+
+    #[test]
+    fn retry_events_show_recorded_attempt_count_only() {
+        assert_eq!(
+            retry_attempt_label(&json!({"event_type":"retry","payload":{"attempts":2}})),
+            Some("Retry · attempt 2".into())
+        );
+        assert_eq!(
+            retry_attempt_label(&json!({"event_type":"retry","payload":{}})),
+            None
+        );
+        assert_eq!(
+            retry_attempt_label(&json!({"event_type":"retry","payload":{"attempts":"unknown"}})),
+            None
+        );
+        assert_eq!(
+            retry_attempt_label(&json!({"event_type":"completed","payload":{"attempts":2}})),
+            None
+        );
     }
     #[test]
     fn primary_model_input_and_output_keep_structured_payloads() {

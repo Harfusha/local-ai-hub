@@ -331,7 +331,7 @@ def test_slow_serena_deadline_keeps_adaptive_http_content_and_coalesces_backend(
     app = app_module.LocalAIApp(str(cfg_path))
     # This test exercises retrieval fallback and cache coalescing; its local
     # task-state gates are stubbed to represent an active task.
-    monkeypatch.setattr(app.services, "_guard_task_state", lambda *_args, **_kwargs: ("active", False))
+    monkeypatch.setattr(app.services, "_guard_task_state", lambda *_args, **_kwargs: ("active", False, False))
     monkeypatch.setattr(app.services, "preflight_guard_task_state", lambda *_args, **_kwargs: None)
     slow_backend = SlowExternalTools()
     app.services.external_tools = slow_backend

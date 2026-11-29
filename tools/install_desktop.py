@@ -24,6 +24,50 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
 
+def _migrate_unversioned_desktop(root: Path) -> None:
+    from tools.update_transaction import _has_link_component
+
+    marker = root / "bin" / "desktop" / ".unversioned-binary-migration-v1"
+    if _has_link_component(marker):
+        raise ValueError("Desktop migration marker contains a link or junction")
+    marker_value = b"local-ai-hub desktop migration v1 complete\n"
+    if marker.exists():
+        if not marker.is_file() or marker.stat().st_size != len(marker_value) or marker.read_bytes() != marker_value:
+            raise ValueError("Desktop migration marker is invalid")
+        return
+
+    retired = root / "bin" / ("local-ai-hub-desktop.exe" if os.name == "nt" else "local-ai-hub-desktop")
+    if retired.exists() or retired.is_symlink():
+        if not retired.is_file() and not retired.is_symlink():
+            raise ValueError("Retired desktop path is not a file")
+        try:
+            retired.unlink()
+        except PermissionError as exc:
+            print(
+                "Update installed the versioned desktop, but the retired binary is still in use; "
+                f"close it and rerun the update to finish migration: {exc}",
+                file=sys.stderr,
+            )
+            return
+
+    fd, filename = tempfile.mkstemp(prefix=".desktop-migration-", dir=marker.parent)
+    tmp = Path(filename)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(marker_value)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(tmp, marker)
+    except OSError as exc:
+        print(
+            "Versioned desktop installed, but migration completion was not recorded; "
+            f"rerun the update to finish migration: {exc}",
+            file=sys.stderr,
+        )
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def install(binary: Path, root: Path, expected_sha256: str, *, version: str | None = None) -> Path:
     from tools.update_transaction import _has_link_component
     if version is None:
@@ -65,16 +109,7 @@ def install(binary: Path, root: Path, expected_sha256: str, *, version: str | No
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
-    retired = root / "bin" / name
-    if retired != target and (retired.is_file() or retired.is_symlink()):
-        try:
-            retired.unlink()
-        except PermissionError as exc:
-            print(
-                "Update installed the versioned desktop, but the retired binary is still in use; "
-                f"close it and rerun the update to finish migration: {exc}",
-                file=sys.stderr,
-            )
+    _migrate_unversioned_desktop(root)
     return target
 
 

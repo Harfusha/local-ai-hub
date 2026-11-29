@@ -13,8 +13,39 @@ mod transfers;
 
 impl Desktop {
     pub(super) fn operations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.current() == "Updates" {
+            ui.heading("Desktop updates");
+            if ui.button("Check for updates").clicked() {
+                self.submit(ctx, "Updates".into(), update_check_request());
+            }
+            if let Some((version, revision)) = self
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| update_candidate(&self.snapshot_view, snapshot))
+                .map(|(version, revision)| (version.to_owned(), revision.to_owned()))
+            {
+                ui.label(format!("Available version {version} ({revision})"));
+                if ui.button("Install and restart Local AI Hub").clicked() {
+                    self.confirm(
+                        &format!("Install and restart Local AI Hub at version {version}"),
+                        update_install_request(&version, &revision),
+                    );
+                }
+            } else if self.snapshot_view == "Updates"
+                && self.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.pointer("/check/status").and_then(Value::as_str) == Some("checking")
+                })
+            {
+                ui.small(
+                    "The release check is still running. Use Load / refresh to read its result.",
+                );
+            }
+        }
         if self.current() == "Overview" {
             ui.heading("Workload drilldown");
+            if ui.button("Open failed request history").clicked() {
+                self.open_failed_request_history(ctx);
+            }
             ui.horizontal_wrapped(|ui| {
                 for &(label, target) in OVERVIEW_DRILLDOWNS {
                     if ui.button(label).clicked() {

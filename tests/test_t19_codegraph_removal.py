@@ -33,8 +33,8 @@ def test_codegraph_is_absent_from_hub_runtime_configuration_and_telemetry() -> N
             assert "optional standalone" in guidance[0].casefold()
             assert "not a hub dependency, runtime, backend, or mcp integration" in guidance[0].casefold()
             source = source.replace(guidance[0], "")
-        if path == ROOT / "src/local_ai_hub/repo_tools.py":
-            # Directory quarantine is mandatory; it is not a backend integration.
+        if ".codegraphcontext" in source.casefold():
+            # Exact ignore-set entries are security quarantine, not an integration.
             module = ast.parse(source)
             allowed = []
             for node in ast.walk(module):
@@ -50,6 +50,7 @@ def test_codegraph_is_absent_from_hub_runtime_configuration_and_telemetry() -> N
                     item for item in ast.walk(node.value)
                     if isinstance(item, ast.Constant) and item.value == ".codegraphcontext"
                 )
+            assert allowed, path.name
             lines = source.splitlines(keepends=True)
             for node in sorted(allowed, key=lambda item: (item.lineno, item.col_offset), reverse=True):
                 assert node.lineno == node.end_lineno

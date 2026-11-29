@@ -1,11 +1,26 @@
 use super::super::*;
 
+fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
+    scope != "repository" && !repository_root.trim().is_empty()
+}
+
 impl Desktop {
     pub(super) fn tasks(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Vision review" {
             ui.small("Raster images are not semantically indexed. Review is opt-in and sends the selected PNG/JPEG to the configured vision route.");
-            ui.label("Image file (PNG or JPEG, maximum 8 MiB)");
-            ui.text_edit_singleline(&mut self.vision_path);
+            ui.horizontal(|ui| {
+                ui.label("Image file (PNG or JPEG, maximum 8 MiB)");
+                ui.text_edit_singleline(&mut self.vision_path);
+                if ui.button("Browse…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg"])
+                        .pick_file()
+                    {
+                        self.vision_path = path.to_string_lossy().into_owned();
+                        self.clear_response();
+                    }
+                }
+            });
             ui.label("Review prompt");
             ui.text_edit_multiline(&mut self.prompt);
             if ui
@@ -54,6 +69,23 @@ impl Desktop {
                             "prompt": self.prompt, "confirmed": true}),
                         ),
                     );
+                }
+            }
+            let request_id = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Vision review")
+                .and_then(vision_request_id)
+                .map(str::to_owned);
+            if let Some(request_id) = request_id {
+                if ui
+                    .add_enabled(
+                        self.can_edit_context(),
+                        egui::Button::new("Open related request trace"),
+                    )
+                    .clicked()
+                {
+                    self.open_request_trace_search(ctx, request_id);
                 }
             }
             return;
@@ -187,7 +219,22 @@ impl Desktop {
             ui.label("New memory key and value (text or JSON)");
             ui.text_edit_singleline(&mut self.memory_key);
             ui.text_edit_multiline(&mut self.memory_value);
-            if ui.button("Record memory").clicked() {
+            if self.memory_scope == "repository" {
+                ui.small("Repository facts use the versioned Knowledge preview and save workflow.");
+                if ui.button("Open repository Knowledge").clicked() {
+                    let (page, view) =
+                        view_destination("Knowledge").expect("Knowledge view exists");
+                    self.navigate(page, view);
+                    self.refresh(ctx);
+                }
+            }
+            if ui
+                .add_enabled(
+                    memory_record_enabled(&self.memory_scope, &self.repo),
+                    egui::Button::new("Record memory"),
+                )
+                .clicked()
+            {
                 self.confirm(
                     "Record memory",
                     request("memory_record", self.memory_args("memory_record")),
@@ -306,34 +353,125 @@ impl Desktop {
                     );
                 }
             });
-            ui.small("Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded.");
-            ui.collapsing("Record incident or verified lesson", |ui| {
-                ui.label("Incident operation class and message");
-                ui.text_edit_singleline(&mut self.incident_kind);
-                ui.text_edit_multiline(&mut self.incident_message);
-                ui.label("Root cause (optional)");
-                ui.text_edit_multiline(&mut self.incident_cause);
-                ui.label("Verified fix (optional; leave empty if unverified)");
-                ui.text_edit_multiline(&mut self.incident_fix);
+            ui.collapsing("Record repository incident", |ui| {
+                let mut changed = false;
+                egui::ComboBox::from_label("Operation")
+                    .selected_text(&self.incident_operation_class)
+                    .show_ui(ui, |ui| {
+                        for operation in ["agent", "command", "tool", "mcp", "verification"] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.incident_operation_class,
+                                    operation.into(),
+                                    operation,
+                                )
+                                .changed();
+                        }
+                    });
+                ui.label("Error class");
+                changed |= ui
+                    .text_edit_singleline(&mut self.incident_error_class)
+                    .changed();
+                ui.label("Redacted failure description (do not include secrets or raw dumps)");
+                changed |= ui.text_edit_multiline(&mut self.incident_message).changed();
+                ui.label("Root cause");
+                changed |= ui
+                    .text_edit_multiline(&mut self.incident_root_cause)
+                    .changed();
+                ui.label("Verified fix");
+                changed |= ui
+                    .text_edit_multiline(&mut self.incident_verified_fix)
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.incident_resolved, "Resolved")
+                    .changed();
+                ui.horizontal(|ui| {
+                    ui.label("Confidence");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.incident_confidence)
+                                .range(0.0..=1.0)
+                                .speed(0.01),
+                        )
+                        .changed();
+                });
+                if changed {
+                    self.clear_response();
+                }
+                let ready = !self.repo.trim().is_empty()
+                    && !self.incident_error_class.trim().is_empty()
+                    && !self.incident_message.trim().is_empty()
+                    && (!self.incident_resolved || !self.incident_verified_fix.trim().is_empty());
                 if ui
-                    .add_enabled(
-                        !self.incident_kind.trim().is_empty()
-                            && !self.incident_message.trim().is_empty(),
-                        egui::Button::new("Record incident"),
-                    )
+                    .add_enabled(ready, egui::Button::new("Preview incident record"))
                     .clicked()
                 {
-                    self.confirm(
-                        "Record incident",
+                    self.submit(
+                        ctx,
+                        "Incident preview".into(),
                         request(
-                            "incident",
-                            json!({"root": self.repo,
-                        "kind": self.incident_kind, "message": self.incident_message,
-                        "cause": self.incident_cause, "fix": self.incident_fix, "confirmed": true}),
+                            "incident_record_preview",
+                            json!({"root": self.repo, "incident": incident_record_args(
+                            &self.incident_operation_class, &self.incident_error_class,
+                            &self.incident_message, &self.incident_root_cause,
+                            &self.incident_verified_fix, self.incident_resolved,
+                            self.incident_confidence)}),
                         ),
                     );
                 }
+                let preview = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Incident preview");
+                let preview_digest = preview
+                    .and_then(|value| value["preview_digest"].as_str())
+                    .filter(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .map(str::to_owned);
+                let expected_revision = preview
+                    .and_then(|value| value["expected_revision"].as_str())
+                    .filter(|revision| {
+                        revision.is_empty()
+                            || revision.len() == 64
+                                && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .map(str::to_owned);
+                if let Some(id) = preview.and_then(|value| value["after"]["id"].as_str()) {
+                    ui.small(format!("Reviewed incident ID: {id}"));
+                }
+                let writable = preview.is_some_and(|value| value["writable_mode"] == true);
+                if ui
+                    .add_enabled(
+                        writable && preview_digest.is_some() && expected_revision.is_some(),
+                        egui::Button::new("Save reviewed incident"),
+                    )
+                    .clicked()
+                {
+                    if let (Some(digest), Some(revision)) = (preview_digest, expected_revision) {
+                        let operation_id = format!("incident_{}", &digest[..32]);
+                        self.confirm(
+                            "Save reviewed incident",
+                            request(
+                                "incident_record_save",
+                                json!({"root": self.repo, "incident": incident_record_args(
+                                &self.incident_operation_class, &self.incident_error_class,
+                                &self.incident_message, &self.incident_root_cause,
+                                &self.incident_verified_fix, self.incident_resolved,
+                                self.incident_confidence), "expected_revision": revision,
+                                "preview_digest": digest, "operation_id": operation_id,
+                                "confirmed": true}),
+                            ),
+                        );
+                    }
+                }
             });
+            ui.small("Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded.");
+            if ui.button("Open repository Knowledge").clicked() {
+                let (page, view) = view_destination("Knowledge").expect("Knowledge view exists");
+                self.navigate(page, view);
+                self.refresh(ctx);
+            }
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -511,10 +649,36 @@ impl Desktop {
                     Err(error) => self.task_form_error = Some(error),
                 }
             }
+            if ui.add_enabled(
+                !self.entity.trim().is_empty() && !self.reason.trim().is_empty()
+                    && !self.task_contract_revision.trim().is_empty(),
+                egui::Button::new("Revise selected task contract"),
+            ).clicked() {
+                match task_revision_payload(TaskCreateInput {
+                    root: &self.repo,
+                    goal: &self.goal,
+                    criteria: &self.criteria,
+                    scope: &self.task_scope,
+                    risk_profile: &self.task_risk,
+                    description: &self.description,
+                    non_goals: &self.task_non_goals,
+                    constraints: &self.task_constraints,
+                    session_id: &self.task_session,
+                    slo_json: &self.task_slo,
+                }, &self.entity, &self.reason, &self.task_contract_revision) {
+                    Ok(payload) => {
+                        self.task_form_error = None;
+                        self.confirm("Revise selected task contract", payload);
+                    }
+                    Err(error) => self.task_form_error = Some(error),
+                }
+            }
         });
         ui.label("Task ID and reason (repository required)");
         ui.text_edit_singleline(&mut self.entity);
         ui.text_edit_singleline(&mut self.reason);
+        ui.label("Expected contract revision (from Inspect)");
+        ui.text_edit_singleline(&mut self.task_contract_revision);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Check completion receipts").clicked() {
                 self.submit(ctx, "Completion gate".into(), request("task_gate",
@@ -525,7 +689,7 @@ impl Desktop {
                     ui.selectable_value(&mut self.task_target, state.into(), state);
                 }
             });
-            for (title, action) in [("Inspect", "get"), ("Complete", "complete"), ("Fail", "fail"), ("Transition", "transition")] {
+            for (title, action) in [("Inspect task contract", "get"), ("Complete", "complete"), ("Fail", "fail"), ("Transition", "transition")] {
                 if ui.button(title).clicked() {
                     let data = request("task", json!({"root": self.repo, "id": self.entity,
                         "reason": self.reason, "status": self.task_target, "action": action, "confirmed": true}));
@@ -534,5 +698,17 @@ impl Desktop {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::memory_record_enabled;
+
+    #[test]
+    fn repository_memory_writes_require_the_knowledge_workflow() {
+        assert!(!memory_record_enabled("repository", "C:\\repo"));
+        assert!(!memory_record_enabled("session", "  "));
+        assert!(memory_record_enabled("session", "C:\\repo"));
     }
 }

@@ -51,10 +51,13 @@ REASON = Field("reason", "Reason", required=True)
 QUERY = Field("query", "Query")
 PROJECT = Field("project-id", "Explicit project UUID")
 MODE = Field("knowledge-mode", "Knowledge mode", "choice", choices=("shared", "review_only", "read_only"))
+MEMORY_SCOPE = Field("scope", "Optional memory scope", "choice", choices=("task", "session", "branch", "project", "user", "global"))
+STAGING_DIR = Field("staging-dir", "Staging directory override (optional)", "directory")
 
 OPERATIONS: dict[str, Operation] = {
     "Supervisor status": Operation(("service-status",)),
     "Agent storage inventory": Operation(("agent-state", "storage-inventory"), timeout=90),
+    "Compact memory records": Operation(("memory", "--compact"), (MEMORY_SCOPE, LIMIT), mutation=True, root=True, timeout=120),
     "Client status": Operation(("client", "status"), (CLIENT,), root=True),
     "Detect client": Operation(("client", "detect"), root=True),
     "Preview client instructions": Operation(("client", "inject", "--dry-run"), (CLIENT,), root=True),
@@ -67,10 +70,10 @@ OPERATIONS: dict[str, Operation] = {
     "Clean build/cache files": Operation(("clean",), mutation=True, timeout=120),
     "Cleanup agent state and inspect ports": Operation(("cleanup", "--ports"), mutation=True, timeout=120),
     "Optimize offline databases": Operation(("cleanup", "--vacuum"), mutation=True, timeout=600),
-    "Stage compressed instructions": Operation(("compress-instructions",), (Field("model", "Optional model"), Field("all-agents", "All configured agent directories", "bool")), mutation=True, root=True, timeout=720, json_output=False),
-    "Review staged instructions": Operation(("compress-instructions", "review-staged"), (MANIFEST,), root=True),
-    "Apply reviewed instructions": Operation(("compress-instructions", "apply-staged"), (MANIFEST, MANIFEST_DIGEST), mutation=True, root=True),
-    "Restore staged instructions": Operation(("compress-instructions", "restore-staged"), (MANIFEST, MANIFEST_DIGEST), mutation=True, root=True),
+    "Stage compressed instructions": Operation(("compress-instructions",), (Field("model", "Optional model"), Field("all-agents", "All configured agent directories", "bool"), STAGING_DIR), mutation=True, root=True, timeout=720, json_output=False),
+    "Review staged instructions": Operation(("compress-instructions", "review-staged"), (MANIFEST, STAGING_DIR), root=True),
+    "Apply reviewed instructions": Operation(("compress-instructions", "apply-staged"), (MANIFEST, MANIFEST_DIGEST, STAGING_DIR), mutation=True, root=True),
+    "Restore staged instructions": Operation(("compress-instructions", "restore-staged"), (MANIFEST, MANIFEST_DIGEST, STAGING_DIR), mutation=True, root=True),
     "Knowledge catalog": Operation(("knowledge", "catalog"), root=True),
     "Knowledge query": Operation(("knowledge", "query"), (QUERY, LIMIT), root=True),
     "Knowledge validate": Operation(("knowledge", "validate"), root=True),
@@ -163,6 +166,26 @@ def build_argv(args: dict[str, Any]) -> tuple[tuple[str, ...], Operation]:
                 raw = stream.read(200_001)
             if len(raw) > 200_000 or not isinstance(json.loads(raw), dict):
                 raise ValueError("Expected bounded JSON object")
+            value = str(path)
+        if field.kind == "directory":
+            from tools.update_transaction import _has_link_component
+
+            path = Path(value).expanduser()
+            if _has_link_component(path):
+                raise ValueError(f"{field.label} cannot contain links")
+            try:
+                path = path.resolve(strict=False)
+            except OSError as exc:
+                raise ValueError(f"Choose a valid directory for {field.label}") from exc
+            if path.exists() and not path.is_dir():
+                raise ValueError(f"Choose an existing directory for {field.label}")
+            if not path.exists() and name != "Stage compressed instructions":
+                raise ValueError(f"Choose an existing directory for {field.label}")
+            parent = path.parent
+            while not parent.exists() and parent != parent.parent:
+                parent = parent.parent
+            if not parent.is_dir():
+                raise ValueError(f"Choose a directory path for {field.label}")
             value = str(path)
         if field.kind == "lines":
             values = [line.strip() for line in value.splitlines() if line.strip()]

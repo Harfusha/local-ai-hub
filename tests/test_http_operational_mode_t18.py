@@ -283,10 +283,13 @@ def test_context_pack_is_gated_in_both_paused_modes(monkeypatch, mode: str) -> N
     ("/api/async-jobs", {"action": "status", "job_id": "job-1"}),
     ("/api/async-jobs", {"action": "result", "job_id": "job-1"}),
     ("/api/async-jobs", {"action": "cancel", "job_id": "job-1"}),
+    ("/api/async-jobs", {"action": "retry", "job_id": "job-1", "root": "C:/repo", "confirmed": True}),
     ("/api/work-orders", {"action": "status", "id": "work-1"}),
     ("/api/work-orders", {"action": "wait", "id": "work-1"}),
     ("/api/work-orders", {"action": "get", "id": "work-1"}),
     ("/api/work-orders", {"action": "cancel", "id": "work-1"}),
+    ("/api/work-orders", {"action": "inventory", "root": "C:/repo"}),
+    ("/api/recovery-journal", {"action": "inventory"}),
     ("/api/speculative-lint", {"action": "status", "execution_id": "lint-1"}),
     ("/api/speculative-lint", {"action": "cancel", "execution_id": "lint-1"}),
 ])
@@ -322,6 +325,12 @@ def test_gaming_mode_allows_existing_async_job_result(
 
     assert http_server._http_mode_policy("POST", "/api/async-jobs", payload) == "existing_job"
     assert http_server._http_mode_gate_error("POST", "/api/async-jobs", payload) is None
+    retry_payload = {"action": "retry", "job_id": "job-1", "root": "C:/repo", "confirmed": True}
+    assert http_server._http_mode_policy("POST", "/api/async-jobs", retry_payload) == "existing_job"
+    assert http_server._http_mode_gate_error("POST", "/api/async-jobs", retry_payload) is None
+    recovery_payload = {"action": "inventory"}
+    assert http_server._http_mode_policy("POST", "/api/recovery-journal", recovery_payload) == "existing_job"
+    assert http_server._http_mode_gate_error("POST", "/api/recovery-journal", recovery_payload) is None
 
 
 @pytest.mark.parametrize(("path", "payload"), [

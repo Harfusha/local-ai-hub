@@ -795,7 +795,7 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
             from local_ai_hub.agent_identity import ScopeContext
             from local_ai_hub.agent_tasks import GoalContract, TaskStatus
             store = app.work_orchestrator.verification_store.task_store
-            task = store.create(GoalContract(goal="bounded task"), ScopeContext(task_id="bounded-task"),
+            task = store.create(GoalContract(goal="bounded task", acceptance_criteria=("broker command returns failure",)), ScopeContext(task_id="bounded-task"),
                                 task_id="bounded-task", actor="owner", repo_root=str(root))
             task_id = task.task_id
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")

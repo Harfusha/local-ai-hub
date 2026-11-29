@@ -79,16 +79,16 @@ def test_semaphore_basic_acquire_release(tmp_path: Path) -> None:
     assert st2["semaphores"]["unity_slot"]["active_count"] == 0
 
 
-def test_semaphore_acquire_and_release_without_owner(tmp_path: Path) -> None:
+def test_semaphore_acquire_and_release_ownerless_lease(tmp_path: Path) -> None:
     store = SemaphoreStore(tmp_path / "sem_singleton.sqlite")
-    # Acquire singleton semaphore without specifying owner
-    acq1 = store.acquire("unity_singleton", capacity=1, timeout=0.1)
+    # Ownerless release is valid only for an explicitly ownerless lease.
+    acq1 = store.acquire("unity_singleton", owner="", capacity=1, timeout=0.1)
     assert acq1["acquired"] is True
     assert acq1["capacity"] == 1
     lease_id = acq1["lease_id"]
 
     # Second acquire must be blocked
-    acq2 = store.acquire("unity_singleton", capacity=1, timeout=0.1)
+    acq2 = store.acquire("unity_singleton", owner="", capacity=1, timeout=0.1)
     assert acq2["acquired"] is False
     assert acq2["reason"] == "capacity_reached"
 
@@ -98,7 +98,7 @@ def test_semaphore_acquire_and_release_without_owner(tmp_path: Path) -> None:
     assert rel["released"] is True
 
     # After release, acquire succeeds again
-    acq3 = store.acquire("unity_singleton", capacity=1, timeout=0.1)
+    acq3 = store.acquire("unity_singleton", owner="", capacity=1, timeout=0.1)
     assert acq3["acquired"] is True
     store.release("unity_singleton", acq3["lease_id"])
 

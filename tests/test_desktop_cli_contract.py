@@ -1,5 +1,6 @@
 """The native desktop has one current CLI entry point."""
 
+import ast
 import sys
 
 import pytest
@@ -9,14 +10,36 @@ from tools.desktop_operator import catalog
 from tools.hubctl import main
 
 
-def test_dashboard_cli_alias_is_removed(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["hubctl", "dashboard"])
+def test_cli_options_stay_in_native_parity_inventory():
+    source = (hubctl.ROOT / "tools" / "hubctl.py").read_text(encoding="utf-8")
+    parser = ast.parse(source)
+    options = {
+        argument.value
+        for node in ast.walk(parser)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_argument"
+        for argument in node.args
+        if isinstance(argument, ast.Constant)
+        and isinstance(argument.value, str)
+        and argument.value.startswith("-")
+    }
+    parity = (hubctl.ROOT / "docs" / "DESKTOP_PARITY.md").read_text(encoding="utf-8")
+    crosswalk = parity.split("## CLI option contract crosswalk", 1)[1].split("\n## ", 1)[0]
+    missing = sorted(option for option in options if f"`{option}`" not in crosswalk)
+
+    assert not missing, f"CLI options missing from native parity crosswalk: {missing}"
+
+
+@pytest.mark.parametrize("retired_alias", ["dashboard", "caveman-compress"])
+def test_retired_cli_aliases_are_removed(monkeypatch, capsys, retired_alias):
+    monkeypatch.setattr(sys, "argv", ["hubctl", retired_alias])
 
     with pytest.raises(SystemExit) as raised:
         main()
 
     assert raised.value.code == 2
-    assert "invalid choice: 'dashboard'" in capsys.readouterr().err
+    assert f"invalid choice: '{retired_alias}'" in capsys.readouterr().err
 
 
 def test_desktop_launcher_does_not_use_unversioned_install(monkeypatch, tmp_path, capsys):

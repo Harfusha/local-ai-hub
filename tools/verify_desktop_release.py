@@ -2,9 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
+import plistlib
+from pathlib import PurePosixPath
+import re
 import shutil
+import stat
 import sys
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,6 +30,74 @@ def stage(source: Path, destination: Path, version: str, revision: str) -> None:
         if receipt["format"] != 2:
             raise ValueError(f"New desktop release requires license and lock evidence: {name}")
         shutil.copyfile(matches[0], destination / name)
+        if system == "Windows":
+            attestation_name = f"local-ai-hub-desktop-{system}-{arch}.authenticode.json"
+            attestations = list(source.rglob(attestation_name))
+            if len(attestations) != 1:
+                raise ValueError(f"Missing or duplicate Windows Authenticode evidence: {attestation_name}")
+            if attestations[0].stat().st_size > 8192:
+                raise ValueError(f"Oversized Windows Authenticode evidence: {attestation_name}")
+            evidence = json.loads(attestations[0].read_text(encoding="utf-8-sig"))
+            _verify_windows_attestation(evidence, _binary)
+            shutil.copyfile(attestations[0], destination / attestation_name)
+        if system == "macOS":
+            app_name = f"local-ai-hub-desktop-{system}-{arch}.app.zip"
+            app_files = list(source.rglob(app_name))
+            if len(app_files) != 1 or app_files[0].stat().st_size > 64 * 1024 * 1024:
+                raise ValueError(f"Missing, duplicate or oversized notarized macOS app: {app_name}")
+            _verify_mac_app(app_files[0], version=version, binary=_binary)
+            shutil.copyfile(app_files[0], destination / app_name)
+
+
+def _verify_windows_attestation(evidence: object, binary: bytes) -> None:
+    if (not isinstance(evidence, dict) or type(evidence.get("format")) is not int
+            or evidence.get("format") != 1 or evidence.get("status") != "Valid"
+            or not isinstance(evidence.get("signer"), str) or not evidence["signer"]
+            or not isinstance(evidence.get("thumbprint"), str)
+            or not re.fullmatch(r"[0-9A-Fa-f]{40}", evidence["thumbprint"])
+            or evidence.get("sha256") != hashlib.sha256(binary).hexdigest()):
+        raise ValueError("Windows Authenticode evidence is missing or not bound to the release binary")
+
+
+def _verify_mac_app(path: Path, *, version: str, binary: bytes) -> None:
+    executable = "Local AI Hub.app/Contents/MacOS/local-ai-hub-desktop"
+    required = {executable, "Local AI Hub.app/Contents/Info.plist",
+                "Local AI Hub.app/Contents/_CodeSignature/CodeResources", "notarization-receipt.json"}
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        entries = [item.filename for item in infos]
+        if (len(entries) > 4096 or len(entries) != len(set(entries))
+                or sum(item.file_size for item in infos) > 64 * 1024 * 1024):
+            raise ValueError("Oversized macOS app archive")
+        if (any(name.startswith("/") or "\\" in name or ".." in PurePosixPath(name).parts
+                or (stat.S_IFMT(item.external_attr >> 16) == stat.S_IFLNK)
+                or not (name == "notarization-receipt.json" or name == "Local AI Hub.app"
+                        or name.startswith("Local AI Hub.app/"))
+                for name, item in zip(entries, infos)) or not required.issubset(entries)):
+            raise ValueError("Incomplete or unsafe macOS app archive")
+        sizes = {item.filename: item.file_size for item in infos}
+        if (sizes["Local AI Hub.app/Contents/Info.plist"] > 1024 * 1024
+                or sizes["notarization-receipt.json"] > 8192
+                or sizes["Local AI Hub.app/Contents/_CodeSignature/CodeResources"] == 0):
+            raise ValueError("Invalid macOS signature or notarization evidence size")
+        plist = plistlib.loads(archive.read("Local AI Hub.app/Contents/Info.plist"))
+        receipt = json.loads(archive.read("notarization-receipt.json"))
+        if (plist.get("CFBundleIdentifier") != "com.harfusha.local-ai-hub"
+                or plist.get("CFBundleExecutable") != "local-ai-hub-desktop"
+                or plist.get("CFBundleShortVersionString") != version):
+            raise ValueError("macOS app identity or version mismatch")
+        if archive.read(executable) != binary:
+            raise ValueError("macOS app binary differs from the portable release binary")
+        submitted_sha = receipt.get("submitted_zip_sha256") if isinstance(receipt, dict) else None
+        if (not isinstance(receipt, dict) or type(receipt.get("format")) is not int
+                or receipt.get("format") != 1 or receipt.get("status") != "Accepted"
+                or not isinstance(receipt.get("submission_id"), str) or not receipt["submission_id"]
+                or not isinstance(receipt.get("team_id"), str)
+                or not re.fullmatch(r"[A-Z0-9]{10}", receipt["team_id"])
+                or receipt.get("binary_sha256") != hashlib.sha256(binary).hexdigest()
+                or not isinstance(submitted_sha, str) or len(submitted_sha) != 64
+                or any(c not in "0123456789abcdef" for c in submitted_sha)):
+            raise ValueError("macOS notarization receipt is missing or invalid")
 
 
 def main() -> int:

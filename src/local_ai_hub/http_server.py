@@ -197,7 +197,7 @@ from .response_budget import _reconcile_existing_budget  # noqa: F401
 from .trace_context import reset_context, reset_observer, set_context, set_observer  # noqa: F401
 from .http_route_registry import select_get_handler, select_http_routes, select_post_handler  # noqa: F401
 from .http_post_repository_analysis import handle_post_repository_analysis, handle_post_plan  # noqa: F401
-from .config import ConfigError as ConfigError, deep_merge as deep_merge, load_config, save_runtime_overrides as save_runtime_overrides, validate_config as validate_config
+from .config import ConfigError as ConfigError, RuntimeOverrideConflict as RuntimeOverrideConflict, deep_merge as deep_merge, load_config, runtime_override_revision as runtime_override_revision, save_runtime_overrides as save_runtime_overrides, validate_config as validate_config
 from .delivery import decide_delivery  # noqa: F401
 from .resilience import RecoveryJournal  # noqa: F401
 from .sqlite_support import connect_sqlite, is_busy_error  # noqa: F401
@@ -472,6 +472,7 @@ HTTP_MODE_OPERATOR_POST_PATHS = frozenset({"/api/admin/mode"})
 HTTP_MODE_ACTION_POST_PATHS = frozenset({
     "/api/async-jobs",
     "/api/work-orders",
+    "/api/recovery-journal",
     "/api/speculative-lint",
 })
 
@@ -512,6 +513,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/bundle/import": "bundle.import",
             "/api/config": "config.write",
             "/api/config/update": "config.write",
+            "/api/project/config": "config.write",
             "/api/updates": "maintenance",
             "/api/db/query": "db.query",
             "/api/models/manage": "model.manage",
@@ -600,12 +602,14 @@ def _redact_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
     security_settings = config.get("security")
     if isinstance(security_settings, dict) and "users" in security_settings:
         raise ValueError("security.users was removed; configuration projection requires canonical settings")
+    from .diagnostics_export import _redact_config
+
     serialized_config = json_dumps(config, default=str)
     config_stamp = hashlib.sha256(serialized_config.encode("utf-8")).hexdigest()
     cached = getattr(_redact_config_secrets, "_cached", None)
     if cached is not None and cached[0] == config_stamp:
         return json.loads(cached[1])
-    view = json.loads(serialized_config)
+    view = _redact_config(config)
     if "_config_path" in view:
         view["_config_path"] = _safe_config_file_label(view["_config_path"])
     if "_runtime_override_path" in view:
@@ -636,7 +640,7 @@ def _http_mode_action(path: str, payload: Mapping[str, Any] | None = None) -> st
     if path == "/api/speculative-lint":
         action = str((payload or {}).get("action", "submit")).strip().lower().replace("-", "_")
         return "speculative_lint" if action == "submit" else f"speculative_lint_{action}"
-    if path in {"/api/async-jobs", "/api/work-orders"}:
+    if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action_key = "action" if path == "/api/work-orders" else ("job_action" if "job_action" in (payload or {}) else "action")
         return str((payload or {}).get(action_key, "submit")).strip().lower().replace("-", "_")
     if path == "/api/delegate":
@@ -655,15 +659,15 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         return "blocked"
     if path in HTTP_MODE_OPERATOR_POST_PATHS:
         return "operator"
-    if path in {"/api/async-jobs", "/api/work-orders"}:
+    if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action = _http_mode_action(path, payload)
     else:
         action = str((payload or {}).get("action", "")).strip().lower().replace("-", "_")
     if path == "/api/evaluation" and action == "report":
         return "gaming_read"
-    if path == "/api/async-jobs" and action in {"status", "wait", "result", "cancel", "evaluation_report"}:
+    if path == "/api/async-jobs" and action in {"status", "wait", "result", "cancel", "retry", "evaluation_report"}:
         return "existing_job"
-    if path == "/api/work-orders" and action in {"status", "wait", "get", "cancel"}:
+    if path in {"/api/work-orders", "/api/recovery-journal"} and action in {"status", "wait", "get", "cancel", "inventory"}:
         return "existing_job"
     if path == "/api/speculative-lint" and action in {"status", "cancel"}:
         return "existing_job"
@@ -673,7 +677,7 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         return "gaming_read"
     if path == "/api/agent-state/memory" and action in {"get", "list", "search"}:
         return "gaming_read"
-    if path == "/api/agent-state/incidents" and action in {"get", "list"}:
+    if path == "/api/agent-state/incidents" and action in {"get", "list", "inventory"}:
         return "gaming_read"
     if path == "/api/agent-state/verification" and action in {"get", "list", "status"}:
         return "gaming_read"
@@ -1312,7 +1316,7 @@ class RequestBodyError(ValueError):
 
 _CANONICAL_AGENT_ACTION = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 _AGENT_TASK_ACTIONS = frozenset({
-    "create", "list", "get", "transition", "complete", "fail",
+    "create", "list", "get", "revise", "transition", "complete", "fail",
     "checkpoint", "rollback", "resume", "heartbeat", "ask", "answer",
     "cleanup_worktree", "reap_expired", "curate_dataset", "budget_increase",
     "claim", "adopt", "repair_session", "projection_restore_preview", "projection_restore",

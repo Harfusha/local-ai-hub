@@ -354,8 +354,6 @@ config_schema_version = 1
 [server]
 bind = "127.0.0.1"
 state_dir = "{state.as_posix()}"
-[local_ai_hub]
-config_schema_version = 1
 [agent_state]
 enabled = true
 [security]

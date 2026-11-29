@@ -23,16 +23,21 @@ impl Desktop {
         }
         // Only wake for health checks while focused, never continuously repaint an idle window.
         let focused = ctx.input(|i| i.focused);
-        if self.auto_live
-            && self.current() == "Agent event stream"
+        let follow_activity = self.current() == "Activity" && self.activity_follow;
+        let follow_agent_events = self.current() == "Agent event stream" && self.auto_live;
+        if (follow_activity || follow_agent_events)
             && focused
             && self.busy.is_none()
             && self.pending.is_none()
             && !self.installation_open
         {
             if self.last_live.elapsed() >= Duration::from_secs(1) {
-                self.submit(ctx, "Agent event stream".into(), request("event_stream",
-                    json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
+                if follow_activity {
+                    self.refresh(ctx);
+                } else {
+                    self.submit(ctx, "Agent event stream".into(), request("event_stream",
+                        json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
+                }
             } else {
                 ctx.request_repaint_after(
                     Duration::from_secs(1).saturating_sub(self.last_live.elapsed()),
@@ -155,6 +160,22 @@ impl Desktop {
                     }
                     ui.label(format!("{label} — running"));
                 });
+                if let Some(progress) = self
+                    .transfer_progress
+                    .lock()
+                    .ok()
+                    .and_then(|progress| progress.clone())
+                {
+                    let direction = if progress.direction == "upload" {
+                        "Uploading archive"
+                    } else {
+                        "Downloading archive"
+                    };
+                    ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
+                        "{direction}: {} / {} bytes",
+                        progress.completed, progress.total
+                    )));
+                }
             } else {
                 ui.label(&self.status);
             }
@@ -326,7 +347,9 @@ impl Desktop {
                         }
                         ui.collapsing(format!("Events ({})", projection.events.len()), |ui| {
                             for event in projection.events.iter().take(100) {
-                                let title = format!("{} · {}", records::display(&event["seq"]), records::display(&event["event_type"]));
+                                let event_type = trace::retry_attempt_label(event)
+                                    .unwrap_or_else(|| records::display(&event["event_type"]).to_owned());
+                                let title = format!("{} · {event_type}", records::display(&event["seq"]));
                                 ui.collapsing(title, |ui| { ui.label(serde_json::to_string_pretty(&trace::sanitize(event)).unwrap_or_default()); });
                             }
                         });
@@ -380,9 +403,16 @@ impl Desktop {
             }
             if !self.raw_view && self.snapshot_view == self.current() {
                 if let Some(snapshot) = &self.snapshot {
-                    summary::render(ui, self.current(), snapshot);
+                    summary::render(
+                        ui,
+                        self.current(),
+                        snapshot,
+                        &mut self.selected_pricing_profile,
+                    );
                     if self.current() == "Plan board" {
                         if let Some(columns) = records::board_columns(snapshot) {
+                            ui.checkbox(&mut self.board_compact, "Compact cards");
+                            let (column_width, title_chars, item_spacing) = board_density(self.board_compact);
                             if let Some((total, declared, verified)) = records::progress(snapshot) {
                                 ui.label(format!("{verified} verified complete / {total} tasks · {declared} declared done"));
                                 if total > 0 { ui.add(egui::ProgressBar::new(verified as f32 / total as f32).show_percentage()); }
@@ -393,12 +423,16 @@ impl Desktop {
                                 ui.horizontal_top(|ui| {
                                     for (state, cards) in columns {
                                         ui.vertical(|ui| {
-                                            ui.set_min_width(175.0);
+                                            ui.set_min_width(column_width);
+                                            ui.spacing_mut().item_spacing.y = item_spacing;
                                             ui.heading(format!("{state} ({})", cards.len()));
                                             for card in cards.iter().take(500) {
                                                 if !needle.is_empty() && !card.to_string().to_lowercase().contains(&needle) { continue; }
                                                 let title = records::display(&card["title"]);
-                                                if ui.add_enabled(self.can_edit_context(), egui::Button::new(title.chars().take(80).collect::<String>())).clicked() { selected = Some(card.clone()); }
+                                                if ui.add_enabled_ui(self.can_edit_context(), |ui| ui.add_sized(
+                                                    [column_width - 8.0, 24.0],
+                                                    egui::Button::new(title.chars().take(title_chars).collect::<String>()),
+                                                )).inner.clicked() { selected = Some(card.clone()); }
                                                 ui.small(records::display(&card["task_id"]));
                                                 if state == "done" && card["verified"].as_bool() != Some(true) {
                                                     ui.small("Declared, not verified");
@@ -421,15 +455,54 @@ impl Desktop {
                             return;
                         }
                     }
-                    if self.current() == "Search workspaces" { ui.label("Read-only inventory. Unknown status is not proof of a missing index. No automatic removal."); }
+                    if self.current() == "Search workspaces" {
+                        ui.label("Read-only inventory. Unknown status is not proof of a missing index. No automatic removal.");
+                        egui::ComboBox::from_id_salt("workspace_availability")
+                            .selected_text(match self.workspace_availability_filter.as_str() {
+                                "available" => "Available",
+                                "missing" => "Reported missing",
+                                "unverified" => "Unverified",
+                                "unknown" => "Root unknown",
+                                _ => "All root states",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    ("", "All root states"),
+                                    ("available", "Available"),
+                                    ("missing", "Reported missing"),
+                                    ("unverified", "Unverified"),
+                                    ("unknown", "Root unknown"),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.workspace_availability_filter,
+                                        value.into(),
+                                        label,
+                                    );
+                                }
+                            });
+                        if ui.button("Review indexes").clicked() {
+                            self.record_detail = records::workspace_review(snapshot);
+                        }
+                    }
                     if self.current() == "Endpoint analytics" { ui.label("Endpoint and MCP calls do not prove model execution. Select an explicit repository to scope counts."); }
                     if let Some(table) = records::records(self.current(), snapshot) {
                         let needle = self.filter.to_lowercase();
                         let mut filtered: Vec<&Value> = table.values.into_iter().filter(|item|
                             needle.is_empty() || item.to_string().to_lowercase().contains(&needle)).collect();
                         if self.current() == "Endpoint analytics" {
-                            filtered.retain(|item| records::endpoint_matches(item, &self.endpoint_scope));
+                            filtered.retain(|item| {
+                                records::endpoint_matches(item, &self.endpoint_scope)
+                                    && records::endpoint_type_matches(item, &self.endpoint_type)
+                            });
                             records::sort_records(&mut filtered, &self.endpoint_sort, self.endpoint_desc);
+                        }
+                        if self.current() == "Search workspaces" {
+                            filtered.retain(|item| {
+                                records::workspace_matches_availability(
+                                    item,
+                                    &self.workspace_availability_filter,
+                                )
+                            });
                         }
                         if self.current() == "Requests" {
                             let now_epoch_seconds = if self.request_period.is_empty() {
@@ -450,7 +523,14 @@ impl Desktop {
                             records::sort_records(&mut filtered, &self.request_sort, self.request_desc);
                         }
                         if self.current() == "Agent event stream" {
-                            filtered.retain(|item| records::event_matches(item, &self.event_kind_filter));
+                            filtered.retain(|item| {
+                                records::event_matches_filters(
+                                    item,
+                                    &self.event_kind_filter,
+                                    &self.event_severity_filter,
+                                    &self.event_source_filter,
+                                )
+                            });
                         }
                         if self.current() == "Trace index" {
                             filtered.retain(|item| records::trace_matches(item, &self.trace_query));
@@ -474,7 +554,13 @@ impl Desktop {
                                     let item = filtered[index];
                                     ui.horizontal(|ui| {
                                         for (col, field) in table.columns.iter().enumerate() {
-                                            let value = if self.current() == "Trace index" { records::display(&trace::sanitize(records::field(item, field))) } else { records::display(records::field(item, field)) };
+                                            let value = if self.current() == "Search workspaces" && *field == "root_availability" {
+                                                records::workspace_availability(item).to_owned()
+                                            } else if self.current() == "Trace index" {
+                                                records::display(&trace::sanitize(records::field(item, field)))
+                                            } else {
+                                                records::display(records::field(item, field))
+                                            };
                                             let display: String = value.chars().take(32).collect();
                                             if col == 0 {
                                                 if ui.add_enabled(self.can_edit_context(), egui::Button::new(display).min_size(egui::vec2(155.0, height))).clicked() { selected = Some(item.clone()); }
@@ -530,45 +616,60 @@ impl Desktop {
             });
         });
         let mut open_trace = None;
+        let mut open_request_trace = None;
         let mut open_project = None;
         if let Some(record) = &self.record_detail {
             let mut open = true;
             let can_navigate = self.can_edit_context();
-            egui::Window::new("Record detail")
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    let text = serde_json::to_string_pretty(record).unwrap_or_default();
-                    if ui.button("Copy record").clicked() {
-                        ui.ctx().copy_text(text.clone());
-                    }
-                    if self.current() == "Projects" || self.current() == "Search workspaces" {
-                        if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty())
-                        {
-                            if ui
-                                .add_enabled(
-                                    can_navigate,
-                                    egui::Button::new(
-                                        "Select repository and inspect configuration",
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                open_project = Some(root.to_owned());
-                            }
-                        }
-                    }
-                    if let Some(id) = linked_trace(record) {
+            egui::Window::new(if record["_desktop_modal"] == "rag_workspace_review" {
+                "RAG workspace review"
+            } else {
+                "Record detail"
+            })
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let text = serde_json::to_string_pretty(record).unwrap_or_default();
+                if ui.button("Copy record").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+                if self.current() == "Projects" || self.current() == "Search workspaces" {
+                    if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty()) {
                         if ui
-                            .add_enabled(can_navigate, egui::Button::new("Open linked trace"))
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Select repository and inspect configuration"),
+                            )
                             .clicked()
                         {
-                            open_trace = Some(id.to_owned());
+                            open_project = Some(root.to_owned());
                         }
                     }
-                    egui::ScrollArea::both().max_height(500.0).show(ui, |ui| {
-                        ui.label(text);
-                    });
+                }
+                if let Some(id) = linked_trace(record) {
+                    if ui
+                        .add_enabled(can_navigate, egui::Button::new("Open linked trace"))
+                        .clicked()
+                    {
+                        open_trace = Some(id.to_owned());
+                    }
+                }
+                if self.current() == "Recovery journal" {
+                    if let Some(request_id) = records::recovery_request_id(record) {
+                        if ui
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Find trace events for this request"),
+                            )
+                            .clicked()
+                        {
+                            open_request_trace = Some(request_id.to_owned());
+                        }
+                    }
+                }
+                egui::ScrollArea::both().max_height(500.0).show(ui, |ui| {
+                    ui.label(text);
                 });
+            });
             if !open {
                 self.record_detail = None;
             }
@@ -577,6 +678,8 @@ impl Desktop {
             self.open_project(ctx, root);
         } else if let Some(id) = open_trace {
             self.open_linked_trace(ctx, id);
+        } else if let Some(request_id) = open_request_trace {
+            self.open_request_trace_search(ctx, request_id);
         }
         if let Some(index) = self.detail {
             let mut open = true;
@@ -670,11 +773,45 @@ impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render(ctx);
     }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        save_pricing_profile(storage, &self.selected_pricing_profile);
+    }
 }
 
 #[cfg(test)]
 mod event_follow_tests {
     use super::*;
+
+    #[test]
+    fn escape_cancels_pending_confirmation_without_dispatch() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.pending = Some(Pending {
+            label: "Delete project".into(),
+            payload: request("project", serde_json::json!({"confirmed": true})),
+        });
+        let ctx = egui::Context::default();
+
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| app.render(ctx),
+        );
+
+        assert!(app.pending.is_none());
+        assert!(app.busy.is_none());
+        assert!(app.receiver.is_none());
+        assert_eq!(app.status, "Operation cancelled before dispatch.");
+    }
 
     #[test]
     fn live_sse_follow_is_opt_in_and_pauses_when_unfocused() {
@@ -703,5 +840,37 @@ mod event_follow_tests {
             |ctx| app.render(ctx),
         );
         assert!(app.busy.is_none(), "unfocused windows must pause live SSE");
+    }
+
+    #[test]
+    fn activity_follow_is_opt_in_and_pauses_when_unfocused() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Activity").unwrap();
+        app.navigate(page, view);
+        app.auto_probe = false;
+        app.last_live = Instant::now() - Duration::from_secs(2);
+        let ctx = egui::Context::default();
+
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| app.render(ctx),
+        );
+        assert!(app.busy.is_none(), "Activity follow must be opt-in");
+
+        app.activity_follow = true;
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ctx| app.render(ctx),
+        );
+        assert!(
+            app.busy.is_none(),
+            "unfocused windows must pause Activity follow"
+        );
     }
 }

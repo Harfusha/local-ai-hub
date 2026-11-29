@@ -65,6 +65,48 @@ def test_first_versioned_install_removes_unversioned_binary(files):
 
     assert installed == root / "bin" / "desktop" / "8.2.2" / name
     assert not retired.exists()
+    assert (root / "bin" / "desktop" / ".unversioned-binary-migration-v1").read_bytes() == (
+        b"local-ai-hub desktop migration v1 complete\n"
+    )
+
+
+def test_unversioned_binary_migration_is_not_repeated_after_completion(files):
+    root, binary = files
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    install(binary, root, digest, version="8.2.2")
+    retired = root / "bin" / binary.name
+    retired.write_bytes(b"a later unrelated file")
+
+    install(binary, root, digest, version="8.2.3")
+
+    assert retired.read_bytes() == b"a later unrelated file"
+
+
+def test_interrupted_unversioned_migration_retries_until_recorded(files, monkeypatch):
+    from pathlib import Path
+
+    root, binary = files
+    retired = root / "bin" / binary.name
+    retired.parent.mkdir()
+    retired.write_bytes(b"old desktop")
+    marker = root / "bin" / "desktop" / ".unversioned-binary-migration-v1"
+    unlink = Path.unlink
+    failed = False
+
+    def fail_retired_once(path, *args, **kwargs):
+        nonlocal failed
+        if path == retired and not failed:
+            failed = True
+            raise PermissionError("desktop is running")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_retired_once)
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    install(binary, root, digest, version="8.2.2")
+    assert retired.exists() and not marker.exists()
+
+    install(binary, root, digest, version="8.2.3")
+    assert not retired.exists() and marker.is_file()
 
 
 def test_v1_archive_is_rejected_without_compatibility_path():

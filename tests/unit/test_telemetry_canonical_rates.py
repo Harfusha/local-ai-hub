@@ -4,6 +4,29 @@ from contextlib import closing
 import pytest
 
 from local_ai_hub.telemetry import TelemetryStore
+from local_ai_hub.telemetry_aggregates import _savings_by_pricing_profile
+
+
+def test_pricing_profile_estimates_use_profile_rates_and_preserve_unknowns():
+    profiles = {
+        "example": {"input": 1.0, "output": 2.0, "cache_read": 0.5},
+        "invalid": {"input": math.nan, "output": 2.0, "cache_read": 0.5},
+    }
+    arguments = dict(
+        gross_input_tokens=1_000_000,
+        gross_output_tokens=2_000_000,
+        tool_request_tokens=100_000,
+        tool_response_tokens=200_000,
+        avoided_turns=2,
+        dynamic_depth_tokens=3_000,
+    )
+
+    estimates = _savings_by_pricing_profile(profiles, pricing_complete=True, **arguments)
+
+    assert estimates == {"example": {"strict_min_usd": 4.6, "realistic_usd": 4.6052}}
+    assert _savings_by_pricing_profile(profiles, pricing_complete=False, **arguments) == {
+        "example": {"strict_min_usd": None, "realistic_usd": None}
+    }
 
 
 @pytest.fixture
@@ -297,6 +320,9 @@ def test_realistic_savings_range_and_breakdown(tmp_path):
 
     # Modern 2026+ profiles assertion
     profiles = summary_detailed["pricing_profiles"]
+    estimates = summary_detailed["estimated_savings_by_pricing_profile"]
+    assert set(estimates) == set(profiles)
+    assert estimates["gpt-6"]["strict_min_usd"] is not None
     for required in ("claude-5-sonnet", "claude-5-haiku", "claude-5-opus", "gpt-6", "gpt-6-mini", "gemini-3-flash", "gemini-3-pro"):
         assert required in profiles
         assert profiles[required]["input"] > 0

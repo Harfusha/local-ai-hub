@@ -36,6 +36,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
     codex = home / ".codex"
     bootstrap = scratch / "bootstrap.toml"
     bootstrap.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
         '[hardware]\nprofile = "balanced"\nauto_tune = false\n'
         '[server]\nport = 11439\nauto_start_ollama = true\nstate_dir = "~/.local-ai-hub/state"\n'
         '[models]\ngeneral = "qwen2.5-coder:3b"\n'
@@ -49,6 +50,7 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         encoding="utf-8",
     )
     forbidden = AssertionError("portable fixture must not start processes or connect sockets")
+    antigravity_mcp_only = {"agent_antigravity_plugin": False, "agent_antigravity_mcp": True}
     # Only host discovery is substituted; config, copy, merge and generator execute.
     with (
         patch.object(Path, "home", return_value=home),
@@ -65,7 +67,10 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         setup.copy_install_tree(target, selected)
         installed_config = install / "config.toml"
         cfg = config.load_config(installed_config)
-        setup.configure_agents(install, Path(sys.executable), None, cfg, include_companion=False)
+        setup.configure_agents(
+            install, Path(sys.executable), None, cfg, include_companion=False,
+            agent_components=antigravity_mcp_only,
+        )
         docs = [codex / "AGENTS.md", home / ".claude/CLAUDE.md", home / ".gemini/GEMINI.md"]
         old_policy = (install / "generated/agent-policy.md").read_text(encoding="utf-8")
         assert "`qwen2.5-coder:3b` for ordinary tasks" not in old_policy
@@ -103,7 +108,10 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         assert updated["_defaults_path"] == str(install / "defaults.toml")
         setup.copy_install_tree(target, selected)
         updated = config.load_config(installed_config)
-        setup.configure_agents(install, Path(sys.executable), None, updated, include_companion=False)
+        setup.configure_agents(
+            install, Path(sys.executable), None, updated, include_companion=False,
+            agent_components=antigravity_mcp_only,
+        )
         assert all(path.read_bytes() == content for path, content in retained.items())
         assert not stale_schema.exists()
         new_policy = (install / "generated/agent-policy.md").read_text(encoding="utf-8")
@@ -143,7 +151,10 @@ def _roundtrip(source_root: Path, scratch: Path) -> dict:
         assert schemas == json.loads(json.dumps(generator.generate_mcp_tool_schemas(updated)))
         snapshot = {path.relative_to(home): path.read_bytes() for path in home.rglob("*") if path.is_file()}
         # Deliberate idempotency assertion, not a retry of a failed operation.
-        setup.configure_agents(install, Path(sys.executable), None, updated, include_companion=False)
+        setup.configure_agents(
+            install, Path(sys.executable), None, updated, include_companion=False,
+            agent_components=antigravity_mcp_only,
+        )
         assert {path.relative_to(home): path.read_bytes() for path in home.rglob("*") if path.is_file()} == snapshot
         assert not (install / "state").exists()
         assert not (install / ".venv").exists()

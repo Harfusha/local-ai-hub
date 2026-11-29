@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": null,
+      "blocker": "Runtime smoke needs a foreground-capable interactive desktop session; current agent session returned foreground handle 0x0. Continue code work and do not repeat without environment change.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -52,12 +52,34 @@
           ],
           "summary": "User directs no backward compatibility or legacy runtime behavior, allowing only a one-time migration during update. This supersedes the original prompt's allowance to retain old CLI aliases or other compatibility paths.",
           "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_targeted_tests_20261129",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "ce376e36837fa71460670941086d55341a1826ecf81189f88af4be7b57a5f4a5",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "4d21ad5073e49de4a9144c249be860e0dfc95bd0c3d040912dfb5f6c48de9385",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User directs: run targeted tests only during implementation; defer full test suites until all requested implementation is complete. Then run full suites as final verification.",
+          "supersedes": []
         }
       ],
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Project list now carries numeric pending_file_card_enrichment backlog through the compact status API and renders it in Rust Projects table. RED was verified on Python and Rust; GREEN: targeted status test 1/1, Rust records module 13/13, cargo fmt --check and scoped diff check passed. Prior targeted migration 6/6 and retired HTTP/CLI tests 2/2 remain valid. Full suite deferred until all implementation is done. Security audit was incomplete (findings limit; 1330 scanned, 406 skipped) and reported high test-fixture patterns requiring final triage; no clean claim. Indexed impact was low-confidence due broad dirty tree; async review artifact was unusable due output contract failure. Next: continue sections 1–35; audit/resolve parity, security, platform/runtime, packaging and CI gates, then full verification and PR merge.",
+      "next_action": "Activity cursor/replay/focus-follow parity implemented and documented; targeted receipts pass (Python/IPC 5/5, Rust 3/3, cargo fmt). Vision full-decode/hash-bound transfer regression passes 5/5. Historical dashboard assets/build scripts absent in worktree. Remote CI at PR head 3d1a450: Windows integration reports 478 failed, 18,375 passed, 153 skipped, 22 errors; failure IDs not individually audited against current worktree, Windows native window acceptance failed. Continue remaining document sections 1–35; targeted tests only until implementation complete, full suites last; retain physical runtime/signing and exact-head CI gates.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

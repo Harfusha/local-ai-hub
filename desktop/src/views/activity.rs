@@ -3,13 +3,92 @@ use std::collections::BTreeSet;
 
 impl Desktop {
     pub(super) fn activity(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.current() == "Activity" {
+            ui.small("Process-local bounded feed; it is not durable. Older events may be skipped or unavailable through this bounded feed.");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Resume after sequence");
+                if ui
+                    .add(egui::DragValue::new(&mut self.activity_after).range(0..=i64::MAX))
+                    .changed()
+                {
+                    self.activity_follow = false;
+                    self.activity_events.clear();
+                    self.activity_gap = None;
+                    self.activity_reset_from = None;
+                    self.snapshot = None;
+                    self.snapshot_view.clear();
+                    self.rows.clear();
+                    self.visible.clear();
+                }
+                if ui.button("Read / replay events").clicked() {
+                    self.activity_follow = false;
+                    self.refresh(ctx);
+                }
+                if ui
+                    .checkbox(&mut self.activity_follow, "Follow while focused")
+                    .changed()
+                    && self.activity_follow
+                {
+                    self.refresh(ctx);
+                }
+            });
+            if let Some(previous) = self.activity_reset_from {
+                ui.colored_label(ui.visuals().warn_fg_color,
+                    format!("Hub event sequence reset after {previous}; intervening process history is unavailable."));
+            }
+            if let Some((first, last)) = self.activity_gap {
+                ui.colored_label(ui.visuals().warn_fg_color,
+                    format!("Activity feed gap: sequences {first}–{last} were skipped or are unavailable through this bounded feed."));
+            }
+            if let Some(snapshot) = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Activity")
+            {
+                ui.small(format!(
+                    "Retained sequence {}–{} · current cursor {} · local buffer limit {}",
+                    snapshot["oldest"],
+                    snapshot["cursor"],
+                    self.activity_after,
+                    snapshot["desktop_event_buffer_limit"]
+                ));
+            }
+            return;
+        }
         if self.current() == "Agent event stream" {
             ui.label("Scoped agent event stream ID (repository root required)");
             if ui.text_edit_singleline(&mut self.stream_id).changed() {
                 self.event_cursor = 0;
                 self.event_kind_filter.clear();
+                self.event_severity_filter.clear();
+                self.event_source_filter.clear();
                 self.clear_response();
             }
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label("Event severity")
+                    .selected_text(if self.event_severity_filter.is_empty() {
+                        "All severities"
+                    } else {
+                        &self.event_severity_filter
+                    })
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            ("", "All severities"),
+                            ("failure", "Failures"),
+                            ("warning", "Warnings"),
+                            ("success", "Successful"),
+                            ("info", "Informational / result unreported"),
+                        ] {
+                            ui.selectable_value(
+                                &mut self.event_severity_filter,
+                                value.to_owned(),
+                                label,
+                            );
+                        }
+                    });
+                ui.label("Event source");
+                ui.text_edit_singleline(&mut self.event_source_filter);
+            });
             let kinds: BTreeSet<String> = self
                 .snapshot
                 .as_ref()

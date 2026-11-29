@@ -325,6 +325,11 @@ def main() -> int:
     parser.add_argument("--json", dest="raw_json", action="store_true", help="Output raw JSON")
     parser.add_argument("--no-auto-start", action="store_true", help="Do not start Hub implicitly for knowledge operations")
     args = parser.parse_args()
+    if args.config is not None:
+        config_path = _config_arg(args.config)
+        if config_path is None:
+            parser.error("--config contains an invalid path")
+        os.environ["LOCAL_AI_CONFIG"] = config_path
     if args.action == "mode":
         if args.sub_arg is not None and args.sub_arg not in ACTIVITY_MODES:
             parser.error(f"MODE must be one of: {', '.join(ACTIVITY_MODES)}")

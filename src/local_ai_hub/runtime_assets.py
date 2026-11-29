@@ -72,7 +72,6 @@ def build_runtime_asset_manifest() -> dict[str, Any]:
         "grammars": {},
         "schemas": {},
         "data": {},
-        "ui_static": [],
         "defaults_toml": False,
         "automation_browser": False,
     }
@@ -102,7 +101,5 @@ def build_runtime_asset_manifest() -> dict[str, Any]:
     if not isinstance(fp4_data, dict):
         raise ValueError("Invalid fp4_model_support.json data")
     manifest["data"]["fp4_model_support.json"] = len(fp4_data)
-
-    # Legacy manifest key is retained empty for external consumers.
 
     return manifest

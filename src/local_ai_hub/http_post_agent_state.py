@@ -35,7 +35,7 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
     if not getattr(services_module.APP, "agent_incidents", None) or not services_module.APP.agent_incidents.state_store.enabled:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
     action = payload.get("action", "")
-    if action not in {"decision", "find"}:
+    if action not in {"decision", "find", "inventory"}:
         self._send(403, {"success": False, "error": "incident action requires a scoped mutation contract", "terminal": True, "retryable": False}); return
     if action == "decision":
         fp = services_module.IncidentFingerprint.from_dict(payload["fingerprint"])
@@ -46,13 +46,14 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
             root=str(payload.get("root", "")),
         )
         self._send(200, {"success": True, "decision": decision.to_dict()}); return
-    if action == "find":
+    if action in {"find", "inventory"}:
         root = str(payload.get("root", "")).strip()
         if not root:
             self._send(400, {"success": False, "error": "canonical incident lookup requires root", "terminal": True, "retryable": False}); return
+        query = str(payload.get("query", "")) if action == "find" else ""
         try:
             scoped = _canonical_project_incidents(
-                root, str(payload.get("query", "")), int(payload.get("limit", 100)),
+                root, query, int(payload.get("limit", 100)),
             )
         except (OSError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
