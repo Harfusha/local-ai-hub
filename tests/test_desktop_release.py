@@ -45,21 +45,13 @@ def test_desktop_ci_tracks_and_runs_desktop_bridge_contracts():
     test_command = next(line for line in workflow.splitlines() if "python -m pytest tests/test_desktop_control.py" in line)
     for path in (
         "tools/auto_update.py", "tools/update_install.py", "tools/update_transaction.py", "tools/uninstall.py",
-        "tools/desktop_dispatch*.py", "tests/test_desktop_cli_contract.py",
-        "tests/test_desktop_operator_catalog.py", "tests/test_desktop_smoke.py",
-        "tests/test_auto_update.py", "tests/test_update_install.py",
-        "tests/acceptance/test_uninstall_ownership_roundtrip.py", "tests/unit/test_uninstall_safety.py",
-        "tests/test_packaging_assets.py", "tests/test_endpoint_stats_integration.py",
+        "tools/desktop_dispatch*.py",
         "src/local_ai_hub/runtime_assets.py", "src/local_ai_hub/endpoint_stats.py",
     ):
         assert path in trigger_paths
-    for test_file in (
-        "tests/test_desktop_cli_contract.py", "tests/test_desktop_operator_catalog.py", "tests/test_desktop_smoke.py",
-        "tests/test_auto_update.py", "tests/test_update_install.py",
-        "tests/acceptance/test_uninstall_ownership_roundtrip.py", "tests/unit/test_uninstall_safety.py",
-        "tests/test_packaging_assets.py", "tests/test_endpoint_stats_integration.py",
-    ):
-        assert test_file in test_command
+    test_targets = test_command.split("python -m pytest", 1)[1].rsplit(" -q", 1)[0].split()
+    for target in (item.split("::", 1)[0] for item in test_targets if item.startswith("tests/")):
+        assert f"'{target}'" in trigger_paths
 
 
 def test_desktop_sbom_rejects_duplicate_json_fields(tmp_path):
