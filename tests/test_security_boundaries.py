@@ -99,23 +99,23 @@ def test_cross_origin_browser_requests_are_rejected():
     assert handler_external._require_authorized() is False
     assert handler_external.responses[0][0] == 403
 
-    # Dashboard cross-site rejected
+    # Desktop clients reject browser metadata.
     handler_cross_site = _create_test_handler(
         headers={
             "Host": "127.0.0.1:11435",
-            "X-LocalAI-Client": "dashboard",
+            "X-LocalAI-Client": "desktop",
             "Sec-Fetch-Site": "cross-site",
         },
     )
     assert handler_cross_site._require_authorized() is False
     assert handler_cross_site.responses[0][0] == 403
 
-    # Dashboard mutation without Origin rejected
+    # Desktop mutation with browser metadata rejected.
     handler_no_origin_mut = _create_test_handler(
         command="POST",
         headers={
             "Host": "127.0.0.1:11435",
-            "X-LocalAI-Client": "dashboard",
+            "X-LocalAI-Client": "desktop",
             "Sec-Fetch-Site": "same-origin",
         },
     )

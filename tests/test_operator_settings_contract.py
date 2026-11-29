@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,11 +35,35 @@ NON_PROFILE_JSON_VALUES = (True, False, 0, 1, 1.0, None, [], {}, "unsupported")
 
 
 def test_type_matrix_covers_the_canonical_operator_setting_catalog():
-    from local_ai_hub import dashboard_contracts
+    from local_ai_hub import operator_settings_contracts
 
-    assert set(BOOLEAN_SETTINGS) == dashboard_contracts._BOOLEAN_SETTINGS
-    assert set(HARDWARE_PROFILES) == dashboard_contracts._PROFILES
-    assert set(TELEMETRY_MODES) == dashboard_contracts._TELEMETRY_MODES
+    assert set(BOOLEAN_SETTINGS) == operator_settings_contracts._BOOLEAN_SETTINGS
+    assert set(HARDWARE_PROFILES) == operator_settings_contracts._PROFILES
+    assert set(TELEMETRY_MODES) == operator_settings_contracts._TELEMETRY_MODES
+
+
+def test_operator_setting_source_metadata_distinguishes_defaults_and_overrides():
+    from local_ai_hub.operator_settings_contracts import operator_settings_provenance
+
+    result = operator_settings_provenance(
+        defaults={"hardware": {"profile": "auto"}, "features": {"tasks": True},
+                  "telemetry": {"mode": "minimal"}},
+        user={"features": {"tasks": False}},
+        runtime={"hardware": {"profile": "high"}},
+        effective={"hardware": {"profile": "high"}, "features": {"tasks": False},
+                   "telemetry": {"mode": "minimal"}},
+    )
+    entries = {row["key"]: row for row in result["entries"]}
+    assert entries["hardware.profile"] == {
+        "key": "hardware.profile", "default": "auto", "effective": "high",
+        "source": "runtime overrides",
+    }
+    assert entries["features.tasks"] == {
+        "key": "features.tasks", "default": True, "effective": False,
+        "source": "user config",
+    }
+    assert entries["telemetry.mode"]["source"] == "defaults"
+    assert "secret" not in json.dumps(result)
 
 
 def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, *, write_error=None):
@@ -48,8 +73,8 @@ def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, 
     writes = []
     responses = []
 
-    def capture_write(config_path, patch, *, reset=False):
-        writes.append((config_path, copy.deepcopy(patch), reset))
+    def capture_write(config_path, patch, *, reset=False, expected_revision=None):
+        writes.append((config_path, copy.deepcopy(patch), reset, expected_revision))
         if write_error is not None:
             raise write_error
         return Path(config_path).with_name("config.runtime.toml")
@@ -63,7 +88,10 @@ def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, 
     handler._begin_trace = lambda *_args: None
     handler._validate_host_and_origin = lambda: True
     handler._require_authorized = lambda *_args, **_kwargs: True
-    handler._read_json = lambda: json.loads(json.dumps({"settings": {setting: value}}))
+    handler._read_json = lambda: json.loads(json.dumps({
+        "settings": {setting: value},
+        "expected_revision": hashlib.sha256(b"").hexdigest(),
+    }))
     handler._validate_payload = lambda *_args: None
     handler._send = lambda status, payload: responses.append((status, payload))
     http_server.Handler.do_POST(handler)

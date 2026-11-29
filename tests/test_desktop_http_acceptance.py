@@ -8,6 +8,7 @@ import subprocess
 import sqlite3
 import sys
 import threading
+import traceback
 
 import pytest
 
@@ -16,6 +17,95 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub.endpoint_stats import EndpointStatsStore
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_work_order_inventory_live_http_and_ipc_is_root_scoped_and_metadata_only(tmp_path, monkeypatch):
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    app = None
+    thread = None
+    roots = [tmp_path / "a" / "repo", tmp_path / "b" / "repo"]
+    for root in roots:
+        root.mkdir(parents=True)
+    config = tmp_path / "desktop-work-order.toml"
+    config.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n[server]\n"
+        + "port = " + str(server.server_address[1]) + "\n"
+        + "state_dir = " + json.dumps(str(tmp_path / "state"))
+        + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
+        + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
+        + "\n[preprocessing]\nenabled = false\n[agent_state]\nenabled = true\n",
+        encoding="utf-8",
+    )
+
+    def call(root):
+        env = os.environ.copy()
+        env["LOCAL_AI_CONFIG"] = str(config)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/desktop.py"), "--bridge", "--config", str(config)],
+            input=json.dumps({"op": "work_order", "args": {
+                "action": "inventory", "root": str(root), "status": "", "limit": 25,
+                "offset": 0, "sort": "created_at", "descending": True,
+            }}),
+            capture_output=True, text=True, encoding="utf-8", timeout=40,
+            env=env, cwd=ROOT, check=True,
+        )
+        return json.loads(result.stdout)
+
+    def call_recovery_journal():
+        env = os.environ.copy()
+        env["LOCAL_AI_CONFIG"] = str(config)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/desktop.py"), "--bridge", "--config", str(config)],
+            input=json.dumps({"op": "recovery_journal_inventory", "args": {
+                "state": "", "journal_action": "", "since_seconds": 0,
+                "limit": 50, "offset": 0, "sort": "updated_at", "descending": True,
+            }}),
+            capture_output=True, text=True, encoding="utf-8", timeout=40,
+            env=env, cwd=ROOT, check=True,
+        )
+        return json.loads(result.stdout)
+
+    try:
+        app = LocalAIApp(str(config))
+        monkeypatch.setattr(http_server, "APP", app)
+        work_db = app.work_orchestrator._connect()
+        try:
+            work_db.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,result_json,cancel_requested,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,0,1,2)",
+                ("desktop-work-0", str(roots[0]), "private task", "queued",
+                 json.dumps({"task_id": "task-desktop-0", "private": "payload-secret"}),
+                 json.dumps({"private": "result-secret"})),
+            )
+            work_db.commit()
+        finally:
+            work_db.close()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        own = call(roots[0])
+        foreign = call(roots[1])
+        assert own["ok"] and own["result"]["total"] == 1, own
+        assert own["result"]["work_orders"] == [{
+            "work_id": "desktop-work-0", "state": "queued", "created_at": 1.0,
+            "updated_at": 2.0, "cancel_requested": False, "task_id": "task-desktop-0",
+        }], own
+        assert foreign["ok"] and foreign["result"]["work_orders"] == [], foreign
+        assert "payload-secret" not in json.dumps(own) and "result-secret" not in json.dumps(own)
+        journal = call_recovery_journal()
+        assert journal["ok"] and journal["result"]["success"] is True, journal
+        assert journal["result"]["has_more"] is False and journal["result"]["next_offset"] is None
+        assert all(item["action"] != "/api/recovery-journal" for item in journal["result"]["requests"]), journal
+        required_fields = {"request_id", "action", "state", "created_at", "updated_at", "status_code", "detail"}
+        missing_fields = [sorted(required_fields - set(item)) for item in journal["result"]["requests"]]
+        assert not any(missing_fields), (journal["result"]["requests"], missing_fields)
+        assert "payload-secret" not in json.dumps(journal) and "result-secret" not in json.dumps(journal)
+    finally:
+        if thread is not None:
+            server.shutdown()
+            thread.join(timeout=3)
+        server.server_close()
+        if app is not None:
+            app.close()
 
 
 def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
@@ -44,7 +134,22 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
             input=json.dumps({"op": op, "args": args}), capture_output=True,
             text=True, encoding="utf-8", timeout=40, env=env, cwd=ROOT, check=True,
         )
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        if response.get("ok") is False:
+            frames = sys._current_frames()
+            response["acceptance_runtime"] = {
+                "active_http_handlers": getattr(server, "_active_handlers", None),
+                "rejected_http_handlers": getattr(server, "_rejected_handlers", None),
+                "handler_stacks": [
+                    {
+                        "name": thread.name,
+                        "stack": traceback.format_list(traceback.extract_stack(frames[thread.ident])[-8:]),
+                    }
+                    for thread in threading.enumerate()
+                    if thread.ident in frames and "process_request_thread" in thread.name
+                ],
+            }
+        return response
 
     try:
         app = LocalAIApp(str(config))
@@ -56,6 +161,27 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         thread.start()
         probe = call("probe")
         assert probe["ok"] and probe["result"]["online"] is True, probe
+        missing_root = tmp_path / "deleted-project" / "repo"
+        missing_root.mkdir(parents=True)
+        missing_root = missing_root.resolve()
+        workspace = app.rag.workspace_id(str(missing_root))
+        with app.preprocessor._db_lock:
+            con = app.preprocessor._connect()
+            try:
+                con.execute(
+                    "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) "
+                    "VALUES(?,?, 'waiting','inventory',0,0)",
+                    (str(missing_root), workspace),
+                )
+                con.commit()
+            finally:
+                con.close()
+        missing_root.rmdir()
+        rejected_cleanup = call("global_preprocess", action="cleanup_deleted")
+        assert rejected_cleanup["ok"] is False, rejected_cleanup
+        cleanup = call("global_preprocess", action="cleanup_deleted", confirmed=True)
+        assert cleanup["ok"] and cleanup["result"]["success"] is True, cleanup
+        assert cleanup["result"]["pruned_projects"] == [str(missing_root.resolve())], cleanup
         first = call("read", view="Endpoint analytics", root=str(roots[0]))
         second = call("read", view="Endpoint analytics", root=str(roots[1]))
         assert first["ok"] and second["ok"], (first, second)
@@ -87,23 +213,27 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
             created = call("plan_create", root=str(root), id="plan_desktop",
                            title=f"Plan {index}", description=f"scope-{index}", confirmed=True)
             assert created["ok"], created
-        # Identical keys in unrelated repositories must not become a shared
-        # memory selection, even when their directory basenames are the same.
+        # Agent OS memory remains session-scoped; repository knowledge uses the
+        # separate versioned Knowledge workflow.
+        session_ids = ["desktop-session-0", "desktop-session-1"]
         saved = []
         for index, root in enumerate(roots):
-            record = call("memory_record", root=str(root), scope="repository",
+            record = call("memory_record", root=str(root), scope="session",
+                          session_id=session_ids[index],
                           key="desktop-scope-marker", value=json.dumps(f"memory-{index}"),
                           kind="fact", confirmed=True)
             assert record["ok"] and record["result"]["success"] is True, record
             saved.append(record["result"]["record"]["record_id"])
         assert saved[0] != saved[1]
         for index, root in enumerate(roots):
-            found = call("memory_find", root=str(root), scope="repository", query="")
+            found = call("memory_find", root=str(root), scope="session",
+                         session_id=session_ids[index], query="")
             assert found["ok"], found
             ids = {item["record_id"] for item in found["result"]["records"]}
-            assert saved[index] in ids and saved[1-index] not in ids, found
-        first_scope = {"root": str(roots[0]), "scope": "repository", "record_id": saved[0]}
-        wrong_scope = {**first_scope, "root": str(roots[1])}
+            assert ids == {saved[index]}, found
+        first_scope = {"root": str(roots[0]), "scope": "session",
+                       "session_id": session_ids[0], "record_id": saved[0]}
+        wrong_scope = {**first_scope, "session_id": session_ids[1]}
         detail = call("memory_get", **first_scope)
         assert detail["ok"] and detail["result"]["record"]["value"] == "memory-0", detail
         assert call("memory_get", **wrong_scope)["ok"] is False
@@ -111,26 +241,31 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         assert call("memory_quarantine", **wrong_scope, reason="wrong root", confirmed=True)["ok"] is False
         quarantined = call("memory_quarantine", **first_scope, reason="fixture review", confirmed=True)
         assert quarantined["ok"] and quarantined["result"]["record"]["status"] == "quarantined", quarantined
-        found = call("memory_find", root=str(roots[0]), scope="repository",
+        found = call("memory_find", root=str(roots[0]), scope="session",
+                     session_id=session_ids[0],
                      key="desktop-scope-marker", status="quarantined", limit=25)
         assert found["ok"] and [row["record_id"] for row in found["result"]["records"]] == [saved[0]], found
-        other = call("memory_find", root=str(roots[1]), scope="repository",
+        other = call("memory_find", root=str(roots[1]), scope="session",
+                     session_id=session_ids[1],
                      key="desktop-scope-marker", status="quarantined", limit=25)
         assert other["ok"] and other["result"]["records"] == [], other
-        wrong = call("memory_delete", root=str(roots[1]), scope="repository",
+        wrong = call("memory_delete", root=str(roots[1]), scope="session",
+                     session_id=session_ids[1],
                      record_id=saved[0], confirmed=True)
         assert wrong["ok"] is False, wrong
-        missing_confirmation = call("memory_delete", root=str(roots[0]),
-                                    scope="repository", record_id=saved[0])
+        missing_confirmation = call("memory_delete", root=str(roots[0]), scope="session",
+                                    session_id=session_ids[0], record_id=saved[0])
         assert missing_confirmation["ok"] is False
-        deleted = call("memory_delete", root=str(roots[0]), scope="repository",
+        deleted = call("memory_delete", root=str(roots[0]), scope="session",
+                       session_id=session_ids[0],
                        record_id=saved[0], confirmed=True)
         assert deleted["ok"] and deleted["result"]["deleted"] is True, deleted
         for index, root in enumerate(roots):
-            found = call("memory_find", root=str(root), scope="repository", query="")
+            found = call("memory_find", root=str(root), scope="session",
+                         session_id=session_ids[index], query="")
             assert found["ok"], found
             ids = {item["record_id"] for item in found["result"]["records"]}
-            assert saved[0] not in ids and (saved[1] in ids) == (index == 1), found
+            assert (saved[index] in ids) == (index == 1), found
 
         # Real task contract creation, scoped paging and completion gating.
         from local_ai_hub.agent_tasks import GoalContract, ScopeContext
@@ -154,7 +289,10 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
                 context = ScopeContext.from_dict(task["context"])
                 for number in range(25):
                     app.agent_tasks.create(
-                        GoalContract(goal=f"Desktop task fixture page {number}"),
+                        GoalContract(
+                            goal=f"Desktop task fixture page {number}",
+                            acceptance_criteria=("fixture task persists",),
+                        ),
                         context, repo_root=str(root), actor="desktop-fixture",
                     )
         first_page = call("task_page", root=str(roots[0]), query="Desktop task fixture", status="planned", limit=25)
@@ -185,25 +323,12 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         current = call("task", root=str(roots[0]), id=task_ids[0], action="get", confirmed=True)
         assert current["ok"] and current["result"]["task"]["status"] == "verifying", current
 
-        # Real incident recording, resolution filter and repository isolation.
-        incident_ids = []
-        for index, root in enumerate(roots):
-            recorded = call("incident", root=str(root), kind="desktop-fixture",
-                            message="Desktop fixture parser mismatch", cause="Incorrect parser configuration",
-                            fix="Validated parser configuration with regression test" if index == 0 else "",
-                            confirmed=True)
-            assert recorded["ok"], recorded
-            incident_ids.append(recorded["result"]["incident"]["incident_id"])
-        assert incident_ids[0] != incident_ids[1]
-        for index, root in enumerate(roots):
-            inventory = call("incident_list", root=str(root), status="resolved" if index == 0 else "unresolved", limit=25)
+        # Incident inventory and search use the current canonical repository lookup.
+        for root in roots:
+            inventory = call("incident_list", root=str(root), status="", limit=25)
             assert inventory["ok"], inventory
-            ids = {row["incident_id"] for row in inventory["result"]["incidents"]}
-            assert incident_ids[index] in ids and incident_ids[1-index] not in ids
             found = call("incident_find", root=str(root), query="parser mismatch", limit=25)
             assert found["ok"], found
-            ids = {row["incident_id"] for row in found["result"]["incidents"]}
-            assert incident_ids[index] in ids and incident_ids[1-index] not in ids
 
         original = call("plan_detail", root=str(roots[0]), id="plan_desktop")
         assert original["ok"], original

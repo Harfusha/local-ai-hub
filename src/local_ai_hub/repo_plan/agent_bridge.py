@@ -691,9 +691,13 @@ def reconcile_contract_revision(
             idempotency_key=storage_key,
         )
     try:
+        from local_ai_hub.agent_tasks import GoalContract
         revised = task_store.revise_contract(
             binding.task_id,
-            new_acceptance_criteria,
+            GoalContract.from_dict({
+                **execution.contract.to_dict(),
+                "acceptance_criteria": new_acceptance_criteria,
+            }),
             actor=execution.owner,
             reason=reason,
             expected_revision=current_contract_revision,
@@ -945,8 +949,12 @@ def _reconcile_task_steering_pinned(
                             pending["projected_plan_revision"] = projected_revision
                             pending["projection_base_plan"] = latest_plan
                             save_pending()
+                        from local_ai_hub.agent_tasks import GoalContract
                         execution = task_store.revise_contract(
-                            task_id, acceptance_criteria, actor=execution.owner,
+                            task_id, GoalContract.from_dict({
+                                **execution.contract.to_dict(),
+                                "acceptance_criteria": acceptance_criteria,
+                            }), actor=execution.owner,
                             reason=reason, expected_revision=revision,
                         )
                         revision = execution.checkpoint.state_data.get("contract_revision")

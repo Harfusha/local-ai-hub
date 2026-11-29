@@ -6,6 +6,7 @@ never grants a permission or creates current verification.
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -16,6 +17,7 @@ from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidati
 from .repository_scope import RepositoryScopeError, authorized_repository_root
 
 _FIELDS = {
+    "bootstrap": {"action", "root", "project_id", "mode", "operation_id", "apply"},
     "audit": {"action", "root"},
     "sync_status": {"action", "root"},
     "diff": {"action", "root", "base", "head"},
@@ -27,6 +29,8 @@ _FIELDS = {
     "save_batch_recovery": {"action", "root", "records", "preview_digest", "operation_id", "apply"},
     "preview_edit": {"action", "root", "record", "expected_revision"},
     "save_edit": {"action", "root", "record", "expected_revision", "preview_digest", "operation_id", "apply"},
+    "preview_incident": {"action", "root", "incident"},
+    "save_incident": {"action", "root", "incident", "expected_revision", "preview_digest", "operation_id", "apply"},
     "preview_review": {"action", "root", "finding_id", "subject_digest", "decision", "note"},
     "save_review": {"action", "root", "finding_id", "subject_digest", "decision", "note", "expected_revision", "preview_digest", "operation_id", "apply"},
     "preview_remediation": {"action", "root", "finding_id", "subject_digest"},
@@ -50,7 +54,7 @@ def manage_repository_knowledge(
     action = payload.get("action")
     if not isinstance(action, str) or action not in _FIELDS or set(payload) != _FIELDS[action]:
         return _error(400, "Invalid knowledge management action or fields")
-    writing = action.startswith("save_")
+    writing = action.startswith("save_") or action == "bootstrap"
     if writing and (
         payload["apply"] is not True or authorize_operator_write() is not True
         or not isinstance(payload["operation_id"], str)
@@ -60,6 +64,21 @@ def manage_repository_knowledge(
     try:
         root = authorized_repository_root(config, payload["root"])
         store = RepoKnowledgeStore(root)
+        if action == "bootstrap":
+            try:
+                existing, revision = store.manifest()
+            except FileNotFoundError:
+                existing = None
+                revision = ""
+            if existing is not None:
+                if existing["project_id"] == payload["project_id"] and existing["mode"] == payload["mode"]:
+                    return {"success": True, "status": "already_initialized",
+                            "project_id": existing["project_id"], "revision": revision}
+                return _error(409, "Knowledge project identity already exists and cannot be replaced")
+            return store.bootstrap(
+                payload["project_id"], mode=payload["mode"], owner="local-operator",
+                idempotency_key=payload["operation_id"], authorize_write=authorize_operator_write,
+            )
         if action == "sync_status":
             from .repo_knowledge_sync import checkout_sync_status
 
@@ -104,6 +123,39 @@ def manage_repository_knowledge(
         if action.endswith("_review"):
             record = build_finding_review(store.catalog(), payload["finding_id"], payload["subject_digest"],
                                           payload["decision"], payload["note"])
+        elif action.endswith("_incident"):
+            incident = payload["incident"]
+            allowed = {
+                "operation_class", "error_class", "redacted_message", "root_cause",
+                "verified_fix", "resolved", "confidence", "affected_paths",
+            }
+            if (
+                not isinstance(incident, dict) or set(incident) - allowed
+                or not {"operation_class", "error_class", "redacted_message", "resolved"} <= set(incident)
+                or not all(isinstance(incident.get(key), str) for key in (
+                    "operation_class", "error_class", "redacted_message",
+                ))
+                or type(incident.get("resolved")) is not bool
+                or any(key in incident and not isinstance(incident[key], str) for key in ("root_cause", "verified_fix"))
+                or "affected_paths" in incident and (
+                    not isinstance(incident["affected_paths"], list)
+                    or any(not isinstance(path, str) for path in incident["affected_paths"])
+                )
+                or "confidence" in incident and (
+                    type(incident["confidence"]) not in (int, float)
+                    or not math.isfinite(incident["confidence"])
+                    or not 0.0 <= incident["confidence"] <= 1.0
+                )
+            ):
+                return _error(400, "Invalid structured incident fields")
+            from .agent_incidents import _normalize_signature
+            from .repo_project_incidents import build_project_incident_record
+
+            if not incident["redacted_message"].strip():
+                return _error(400, "A redacted failure description is required")
+            record = build_project_incident_record(store, {
+                **incident, "signature_hash": _normalize_signature(incident["redacted_message"]),
+            }, provenance={"origin_kind": "manual"})
         else:
             record = payload["record"]
             if not isinstance(record, dict) or record.get("kind") in {"handoff", "review"}:

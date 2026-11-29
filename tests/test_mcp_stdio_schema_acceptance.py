@@ -21,7 +21,7 @@ def test_live_stdio_publishes_valid_schemas_and_closes_child(tmp_path, monkeypat
     """Exercise the real protocol without calling tools or starting a backend."""
     config = tmp_path / "config.toml"
     config.write_text(
-        "[server]\nauto_start_ollama = false\nstate_dir = "
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nauto_start_ollama = false\nstate_dir = "
         + json.dumps((tmp_path / "state").as_posix())
         + '\n[hardware]\nprofile = "cpu"\nauto_tune = false\n'
           '[ollama]\nenabled = false\n[llama_cpp]\nmode = "off"\n',

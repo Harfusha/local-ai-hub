@@ -485,7 +485,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "error": "context decision could not be persisted", "context": "", "evidence": [],
         }
     try:
-        task_status, waiting = self._guard_task_state(request, warnings, revision)
+        task_status, waiting, task_approved = self._guard_task_state(request, warnings, revision)
     except Exception as exc:
         return {
             "success": False, "terminal": True, "retryable": False,
@@ -493,7 +493,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "error": f"context task state unavailable: {type(exc).__name__}",
             "context": "", "evidence": [],
         }
-    approved = self._guard_truthy(request.approval) or self._guard_existing_approval(request)
+    approved = self._guard_truthy(request.approval) or task_approved
     if str(task_status).lower() == "waiting":
         approved = False
     result = dict(base)
@@ -836,11 +836,6 @@ def _rrf_fuse(lexical_ranked: list[str], vector_ranked: list[str], k: int = 60) 
         scores[item] = scores.get(item, 0.0) + 1.0 / (k + rank + 1)
     return sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
-@staticmethod
-def _external_candidate_paths(root: str, payload: Any) -> list[str]:
-    """Compatibility entry point for external backend path normalization."""
-    return collect_external_candidate_paths(root, payload)
-
 def _external_context_candidates(
     self, root: str, query: str, *, timeout_budget: float | None = None
 ) -> tuple[dict[str, list[str]], list[str], dict[str, str]]:
@@ -886,7 +881,7 @@ def _external_context_candidates(
             payload = response.get(result_key) if result_key else None
             if result_key is None or not isinstance(payload, (dict, list, tuple)):
                 return backend, [], f"{backend} malformed response"
-            return backend, self._external_candidate_paths(root, response), None
+            return backend, collect_external_candidate_paths(root, response), None
         except Exception as exc:
             return backend, [], f"{backend} degraded: {type(exc).__name__}"
 

@@ -11,6 +11,7 @@ from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.project_identity import persist_git_project_id
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +45,7 @@ def _create_owned_task(tmp_path):
     (repo / "README.md").write_text("# Test")
     subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+    persist_git_project_id(repo, "00000000-0000-0000-0000-000000000001")
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite"))
     task = tasks.create(
         GoalContract("finish task"),

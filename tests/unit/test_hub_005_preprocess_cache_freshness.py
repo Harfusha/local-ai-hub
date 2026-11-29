@@ -143,6 +143,7 @@ def test_e2e_two_projects_shared_preprocessor_no_watcher_invalidation(tmp_path: 
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, updated_at REAL, text_origin TEXT, PRIMARY KEY(root, path))")
         con.execute("CREATE TABLE source_fts(root TEXT, path TEXT, content TEXT)")
         con.execute("CREATE TABLE content_cards(content_hash TEXT, analyzer_version TEXT, card_key TEXT, model TEXT, card_json TEXT, hits INTEGER)")
+        con.execute("CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at REAL NOT NULL)")
         con.execute("INSERT INTO projects VALUES(?, 'hash', 1)", (str(proj_a),))
         con.execute("INSERT INTO projects VALUES(?, 'hash', 1)", (str(proj_b),))
         con.execute("INSERT INTO file_refs VALUES(?, 'service.py', ?, '', NULL, 0, 0)", (str(proj_a), ha1))

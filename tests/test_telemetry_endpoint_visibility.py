@@ -40,7 +40,7 @@ def test_persisted_http_views_preserve_registered_routes_and_hide_unknown_paths(
         assert store.flush(5)
 
         recent = store.recent_http()
-        timeline = store.get_timeline()
+        timeline = store.get_timeline_page(event_type="http")["timeline"]
         for rows in (recent, timeline):
             actions = {row["action"] for row in rows}
             assert {"/api/search", "/api/agent-state/tasks"} <= actions

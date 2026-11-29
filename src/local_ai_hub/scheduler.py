@@ -1654,6 +1654,9 @@ class AffinityScheduler:
             raise ValueError("owner must be a non-empty execution identity")
         if isinstance(owner_vram_budget_bytes, bool) or not isinstance(owner_vram_budget_bytes, int) or owner_vram_budget_bytes <= 0:
             raise ValueError("owner_vram_budget_bytes must be a positive integer")
+        store = getattr(self, "_external_gpu_store", None)
+        if not self._external_gpu_path or store is None:
+            return None
 
         with self._cond:
             if (not self._running or not self._external_gpu_path or self._external_gpu_reserved() or self._internal_gpu_digest or self._background_gpu_lease
@@ -1661,36 +1664,15 @@ class AffinityScheduler:
                 return None
             token = secrets.token_urlsafe(32)
             digest = hashlib.sha256(token.encode("ascii")).hexdigest()
-            store = getattr(self, "_external_gpu_store", None)
-            if store is not None:
-                record = store.reserve(
-                    digest, owner=owner.strip(), owner_vram_budget_bytes=owner_vram_budget_bytes,
-                )
-                if record is None:
-                    return None
-                self._external_gpu_token = digest
-                self._external_gpu_generation = record["generation"]
-                self._external_gpu_owned = True
-                self._external_gpu_expiry_monotonic = time.monotonic() + float(
-                    getattr(store, "ttl_seconds", 900.0)
-                )
-                self._cond.notify_all()
-                return token
-            try:
-                with self._external_gpu_path.open("xb") as stream:
-                    stream.write(digest.encode("ascii"))
-                    stream.flush()
-                    os.fsync(stream.fileno())
-            except FileExistsError:
-                return None
-            except OSError:
-                self._external_gpu_token = _read_external_reservation(self._external_gpu_path) or _INVALID_EXTERNAL_RESERVATION
-                self._external_gpu_owned = True
-                self._cond.notify_all()
+            record = store.reserve(
+                digest, owner=owner.strip(), owner_vram_budget_bytes=owner_vram_budget_bytes,
+            )
+            if record is None:
                 return None
             self._external_gpu_token = digest
+            self._external_gpu_generation = record["generation"]
             self._external_gpu_owned = True
-            self._external_gpu_expiry_monotonic = time.monotonic() + 900.0
+            self._external_gpu_expiry_monotonic = time.monotonic() + float(store.ttl_seconds)
             self._cond.notify_all()
             return token
 

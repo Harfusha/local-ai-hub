@@ -2,7 +2,9 @@
 
 Offline mode uses an empty installation. Online mode runs a real isolated Hub
 with inference, preprocessing and observability disabled; no production state.
-The measured process is the Rust desktop, including its normal health probes.
+Both modes measure idle, active F5 input and minimized use. Online active F5
+refreshes are confirmed by the isolated Hub. Samples include Rust desktop and
+separately bounded child data.
 """
 from __future__ import annotations
 
@@ -132,6 +134,130 @@ def _linux_window_id(window_tree: str):
     return match.group(1) if match else None
 
 
+def _windows_f5_inputs():
+    import ctypes
+    from ctypes import wintypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", ctypes.c_uint16),
+            ("wScan", ctypes.c_uint16),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", ctypes.c_int32),
+            ("dy", ctypes.c_int32),
+            ("mouseData", ctypes.c_uint32),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", ctypes.c_uint32), ("wParamL", ctypes.c_uint16), ("wParamH", ctypes.c_uint16)]
+
+    class INPUTUNION(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = [("type", ctypes.c_uint32), ("u", INPUTUNION)]
+
+    events = (INPUT * 2)()
+    for event in events:
+        event.type = 1
+        event.ki.wVk = 0x74
+    events[1].ki.dwFlags = 0x0002
+    return events
+
+
+def _send_refresh_key(process):
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        events = _windows_f5_inputs()
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(type(events[0])), ctypes.c_int)
+        user32.SendInput.restype = wintypes.UINT
+        ctypes.set_last_error(0)
+        if user32.SendInput(len(events), events, ctypes.sizeof(events[0])) != len(events):
+            raise RuntimeError(f"Win32 F5 input failed: {ctypes.get_last_error()}")
+    elif sys.platform == "darwin":
+        import Quartz
+
+        for pressed in (True, False):
+            event = Quartz.CGEventCreateKeyboardEvent(None, 0x60, pressed)
+            if event is None:
+                raise RuntimeError("macOS could not create F5 input")
+            Quartz.CGEventPostToPid(process.pid, event)
+    else:
+        subprocess.run(["xdotool", "key", "F5"], check=True, timeout=3)
+
+
+def _verified_refresh(process, observed_refresh, timeout=20):
+    observed_refresh.clear()
+    _send_refresh_key(process)
+    if not observed_refresh.wait(timeout=timeout):
+        raise RuntimeError("Native F5 refresh did not reach the isolated Hub")
+
+
+def _sample_resources(process, monitored, seconds, activity=None):
+    import psutil
+
+    started = time.monotonic()
+    cpu_start = monitored.cpu_times()
+    rss = []
+    adapter_cpu = 0.0
+    adapter_rss_peak = 0
+    child_cpu: dict[tuple[int, float], float] = {}
+    activity_count = 0
+    next_activity = started
+    while time.monotonic() - started < seconds:
+        if process.poll() is not None:
+            raise RuntimeError("Desktop exited during resource measurement")
+        now = time.monotonic()
+        if activity is not None and now >= next_activity:
+            activity()
+            activity_count += 1
+            next_activity = time.monotonic() + 1.0
+        rss.append(monitored.memory_info().rss)
+        live_child_rss = 0
+        # Sample transient bridge children separately. This is a lower bound
+        # on their CPU because short-lived processes can exit between samples.
+        for child in monitored.children(recursive=True):
+            try:
+                identity = (child.pid, child.create_time())
+                cpu = child.cpu_times()
+                now_cpu = cpu.user + cpu.system
+                adapter_cpu += max(0.0, now_cpu - child_cpu.get(identity, 0.0))
+                child_cpu[identity] = now_cpu
+                live_child_rss += child.memory_info().rss
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        adapter_rss_peak = max(adapter_rss_peak, live_child_rss)
+        time.sleep(min(0.1, max(0.01, seconds - (time.monotonic() - started))))
+    elapsed = time.monotonic() - started
+    cpu_end = monitored.cpu_times()
+    result = {
+        "sample_seconds": elapsed,
+        "rss_mean_bytes": sum(rss) / len(rss),
+        "rss_peak_bytes": max(rss),
+        "cpu_percent_one_core": 100 * (
+            (cpu_end.user + cpu_end.system) - (cpu_start.user + cpu_start.system)
+        ) / elapsed,
+        "bridge_children_cpu_seconds_lower_bound": adapter_cpu,
+        "bridge_children_rss_peak_bytes_lower_bound": adapter_rss_peak,
+    }
+    if activity is not None:
+        result["activity_actions"] = activity_count
+    return result
+
+
 def wait_for_window(process, errors, started):
     tree = ""
     while time.monotonic() - started < 30:
@@ -163,39 +289,95 @@ def wait_for_window(process, errors, started):
 
 def focus_window(process, window_id):
     deadline = time.monotonic() + 10
+    last_state = "foreground not observed"
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError("Desktop exited before focus")
         if sys.platform == "win32":
             import ctypes
             from ctypes import wintypes
+
             user32 = ctypes.WinDLL("user32", use_last_error=True)
             user32.GetForegroundWindow.restype = wintypes.HWND
             user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
-            user32.SetForegroundWindow(window_id)
-            if _same_windows_handle(user32.GetForegroundWindow(), window_id):
+            activated = user32.SetForegroundWindow(window_id)
+            foreground = user32.GetForegroundWindow()
+            foreground_value = getattr(foreground, "value", foreground) or 0
+            last_state = f"SetForegroundWindow={bool(activated)}, foreground=0x{int(foreground_value):x}"
+            if _same_windows_handle(foreground, window_id):
                 return
         elif sys.platform == "darwin":
             from AppKit import NSRunningApplication, NSWorkspace, NSApplicationActivateIgnoringOtherApps
+
             app = NSRunningApplication.runningApplicationWithProcessIdentifier_(process.pid)
             if app is not None:
                 app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
                 front = NSWorkspace.sharedWorkspace().frontmostApplication()
                 if front is not None and front.processIdentifier() == process.pid:
                     return
+                last_state = f"frontmost_pid={front.processIdentifier() if front is not None else 'none'}"
         else:
             try:
                 focused = subprocess.run(["xdotool", "windowfocus", "--sync", window_id],
                                          capture_output=True, text=True, timeout=1)
                 if focused.returncode == 0:
                     return
+                last_state = f"xdotool_exit={focused.returncode}: {focused.stderr.strip()}"
             except subprocess.TimeoutExpired:
-                pass
+                last_state = "xdotool_focus_timeout"
         time.sleep(0.1)
-    raise RuntimeError("Native window could not receive verified foreground focus; interactive desktop unavailable")
+    raise RuntimeError(
+        "Native window could not receive verified foreground focus; "
+        f"interactive desktop unavailable ({last_state})"
+    )
 
 
-def measure(binary: Path, temp: Path, env: dict[str, str], idle_seconds: float,
+def _minimize_window(process, window_id, timeout=5):
+    deadline = time.monotonic() + timeout
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+        user32.IsIconic.argtypes = (wintypes.HWND,)
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.ShowWindow(window_id, 6)  # SW_MINIMIZE
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            if user32.IsIconic(window_id):
+                return "Win32 SW_MINIMIZE"
+            time.sleep(0.1)
+    elif sys.platform == "darwin":
+        import Quartz
+
+        for pressed in (True, False):
+            event = Quartz.CGEventCreateKeyboardEvent(None, 46, pressed)  # ANSI M
+            if event is None:
+                raise RuntimeError("macOS could not create Command+M input")
+            Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
+            Quartz.CGEventPostToPid(process.pid, event)
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            if _mac_window(process.pid) is None:
+                return "macOS Command+M; window left on-screen list"
+            time.sleep(0.1)
+    else:
+        subprocess.run(["xdotool", "windowminimize", str(window_id)], check=True, timeout=3)
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            info = subprocess.run(["xwininfo", "-id", str(window_id)],
+                                  capture_output=True, text=True, timeout=3)
+            if info.returncode == 0 and "Map State: IsUnMapped" in info.stdout:
+                return "X11 windowminimize; Map State: IsUnMapped"
+            time.sleep(0.1)
+    raise RuntimeError("Native window manager did not confirm minimized state")
+
+
+def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float,
             *, online=None) -> dict:
     import psutil
 
@@ -214,49 +396,20 @@ def measure(binary: Path, temp: Path, env: dict[str, str], idle_seconds: float,
                 if not observed_ready.wait(timeout=15):
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
-                if sys.platform.startswith("linux"):
-                    # Actual keyboard input on the focused native window must
-                    # reach the real read endpoint; startup probe alone is not
-                    # evidence of native view interaction.
-                    deadline = time.monotonic() + 20
-                    while not observed_refresh.is_set() and time.monotonic() < deadline:
-                        if process.poll() is not None:
-                            raise RuntimeError("Desktop exited during keyboard refresh")
-                        subprocess.run(["xdotool", "key", "F5"], check=True, timeout=3)
-                        observed_refresh.wait(timeout=1)
-                    if not observed_refresh.is_set():
-                        raise RuntimeError("Native F5 refresh did not reach the isolated Hub")
-                    refresh_verified = True
+                _verified_refresh(process, observed_refresh)
+                refresh_verified = True
             monitored = psutil.Process(process.pid)
             time.sleep(2)
-            t0 = time.monotonic()
-            cpu0 = monitored.cpu_times()
-            rss = []
-            adapter_cpu = 0.0
-            adapter_rss_peak = 0
-            child_cpu: dict[tuple[int, float], float] = {}
-            while time.monotonic() - t0 < idle_seconds:
-                if process.poll() is not None:
-                    raise RuntimeError("Desktop exited during idle measurement")
-                rss.append(monitored.memory_info().rss)
-                live_child_rss = 0
-                # Sample transient bridge children separately. This is a lower
-                # bound on their CPU because short-lived processes can exit
-                # between samples; do not add it to exact desktop CPU.
-                for child in monitored.children(recursive=True):
-                    try:
-                        identity = (child.pid, child.create_time())
-                        cpu = child.cpu_times()
-                        now_cpu = cpu.user + cpu.system
-                        adapter_cpu += max(0.0, now_cpu - child_cpu.get(identity, 0.0))
-                        child_cpu[identity] = now_cpu
-                        live_child_rss += child.memory_info().rss
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        continue
-                adapter_rss_peak = max(adapter_rss_peak, live_child_rss)
-                time.sleep(min(0.1, max(0.01, idle_seconds - (time.monotonic() - t0))))
-            elapsed = time.monotonic() - t0
-            cpu1 = monitored.cpu_times()
+            idle = _sample_resources(process, monitored, sample_seconds)
+            if online is not None:
+                active_activity = lambda: _verified_refresh(process, observed_refresh)
+                active_verification = "each F5 followed by isolated Hub status request"
+            else:
+                active_activity = lambda: _send_refresh_key(process)
+                active_verification = "foreground F5 input injected; Hub absent"
+            active = _sample_resources(process, monitored, sample_seconds, activity=active_activity)
+            minimize_method = _minimize_window(process, window_id)
+            minimized = _sample_resources(process, monitored, sample_seconds)
             report = {
                 "method": ("Win32 owned visible window" if sys.platform == "win32"
                            else "macOS CoreGraphics owned visible window" if sys.platform == "darwin"
@@ -267,11 +420,13 @@ def measure(binary: Path, temp: Path, env: dict[str, str], idle_seconds: float,
                 "platform": platform.platform(), "machine": platform.machine(),
                 "glibc": platform.libc_ver(), "first_window_seconds": startup,
                 "first_adapter_ready_request_seconds": first_ready,
-                "idle_sample_seconds": elapsed, "idle_rss_mean_bytes": sum(rss) / len(rss),
-                "idle_rss_peak_bytes": max(rss),
-                "idle_cpu_percent_one_core": 100 * ((cpu1.user + cpu1.system) - (cpu0.user + cpu0.system)) / elapsed,
-                "sampled_bridge_children_cpu_seconds_lower_bound": adapter_cpu,
-                "sampled_bridge_children_rss_peak_bytes_lower_bound": adapter_rss_peak,
+                **{f"idle_{name}": value for name, value in idle.items()},
+                "active_method": "F5 refresh, at most once per second",
+                "active_verification": active_verification,
+                **{f"active_{name}": value for name, value in active.items()},
+                "minimize_method": minimize_method,
+                "minimized_window_verified": True,
+                **{f"minimized_{name}": value for name, value in minimized.items()},
             }
         finally:
             if process.poll() is None:
@@ -293,11 +448,11 @@ def measure(binary: Path, temp: Path, env: dict[str, str], idle_seconds: float,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--idle-seconds", type=float, default=60.0)
+    parser.add_argument("--sample-seconds", type=float, default=60.0)
     parser.add_argument("--online-hub-root", type=Path)
     args = parser.parse_args()
-    if args.idle_seconds <= 0:
-        parser.error("--idle-seconds must be positive")
+    if args.sample_seconds <= 0:
+        parser.error("--sample-seconds must be positive")
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="lah-desktop-smoke-") as directory:
         temp = Path(directory)
@@ -314,9 +469,9 @@ def main() -> int:
                 env["LOCAL_AI_HUB_ROOT"] = str(root)
                 env["LOCAL_AI_DESKTOP_PYTHON"] = sys.executable
                 env["LOCAL_AI_CONFIG"] = str(online[0])
-                report = measure(binary, temp, env, args.idle_seconds, online=online)
+                report = measure(binary, temp, env, args.sample_seconds, online=online)
         else:
-            report = measure(binary, temp, env, args.idle_seconds)
+            report = measure(binary, temp, env, args.sample_seconds)
         print(json.dumps(report, indent=2))
     return 0
 

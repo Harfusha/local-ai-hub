@@ -15,7 +15,7 @@ from local_ai_hub.agent_tasks import (
     TaskStatus,
 )
 from local_ai_hub.app import LocalAIApp
-from local_ai_hub import process_utils
+from local_ai_hub import git_worktrees
 from local_ai_hub.verification_rules import (
     _task_project_root,
     complete_task_with_project_rules,
@@ -41,7 +41,7 @@ def test_auto_worktree_path_is_task_project_root_over_source_and_context(
     ownership_path = tmp_path / "worktree-ownership.json"
     ownership_path.write_text(json.dumps(ownership), encoding="utf-8")
     monkeypatch.setattr(
-        process_utils,
+        git_worktrees,
         "_worktree_ownership_path",
         lambda _path: ownership_path,
         raising=False,
@@ -116,7 +116,7 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
     state_dir.mkdir()
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
         encoding="utf-8",
     )
@@ -203,7 +203,7 @@ def test_direct_task_complete_cannot_use_checkpoint_root_to_drop_lint_rule(
     state_dir.mkdir()
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
         encoding="utf-8",
     )

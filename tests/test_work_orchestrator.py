@@ -7,6 +7,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,6 +42,67 @@ def test_preview_postimages_recounts_hunk_line_counts(tmp_path):
     assert len(postimages) == 1
     newline = b"\r\n" if b"\r\n" in before else b"\n"
     assert postimages[0].data == newline.join((b"new", b"same")) + newline
+
+
+def test_work_order_inventory_is_root_scoped_paged_and_metadata_only(tmp_path):
+    import sqlite3
+
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    repo.mkdir()
+    other.mkdir()
+    orchestrator = WorkOrchestrator(
+        {"work_orchestrator": {"enabled": True}}, tmp_path / "state",
+        SimpleNamespace(), SimpleNamespace(), FakeLeases(), FakeArtifacts(),
+    )
+    with closing(sqlite3.connect(orchestrator.path)) as db:
+        for work_id, root, state, created in (
+            ("wo-new", repo, "queued", 30.0),
+            ("wo-old", repo, "complete", 20.0),
+            ("wo-other", other, "queued", 40.0),
+        ):
+            db.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,result_json,cancel_requested,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,0,?,?)",
+                (work_id, str(root), "private task", state,
+                 '{"private":"payload","task_id":"task-123"}' if work_id == "wo-new" else '{"private":"payload"}',
+                 '{"private":"result"}', created, created),
+            )
+        db.commit()
+
+    first = orchestrator.inventory(str(repo), limit=1)
+    second = orchestrator.inventory(str(repo), limit=1, offset=1)
+    queued = orchestrator.inventory(str(repo), status="queued", limit=25)
+    sorted_rows = orchestrator.inventory(str(repo), sort="state", descending=False, limit=25)
+
+    assert first == {"success": True, "work_orders": [
+        {"work_id": "wo-new", "state": "queued", "created_at": 30.0,
+         "updated_at": 30.0, "cancel_requested": False, "task_id": "task-123"},
+    ], "has_more": True, "next_offset": 1, "total": 2}
+    assert second["work_orders"][0]["work_id"] == "wo-old"
+    assert second["has_more"] is False and second["total"] == 2
+    assert [row["work_id"] for row in queued["work_orders"]] == ["wo-new"]
+    assert [row["work_id"] for row in sorted_rows["work_orders"]] == ["wo-old", "wo-new"]
+    assert "task" not in first["work_orders"][0] and "result" not in first["work_orders"][0]
+    orchestrator.close()
+
+
+def test_http_work_order_inventory_contract_is_bounded_and_exact(tmp_path):
+    valid = {"action": "inventory", "root": str(tmp_path), "status": "queued", "limit": 25,
+             "offset": 0, "sort": "updated_at", "descending": True}
+    http_server.Handler._validate_payload("/api/work-orders", valid)
+    for payload in (
+        {**valid, "extra": "not accepted"},
+        {**valid, "root": ""},
+        {**valid, "limit": True},
+        {**valid, "limit": 101},
+        {**valid, "offset": -1},
+        {**valid, "status": " queued"},
+        {**valid, "sort": "task"},
+        {**valid, "descending": "true"},
+    ):
+        with pytest.raises(http_server.RequestBodyError):
+            http_server.Handler._validate_payload("/api/work-orders", payload)
 
 
 def test_bounded_submit_validates_task_without_holding_work_order_write_lock(tmp_path, monkeypatch):
@@ -179,9 +242,17 @@ def config(state: Path):
 
 def init_repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"; root.mkdir()
+    local_hub = root / ".local-ai-hub"
+    local_hub.mkdir()
+    (local_hub / "project.json").write_text(
+        json.dumps({"schema_version": 1, "project_id": str(uuid.uuid4()), "mode": "shared"}),
+        encoding="utf-8",
+    )
+    (local_hub / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     (root / "a.txt").write_text("old\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", ".gitignore", "a.txt", ".local-ai-hub"], check=True)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-qm", "init"], check=True)
     return root
 
@@ -910,7 +981,7 @@ def test_integrated_profile_contains_notebook_safe_limits():
     assert p["preprocessing"]["idle_grace_seconds"] == 30.0
     assert p["code_intelligence"]["max_sessions_per_backend"] == 2
     assert p["headless"]["max_sessions_per_backend"] == 2
-    assert p["debug_traces"]["max_bytes"] == 134217728
+    assert "debug_traces" not in p
     assert p["work_orchestrator"]["max_pending_work_orders"] == 8
     assert p["work_orchestrator"]["worker_idle_seconds"] == 30
 
@@ -1005,6 +1076,40 @@ def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
         wo.close()
 
 
+def test_bounded_work_order_continuation_rejects_unknown_outcome_without_mutation(tmp_path):
+    import sqlite3
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    work_id = "work-order-unknown"
+    payload = {
+        "root": str(root), "task": "apply the change", "task_id": "task-unknown",
+        "acceptance_criteria": ["change is verified"], "mode": "bounded",
+    }
+    result = {"outcome_unknown": True, "task_barrier_status": "held"}
+    wo = WorkOrchestrator(
+        config(tmp_path), tmp_path / "state", FakeServices(""), None,
+        FakeLeases(), FakeArtifacts(),
+    )
+    try:
+        with closing(sqlite3.connect(wo.path)) as db:
+            db.execute(
+                "INSERT INTO work_orders(work_id,root,task,state,payload_json,result_json,cancel_requested,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,0,1,1)",
+                (work_id, str(root), payload["task"], "needs_agent", json.dumps(payload), json.dumps(result)),
+            )
+            db.commit()
+        response = wo.continue_work(work_id, "try again")
+        assert response["outcome_unknown"] is True
+        assert "unknown" in response["error"]
+        row = wo._row(work_id)
+        assert row["state"] == "needs_agent"
+        assert json.loads(row["payload_json"]) == payload
+        assert json.loads(row["result_json"]) == result
+    finally:
+        wo.close()
+
+
 class RepairServices(FakeServices):
     def __init__(self):
         super().__init__("")
@@ -1062,7 +1167,10 @@ def test_work_order_http_post_transport_routes_to_orchestrator(tmp_path):
     state_dir = tmp_path / "state"
     cfg = tmp_path / "config.toml"
     cfg.write_text(
-        f'''[server]
+        f'''[local_ai_hub]
+config_schema_version = 1
+
+[server]
 bind = "127.0.0.1"
 port = 11435
 state_dir = "{state_dir.as_posix()}"
@@ -1181,6 +1289,7 @@ def test_orchestrator_uses_verification_store_from_services(tmp_path):
 
 def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
     from local_ai_hub.agent_verification import VerificationReceipt
+    from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
@@ -1228,8 +1337,11 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
                 owner=task_owner,
                 checkpoint=SimpleNamespace(state_data={
                     "_agent_task_scope": {
-                        "version": 2,
+                        "version": 4,
+                        "project_id": project_scope_id(root),
+                        "worktree_id": worktree_scope_id(root),
                         "repo_root": str(root.resolve()),
+                        "snapshot_id": repository_snapshot_id(root),
                     },
                 }),
             )

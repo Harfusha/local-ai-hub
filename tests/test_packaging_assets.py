@@ -29,7 +29,7 @@ def test_authoritative_manifest_contains_all_runtime_assets():
     assert "repo-plan.v1.schema.json" in manifest["schemas"]
     assert "fp4_model_support.json" in manifest["data"]
 
-    assert manifest["ui_static"] == []
+    assert "ui_static" not in manifest
 
 
 def test_asset_loader_negative_cases():
@@ -61,7 +61,7 @@ def test_package_data_parity_in_pyproject_and_manifest():
 
     # MANIFEST.in parity
     assert "recursive-include src/local_ai_hub/grammars *.gbnf" in manifest_in
-    assert "prune src/local_ai_hub/ui_static" in manifest_in
+    assert "prune src/local_ai_hub/ui_static" not in manifest_in
     assert "recursive-include src/local_ai_hub/data *.json" in manifest_in
     assert "include src/local_ai_hub/automation_browser.js" in manifest_in
     assert "include src/local_ai_hub/defaults.toml" in manifest_in

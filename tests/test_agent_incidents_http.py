@@ -8,6 +8,7 @@ import pytest
 from local_ai_hub import http_server
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
+from local_ai_hub import http_post_agent_state
 from local_ai_hub.sqlite_support import connect_sqlite
 
 
@@ -34,34 +35,36 @@ def _post_incident(monkeypatch, tmp_path, record):
     return responses[0], store
 
 
-def test_recording_root_cause_does_not_invent_verified_fix(monkeypatch, tmp_path):
+def test_http_rejects_legacy_incident_record_without_mutating_store(monkeypatch, tmp_path):
     (status, payload), store = _post_incident(monkeypatch, tmp_path, {
         "message": "fixture operation failed",
         "operation_class": "command",
         "root_cause": "worker returned no patch",
     })
-    assert status == 200 and payload["success"] is True
-    incident = payload["incident"]
-    assert incident["root_cause"] == "worker returned no patch"
-    assert incident["resolved"] is False
-    assert incident["verified_fix"] is None
-    persisted = store.get(incident["incident_id"])
-    assert persisted is not None and persisted.resolved is False
-    assert persisted.verified_fix is None
+    assert status == 403 and payload["success"] is False
+    assert "scoped mutation contract" in payload["error"]
+    assert store.list_incidents() == []
 
 
-def test_recording_explicit_verified_fix_resolves_incident(monkeypatch, tmp_path):
-    (status, payload), store = _post_incident(monkeypatch, tmp_path, {
-        "message": "fixture operation failed",
-        "operation_class": "command",
-        "root_cause": "worker returned no patch",
-        "verified_fix": "validated retry on the same fixture",
-    })
-    assert status == 200 and payload["success"] is True
-    incident = payload["incident"]
-    assert incident["resolved"] is True
-    assert incident["verified_fix"] == "validated retry on the same fixture"
-    assert store.get(incident["incident_id"]).resolved is True
+def test_scoped_incident_list_uses_canonical_project_lookup(monkeypatch, tmp_path):
+    root = str(tmp_path.resolve())
+    store = SimpleNamespace(state_store=SimpleNamespace(enabled=True))
+    app = SimpleNamespace(agent_incidents=store)
+    monkeypatch.setattr(http_server, "APP", app)
+    calls = []
+    rows = [{"incident_id": "incident-1"}]
+    monkeypatch.setattr(http_post_agent_state, "_canonical_project_incidents",
+                        lambda actual_root, query, limit: calls.append((actual_root, query, limit)) or rows)
+    handler = object.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+
+    http_post_agent_state.handle_agent_state_incidents(
+        handler, {"action": "inventory", "root": root, "limit": 25},
+    )
+
+    assert calls == [(root, "", 25)]
+    assert responses == [(200, {"success": True, "negative_knowledge": rows, "incidents": rows})]
 
 
 def test_resolve_rejects_reserved_placeholder(tmp_path):
@@ -95,7 +98,8 @@ def test_http_record_rejects_reserved_verified_fix_placeholder(monkeypatch, tmp_
         "operation_class": "command",
         "verified_fix": "resolved",
     })
-    assert status == 400
+    assert status == 403
+    assert store.list_incidents() == []
     assert payload["terminal"] is True and payload["retryable"] is False
     assert store.list_incidents(root=str(tmp_path.resolve())) == []
 

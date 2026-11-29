@@ -97,7 +97,7 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     config = tmp_path / "config.toml"
-    project_root = Path(__file__).resolve().parents[1]
+    project_root = tmp_path
     config.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -120,14 +120,14 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         app.close()
 
 
-def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(live_api) -> None:
+def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(live_api, tmp_path: Path) -> None:
     from local_ai_hub.agent_identity import ScopeContext
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     from urllib.parse import urlencode
 
     app, client = live_api
-    root = str(Path(__file__).resolve().parents[1])
+    root = str(tmp_path)
     rootless = client.create_task({"goal": "Root is required"}, task_id="query-rootless")
     assert rootless["success"] is False
     assert rootless["error_code"] == "root_required"
@@ -146,7 +146,8 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
             "blockers": ["blocker-needle"],
         },
     })["success"]
-    assert client.create_task({"goal": "Newest unrelated task"}, task_id="query-other", root=root)["success"]
+    other = client.create_task({"goal": "Newest unrelated task"}, task_id="query-other", root=root)
+    assert other["success"], other
     repository_id = resolve_project_context(
         root, configured_state_dir(app.config)
     ).coordination_id
@@ -172,6 +173,42 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
     }
 
 
+@pytest.mark.parametrize(("query", "error_code"), [
+    ("", "root_required"), ("?root=all", "invalid_root"),
+    ("?root=__all__", "invalid_root"),
+])
+def test_http_task_get_requires_root_and_rejects_global_aliases(
+    live_api, query: str, error_code: str,
+) -> None:
+    _app, client = live_api
+
+    result = client.get(f"/api/agent-state/tasks{query}")
+
+    assert result.get("success") is False
+    assert result.get("error_code") == error_code
+    assert "tasks" not in result
+
+
+def test_rootless_task_get_never_reads_global_inventory(live_api, monkeypatch) -> None:
+    from local_ai_hub import http_server
+
+    app, client = live_api
+    calls = []
+    original_list_tasks = app.agent_tasks.list_tasks
+    monkeypatch.setattr(client, "_request_scope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(http_server.Handler, "_require_authorized", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        app.agent_tasks,
+        "list_tasks",
+        lambda **kwargs: calls.append(kwargs) or original_list_tasks(**kwargs),
+    )
+
+    result = client.get("/api/agent-state/tasks")
+
+    assert result.get("error_code") == "root_required"
+    assert calls == []
+
+
 def test_http_task_query_skips_stale_matches_before_page_limit(live_api) -> None:
     from local_ai_hub.agent_tasks import GoalContract
     from local_ai_hub.sqlite_support import connect_sqlite
@@ -195,11 +232,11 @@ def test_http_task_query_skips_stale_matches_before_page_limit(live_api) -> None
     assert [task.task_id for task in matches.tasks] == ["fresh-match"]
 
 
-def test_http_task_query_rejects_non_string_payload(live_api) -> None:
+def test_http_task_query_rejects_non_string_payload(live_api, tmp_path: Path) -> None:
     _app, client = live_api
 
     result = client.post("/api/agent-state/tasks", {
-        "action": "list", "query": ["needle"], "root": str(Path(__file__).resolve().parents[1]),
+        "action": "list", "query": ["needle"], "root": str(tmp_path),
     })
 
     assert result["success"] is False
@@ -208,7 +245,7 @@ def test_http_task_query_rejects_non_string_payload(live_api) -> None:
     assert "query" in result["error"].lower()
 
 
-def test_http_task_query_surfaces_scan_truncation(live_api, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_http_task_query_surfaces_scan_truncation(live_api, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     app, client = live_api
     monkeypatch.setattr(
         app.agent_tasks,
@@ -216,7 +253,7 @@ def test_http_task_query_surfaces_scan_truncation(live_api, monkeypatch: pytest.
         lambda **_kwargs: TaskPage(query_truncated=True),
     )
 
-    result = client.list_tasks(query="needle", root=str(Path(__file__).resolve().parents[1]))
+    result = client.list_tasks(query="needle", root=str(tmp_path))
 
     assert result["success"] is True
     assert result["tasks"] == []
@@ -240,3 +277,6 @@ def test_count_matches_task_list_status_and_staleness_filters(store: TaskStore) 
     assert store.count(TaskStatus.ACTIVE, include_stale=False) == len(
         store.list_tasks(status=TaskStatus.ACTIVE, include_stale=False).tasks
     )
+    summary = store.list_tasks(include_counts=True)
+    assert summary.total_count == 2
+    assert summary.active_count == 1

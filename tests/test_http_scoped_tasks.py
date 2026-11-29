@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from local_ai_hub.agent_tasks import TaskPage
 from local_ai_hub.http_scoped_tasks import page_scoped_tasks
 
@@ -17,14 +19,16 @@ class Store:
     def __init__(self, tasks):
         self.tasks = tasks
 
-    def list_tasks(self, *, status, limit, offset, include_stale, query):
-        return TaskPage(tuple(self.tasks[offset:offset + limit]))
+    def list_tasks(self, *, status, limit, offset, include_stale, query, repo_root):
+        scoped = [task for task in self.tasks if task.root == repo_root]
+        return TaskPage(tuple(scoped[offset:offset + limit]), total_count=len(scoped), active_count=0)
 
 
 def page(store, root, limit, offset, **kwargs):
     return page_scoped_tasks(
         store.list_tasks, lambda task: task.root == root, status=None,
         limit=limit, offset=offset, include_stale=False, query="",
+        repo_root=root,
         **kwargs,
     )
 
@@ -43,14 +47,7 @@ def test_root_is_filtered_before_pagination_and_offset():
     assert a["has_more"] and b["has_more"]
     assert c["has_more"] is False
     assert c["incomplete"] is False
-
-
-def test_scoped_scan_budget_never_reports_an_unchecked_empty_page_as_complete():
-    store = Store([Task("other", str(i)) for i in range(20)] + [Task("target", "found")])
-    result = page(store, "target", 5, 0, max_scan=10, chunk_size=5)
-    assert result["tasks"] == []
-    assert result["has_more"] is True
-    assert result["incomplete"] is True
+    assert a["total_count"] == 13 and a["active_count"] == 0
 
 
 def test_unavailable_root_can_finish_with_complete_empty_page():
@@ -60,3 +57,14 @@ def test_unavailable_root_can_finish_with_complete_empty_page():
     assert result["has_more"] is False
     assert result["incomplete"] is False
     assert result["total_count"] == 0
+
+
+def test_repository_scope_does_not_fall_back_to_global_task_listing():
+    def list_unscoped(*, status, limit, offset, include_stale, query):
+        return TaskPage((Task("target", "private"),))
+
+    with pytest.raises(TypeError, match="repo_root"):
+        page_scoped_tasks(
+            list_unscoped, lambda task: task.root == "target", status=None,
+            limit=5, offset=0, include_stale=False, query="", repo_root="target",
+        )

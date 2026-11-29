@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .agent_task_models import ConcurrentTaskUpdateError
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -17,6 +18,12 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
             "terminal": True,
             "retryable": False,
         }); return
+    response_budget = payload.get("response_budget_tokens")
+    if type(response_budget) is int and response_budget > 0:
+        if response_budget < 128:
+            self._send(400, {"success": False, "error": "response_budget_tokens must be at least 128",
+                             "terminal": True, "retryable": False}); return
+        payload["response_budget_tokens"] = response_budget
     if "handoff_resume" in payload and action != "create":
         self._send(400, {"success": False, "error": "handoff_resume is only supported for task creation",
                          "terminal": True, "retryable": False}); return
@@ -274,12 +281,51 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         if not task:
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
         self._send(200, {"success": True, "task": task.to_dict()}); return
+    if action == "revise":
+        contract_data = payload.get("contract")
+        context_data = payload.get("context")
+        expected_revision = payload.get("expected_revision")
+        contract_fields = {
+            "goal", "description", "acceptance_criteria", "scope", "non_goals",
+            "constraints", "risk_profile", "slo_profile",
+        }
+        if type(contract_data) is not dict or set(contract_data) != contract_fields:
+            self._send(400, {"success": False, "error": "contract must be a canonical object", "terminal": True, "retryable": False}); return
+        try:
+            contract = services_module.GoalContract.from_dict(contract_data)
+        except (TypeError, ValueError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+        session_id = None
+        if context_data is not None:
+            if (type(context_data) is not dict or set(context_data) != {"session_id"}
+                    or type(context_data["session_id"]) is not str):
+                self._send(400, {"success": False, "error": "context must contain only a string session_id", "terminal": True, "retryable": False}); return
+            session_id = context_data["session_id"]
+        if type(expected_revision) is not int or expected_revision < 1:
+            self._send(400, {"success": False, "error": "expected_revision must be a positive contract revision", "terminal": True, "retryable": False}); return
+        try:
+            task = services_module.APP.agent_tasks.revise_contract(
+                task_id, contract, actor=actor, reason=payload.get("reason"),
+                expected_revision=expected_revision, session_id=session_id,
+            )
+            self._send(200, {"success": True, "task": task.to_dict()}); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, {"success": False, "error": str(exc), "error_code": "task_contract_conflict", "terminal": True, "retryable": False}); return
+        except PermissionError as exc:
+            self._send(403, {"success": False, "error": str(exc), "error_code": "task_owner_mismatch", "terminal": True, "retryable": False}); return
+        except KeyError as exc:
+            self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+        except (ValueError, services_module.InvalidTransitionError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "transition":
         target_status_str = str(payload.get("status", "")).strip().lower()
         try:
             target_status = services_module.TaskStatus(target_status_str)
         except ValueError:
             self._send(400, {"success": False, "error": f"invalid status {target_status_str}", "terminal": True, "retryable": False}); return
+        expected_binding = payload.get("expected_binding")
+        if expected_binding is not None and target_status is not services_module.TaskStatus.CANCELLED:
+            self._send(400, {"success": False, "error": "expected_binding is supported only for cancellation", "terminal": True, "retryable": False}); return
         checkpoint_data = payload.get("checkpoint")
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return
@@ -291,6 +337,10 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 reason=str(payload.get("reason", "")),
                 actor=actor,
                 idempotency_key=idempotency_key,
+                expected_binding=expected_binding,
+                expected_root=(str(payload.get("expected_root", payload.get("root", "")))
+                               if expected_binding is not None else None),
+                expected_criteria=payload.get("expected_criteria") if expected_binding is not None else None,
                 checkpoint=checkpoint,
                 response_budget_tokens=payload.get("response_budget_tokens"),
             )
@@ -303,6 +353,8 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                                     "required_tokens": exc.required_tokens,
                                     "unit": "estimated_tokens"},
             }); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, {"success": False, "error": str(exc), "error_code": "task_binding_conflict", "terminal": True, "retryable": False}); return
         except (KeyError, ValueError, services_module.CompletionGateError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action in {"claim", "adopt"}:
@@ -386,6 +438,7 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 **({"operator_waiver": payload["operator_waiver"]} if "operator_waiver" in payload else {}),
                 **({"expected_criteria": payload["expected_criteria"]} if "expected_criteria" in payload else {}),
                 **({"expected_binding": payload["expected_binding"]} if "expected_binding" in payload else {}),
+                **({"expected_root": payload["expected_root"]} if "expected_root" in payload else {}),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except services_module.CheckpointResponseBudgetError as exc:
@@ -436,6 +489,10 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 response_budget_tokens=payload.get("response_budget_tokens"),
                 actor=actor,
                 idempotency_key=idempotency_key,
+                expected_binding=payload.get("expected_binding"),
+                expected_root=payload.get("expected_root"),
+                expected_criteria=payload.get("expected_criteria"),
+                expected_revision=payload.get("expected_revision"),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except KeyError as exc:
@@ -454,6 +511,8 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                     "unit": "estimated_tokens",
                 },
             }); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except services_module.CompletionGateError as exc:
@@ -487,6 +546,9 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 actor=actor,
                 idempotency_key=idempotency_key,
                 response_budget_tokens=payload.get("response_budget_tokens"),
+                expected_binding=payload.get("expected_binding"),
+                expected_root=payload.get("expected_root"),
+                expected_criteria=payload.get("expected_criteria"),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except KeyError as exc:
@@ -499,6 +561,8 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                                     "required_tokens": exc.required_tokens,
                                     "unit": "estimated_tokens"},
             }); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "heartbeat":

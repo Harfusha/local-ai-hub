@@ -149,6 +149,7 @@ def _migrate_v0_to_v1(text: str, data: dict[str, Any], path: Path) -> str:
         _set_table_value(lines, "telemetry", name, value)
     _remove_tables(lines, _LEGACY_TABLES)
     _remove_table_key(lines, "features", "dashboard")
+    _remove_table_key(lines, "monitoring", "dashboard_enabled")
     _set_table_value(lines, "local_ai_hub", "config_schema_version", CURRENT_CONFIG_VERSION)
     migrated = "".join(lines)
     verified = _parse(migrated, path)
@@ -159,21 +160,31 @@ def _migrate_v0_to_v1(text: str, data: dict[str, Any], path: Path) -> str:
         raise ConfigMigrationError("config migration did not remove every retired debug_traces table")
     if verified.get("local_ai_hub", {}).get("config_schema_version") != CURRENT_CONFIG_VERSION:
         raise ConfigMigrationError("config migration did not write the current schema version")
-    if isinstance(verified.get("features"), dict) and "dashboard" in verified["features"]:
-        raise ConfigMigrationError("config migration did not remove the retired features.dashboard flag")
+    verified_features = verified.get("features", {})
+    verified_monitoring = verified.get("monitoring", {})
+    if (isinstance(verified_features, dict) and "dashboard" in verified_features) or (
+        isinstance(verified_monitoring, dict) and "dashboard_enabled" in verified_monitoring
+    ):
+        raise ConfigMigrationError("config migration did not remove retired dashboard settings")
     return migrated
 
 
-def _remove_retired_dashboard_feature(text: str, data: dict[str, Any], path: Path) -> str:
+def _remove_retired_dashboard_settings(text: str, data: dict[str, Any], path: Path) -> str:
     features = data.get("features", {})
     if not isinstance(features, dict):
         raise ConfigMigrationError("config migration requires [features] to be a table")
+    monitoring = data.get("monitoring", {})
+    if not isinstance(monitoring, dict):
+        raise ConfigMigrationError("config migration requires [monitoring] to be a table")
     lines = text.splitlines(keepends=True)
     _remove_table_key(lines, "features", "dashboard")
+    _remove_table_key(lines, "monitoring", "dashboard_enabled")
     migrated = "".join(lines)
     verified = _parse(migrated, path)
     if isinstance(verified.get("features"), dict) and "dashboard" in verified["features"]:
         raise ConfigMigrationError("config migration did not remove the retired features.dashboard flag")
+    if isinstance(verified.get("monitoring"), dict) and "dashboard_enabled" in verified["monitoring"]:
+        raise ConfigMigrationError("config migration did not remove the retired monitoring.dashboard_enabled flag")
     return migrated
 
 
@@ -210,12 +221,15 @@ def _migrate_config_file(config_path: Path | str) -> dict[str, Any]:
         isinstance(data.get("observability"), dict) and "debug_traces" in data["observability"]
     )
     features = data.get("features", {})
-    has_retired_dashboard = isinstance(features, dict) and "dashboard" in features
+    monitoring = data.get("monitoring", {})
+    has_retired_dashboard = (isinstance(features, dict) and "dashboard" in features) or (
+        isinstance(monitoring, dict) and "dashboard_enabled" in monitoring
+    )
     if raw_version == CURRENT_CONFIG_VERSION:
         if has_legacy:
             raise ConfigMigrationError("current config schema contains retired debug_traces tables; config unchanged")
         if has_retired_dashboard:
-            migrated = _remove_retired_dashboard_feature(text, data, path)
+            migrated = _remove_retired_dashboard_settings(text, data, path)
         else:
             return {"status": "current", "version": CURRENT_CONFIG_VERSION, "backups": []}
     else:

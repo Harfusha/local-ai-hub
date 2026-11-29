@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -9,6 +10,7 @@ import uuid
 
 from .agent_events import AgentEvent
 from .agent_task_models import (
+    ConcurrentTaskUpdateError,
     TaskCheckpoint,
     TaskState,
     TaskStatus,
@@ -21,6 +23,48 @@ from .agent_task_models import (
 TaskStore = None
 
 
+def _validate_expected_task_binding(
+    current: TaskState,
+    actor: str,
+    expected_binding: Mapping[str, Any] | None,
+    expected_root: str | None,
+    expected_criteria: Sequence[str] | None,
+) -> None:
+    if expected_binding is None:
+        if expected_root is not None or expected_criteria is not None:
+            raise ValueError("expected_root and expected_criteria require expected_binding")
+        return
+    if (
+        not isinstance(expected_binding, Mapping)
+        or set(expected_binding) != {"goal", "session_id"}
+        or any(not isinstance(value, str) or not value or value != value.strip() or "\x00" in value
+               for value in expected_binding.values())
+        or not isinstance(expected_root, str)
+        or not expected_root
+        or expected_root != expected_root.strip()
+        or "\x00" in expected_root
+        or not isinstance(expected_criteria, Sequence)
+        or isinstance(expected_criteria, (str, bytes))
+        or not expected_criteria
+        or any(not isinstance(item, str) or not item or item != item.strip() for item in expected_criteria)
+        or len(set(expected_criteria)) != len(expected_criteria)
+    ):
+        raise ValueError("session-bound task mutation requires exact goal, session, root, and criteria")
+    if (
+        current.owner != actor
+        or current.contract.goal != expected_binding["goal"]
+        or current.context.session_id != expected_binding["session_id"]
+        or current.contract.acceptance_criteria != tuple(expected_criteria)
+    ):
+        raise ConcurrentTaskUpdateError("task owner or session binding does not match")
+    try:
+        expected_canonical_root = _canonical_repository_root(expected_root)
+    except ValueError:
+        raise
+    if _task_scope_root(current) != expected_canonical_root:
+        raise ConcurrentTaskUpdateError("task root binding does not match")
+
+
 class TaskMutationMixin:
     def checkpoint(
         self,
@@ -31,6 +75,10 @@ class TaskMutationMixin:
         capture_files: bool = False,
         actor: str = "agent",
         idempotency_key: str = "",
+        expected_binding: Mapping[str, Any] | None = None,
+        expected_root: str | None = None,
+        expected_criteria: Sequence[str] | None = None,
+        expected_revision: float | None = None,
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
     ) -> TaskState:
@@ -43,19 +91,37 @@ class TaskMutationMixin:
         current = self.get(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
+        if expected_revision is not None and (
+            isinstance(expected_revision, bool)
+            or not isinstance(expected_revision, (int, float))
+            or (isinstance(expected_revision, float) and not math.isfinite(expected_revision))
+            or expected_revision < 0
+        ):
+            raise ValueError("expected_revision must be a finite non-negative number")
 
         checkpoint = _preserve_checkpoint_memory_state(
             current.checkpoint.state_data,
             checkpoint,
             allow_server_memory_refresh=_allow_server_memory_refresh,
         )
+        state_data = dict(checkpoint.state_data)
+        state_data.pop("memory_audit_pending", None)
+        memory = state_data.get("memory_context")
+        if (isinstance(memory, Mapping)
+                and (bool(memory.get("items")) or bool(memory.get("warnings")))
+                and "memory_audit" not in state_data):
+            state_data["memory_audit_pending"] = True
+        if state_data != dict(checkpoint.state_data):
+            checkpoint = replace(checkpoint, state_data=state_data)
         if not _allow_server_memory_refresh:
-            self._validate_memory_audit(replace(current, checkpoint=checkpoint))
+            self._validate_memory_audit(replace(current, checkpoint=checkpoint), require_audit=False)
 
         return self._persist_checkpoint(
             current, checkpoint, capture_files=capture_files,
             actor=actor, idempotency_key=idempotency_key,
             response_budget_tokens=response_budget_tokens,
+            expected_revision=expected_revision,
             _prepared_updated_at=_prepared_updated_at,
             _allow_server_memory_refresh=_allow_server_memory_refresh,
         )
@@ -69,6 +135,7 @@ class TaskMutationMixin:
         capture_files: bool = False,
         actor: str = "agent",
         idempotency_key: str = "",
+        expected_revision: float | None = None,
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
     ) -> TaskState:
@@ -146,6 +213,7 @@ class TaskMutationMixin:
             updated,
             event,
             allow_server_memory_refresh=_allow_server_memory_refresh,
+            expected_revision=expected_revision,
         )
         try:
             from .repo_plan.host_adapters import (
@@ -437,12 +505,16 @@ class TaskMutationMixin:
         actor: str = "agent",
         idempotency_key: str = "",
         response_budget_tokens: int | None = None,
+        expected_binding: Mapping[str, Any] | None = None,
+        expected_root: str | None = None,
+        expected_criteria: Sequence[str] | None = None,
     ) -> TaskState:
         current = self.get(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
         resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
-        if current.status == TaskStatus.ACTIVE and idempotency_key:
+        if current.status == TaskStatus.ACTIVE and idempotency_key and expected_binding is None:
             return self._replay_same_status_transition(
                 task_id,
                 TaskStatus.ACTIVE,
@@ -491,6 +563,9 @@ class TaskMutationMixin:
             checkpoint=resumed_checkpoint,
             response_budget_tokens=response_budget_tokens,
             _allow_server_memory_refresh=True,
+            expected_binding=expected_binding,
+            expected_root=expected_root,
+            expected_criteria=expected_criteria,
         )
 
     def heartbeat(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -389,7 +390,7 @@ def test_capture_enrichment_rechecks_selective_wire_budget_before_checkpoint_com
     }
     current = replace(task, checkpoint=TaskCheckpoint(state_data={"memory_context": memory}))
     monkeypatch.setattr(store, "get", lambda task_id: current)
-    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task: None)
+    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task, **_kwargs: None)
 
     captured = tmp_path / "large-source.txt"
     captured.write_text("source detail " * 5000, encoding="utf-8")
@@ -434,7 +435,7 @@ def test_budget_watchdog_preflights_failed_state_with_preserved_checkpoint(store
     task = store.create(contract_with_criteria(), task_context(), task_id="preflight-watchdog")
     current = replace(task, status=TaskStatus.ACTIVE, checkpoint=old_checkpoint)
     monkeypatch.setattr(store, "get", lambda task_id: current)
-    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task: None)
+    monkeypatch.setattr(store, "_validate_memory_audit", lambda _task, **_kwargs: None)
     store.policy_engine = SimpleNamespace(
         get_budget=lambda _task_id: SimpleNamespace(
             is_exhausted=lambda: True, used_tokens=1, max_tokens=1,
@@ -479,10 +480,17 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
         '[verification_rules]\ntests = ["test"]\n',
         encoding="utf-8",
     )
+    project_dir = root / ".local-ai-hub"
+    project_dir.mkdir()
+    (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (project_dir / "project.json").write_text(
+        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
+        encoding="utf-8",
+    )
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T08 test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t08-test@example.invalid"], cwd=root, check=True)
-    subprocess.run(["git", "add", ".local-ai.toml"], cwd=root, check=True)
+    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "test project config"], cwd=root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
@@ -609,6 +617,36 @@ def test_task_creation_and_retrieval(store: TaskStore):
     assert fetched is not None
     assert fetched.task_id == "t-1"
     assert fetched.contract.goal == "Implement feature"
+
+
+def test_same_task_session_create_is_idempotent_across_task_stores(store: TaskStore):
+    task_id = "opencode-task-session"
+    context = replace(task_context(), task_id=task_id, session_id="ses_open_code_1")
+    contract = contract_with_criteria("same goal", "same criterion")
+    idempotency_key = f"create-{task_id}"
+    db_path = store.state_store.db_path
+    writers = (
+        TaskStore(AgentStateStore(db_path)),
+        TaskStore(AgentStateStore(db_path)),
+    )
+    barrier = threading.Barrier(2)
+
+    def create_one(writer: TaskStore):
+        barrier.wait(timeout=5)
+        return writer.create(
+            contract,
+            context,
+            task_id=task_id,
+            idempotency_key=idempotency_key,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(create_one, writers))
+
+    assert [result.task_id for result in results] == [task_id, task_id]
+    assert results[0] == results[1]
+    events = store.state_store.events(f"task:{task_id}")
+    assert [event.kind for event in events] == ["task.created"]
 
 
 

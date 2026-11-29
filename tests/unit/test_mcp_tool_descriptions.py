@@ -45,7 +45,7 @@ def test_artifact_description_preserves_lean_and_full_contracts() -> None:
     full = describe_artifact(False, actions, lambda tool: f" [trigger:{tool}]")
 
     assert "Actions: get, slice, source." in lean
-    assert "workspace-confined" in lean
+    assert "root-confined" in lean
     assert "[trigger:local_ai_artifact]" in lean
     assert "Evidence IDs start with E." in full
     assert "source or evidence text is required" in full
@@ -126,6 +126,7 @@ def test_coord_description_keeps_agent_os_and_reservation_contracts() -> None:
                 "gpu_reservation_release",
                 "gpu_reservation_release_authorized",
                 "gpu_capacity_lease_release",
+                "laya_decision",
                 "plan_list",
                 "curate_dataset",
             )
@@ -150,7 +151,7 @@ def test_coord_description_keeps_agent_os_and_reservation_contracts() -> None:
     assert "single_agent" in description
     assert "never launches agents" in description
     assert "gap_code:'unresolved_evidence_gap'" in description
-    assert "memory choices require matching task-scoped source_record_ids" in description
+    assert "taskless memory choices require matching repository-scoped source_record_ids" in description
     assert "advisory only" in description
     assert "not_used_reason" in description
     assert "persisted real `session_id`" in description
@@ -207,7 +208,7 @@ def test_repo_description_keeps_disabled_and_lean_contracts() -> None:
     assert "adaptive context fuses deterministic/indexed evidence" in lean
     assert "fragment exceeds the 512-token review budget" in lean
     assert "exclude generated/minified files" in lean
-    assert "`solve` accepts only `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, and `staged`" in lean
+    assert "`solve` accepts only `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, and optional real Agent OS `task_id`" in lean
     assert "Do not pass `phase`, `focus`, `evidence`, or `context` to `solve`" in lean
     assert "Actions: search, code_index, context, solve, review_diff" in lean
 

@@ -166,3 +166,51 @@ def test_workspace_copyback_fails_closed_when_job_empty_is_unknown(monkeypatch):
 
     assert session.state == "cleanup_failed"
     assert calls == ["job"]
+
+
+def _cleanup_session(tmp_path, *, workspace_snapshot=None):
+    profile_name = "LAH-OC-0123456789ABCDEF0123456789ABCDEF"
+    stage = tmp_path / "Packages" / profile_name / "AC" / "Temp" / (
+        "workspace-0123456789abcdef0123456789abcdef"
+    )
+    stage.mkdir(parents=True)
+    session = object.__new__(ManagedAppContainerProcessSession)
+    session.profile = type("Profile", (), {"name": profile_name, "close": lambda self: None})()
+    session.stage = stage
+    session.stage_handle = None
+    session.job_handle = 0
+    session.state = "exited"
+    session.pipe_thread = None
+    session.pipe_listener = None
+    session.secret = b"s" * 32
+    session.workspace_snapshot = workspace_snapshot
+    session.workspace_finalized = False
+    session.bridge_port_path = stage / "bridge-0123456789abcdef0123456789abcdef.port"
+    (stage / "opencode.json").write_text('{"secret":"temporary"}', encoding="utf-8")
+    session.bridge_port_path.write_text("12345", encoding="ascii")
+    return session
+
+
+def test_session_close_deletes_clean_stage_and_session_secret_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    session = _cleanup_session(tmp_path)
+
+    session.close()
+
+    assert session.secret == b""
+    assert session.state == "closed"
+    assert not session.stage.exists()
+
+
+def test_session_close_preserves_unfinalized_workspace_but_removes_secret_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    session = _cleanup_session(tmp_path, workspace_snapshot=object())
+    recoverable = session.stage / "work.txt"
+    recoverable.write_text("keep", encoding="utf-8")
+
+    session.close()
+
+    assert session.secret == b""
+    assert session.state == "closed"
+    assert recoverable.read_text(encoding="utf-8") == "keep"
+    assert list(session.stage.iterdir()) == [recoverable]

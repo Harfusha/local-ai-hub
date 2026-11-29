@@ -1336,11 +1336,8 @@ class HardwareBenchmarkRunner:
             ttft_ms = latest.get("ttft_ms")
             call_latency_ms = latest.get("call_latency_ms")
             latency_basis = latest.get("latency_basis")
-            if call_latency_ms is None and latest.get("streaming") is False and isinstance(ttft_ms, (int, float)):
-                # Older non-streaming records stored full-call latency in ttft_ms.
-                call_latency_ms = ttft_ms
+            if latest.get("streaming") is False:
                 ttft_ms = None
-                latency_basis = latency_basis or "full_call"
             return {
                 "available": True,
                 "model": latest.get("model", ""),

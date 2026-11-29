@@ -218,6 +218,7 @@ class AsyncJobManager:
                         )""")
                         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_async_jobs_active_dedupe ON async_jobs(request_hash) WHERE state IN ('queued','running')")
                         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_async_jobs_request_id ON async_jobs(json_extract(payload_json, '$.request_id')) WHERE json_valid(payload_json) AND json_type(payload_json, '$.request_id')='text' AND json_extract(payload_json, '$.request_id')<>''")
+                        con.execute("CREATE INDEX IF NOT EXISTS idx_async_jobs_root_created ON async_jobs(json_extract(payload_json, '$.root'), created_at DESC, job_id DESC) WHERE json_valid(payload_json)")
             retry_busy(_setup, retries=5, base_delay_seconds=0.02)
             self._initialized = True
 
@@ -1101,6 +1102,16 @@ class AsyncJobManager:
             metadata["status_code"] = status_code
         return metadata
 
+    @staticmethod
+    def _safe_retry_allowed(action: str, state: str, failure: dict[str, Any]) -> bool:
+        return (
+            state == "failed"
+            and action in {"review", "review_diff"}
+            and failure.get("error_code") == "scheduler_queue_full"
+            and failure.get("safe_to_retry") is True
+            and failure.get("outcome_unknown") is not True
+        )
+
     def submit(self, action: str, payload: dict[str, Any], *, dispatch_delay_seconds: float = 0.0, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)
         if self._shutdown.is_set():
@@ -1845,6 +1856,49 @@ class AsyncJobManager:
                 }
             return self.executor(action, payload)
 
+    def retry(self, job_id: str, root: str, **fields: Any) -> dict[str, Any]:
+        self._reject_retired_fields(fields)
+        if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 200:
+            return {"success": False, "error": "invalid async job id", "terminal": True, "retryable": False}
+        if not isinstance(root, str) or not root.strip() or not Path(root).is_absolute():
+            return {"success": False, "error": "retry requires an absolute repository root", "terminal": True, "retryable": False}
+        try:
+            root_path = Path(root).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            return {"success": False, "error": "retry repository root is unavailable", "terminal": True, "retryable": False}
+        if not root_path.is_dir():
+            return {"success": False, "error": "retry repository root is unavailable", "terminal": True, "retryable": False}
+        row = self._row(job_id)
+        if row is None:
+            return {"success": False, "error": "async job not found", "terminal": True, "retryable": False}
+        if float(row["expires_at"]) <= time.time():
+            return self._expired_job_response(job_id, str(row["state"]), str(row["error"] or ""), str(row["result_json"] or ""))
+        try:
+            payload = json.loads(str(row["payload_json"] or "{}"))
+            failure = json.loads(str(row["result_json"] or "{}"))
+        except (TypeError, ValueError):
+            payload, failure = None, None
+        if not isinstance(payload, dict) or not isinstance(failure, dict):
+            return {"success": False, "error": "stored retry record is invalid", "terminal": True, "retryable": False}
+        try:
+            job_root = Path(str(payload.get("root") or "")).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            job_root = None
+        if job_root != root_path:
+            return {"success": False, "error": "async job not found in selected repository", "terminal": True, "retryable": False}
+        if str(row["state"]) == "outcome_unknown" or failure.get("outcome_unknown") is True:
+            return {"success": False, "job_id": job_id, "state": "outcome_unknown", "outcome_unknown": True, "error": "inspect and reconcile unknown outcome before retrying", "terminal": True, "retryable": False}
+        action = str(row["action"])
+        if not self._safe_retry_allowed(action, str(row["state"]), failure):
+            return {"success": False, "job_id": job_id, "error": "async job is not eligible for safe retry", "terminal": True, "retryable": False}
+        payload.pop("request_id", None)
+        payload.pop(self.REQUEST_ID_SUPPLIED_MARKER, None)
+        payload["request_id"] = uuid.uuid5(uuid.NAMESPACE_URL, f"local-ai-hub:async-retry:{job_id}").hex
+        result = self.submit(action, payload)
+        if result.get("success") is True:
+            return {**result, "retried_from_job_id": job_id}
+        return result
+
     def status(self, job_id: str, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)
         self._cancel_jobs_blocked_by_mode(self._operational_mode_snapshot())
@@ -1909,6 +1963,106 @@ class AsyncJobManager:
         result["admission_state"] = result["admission"]["state"]
         if "trace_id" in row.keys(): result["trace_id"] = str(row["trace_id"] or "")
         return result
+
+    def inventory(
+        self, root: str, *, state: str = "", action: str = "", since_seconds: int = 0,
+        limit: int = 50, offset: int = 0, sort: str = "created_at", descending: bool = True,
+    ) -> dict[str, Any]:
+        if not self.enabled:
+            return {"success": False, "unsupported": True, "error": "async jobs disabled", "terminal": True, "retryable": False}
+        if not isinstance(root, str) or not root.strip() or not Path(root).is_absolute():
+            raise ValueError("async-job inventory requires an absolute repository root")
+        root_path = Path(root).expanduser().resolve(strict=True)
+        if not root_path.is_dir():
+            raise ValueError("async-job inventory root must be a directory")
+        if (not isinstance(state, str) or len(state) > 32 or state != state.strip()
+                or "\x00" in state or (state and state not in self.TERMINAL_STATES | {"queued", "running"})):
+            raise ValueError("invalid async-job state filter")
+        if not isinstance(action, str) or len(action) > 32 or action != action.strip() or "\x00" in action:
+            raise ValueError("invalid async-job action filter")
+        if action and action not in self.ACTIONS:
+            raise ValueError("invalid async-job action filter")
+        if type(since_seconds) is not int or since_seconds not in {0, 3600, 86400, 604800, 2592000}:
+            raise ValueError("invalid async-job time filter")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("async-job inventory limit must be between 1 and 100")
+        if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+            raise ValueError("invalid async-job inventory offset")
+        sort_column = ({
+            "created_at": "j.created_at", "updated_at": "j.updated_at",
+            "state": "j.state", "action": "j.action",
+        }.get(sort) if isinstance(sort, str) else None)
+        if sort_column is None or type(descending) is not bool:
+            raise ValueError("invalid async-job inventory sort")
+        now = time.time()
+        filters = [
+            "json_valid(j.payload_json)",
+            "json_type(j.payload_json,'$.root')='text'",
+            "json_extract(j.payload_json,'$.root')=?",
+        ]
+        values: list[Any] = [str(root_path)]
+        if state:
+            filters.append("j.state=?")
+            values.append(state)
+        if action:
+            filters.append("j.action=?")
+            values.append(action)
+        if since_seconds:
+            filters.append("j.created_at>=?")
+            values.append(now - since_seconds)
+        where = " AND ".join(filters)
+        direction = "DESC" if descending else "ASC"
+        with closing(self._connect()) as con:
+            con.row_factory = sqlite3.Row
+            total = int(con.execute(f"SELECT COUNT(*) FROM async_jobs AS j WHERE {where}", values).fetchone()[0])
+            rows = con.execute(
+                "SELECT j.job_id,j.action,j.state,j.created_at,j.updated_at,j.attempts,"
+                "j.cancel_requested,j.task_id,j.error,j.result_json,p.progress_percent "
+                "FROM async_jobs AS j LEFT JOIN async_job_progress AS p "
+                "ON p.job_id=j.job_id AND p.attempt=j.attempts "
+                f"WHERE {where} ORDER BY {sort_column} {direction},j.job_id DESC LIMIT ? OFFSET ?",
+                (*values, limit + 1, offset),
+            ).fetchall()
+        has_more = len(rows) > limit
+        jobs = []
+        for row in rows[:limit]:
+            state_value = str(row["state"])
+            if row["progress_percent"] is None:
+                progress_value, progress_valid = 0.0, True
+            else:
+                try:
+                    progress_value = float(row["progress_percent"])
+                    progress_valid = math.isfinite(progress_value) and 0.0 <= progress_value <= 100.0
+                except (TypeError, ValueError):
+                    progress_value, progress_valid = 0.0, False
+            if state_value == "done":
+                progress_value, progress_valid = 100.0, True
+            item = {
+                "job_id": str(row["job_id"]), "action": str(row["action"]), "state": state_value,
+                "created_at": float(row["created_at"]), "updated_at": float(row["updated_at"]),
+                "attempts": int(row["attempts"]), "cancel_requested": bool(row["cancel_requested"]),
+                "progress_percent": progress_value, "progress_available": progress_valid,
+                "error_available": state_value in {"failed", "outcome_unknown"} and bool(row["error"]),
+            }
+            if state_value == "failed":
+                try:
+                    failure = json.loads(str(row["result_json"] or "{}"))
+                except (TypeError, ValueError):
+                    failure = {}
+                if isinstance(failure, dict) and self._safe_retry_allowed(
+                    str(row["action"]), state_value, failure,
+                ):
+                    item["safe_to_retry"] = True
+            task_id = str(row["task_id"] or "")
+            if task_id:
+                item["task_id"] = task_id
+            if state_value == "failed":
+                item.update(self._safe_failure_metadata(str(row["result_json"] or "")))
+            jobs.append(item)
+        return {
+            "success": True, "async_jobs": jobs, "has_more": has_more,
+            "next_offset": offset + limit if has_more else None, "total": total,
+        }
 
     def wait(self, job_id: str, timeout_seconds: float, **fields: Any) -> dict[str, Any]:
         self._reject_retired_fields(fields)

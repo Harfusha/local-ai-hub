@@ -44,7 +44,7 @@ def test_safe_http_retry_reuses_explicit_request_id(tmp_path) -> None:
     thread.start()
     config_path = tmp_path / "client.toml"
     config_path.write_text(
-        f'[server]\nbind="127.0.0.1"\nport={server.server_port}\n'
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind="127.0.0.1"\nport={server.server_port}\n'
         f'state_dir="{(tmp_path / "state").as_posix()}"\n'
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",

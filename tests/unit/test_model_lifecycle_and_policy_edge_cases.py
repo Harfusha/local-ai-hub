@@ -142,6 +142,64 @@ def test_unknown_vram_caps_large_smart_context() -> None:
     assert profile.num_ctx <= 16384
 
 
+def test_unknown_runtime_model_context_cannot_expand_opencode_to_128k() -> None:
+    policy = ModelExecutionPolicy(
+        {
+            "models": {"opencode": "gemma4:12b-128k"},
+            "model_execution": {
+                "opencode": {
+                    "context_tokens": 65536,
+                    "large_context_tokens": 131072,
+                    "max_context_tokens": 131072,
+                    "context_reserve_tokens": 4096,
+                    "parallel": 1,
+                }
+            },
+        }
+    )
+
+    profile = policy.profile(
+        "gemma4:12b-128k",
+        role="opencode",
+        input_tokens=60000,
+        output_tokens=1024,
+        vram_free_mb=14000,
+    )
+
+    assert profile.num_ctx <= 65536
+
+
+def test_configured_runtime_context_does_not_bypass_unverified_kv_capacity() -> None:
+    policy = ModelExecutionPolicy(
+        {
+            "models": {"opencode": "gemma4:12b-128k"},
+            "model_execution": {
+                "opencode": {
+                    "context_tokens": 65536,
+                    "large_context_tokens": 131072,
+                    "max_context_tokens": 131072,
+                    "context_reserve_tokens": 4096,
+                    "parallel": 1,
+                }
+            },
+            "llama_cpp": {
+                "mode": "on",
+                "models": {"gemma4:12b-128k": {"context_length": 131072}},
+            },
+        }
+    )
+
+    profile = policy.profile(
+        "gemma4:12b-128k",
+        role="opencode",
+        input_tokens=60000,
+        output_tokens=1024,
+        vram_free_mb=14000,
+    )
+
+    assert profile.num_ctx <= 65536
+
+
 def test_execution_policy_respects_configured_llama_runtime_context() -> None:
     policy = ModelExecutionPolicy(
         {

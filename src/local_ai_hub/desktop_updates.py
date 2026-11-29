@@ -66,7 +66,7 @@ Start-ScheduledTask -TaskName $name
         raise RuntimeError((result.stderr or result.stdout).strip()[-1000:] or "The user service manager rejected the update.")
 
 
-class DashboardUpdates:
+class DesktopUpdates:
     def __init__(self, config_path: str | None) -> None:
         prefix = Path(sys.prefix).absolute()
         self.root = prefix.parent
@@ -138,13 +138,13 @@ class DashboardUpdates:
             ):
                 self._check = {"status": "checking"}
                 self._checked = time.monotonic()
-                self._thread = threading.Thread(target=self._run_check, name="dashboard-release-check", daemon=True)
+                self._thread = threading.Thread(target=self._run_check, name="desktop-release-check", daemon=True)
                 self._thread.start()
             return {"success": True, "eligible": True, "check": dict(self._check), "report": report, "busy": busy}
 
     def install(self, version: str, revision: str) -> dict:
         if not self._eligible:
-            raise ValueError("Dashboard updates require a managed installation.")
+            raise ValueError("Desktop updates require a managed installation.")
         with self._lock:
             if self._busy(self._report()):
                 raise ValueError("An update is already running or queued.")

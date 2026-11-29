@@ -1,9 +1,9 @@
 use super::*;
 
 impl Desktop {
-    // Keep rendering independent of eframe::Frame so all native screens can
-    // be exercised with an egui context in the cross-platform test matrix.
-    pub(super) fn render(&mut self, ctx: &egui::Context) {
+    pub(super) fn render_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx_handle = ui.ctx().clone();
+        let ctx = &ctx_handle;
         self.receive();
         // Keyboard navigation never confirms a mutation implicitly.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -23,16 +23,21 @@ impl Desktop {
         }
         // Only wake for health checks while focused, never continuously repaint an idle window.
         let focused = ctx.input(|i| i.focused);
-        if self.auto_live
-            && self.current() == "Agent event stream"
+        let follow_activity = self.current() == "Activity" && self.activity_follow;
+        let follow_agent_events = self.current() == "Agent event stream" && self.auto_live;
+        if (follow_activity || follow_agent_events)
             && focused
             && self.busy.is_none()
             && self.pending.is_none()
             && !self.installation_open
         {
             if self.last_live.elapsed() >= Duration::from_secs(1) {
-                self.submit(ctx, "Agent event stream".into(), request("event_stream",
-                    json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
+                if follow_activity {
+                    self.refresh(ctx);
+                } else {
+                    self.submit(ctx, "Agent event stream".into(), request("event_stream",
+                        json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
+                }
             } else {
                 ctx.request_repaint_after(
                     Duration::from_secs(1).saturating_sub(self.last_live.elapsed()),
@@ -40,6 +45,7 @@ impl Desktop {
             }
         }
         if self.auto_probe
+            && !follow_activity
             && focused
             && self.busy.is_none()
             && self.pending.is_none()
@@ -47,7 +53,11 @@ impl Desktop {
         {
             if self.last_probe.elapsed() >= Duration::from_secs(30) {
                 self.last_probe = Instant::now();
-                self.submit(ctx, "Check service".into(), request("probe", json!({})));
+                if self.current() == "Overview" {
+                    self.refresh(ctx);
+                } else {
+                    self.submit(ctx, "Check service".into(), request("probe", json!({})));
+                }
             } else {
                 ctx.request_repaint_after(
                     Duration::from_secs(30).saturating_sub(self.last_probe.elapsed()),
@@ -67,11 +77,7 @@ impl Desktop {
                 ctx.request_repaint_after(interval.saturating_sub(self.last_log.elapsed()));
             }
         }
-        if self.busy.is_some() && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.status = "An operation is in progress. Finish it before closing.".into();
-        }
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Local AI Hub");
                 ui.separator();
@@ -80,7 +86,7 @@ impl Desktop {
                     Some(false) => "Service unreachable — Start Hub",
                     None => "Service status unknown",
                 });
-                ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                ui.add_enabled_ui(self.can_navigate(), |ui| {
                     for (title, action) in [
                         ("Start Hub", "start"),
                         ("Stop", "stop"),
@@ -93,7 +99,7 @@ impl Desktop {
                     if ui.button("Check status").clicked() {
                         self.submit(ctx, "Check service".into(), request("probe", json!({})));
                     }
-                    egui::ComboBox::from_id_salt("mode")
+                    egui::ComboBox::from_label("Mode")
                         .selected_text(&self.mode)
                         .show_ui(ui, |ui| {
                             for mode in ["active", "gaming", "maintenance", "preprocessing"] {
@@ -112,10 +118,12 @@ impl Desktop {
                 });
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(
-                    &mut self.auto_probe,
-                    "Check status automatically while focused",
-                );
+                let auto_label = if self.current() == "Overview" {
+                    "Sample telemetry automatically while focused"
+                } else {
+                    "Check status automatically while focused"
+                };
+                ui.checkbox(&mut self.auto_probe, auto_label);
                 if self.current() == "Agent event stream" {
                     ui.checkbox(&mut self.auto_live, "Follow live SSE while focused");
                 }
@@ -145,7 +153,7 @@ impl Desktop {
                 }
             });
         });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+        egui::Panel::bottom("status").show(ui, |ui| {
             if let Some(label) = &self.busy {
                 ui.horizontal(|ui| {
                     // A short periodic probe must not start a continuous
@@ -155,15 +163,31 @@ impl Desktop {
                     }
                     ui.label(format!("{label} — running"));
                 });
+                if let Some(progress) = self
+                    .transfer_progress
+                    .lock()
+                    .ok()
+                    .and_then(|progress| progress.values().next().cloned())
+                {
+                    let direction = if progress.direction == "upload" {
+                        "Uploading archive"
+                    } else {
+                        "Downloading archive"
+                    };
+                    ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
+                        "{direction}: {} / {} bytes",
+                        progress.completed, progress.total
+                    )));
+                }
             } else {
                 ui.label(&self.status);
             }
         });
-        egui::SidePanel::left("navigation")
+        egui::Panel::left("navigation")
             .resizable(false)
-            .default_width(170.0)
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(self.can_edit_context(), |ui| {
+            .default_size(170.0)
+            .show(ui, |ui| {
+                ui.add_enabled_ui(self.can_navigate(), |ui| {
                     for (index, (name, _)) in PAGES.iter().enumerate() {
                         if ui.selectable_label(self.page == index, *name).clicked()
                             && self.page != index
@@ -173,18 +197,25 @@ impl Desktop {
                     }
                 });
             });
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let mut open_filtered_requests = false;
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.heading(PAGES[self.page].0);
-            ui.add_enabled_ui(self.can_edit_context(), |ui| {
+            ui.add_enabled_ui(self.can_navigate(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (index, view) in PAGES[self.page].1.iter().enumerate() {
-                        if ui.selectable_label(self.view == index, *view).clicked() && self.view != index {
+                        if ui.selectable_label(self.view == index, *view).clicked()
+                            && self.view != index
+                        {
                             self.navigate(self.page, index);
                         }
                     }
+                });
+            });
+            ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                ui.horizontal_wrapped(|ui| {
                     if matches!(self.current(), "Overview" | "Requests" | "Active requests" | "Async jobs" | "Work orders" | "Commands" | "Process sessions" | "Recent errors" | "Runtime health" | "Models & search" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture") {
                         let previous = self.metrics_period.clone();
-                        egui::ComboBox::from_id_salt("metrics_period").selected_text(if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" }).show_ui(ui, |ui| {
+                        egui::ComboBox::from_label("Metrics period").selected_text(if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" }).show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.metrics_period, "process".into(), "Since restart");
                             ui.selectable_value(&mut self.metrics_period, "window".into(), "Last 30 days");
                         });
@@ -213,7 +244,7 @@ impl Desktop {
                 ui.horizontal_wrapped(|ui| {
                     let before = self.log_lines;
                     ui.add_enabled_ui(self.can_edit_context(), |ui| {
-                        egui::ComboBox::from_id_salt("log_line_count")
+                        egui::ComboBox::from_label("Log line count")
                             .selected_text(format!("{} lines", self.log_lines)).show_ui(ui, |ui| {
                             for count in [100, 250, 500] {
                                 ui.selectable_value(&mut self.log_lines, count, format!("{count} lines"));
@@ -326,7 +357,9 @@ impl Desktop {
                         }
                         ui.collapsing(format!("Events ({})", projection.events.len()), |ui| {
                             for event in projection.events.iter().take(100) {
-                                let title = format!("{} · {}", records::display(&event["seq"]), records::display(&event["event_type"]));
+                                let event_type = trace::retry_attempt_label(event)
+                                    .unwrap_or_else(|| records::display(&event["event_type"]).to_owned());
+                                let title = format!("{} · {event_type}", records::display(&event["seq"]));
                                 ui.collapsing(title, |ui| { ui.label(serde_json::to_string_pretty(&trace::sanitize(event)).unwrap_or_default()); });
                             }
                         });
@@ -380,9 +413,24 @@ impl Desktop {
             }
             if !self.raw_view && self.snapshot_view == self.current() {
                 if let Some(snapshot) = &self.snapshot {
-                    summary::render(ui, self.current(), snapshot);
+                    open_filtered_requests = summary::render(
+                        ui,
+                        self.current(),
+                        snapshot,
+                        &mut self.selected_pricing_profile,
+                        &mut self.request_period,
+                    );
+                    if self.current() == "Overview" {
+                        summary::render_live_telemetry(
+                            ui,
+                            &self.live_telemetry_samples,
+                            self.auto_probe,
+                        );
+                    }
                     if self.current() == "Plan board" {
                         if let Some(columns) = records::board_columns(snapshot) {
+                            ui.checkbox(&mut self.board_compact, "Compact cards");
+                            let (column_width, title_chars, item_spacing) = board_density(self.board_compact);
                             if let Some((total, declared, verified)) = records::progress(snapshot) {
                                 ui.label(format!("{verified} verified complete / {total} tasks · {declared} declared done"));
                                 if total > 0 { ui.add(egui::ProgressBar::new(verified as f32 / total as f32).show_percentage()); }
@@ -393,12 +441,16 @@ impl Desktop {
                                 ui.horizontal_top(|ui| {
                                     for (state, cards) in columns {
                                         ui.vertical(|ui| {
-                                            ui.set_min_width(175.0);
+                                            ui.set_min_width(column_width);
+                                            ui.spacing_mut().item_spacing.y = item_spacing;
                                             ui.heading(format!("{state} ({})", cards.len()));
                                             for card in cards.iter().take(500) {
                                                 if !needle.is_empty() && !card.to_string().to_lowercase().contains(&needle) { continue; }
                                                 let title = records::display(&card["title"]);
-                                                if ui.add_enabled(self.can_edit_context(), egui::Button::new(title.chars().take(80).collect::<String>())).clicked() { selected = Some(card.clone()); }
+                                                if ui.add_enabled_ui(self.can_edit_context(), |ui| ui.add_sized(
+                                                    [column_width - 8.0, 24.0],
+                                                    egui::Button::new(title.chars().take(title_chars).collect::<String>()),
+                                                )).inner.clicked() { selected = Some(card.clone()); }
                                                 ui.small(records::display(&card["task_id"]));
                                                 if state == "done" && card["verified"].as_bool() != Some(true) {
                                                     ui.small("Declared, not verified");
@@ -421,21 +473,94 @@ impl Desktop {
                             return;
                         }
                     }
-                    if self.current() == "Search workspaces" { ui.label("Read-only inventory. Unknown status is not proof of a missing index. No automatic removal."); }
+                    if self.current() == "Search workspaces" {
+                        ui.label("Read-only inventory. Unknown status is not proof of a missing index. No automatic removal.");
+                        egui::ComboBox::from_label("Workspace availability")
+                            .selected_text(match self.workspace_availability_filter.as_str() {
+                                "available" => "Available",
+                                "missing" => "Reported missing",
+                                "unverified" => "Unverified",
+                                "unknown" => "Root unknown",
+                                _ => "All root states",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    ("", "All root states"),
+                                    ("available", "Available"),
+                                    ("missing", "Reported missing"),
+                                    ("unverified", "Unverified"),
+                                    ("unknown", "Root unknown"),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.workspace_availability_filter,
+                                        value.into(),
+                                        label,
+                                    );
+                                }
+                            });
+                        if ui.button("Review indexes").clicked() {
+                            self.record_detail = records::workspace_review(snapshot);
+                        }
+                    }
                     if self.current() == "Endpoint analytics" { ui.label("Endpoint and MCP calls do not prove model execution. Select an explicit repository to scope counts."); }
                     if let Some(table) = records::records(self.current(), snapshot) {
                         let needle = self.filter.to_lowercase();
                         let mut filtered: Vec<&Value> = table.values.into_iter().filter(|item|
                             needle.is_empty() || item.to_string().to_lowercase().contains(&needle)).collect();
                         if self.current() == "Endpoint analytics" {
-                            filtered.retain(|item| records::endpoint_matches(item, &self.endpoint_scope));
+                            filtered.retain(|item| {
+                                records::endpoint_matches(item, &self.endpoint_scope)
+                                    && records::endpoint_type_matches(item, &self.endpoint_type)
+                            });
                             records::sort_records(&mut filtered, &self.endpoint_sort, self.endpoint_desc);
                         }
+                        if self.current() == "Search workspaces" {
+                            filtered.retain(|item| {
+                                records::workspace_matches_availability(
+                                    item,
+                                    &self.workspace_availability_filter,
+                                )
+                            });
+                        }
                         if self.current() == "Requests" {
-                            filtered.retain(|item| records::request_matches(item, &self.request_status, &self.request_action));
+                            let now_epoch_seconds = if self.request_period.is_empty() {
+                                None
+                            } else {
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .ok()
+                                    .map(|duration| duration.as_secs_f64())
+                            };
+                            filtered.retain(|item| {
+                                records::request_matches(item, &self.request_status, &self.request_action)
+                                    && (self.request_period.is_empty()
+                                        || now_epoch_seconds.is_some_and(|now| {
+                                            records::request_period_matches(item, &self.request_period, now)
+                                        }))
+                            });
                             records::sort_records(&mut filtered, &self.request_sort, self.request_desc);
                         }
+                        if self.current() == "Agent event stream" {
+                            filtered.retain(|item| {
+                                records::event_matches_filters(
+                                    item,
+                                    &self.event_kind_filter,
+                                    &self.event_severity_filter,
+                                    &self.event_source_filter,
+                                )
+                            });
+                        }
+                        if self.current() == "Trace index" {
+                            filtered.retain(|item| records::trace_matches(item, &self.trace_query));
+                            records::sort_trace_records(&mut filtered, &self.trace_sort);
+                        }
                         ui.label(format!("{} matching records (bounded response)", filtered.len()));
+                        if snapshot["success"] == true && !table.present {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                "Response did not include the expected record collection.",
+                            );
+                        }
                         if self.current() == "Plans" && snapshot["count"].as_u64().zip(snapshot["desktop_list_limit"].as_u64())
                             .is_some_and(|(count, limit)| count >= limit) {
                             ui.colored_label(ui.visuals().warn_fg_color, "Plan list reached its bound. Narrow the server search or increase the limit.");
@@ -453,7 +578,15 @@ impl Desktop {
                                     let item = filtered[index];
                                     ui.horizontal(|ui| {
                                         for (col, field) in table.columns.iter().enumerate() {
-                                            let value = if self.current() == "Trace index" { records::display(&trace::sanitize(records::field(item, field))) } else { records::display(records::field(item, field)) };
+                                            let value = if self.current() == "Requests" && *field == "outcome" {
+                                                records::request_outcome(item)
+                                            } else if self.current() == "Search workspaces" && *field == "root_availability" {
+                                                records::workspace_availability(item).to_owned()
+                                            } else if self.current() == "Trace index" {
+                                                records::display(&trace::sanitize(records::field(item, field)))
+                                            } else {
+                                                records::display(records::field(item, field))
+                                            };
                                             let display: String = value.chars().take(32).collect();
                                             if col == 0 {
                                                 if ui.add_enabled(self.can_edit_context(), egui::Button::new(display).min_size(egui::vec2(155.0, height))).clicked() { selected = Some(item.clone()); }
@@ -508,46 +641,67 @@ impl Desktop {
                 }
             });
         });
+        if open_filtered_requests {
+            if let Some((page, view)) = view_destination("Requests") {
+                self.navigate(page, view);
+                self.refresh(ctx);
+            }
+        }
         let mut open_trace = None;
+        let mut open_request_trace = None;
         let mut open_project = None;
         if let Some(record) = &self.record_detail {
             let mut open = true;
             let can_navigate = self.can_edit_context();
-            egui::Window::new("Record detail")
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    let text = serde_json::to_string_pretty(record).unwrap_or_default();
-                    if ui.button("Copy record").clicked() {
-                        ui.ctx().copy_text(text.clone());
-                    }
-                    if self.current() == "Projects" || self.current() == "Search workspaces" {
-                        if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty())
-                        {
-                            if ui
-                                .add_enabled(
-                                    can_navigate,
-                                    egui::Button::new(
-                                        "Select repository and inspect configuration",
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                open_project = Some(root.to_owned());
-                            }
-                        }
-                    }
-                    if let Some(id) = linked_trace(record) {
+            egui::Window::new(if record["_desktop_modal"] == "rag_workspace_review" {
+                "RAG workspace review"
+            } else {
+                "Record detail"
+            })
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let text = serde_json::to_string_pretty(record).unwrap_or_default();
+                if ui.button("Copy record").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+                if self.current() == "Projects" || self.current() == "Search workspaces" {
+                    if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty()) {
                         if ui
-                            .add_enabled(can_navigate, egui::Button::new("Open linked trace"))
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Select repository and inspect configuration"),
+                            )
                             .clicked()
                         {
-                            open_trace = Some(id.to_owned());
+                            open_project = Some(root.to_owned());
                         }
                     }
-                    egui::ScrollArea::both().max_height(500.0).show(ui, |ui| {
-                        ui.label(text);
-                    });
+                }
+                if let Some(id) = linked_trace(record) {
+                    if ui
+                        .add_enabled(can_navigate, egui::Button::new("Open linked trace"))
+                        .clicked()
+                    {
+                        open_trace = Some(id.to_owned());
+                    }
+                }
+                if self.current() == "Recovery journal" {
+                    if let Some(request_id) = records::recovery_request_id(record) {
+                        if ui
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Find trace events for this request"),
+                            )
+                            .clicked()
+                        {
+                            open_request_trace = Some(request_id.to_owned());
+                        }
+                    }
+                }
+                egui::ScrollArea::both().max_height(500.0).show(ui, |ui| {
+                    ui.label(text);
                 });
+            });
             if !open {
                 self.record_detail = None;
             }
@@ -556,6 +710,8 @@ impl Desktop {
             self.open_project(ctx, root);
         } else if let Some(id) = open_trace {
             self.open_linked_trace(ctx, id);
+        } else if let Some(request_id) = open_request_trace {
+            self.open_request_trace_search(ctx, request_id);
         }
         if let Some(index) = self.detail {
             let mut open = true;
@@ -584,7 +740,7 @@ impl Desktop {
                 ui.label("This operation may change Hub state. Verify the selected repository and target.");
                 let payload = &self.pending.as_ref().unwrap().payload;
                 let args = &payload["args"];
-                let max_height = (ctx.input(|i| i.screen_rect().height()) * 0.5).max(120.0);
+                let max_height = (ctx.input(|i| i.content_rect().height()) * 0.5).max(120.0);
                 egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
                     for (key, value) in confirmation_items(payload) {
                         ui.label(format!("{key}: {value}"));
@@ -633,6 +789,7 @@ impl Desktop {
                         .then(|| PathBuf::from(&self.config_input)),
                 };
                 self.service = None;
+                self.live_telemetry_samples.clear();
                 self.settings_draft = settings::Draft::default();
                 self.reset_scope();
                 self.operator_catalog.clear();
@@ -646,7 +803,585 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.render(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_ui(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        save_pricing_profile(storage, &self.selected_pricing_profile);
+    }
+}
+
+#[cfg(test)]
+mod event_follow_tests {
+    use super::*;
+
+    #[test]
+    fn overview_drilldowns_are_locked_while_operation_is_busy() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.busy = Some("Loading Overview".into());
+        app.snapshot_view = "Overview".into();
+        app.snapshot = Some(serde_json::json!({"success": true}));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 1000.0),
+        ));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Active API requests"))
+                .then(|| node.bounds().unwrap())
+            })
+            .expect("Overview workload drilldown should be accessible");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect,
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+        }
+        assert_eq!(app.current(), "Overview");
+        assert_eq!(app.busy.as_deref(), Some("Loading Overview"));
+    }
+
+    #[test]
+    fn escape_cancels_pending_confirmation_without_dispatch() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.pending = Some(Pending {
+            label: "Delete project".into(),
+            payload: request("project", serde_json::json!({"confirmed": true})),
+        });
+        let ctx = egui::Context::default();
+
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+
+        assert!(app.pending.is_none());
+        assert!(app.busy.is_none());
+        assert!(app.operations.is_empty());
+        assert_eq!(app.status, "Operation cancelled before dispatch.");
+    }
+
+    #[test]
+    fn ui_async_close_is_not_vetoed_while_operation_is_busy() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (tx, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "mutation:lifecycle:\"restart\"".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Restart Hub".into(),
+            mutating: true,
+            receiver,
+        });
+        app.sync_busy();
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+
+        let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+        assert!(!output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.busy.as_deref(), Some("Restart Hub"));
+        assert_eq!(app.operations.len(), 1, "close must not claim cancellation");
+        drop(tx);
+    }
+
+    #[test]
+    fn project_inventory_paging_responds_to_next_and_previous_clicks() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Projects").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Projects".into();
+        app.snapshot = Some(json!({
+            "success": true,
+            "enabled": true,
+            "paused": false,
+            "projects": (0..101).map(|index| json!({
+                "root": format!("/project-{index:03}"),
+                "project": format!("Project {index:03}"),
+                "status": "ready",
+                "phase": "rag"
+            })).collect::<Vec<_>>()
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 1600.0),
+        ));
+        let input = egui::RawInput {
+            screen_rect,
+            ..Default::default()
+        };
+        let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let next = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button && node.label() == Some("Next page"))
+                    .then(|| node.bounds().unwrap())
+            })
+            .expect("Next page button should be accessible");
+        let click = |ctx: &egui::Context, app: &mut Desktop, bounds: egui::accesskit::Rect| {
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let down = egui::RawInput {
+                screen_rect,
+                events: vec![egui::Event::PointerMoved(pos), pointer(true)],
+                ..Default::default()
+            };
+            let _ = crate::run_ui_frame(ctx, down, |ui| app.render_ui(ui));
+            let up = egui::RawInput {
+                screen_rect,
+                events: vec![egui::Event::PointerMoved(pos), pointer(false)],
+                ..Default::default()
+            };
+            let _ = crate::run_ui_frame(ctx, up, |ui| app.render_ui(ui));
+        };
+
+        click(&ctx, &mut app, next);
+        assert_eq!(app.project_page, 1, "Next page click advances inventory");
+
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let previous = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Previous page"))
+                .then(|| node.bounds().unwrap())
+            })
+            .expect("Previous page button should be accessible");
+        click(&ctx, &mut app, previous);
+        assert_eq!(
+            app.project_page, 0,
+            "Previous page click returns to first page"
+        );
+    }
+
+    #[test]
+    fn endpoint_analytics_exposes_latency_and_traffic_benchmarks() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Endpoint analytics").unwrap();
+        app.page = page;
+        app.view = view;
+        app.snapshot_view = "Endpoint analytics".into();
+        app.snapshot = Some(json!({"items":[
+            {"name":"http.read","type":"endpoint","calls":10,"success_rate":99.0,
+             "p50_ms":10.0,"p95_ms":20.0,"p99_ms":30.0},
+            {"name":"mcp.unknown","type":"mcp","calls":2,"p95_ms":5.0}
+        ]}));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashSet<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(labels.contains("Latency · highest p95"));
+        assert!(labels.contains("Traffic · most calls"));
+        assert!(labels.contains("HTTP · http.read"));
+        assert!(labels.iter().any(|label| label.contains("success unknown")));
+    }
+
+    #[test]
+    fn stop_and_restart_require_explicit_lifecycle_confirmation() {
+        for action in ["stop", "restart"] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.lifecycle(&egui::Context::default(), action);
+
+            let pending = app.pending.expect("lifecycle action needs confirmation");
+            assert!(pending.label.contains(action));
+            assert!(pending.label.contains("may interrupt active work"));
+            assert_eq!(pending.payload["op"], "lifecycle");
+            assert_eq!(pending.payload["args"]["action"], action);
+            assert_eq!(pending.payload["args"]["confirmed"], true);
+            assert!(app.busy.is_none(), "dispatch waits for user confirmation");
+        }
+    }
+
+    #[test]
+    fn task_contract_inputs_expose_accesskit_names() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Tasks").unwrap();
+        app.navigate(page, view);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashMap<_, _> = update
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| node.value().map(|value| (*id, value.to_owned())))
+            .collect();
+        let input_names: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                matches!(
+                    node.role(),
+                    egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput
+                )
+            })
+            .flat_map(|(_, node)| node.labelled_by().iter())
+            .filter_map(|id| labels.get(id))
+            .map(String::as_str)
+            .collect();
+
+        assert!(
+            input_names.contains(&"Goal"),
+            "input names: {input_names:?}"
+        );
+        assert!(
+            input_names.contains(&"Acceptance criteria (one per line)"),
+            "input names: {input_names:?}"
+        );
+        assert!(
+            input_names.contains(&"SLO profile (optional JSON object)"),
+            "input names: {input_names:?}"
+        );
+    }
+
+    #[test]
+    fn project_config_inputs_expose_accesskit_names() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Project config").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Project config".into();
+        app.snapshot = Some(serde_json::json!({"success":true,"sources":[]}));
+        app.project_config_baseline = Some(serde_json::json!({
+            "exclude_paths": [], "force_include_paths": [], "model_profile": "balanced"
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashMap<_, _> = update
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| node.value().map(|value| (*id, value.to_owned())))
+            .collect();
+        let input_names: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                matches!(
+                    node.role(),
+                    egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput
+                )
+            })
+            .flat_map(|(_, node)| node.labelled_by().iter())
+            .filter_map(|id| labels.get(id))
+            .map(String::as_str)
+            .collect();
+
+        assert!(input_names.contains(&"Excluded paths, one relative path per line"));
+        assert!(input_names.contains(&"Forced include paths, one relative path per line"));
+    }
+
+    #[test]
+    fn request_table_shows_operation_failure_with_http_success() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Requests").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Requests".into();
+        app.snapshot = Some(json!({
+            "timeline": [{
+                "request_id": "request-1",
+                "success": false,
+                "status_code": 200
+            }]
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Failed · HTTP 200") || node.value() == Some("Failed · HTTP 200")
+        }));
+    }
+
+    #[test]
+    fn request_filters_apply_to_loaded_timeline_rows_before_render() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Requests").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Requests".into();
+        app.request_status = "failed".into();
+        app.request_action = "read".into();
+        app.request_period = "3600".into();
+        app.snapshot = Some(json!({
+            "timeline": [
+                {"request_id":"failed-read-recent","action":"read","success":false,"status_code":503,"created_at":now - 10},
+                {"request_id":"success-read-recent","action":"read","success":true,"status_code":200,"created_at":now - 10},
+                {"request_id":"failed-write-recent","action":"write","success":false,"status_code":503,"created_at":now - 10},
+                {"request_id":"failed-read-old","action":"read","success":false,"status_code":503,"created_at":now - 3_601}
+            ]
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let visible: Vec<_> = update
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value()])
+            .flatten()
+            .collect();
+
+        assert!(visible.contains(&"failed-read-recent"));
+        assert!(!visible.contains(&"success-read-recent"));
+        assert!(!visible.contains(&"failed-write-recent"));
+        assert!(!visible.contains(&"failed-read-old"));
+    }
+
+    #[test]
+    fn request_table_distinguishes_missing_collection_from_empty_results() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+
+        for (response, expected) in [
+            (
+                json!({"success":true}),
+                "Response did not include the expected record collection.",
+            ),
+            (
+                json!({"success":true,"timeline":[]}),
+                "0 matching records (bounded response)",
+            ),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            let (page, view) = view_destination("Requests").unwrap();
+            app.navigate(page, view);
+            app.snapshot_view = "Requests".into();
+            app.snapshot = Some(response);
+
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+            let update = output.platform_output.accesskit_update.unwrap();
+            assert!(
+                update.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(expected) || node.value() == Some(expected)
+                }),
+                "expected visible state {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rendered_native_views_name_every_interactive_control() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+
+        for (page, (_, views)) in PAGES.iter().enumerate() {
+            for (view, title) in views.iter().enumerate() {
+                app.navigate(page, view);
+                let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+                let update = output.platform_output.accesskit_update.unwrap();
+                let unnamed: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        matches!(
+                            node.role(),
+                            egui::accesskit::Role::Button
+                                | egui::accesskit::Role::CheckBox
+                                | egui::accesskit::Role::TextInput
+                                | egui::accesskit::Role::MultilineTextInput
+                                | egui::accesskit::Role::ComboBox
+                        ) && node.labelled_by().is_empty()
+                            && node.label().is_none_or(str::is_empty)
+                    })
+                    .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
+                    .collect();
+                let unlabelled_inputs: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        matches!(
+                            node.role(),
+                            egui::accesskit::Role::TextInput
+                                | egui::accesskit::Role::MultilineTextInput
+                        ) && node.labelled_by().is_empty()
+                    })
+                    .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
+                    .collect();
+                assert!(
+                    unnamed.is_empty(),
+                    "{title} has unnamed inputs: {unnamed:?}"
+                );
+                assert!(
+                    unlabelled_inputs.is_empty(),
+                    "{title} has text inputs without linked labels: {unlabelled_inputs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_sse_follow_is_opt_in_and_pauses_when_unfocused() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Agent event stream").unwrap();
+        app.navigate(page, view);
+        app.auto_probe = false;
+        app.last_live = Instant::now() - Duration::from_secs(2);
+        let ctx = egui::Context::default();
+
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(app.busy.is_none(), "live SSE must be opt-in");
+
+        app.auto_live = true;
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(app.busy.is_none(), "unfocused windows must pause live SSE");
+    }
+
+    #[test]
+    fn activity_follow_is_opt_in_and_pauses_when_unfocused() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Activity").unwrap();
+        app.navigate(page, view);
+        app.auto_probe = false;
+        app.last_live = Instant::now() - Duration::from_secs(2);
+        let ctx = egui::Context::default();
+
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(app.busy.is_none(), "Activity follow must be opt-in");
+
+        app.activity_follow = true;
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(
+            app.busy.is_none(),
+            "unfocused windows must pause Activity follow"
+        );
     }
 }

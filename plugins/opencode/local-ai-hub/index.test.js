@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import test from "node:test"
-import { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, selectHubTools, usesNativeMcp } from "./index.js"
+import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
@@ -17,6 +18,199 @@ test("OpenCode extension leaves Hub tool transport to the native MCP client when
   assert.equal(usesNativeMcp({ nativeMcp: true }), true)
   assert.equal(usesNativeMcp({ nativeMcp: false }), false)
   assert.equal(usesNativeMcp({}), false)
+})
+
+test("OpenCode adds the canonical root only to the Hub auto-model request", async () => {
+  const request = new Request("http://127.0.0.1:11435/api/chat/completions", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "auto", messages: [] }),
+  })
+  const event = { model: { id: "auto", providerID: "local-ai-hub" }, request }
+  assert.equal(await routeHubAutoModelRequest(event, "C:\\repo", "http://127.0.0.1:11435"), true)
+  assert.deepEqual(await event.request.json(), { model: "auto", messages: [], root: "C:\\repo" })
+  assert.equal(await routeHubAutoModelRequest({ model: { id: "gemma4:12b", providerID: "local-ai-hub" }, request }, "C:\\repo", "http://127.0.0.1:11435"), false)
+})
+
+test("OpenCode rejects conflicting roots and non-JSON Hub auto requests", async () => {
+  const request = (body, contentType = "application/json") => new Request("http://127.0.0.1:11435/api/chat/completions", {
+    method: "POST", headers: { "content-type": contentType }, body,
+  })
+  const event = body => ({ model: { id: "auto", providerID: "local-ai-hub" }, request: body })
+  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto", root: "C:\\other" }))), "C:\\repo", "http://127.0.0.1:11435"), /different repository root/)
+  await assert.rejects(routeHubAutoModelRequest(event(request("{}", "application/jsonp")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
+  await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto" }))), "C:\\repo", "http://localhost:11435"), /IPv4 loopback origin/)
+})
+
+test("OpenCode scopes the routing hook to its Hub provider and disposes it", async () => {
+  const registrations = []
+  const disposed = []
+  const cleanup = await plugin.setup({
+    options: { server: { nativeMcp: true }, hubURL: "http://127.0.0.1:11435" },
+    storage: { get: async () => undefined },
+    location: { project: { canonical: "C:\\repo" } },
+    session: { hook: async (...args) => {
+      registrations.push(args)
+      return { dispose: async () => disposed.push(args[0]) }
+    } },
+  })
+  const route = registrations.find(([name]) => name === "http.request")
+  assert.ok(route)
+  assert.deepEqual(route[2], { providerID: "local-ai-hub" })
+  const event = {
+    model: { id: "auto", providerID: "local-ai-hub" },
+    request: new Request("http://127.0.0.1:11435/api/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "auto", messages: [] }),
+    }),
+  }
+  await route[1](event)
+  assert.equal((await event.request.json()).root, "C:\\repo")
+  await cleanup()
+  assert.ok(disposed.includes("http.request"))
+})
+
+test("managed MCP exposes only status, fixed-scope repository status, and task lifecycle", () => {
+  const managed = [tool("local_ai_status"), tool("local_ai_repo"), tool("local_ai_goal_task")]
+  assert.deepEqual(selectManagedHubTools(managed), managed)
+  assert.throws(() => selectManagedHubTools([...managed, tool("local_ai_task")]), /unexpected tool catalog/)
+  assert.throws(() => selectManagedHubTools(managed.slice(0, 2)), /unexpected tool catalog/)
+})
+
+test("managed MCP tool calls carry only validated host OpenCode session metadata", () => {
+  assert.deepEqual(openCodeSessionMeta({ sessionID: "ses_opencode_123" }), {
+    _meta: { "ai.opencode/sessionID": "ses_opencode_123" },
+  })
+  assert.deepEqual(openCodeSessionMeta({}), {})
+  assert.throws(() => openCodeSessionMeta({ sessionID: "  " }), /invalid OpenCode session ID/)
+})
+
+test("managed OpenCode context hook gives accurate static guidance without project or network access", async () => {
+  const ctx = Object.defineProperty({}, "location", { get() { throw new Error("managed context must not inspect project") } })
+  const event = { system: [], tools: { local_ai_status: {}, local_ai_repo: {}, local_ai_goal_task: {} } }
+  await makeOpenCodeContextHook(ctx, { transport: "managed_pipe" })(event)
+  assert.match(event.system.at(-1).text, /local_ai_status/)
+  assert.match(event.system.at(-1).text, /local_ai_repo.*git_status/)
+  assert.match(event.system.at(-1).text, /local_ai_goal_task.*tasks bound to this OpenCode session/)
+  assert.match(event.system.at(-1).text, /verify.*Hub-configured command alias.*authentic receipts/)
+  assert.match(event.system.at(-1).text, /Completion remains receipt-gated/)
+  assert.equal(event.system.some(part => part.text.includes("Laya")), false)
+})
+
+test("managed MCP pipe retries pre-connect pipe races, then completes one authenticated request", async () => {
+  const secret = "ab".repeat(32)
+  const server = {
+    transport: "managed_pipe",
+    environment: {
+      LOCAL_AI_PIPE_NAME: String.raw`\\.\pipe\lah-opencode-${"a".repeat(32)}`,
+      LOCAL_AI_PIPE_SECRET: secret,
+    },
+  }
+  assert.equal(usesManagedMcpPipe(server), true)
+  let connections = 0
+  let requestWrites = 0
+  class PipeSocket extends EventEmitter {
+    destroyed = false
+    write(data, callback) {
+      if (data.length === 1 && data[0] === 6) {
+        callback?.()
+        return true
+      }
+      requestWrites += 1
+      const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } }))
+      const response = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n`)
+      const payload = Buffer.concat([response, body])
+      const frame = Buffer.alloc(payload.length + 4)
+      frame.writeUInt32BE(payload.length, 0)
+      payload.copy(frame, 4)
+      queueMicrotask(() => this.emit("data", Buffer.concat([frame, Buffer.alloc(4)])))
+      return true
+    }
+    end() { queueMicrotask(() => this.emit("close")) }
+    destroy() { this.destroyed = true; queueMicrotask(() => this.emit("close")) }
+  }
+  const pipe = openManagedMcpPipe(server, {
+    connectPipe: () => {
+      connections += 1
+      const socket = new PipeSocket()
+      if (connections === 1) queueMicrotask(() => socket.emit("error", Object.assign(new Error("pipe instance not ready"), { code: "ENOENT" })))
+      else queueMicrotask(() => socket.emit("connect"))
+      return socket
+    },
+  })
+  assert.deepEqual(await pipe.request("initialize", { protocolVersion: "2025-03-26" }), { protocolVersion: "2025-03-26" })
+  assert.equal(connections, 2)
+  assert.equal(requestWrites, 1)
+  pipe.stop()
+})
+
+test("managed MCP pipe never retries after request bytes may have been sent", async () => {
+  const server = {
+    transport: "managed_pipe",
+    environment: {
+      LOCAL_AI_PIPE_NAME: String.raw`\\.\pipe\lah-opencode-${"b".repeat(32)}`,
+      LOCAL_AI_PIPE_SECRET: "cd".repeat(32),
+    },
+  }
+  let connections = 0
+  class PipeSocket extends EventEmitter {
+    destroyed = false
+    write(data) {
+      if (!(data.length === 1 && data[0] === 6)) {
+        queueMicrotask(() => this.emit("error", new Error("connection lost after send")))
+      }
+      return true
+    }
+    destroy() { this.destroyed = true; queueMicrotask(() => this.emit("close")) }
+  }
+  const pipe = openManagedMcpPipe(server, {
+    connectPipe: () => {
+      connections += 1
+      const socket = new PipeSocket()
+      queueMicrotask(() => socket.emit("connect"))
+      return socket
+    },
+  })
+  await assert.rejects(pipe.request("initialize", {}), /after request send; outcome may be unknown/)
+  assert.equal(connections, 1)
+})
+
+test("managed MCP pipe stop aborts pending acknowledgement and cleans up", async () => {
+  const server = {
+    transport: "managed_pipe",
+    environment: {
+      LOCAL_AI_PIPE_NAME: String.raw`\\.\pipe\lah-opencode-${"c".repeat(32)}`,
+      LOCAL_AI_PIPE_SECRET: "ef".repeat(32),
+    },
+  }
+  let socket
+  class PipeSocket extends EventEmitter {
+    destroyed = false
+    write(data, callback) {
+      if (data.length === 1 && data[0] === 6) {
+        queueMicrotask(() => this.emit("ack-pending"))
+        return true
+      }
+      const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }))
+      const response = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n`)
+      const payload = Buffer.concat([response, body])
+      const frame = Buffer.alloc(payload.length + 4)
+      frame.writeUInt32BE(payload.length, 0)
+      payload.copy(frame, 4)
+      queueMicrotask(() => this.emit("data", Buffer.concat([frame, Buffer.alloc(4)])))
+      return true
+    }
+    destroy() { this.destroyed = true; queueMicrotask(() => this.emit("close")) }
+  }
+  const pipe = openManagedMcpPipe(server, {
+    connectPipe: () => {
+      socket = new PipeSocket()
+      queueMicrotask(() => socket.emit("connect"))
+      return socket
+    },
+  })
+  const pending = pipe.request("initialize", {})
+  await new Promise(resolve => socket.once("ack-pending", resolve))
+  pipe.stop()
+  await assert.rejects(pending, /managed MCP pipe stopped/)
 })
 
 test("OpenCode static hook accepts only bounded absolute edit paths", () => {

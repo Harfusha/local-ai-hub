@@ -24,7 +24,8 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
         + json.dumps(str(root)) + "]\n[hardware]\nprofile = \"high\"\n"
-        + "[features]\nbounded_local_work = true\n[work_orchestrator]\nenabled = true\n", encoding="utf-8",
+        + "[features]\nbounded_local_work = true\n[work_orchestrator]\nenabled = true\n"
+        + "[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
@@ -181,7 +182,7 @@ def test_mcp_claim_budget_preserves_real_lease_identity(tmp_path, monkeypatch):
         + "\nauto_start_ollama = false\n[ollama]\nenabled = true\n[smart_ollama]\nenabled = false"
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
-        + json.dumps(str(root)) + "]\n", encoding="utf-8")
+        + json.dumps(str(root)) + "]\n[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8")
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
@@ -241,7 +242,8 @@ def test_mcp_reports_active_bounded_deadline_without_terminal_handoff(tmp_path, 
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
         + json.dumps(str(root)) + "]\n[hardware]\nprofile = \"high\"\n"
-        + "[features]\nbounded_local_work = true\n[work_orchestrator]\nenabled = true\n", encoding="utf-8")
+        + "[features]\nbounded_local_work = true\n[work_orchestrator]\nenabled = true\n"
+        + "[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8")
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
@@ -321,7 +323,7 @@ def test_documented_i1_fixture_runs_approved_pytest_through_broker(tmp_path, mon
         + "\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
-        + json.dumps(str(root)) + "]\n", encoding="utf-8",
+        + json.dumps(str(root)) + "]\n[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     try:
@@ -470,7 +472,7 @@ def test_bounded_i2_patch_runs_in_real_browser(tmp_path, monkeypatch):
             + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
             + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
             + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["
-            + json.dumps(str(root)) + "]\n", encoding="utf-8")
+        + json.dumps(str(root)) + "]\n[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8")
         app = LocalAIApp(str(config))
         try:
             calls = []
@@ -734,11 +736,12 @@ def test_task_bound_rollback_conflict_preserves_foreign_change_and_barrier(tmp_p
         + "\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[work_orchestrator]\nmax_replans = 0"
-        + "\n[security]\nallowed_roots = [" + json.dumps(str(root)) + "]\n", encoding="utf-8")
+        + "\n[security]\nallowed_roots = [" + json.dumps(str(root))
+        + "]\n[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8")
     app = LocalAIApp(str(config))
     try:
         store = app.work_orchestrator.verification_store.task_store
-        task = store.create(GoalContract(goal="change"), ScopeContext(task_id="task"),
+        task = store.create(GoalContract(goal="change", acceptance_criteria=("preserve foreign change",)), ScopeContext(task_id="task"),
                             task_id="task", actor="owner", repo_root=str(root))
         store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
         calls = []
@@ -782,7 +785,8 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[work_orchestrator]\nmax_replans = 0"
         + "\n[features]\nlocal_diagnostic_dispatch = " + str(diagnostics_enabled).lower()
-        + "\n[security]\nallowed_roots = [" + json.dumps(str(root)) + "]\n", encoding="utf-8",
+        + "\n[security]\nallowed_roots = [" + json.dumps(str(root))
+        + "]\n[prewarm]\nenabled = false\nreranker = false\n", encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     try:
@@ -791,7 +795,7 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
             from local_ai_hub.agent_identity import ScopeContext
             from local_ai_hub.agent_tasks import GoalContract, TaskStatus
             store = app.work_orchestrator.verification_store.task_store
-            task = store.create(GoalContract(goal="bounded task"), ScopeContext(task_id="bounded-task"),
+            task = store.create(GoalContract(goal="bounded task", acceptance_criteria=("broker command returns failure",)), ScopeContext(task_id="bounded-task"),
                                 task_id="bounded-task", actor="owner", repo_root=str(root))
             task_id = task.task_id
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
@@ -873,7 +877,7 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
             thread.start()
             client_config = tmp_path / "client.toml"
             client_config.write_text(
-                f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+                f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
                 + "state_dir = " + json.dumps(str(tmp_path / "state")) + "\n", encoding="utf-8",
             )
             client = mcp_server._MCPHubClientAdapter(HubClient(config_path=str(client_config), auto_start=False))

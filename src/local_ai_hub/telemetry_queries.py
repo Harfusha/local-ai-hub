@@ -85,7 +85,6 @@ class TelemetryQueryMixin:
             "gross_avoided_cloud_tokens": int(row[7] or 0),
             "net_cloud_token_delta": int(row[8] or 0),
         }
-
     def recent_http(self, limit: int = 50, *, _flush: bool = True) -> list[dict[str, Any]]:
         """Return recent persisted API requests for the dashboard request history."""
         if not self.enabled:
@@ -137,11 +136,12 @@ class TelemetryQueryMixin:
         limit: int = 100,
         *,
         before_id: int | None = None,
+        event_type: str | None = None,
         _flush: bool = True,
     ) -> dict[str, Any]:
         """Return a recent chronological page with a cursor for older events."""
         if not self.enabled:
-            return {"timeline": [], "next_cursor": None, "has_more": False}
+            return {"enabled": False, "timeline": [], "next_cursor": None, "has_more": False}
         if _flush:
             self.flush(0.2)
         try:
@@ -152,15 +152,26 @@ class TelemetryQueryMixin:
             cursor = min(2**63 - 1, max(0, int(before_id))) if before_id is not None else None
         except (TypeError, ValueError, OverflowError):
             cursor = None
+        if event_type is not None and (
+            not isinstance(event_type, str) or not event_type or len(event_type) > 64
+        ):
+            raise ValueError("event_type must be a non-empty string of at most 64 characters")
         try:
             with closing(self._connect()) as con:
-                sql = """SELECT id, created_at, event_type, agent, action, duration_ms, success,
-                              avoided_cloud_tokens, error_type, route, stage, status_code
+                sql = """SELECT id, created_at, event_type, request_id, agent, root, action,
+                              duration_ms, success, avoided_cloud_tokens, error_type, route,
+                              stage, status_code
                        FROM events"""
-                values: tuple[Any, ...] = ()
+                conditions: list[str] = []
+                values: list[Any] = []
+                if event_type is not None:
+                    conditions.append("event_type = ?")
+                    values.append(event_type)
                 if cursor is not None:
-                    sql += " WHERE id < ?"
-                    values = (cursor,)
+                    conditions.append("id < ?")
+                    values.append(cursor)
+                if conditions:
+                    sql += " WHERE " + " AND ".join(conditions)
                 rows = con.execute(
                     sql + " ORDER BY id DESC LIMIT ?",
                     (*values, bounded_limit + 1),
@@ -175,52 +186,25 @@ class TelemetryQueryMixin:
             {
                 "id": int(row[0]),
                 "timestamp": float(row[1]),
+                "created_at": float(row[1]),
                 "event_type": str(row[2]),
-                "agent": str(row[3]),
-                "action": str(row[4]),
-                "duration_ms": float(row[5] or 0),
-                "success": bool(row[6]),
-                "net_tokens_saved": int(row[7] or 0),
-                "error_type": str(row[8] or ""),
-                "route": str(row[9] or ""),
-                "stage": str(row[10] or ""),
-                "status_code": int(row[11] or 0),
+                "request_id": str(row[3] or ""),
+                "agent": str(row[4] or ""),
+                "project": str(row[5] or ""),
+                "action": str(row[6] or ""),
+                "duration_ms": float(row[7] or 0),
+                "success": bool(row[8]),
+                "net_tokens_saved": int(row[9] or 0),
+                "error_type": str(row[10] or ""),
+                "route": str(row[11] or ""),
+                "stage": str(row[12] or ""),
+                "status_code": int(row[13] or 0),
             }
             for row in page_rows
         ]
         return {
+            "enabled": True,
             "timeline": timeline,
             "next_cursor": int(page_rows[0][0]) if has_more and page_rows else None,
             "has_more": has_more,
         }
-
-    def get_timeline(self, limit: int = 100, *, _flush: bool = True) -> list[dict[str, Any]]:
-        """Return chronological timeline of agent operations for session replay and visualization."""
-        if not self.enabled:
-            return []
-        if _flush:
-            self.flush(0.2)
-        limit = max(1, min(int(limit), 500))
-        try:
-            with closing(self._connect()) as con:
-                rows = con.execute(
-                    """SELECT id, created_at, event_type, agent, action, duration_ms, success,
-                              avoided_cloud_tokens, error_type
-                       FROM events ORDER BY id ASC LIMIT ?""", (limit,)
-                ).fetchall()
-        except (sqlite3.OperationalError, sqlite3.DatabaseError):
-            return []
-        return [
-            {
-                "id": int(r[0]),
-                "timestamp": float(r[1]),
-                "event_type": str(r[2]),
-                "agent": str(r[3]),
-                "action": str(r[4]),
-                "duration_ms": float(r[5] or 0),
-                "success": bool(r[6]),
-                "net_tokens_saved": int(r[7] or 0),
-                "error_type": str(r[8] or ""),
-            }
-            for r in rows
-        ]

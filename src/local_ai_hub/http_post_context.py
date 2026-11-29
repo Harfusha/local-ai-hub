@@ -33,14 +33,10 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
     if raw_token_budget is not None:
         if isinstance(raw_token_budget, bool) or not isinstance(raw_token_budget, int):
             self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "token_budget must be an integer"}); return
-        if raw_max_tokens and raw_token_budget and raw_max_tokens != raw_token_budget:
-            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "token_budget and max_tokens must match when both are provided"}); return
         raw_max_tokens = raw_token_budget or raw_max_tokens
     if raw_max_tokens < 0:
         self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "max_tokens must be non-negative"}); return
-    if raw_max_tokens and not 128 <= raw_max_tokens <= 20_000:
-        self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "max_tokens must be 0 or between 128 and 20000"}); return
-    max_tokens = raw_max_tokens or max(128, min(int(configured_tokens or 8000), 20_000))
+    max_tokens = max(512, min(raw_max_tokens or int(configured_tokens or 8000), 20_000))
     mode = self._context_retrieval_mode(payload)
     if mode is None:
         self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "context mode must be adaptive, full or fast"}); return
@@ -144,9 +140,17 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         or bool(str(payload.get("phase", "")).strip())
         or bool(str(payload.get("session_id", "")).strip())
     )
+    for field, limit in (("focus", 16), ("changed_paths", 64)):
+        values = payload.get(field)
+        if values is not None and not isinstance(values, list):
+            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{field} must be a list"}); return
+        if values is not None and len(values) > limit:
+            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{field} exceeds maximum of {limit} items"}); return
+        if values is not None and any(not isinstance(item, str) for item in values):
+            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{field} items must be strings"}); return
     if not guarded_requested:
         guard_fields = (
-            "focus", "preload_profile", "changed_paths", "base", "staged", "since_hash",
+            "preload_profile", "base", "staged", "since_hash",
             "approval", "override_reason", "token_budget", "session_id", "clone_id",
             "worktree_id", "branch", "repository_id", "repository_revision", "include_diagnostics",
         )
@@ -154,16 +158,6 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         if unexpected is not None:
             self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"guard-related fields require guarded=true, task_id, or phase: {unexpected}"}); return
     if guarded_requested:
-        if payload.get("focus") is not None and not isinstance(payload.get("focus"), list):
-            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "focus must be a list"}); return
-        if payload.get("changed_paths") is not None and not isinstance(payload.get("changed_paths"), list):
-            self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "changed_paths must be a list"}); return
-        for field, limit in (("focus", 16), ("changed_paths", 64)):
-            values = payload.get(field)
-            if values is not None and len(values) > limit:
-                self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{field} exceeds maximum of {limit} items"}); return
-            if values is not None and any(not isinstance(item, str) for item in values):
-                self._send(400, {"success": False, "terminal": True, "retryable": False, "error": f"{field} items must be strings"}); return
         if payload.get("staged") is not None and not isinstance(payload.get("staged"), bool):
             self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "staged must be boolean"}); return
         for field in ("task_id", "session_id", "phase", "query", "preload_profile", "base", "since_hash", "override_reason"):

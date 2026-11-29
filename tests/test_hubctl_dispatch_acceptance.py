@@ -4,8 +4,11 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 import tools
 import tools.hubctl as hubctl
+import pytest
 
 
 def _invoke(monkeypatch, *args: str) -> int:
@@ -19,6 +22,19 @@ def test_hubctl_status_dispatch_reports_offline(monkeypatch, capsys):
 
     assert _invoke(monkeypatch, "status") == 0
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
+
+
+def test_hubctl_rejects_removed_legacy_migration_flags(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "hubctl.py", "knowledge", "catalog", "--root", str(Path.cwd()),
+        "--after-task-id", "old-cursor", "--snapshot", "old-snapshot",
+    ])
+
+    with pytest.raises(SystemExit) as error:
+        hubctl.main()
+
+    assert error.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
 
 
 def test_hubctl_start_dispatch_calls_start_and_reports_result(monkeypatch, capsys):
@@ -63,14 +79,10 @@ def test_hubctl_watch_dispatch_calls_monitor_and_returns_status(monkeypatch):
     assert Path(calls[0][1]) == hubctl.ROOT / "tools" / "monitor.py"
 
 
-def test_hubctl_dashboard_dispatch_prints_client_url(monkeypatch, capsys):
-    class Client:
-        base_url = "http://127.0.0.1:11436"
-
-    monkeypatch.setattr(hubctl, "client", lambda: Client())
-
-    assert _invoke(monkeypatch, "dashboard") == 0
-    assert capsys.readouterr().out.strip() == "http://127.0.0.1:11436/dashboard"
+def test_hubctl_rejects_retired_dashboard_action(monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        _invoke(monkeypatch, "dashboard")
+    assert exc.value.code == 2
 
 
 def test_hubctl_service_status_dispatch_reads_status_file(monkeypatch, tmp_path, capsys):

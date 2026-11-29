@@ -6,6 +6,11 @@ from local_ai_hub.agent_diagnostics import (
     detailed_diagnostics_enabled,
     project_agent_response,
 )
+from local_ai_hub.agent_surface import diagnostics_disabled_response
+
+
+def test_disabled_diagnostics_point_to_desktop_settings():
+    assert "desktop settings" in diagnostics_disabled_response()["error"].casefold()
 
 
 def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics():
@@ -25,7 +30,7 @@ def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics()
     projected = project_agent_response(result, enabled=False)
     assert projected == {
         key: value for key, value in result.items()
-        if key not in {"_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
+        if key not in {"request_id", "_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
     } | {"results": [{"path": "a.py", "line": 7}]}
     assert projected["duration_ms"] == 12.5
     assert result["results"][0]["model_debug"] == "hidden"
@@ -45,6 +50,13 @@ def test_request_history_keeps_latency_when_detailed_diagnostics_are_disabled():
     assert projected["observability"]["recent_http"][0]["duration_ms"] == 411.5
     assert "phase_timings_ms" not in projected
     assert "trace" not in projected
+
+
+def test_recovery_inventory_can_preserve_record_ids_through_agent_projection():
+    result = {"requests": [{"request_id": "req-record-1", "action": "/api/status"}]}
+    assert "request_id" not in project_agent_response(result, enabled=False)["requests"][0]
+    projected = project_agent_response(result, enabled=False, extra_fields=["request_id"])
+    assert projected["requests"][0]["request_id"] == "req-record-1"
 
 
 def test_diagnostic_mode_keeps_detail_but_never_exposes_private_accounting():

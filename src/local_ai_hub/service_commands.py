@@ -645,6 +645,10 @@ class ServiceCommandMixin:
                     {key: value for key, value in item.items() if key in item_fields}
                     for item in safe_result["results"]
                 ]
+                # Recovery artifacts retain full result text; wire previews may be shortened.
+                for source_item, safe_item in zip(batch_result["results"], safe_result["results"]):
+                    if isinstance(source_item.get("text"), str):
+                        safe_item["text"] = source_item["text"]
                 if json_tokens(safe_result) * 2 + 256 > response_limit:
                     batch_result["output_artifact_id"] = self.artifacts.put_json(
                         safe_result, kind="batch-result",

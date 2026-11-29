@@ -325,6 +325,11 @@ def main() -> int:
     parser.add_argument("--json", dest="raw_json", action="store_true", help="Output raw JSON")
     parser.add_argument("--no-auto-start", action="store_true", help="Do not start Hub implicitly for knowledge operations")
     args = parser.parse_args()
+    if args.config is not None:
+        config_path = _config_arg(args.config)
+        if config_path is None:
+            parser.error("--config contains an invalid path")
+        os.environ["LOCAL_AI_CONFIG"] = config_path
     if args.action == "mode":
         if args.sub_arg is not None and args.sub_arg not in ACTIVITY_MODES:
             parser.error(f"MODE must be one of: {', '.join(ACTIVITY_MODES)}")
@@ -380,7 +385,7 @@ def main() -> int:
         if args.apply and args.root is None:
             parser.error("client config --apply requires an explicit --root workspace path")
         requested_mode = None
-    elif args.action in {"caveman-compress", "compress-instructions"}:
+    elif args.action == "compress-instructions":
         if args.apply:
             parser.error("direct compression --apply was removed; review and apply a staged manifest instead")
         requested_mode = None
@@ -462,7 +467,7 @@ def main() -> int:
                 )
                 tasks = response.get("tasks")
                 if response.get("success") is not True or not isinstance(tasks, list):
-                    print(json.dumps({"success": False, "error": "Scoped legacy task inventory unavailable"}))
+                    print(json.dumps({"success": False, "error": "Scoped task inventory unavailable"}))
                     return 1
                 result = preflight_task_handoffs(
                     store, tasks[:args.limit],

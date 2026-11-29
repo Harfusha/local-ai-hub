@@ -35,7 +35,7 @@ class _Noop:
 def _config(tmp_path: Path, *, cpu_during_foreground: bool = False):
     path = tmp_path / "config.toml"
     path.write_text(
-        f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[search]\nprefer_git_files=true\ngit_files_timeout_seconds=0.1\ngit_files_cache_ttl_seconds=30\ngit_files_slow_cooldown_seconds=30\ngit_grep_timeout_seconds=0.1\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\ncpu_runs_during_foreground={str(cpu_during_foreground).lower()}\n''',
+        f'''[local_ai_hub]\nconfig_schema_version=1\n\n[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[search]\nprefer_git_files=true\ngit_files_timeout_seconds=0.1\ngit_files_cache_ttl_seconds=30\ngit_files_slow_cooldown_seconds=30\ngit_grep_timeout_seconds=0.1\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\ncpu_runs_during_foreground={str(cpu_during_foreground).lower()}\n''',
         encoding="utf-8",
     )
     return load_config(str(path))
@@ -150,6 +150,8 @@ def test_generated_manifests_cover_generic_and_vscode(tmp_path: Path):
     assert spec and spec.loader
     setup = importlib.util.module_from_spec(spec); spec.loader.exec_module(setup)
     install = tmp_path / "install"; install.mkdir()
+    (install / "defaults.toml").write_bytes((root / "defaults.toml").read_bytes())
+    (install / "src" / "local_ai_hub").mkdir(parents=True)
     setup.write_generated_agent_manifests(install, tmp_path / "python", None, {"code_intelligence": {"direct_agent_mcp": False}})
     generic = json.loads((install / "generated" / "mcp-servers.json").read_text(encoding="utf-8"))
     vscode = json.loads((install / "generated" / "vscode-mcp.json").read_text(encoding="utf-8"))

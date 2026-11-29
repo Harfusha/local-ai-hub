@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import ipaddress
 import math
 import os
@@ -16,6 +17,10 @@ from .file_locks import exclusive_file_update
 
 class ConfigError(ValueError):
     """Raised when a Local AI Hub configuration cannot be parsed or validated."""
+
+
+class RuntimeOverrideConflict(ConfigError):
+    """Raised when an operator submits a stale runtime override snapshot."""
 
 
 def _expand(value: Any) -> Any:
@@ -124,8 +129,11 @@ def validate_config(data: dict[str, Any]) -> None:
     features = data.get("features", {})
     if isinstance(features, dict) and "dashboard" in features:
         raise ConfigError("features.dashboard is retired; run the Local AI Hub updater to remove it")
+    monitoring = data.get("monitoring", {})
+    if isinstance(monitoring, dict) and "dashboard_enabled" in monitoring:
+        raise ConfigError("monitoring.dashboard_enabled is retired; run the Local AI Hub updater to remove it")
 
-    for name in ("server", "security", "hardware", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
+    for name in ("server", "security", "hardware", "monitoring", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
@@ -447,6 +455,19 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("security.allowed_roots entries must be absolute paths")
         except (ValueError, OSError) as exc:
             raise ConfigError(f"security.allowed_roots invalid path: {exc}") from exc
+
+        knowledge_roots = security.get("knowledge_auto_publish_roots", [])
+        if (
+            not isinstance(knowledge_roots, list)
+            or len(knowledge_roots) > 32
+            or any(not isinstance(root, str) or not root.strip() or len(root.strip()) > 4096 or "\0" in root for root in knowledge_roots)
+        ):
+            raise ConfigError("security.knowledge_auto_publish_roots must be a list of at most 32 non-empty paths of at most 4096 characters")
+        try:
+            if any(not Path(root.strip()).expanduser().is_absolute() for root in knowledge_roots):
+                raise ConfigError("security.knowledge_auto_publish_roots entries must be absolute paths")
+        except (ValueError, OSError) as exc:
+            raise ConfigError(f"security.knowledge_auto_publish_roots invalid path: {exc}") from exc
         if security.get("allow_anonymous") is True:
             raise ConfigError("security.allow_anonymous was removed; Hub access is loopback-only and uses no API token")
         if "client_host" in server:
@@ -518,11 +539,28 @@ def runtime_override_path(config_path: str | os.PathLike[str]) -> Path:
     return path.with_name("config.runtime.toml")
 
 
-def save_runtime_overrides(config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False) -> Path:
+def runtime_override_revision(config_path: str | os.PathLike[str]) -> str:
+    target = runtime_override_path(config_path)
+    return hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
+
+
+def save_runtime_overrides(
+    config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False,
+    expected_revision: str | None = None,
+) -> Path:
     """Atomically persist desktop-managed overrides without rewriting config.toml."""
+    if expected_revision is not None and (
+        len(expected_revision) != 64
+        or any(char not in "0123456789abcdef" for char in expected_revision)
+    ):
+        raise ConfigError("runtime override revision is invalid")
     target = runtime_override_path(config_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_update(target):
+        if expected_revision is not None:
+            current_revision = hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
+            if current_revision != expected_revision:
+                raise RuntimeOverrideConflict("runtime overrides changed since they were loaded")
         if reset:
             target.unlink(missing_ok=True)
             return target

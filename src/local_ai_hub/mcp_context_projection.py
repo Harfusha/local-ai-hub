@@ -11,9 +11,6 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
     from .context_delivery import prepare_context_delivery
     requested_context_budget, _, _, _ = services_module._response_budget("context", options)
     value = prepare_context_delivery(value, requested_context_budget)
-    rejection = services_module._subminimum_budget_rejection(options)
-    if rejection is not None:
-        return rejection
     safe_value = services_module._guarded_context_input(value, extra_fields=extra_fields) if (
         bool(value.get("guarded")) or "adaptive_context_pack" in value or "context_pack" in value
     ) else value
@@ -131,7 +128,7 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
     requested, profile, reuse_key, enabled = services_module._response_budget("context", options)
     if enabled:
         protected_context_keys = (
-            "success", "context_id", "repo_revision", "evidence_ids",
+            "success", "context_id", "repo_revision", "evidence_ids", "response_budget",
             "adaptive_context_pack" if "adaptive_context_pack" in final else "context_pack",
         )
         protected_context_keys += tuple(
@@ -175,26 +172,25 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
             not isinstance(final, dict) or final.get("delta") != expected_context_delta
         ):
             return services_module._context_delta_budget_error(safe_value, requested, reuse_key)
-        if isinstance(final, dict) and "response_budget" not in (extra_fields or ()):
-            final.pop("response_budget", None)
-        else:
-            budget_meta = final.get("response_budget") if isinstance(final, dict) else None
-            if isinstance(budget_meta, dict) and "returned_tokens" in budget_meta:
-                budget_meta["returned_tokens"] = services_module.json_tokens(final)
-                if services_module.json_tokens(final) > requested:
-                    return services_module._context_input_error("response budget metadata exceeds max_response_tokens")
+        budget_meta = final.get("response_budget") if isinstance(final, dict) else None
+        if isinstance(budget_meta, dict) and "returned_tokens" in budget_meta:
+            budget_meta["returned_tokens"] = services_module.json_tokens(final)
+            if services_module.json_tokens(final) > requested:
+                return services_module._context_input_error("response budget metadata exceeds max_response_tokens")
         pointer = safe_value.get("task_context_artifact_id")
         if isinstance(pointer, str) and final.get("task_context_artifact_id") != pointer:
             rejection = {
-                "success": False, "error": "max_response_tokens too small",
-                "next_action": "request_larger_response_budget",
+                "success": False, "complete": False, "partial": True,
+                "task_context_artifact_id": pointer,
+                "next_action": "read_task_context_artifact",
             }
+            for key in ("context_id", "repo_revision", "evidence_ids", "task_id", "etag"):
+                if key in safe_value:
+                    rejection[key] = safe_value[key]
             if "response_budget" in (extra_fields or ()):
                 rejection["response_budget"] = {
                     "requested_tokens": requested, "returned_tokens": 0, "rejected": True,
                 }
             return rejection
         return final
-    if isinstance(final, dict) and "response_budget" not in (extra_fields or ()):
-        final.pop("response_budget", None)
     return services_module._normalize_deterministic(final)

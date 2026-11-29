@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
+
 from collections.abc import Mapping
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -737,32 +740,34 @@ class CommandRunMixin:
                 except Exception:
                     pass
 
-            if self.incident_store is not None and not expected_no_match:
+            if not expected_no_match:
                 try:
+                    from .repo_project_incidents import find_project_incidents
                     target_paths = set(diag_paths)
                     for cp in state.get("changed_paths", []):
                         target_paths.add(str(cp))
-                    # Historical incidents are actionable only when the current
-                    # command failed; successful runs must not emit stale alarms.
-                    if target_paths and not result.get("success") and not result.get("cancelled"):
-                        regs = self.incident_store.find_regressions(
-                            list(target_paths),
-                            root=cwd,
-                            state_revision=str(state.get("fingerprint") or ""),
-                        )
-                        if regs:
-                            result["regression_warnings"] = regs
                     search_query = command
                     if not result.get("success") and result.get("error_distillation"):
                         search_query = f"{command} {result['error_distillation']}"
-                    pitfalls = self.incident_store.find_negative_knowledge(query=search_query, limit=3, root=cwd)
+                    pitfalls = find_project_incidents(
+                        cwd, query=search_query, affected_paths=tuple(target_paths), limit=3,
+                    )
                     if pitfalls:
                         result["known_pitfalls"] = [
-                            {"incident_id": p.get("incident_id"), "root_cause": p.get("root_cause"), "verified_fix": p.get("verified_fix")}
-                            for p in pitfalls if p.get("root_cause") or p.get("verified_fix")
+                            {
+                                "incident_id": p.get("id"),
+                                "root_cause": p.get("payload", {}).get("root_cause"),
+                                "verified_fix": p.get("payload", {}).get("verified_fix"),
+                            }
+                            for p in pitfalls
+                            if p.get("payload", {}).get("root_cause") or p.get("payload", {}).get("verified_fix")
                         ]
-                except Exception:
+                except (OSError, ValueError):
                     pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        "Canonical incident lookup unavailable (%s)", type(exc).__name__,
+                    )
 
             raw = dict(result)
             uncertain_outcome = any(
@@ -831,15 +836,42 @@ class CommandRunMixin:
                 except OSError:
                     pass
             with self._lock:
+                completed_result = locals().get("result")
+                if not isinstance(completed_result, dict):
+                    completed_result = locals().get("timeout_result")
+                active_command = self._active_commands.get(execution_key, {})
+                if isinstance(completed_result, dict):
+                    finished_at = time.time()
+                    uncertain = any(
+                        bool(completed_result.get(flag))
+                        for flag in (
+                            "aborted_interactive", "outcome_unknown", "in_progress",
+                            "cleanup_unconfirmed", "output_capture_unconfirmed",
+                            "log_callback_delivery_unconfirmed",
+                        )
+                    )
+                    outcome = (
+                        "unknown" if uncertain else
+                        "cancelled" if completed_result.get("cancelled") else
+                        "timed_out" if completed_result.get("timed_out") else
+                        "succeeded" if completed_result.get("success") else "failed"
+                    )
+                    duration_ms = completed_result.get("duration_ms")
+                    if not isinstance(duration_ms, (int, float)) or not math.isfinite(duration_ms):
+                        duration_ms = (finished_at - float(active_command.get("started_at", finished_at))) * 1000
+                    self._recent_commands.append({
+                        "execution_id": execution_id,
+                        "class": str(active_command.get("class") or "unknown"),
+                        "outcome": outcome,
+                        "duration_ms": max(0, int(duration_ms)),
+                        "finished_at": finished_at,
+                    })
                 if singleflight:
                     self._inflight.pop(key, None)
                 self._active_commands.pop(execution_key, None)
                 self._cancel_events.pop(execution_key, None)
                 self._active_cancel_keys.pop(execution_key, None)
                 if event is not None:
-                    completed_result = locals().get("result")
-                    if not isinstance(completed_result, dict):
-                        completed_result = locals().get("timeout_result")
                     if isinstance(event, _CommandSingleflightEvent) and isinstance(completed_result, dict):
                         event.owner_result = dict(completed_result)
                     event.set()

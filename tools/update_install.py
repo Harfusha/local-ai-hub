@@ -49,9 +49,8 @@ def configured_state(install: Path) -> Path:
     return state
 
 
-def _release_requires_embedding_reset(version: str) -> bool:
-    """The persisted-vector cleanup belongs to the 8.0.0 release boundary."""
-    return version_parts(version) >= version_parts("8.0.0")
+def _release_crosses_embedding_reset_boundary(previous: str, candidate: str) -> bool:
+    return version_parts(previous) < version_parts("8.0.0") <= version_parts(candidate)
 
 
 def prepare_dependencies(python: Path, requirements: Path, wheel: Path, wheelhouse: Path) -> None:
@@ -166,12 +165,24 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         os.replace(venv, previous_venv)
         shutil.copytree(previous_venv, venv, symlinks=True)
         install_runtime(python, install / "requirements-core.txt", wheel, wheelhouse, version)
+        project_migration = None
+        project_manifest = install / ".local-ai-hub" / "project.json"
+        git_marker = install / ".git"
+        if (
+            state.is_dir()
+            and (project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink())
+        ):
+            from local_ai_hub.agent_state_migration import migrate_project_state_on_update
+
+            project_migration = migrate_project_state_on_update(state, install)
         try:
             migration = run_state_migrations(state, backup_current=True)
+            if project_migration is not None:
+                migration["project_state_migration"] = project_migration
         except StateMigrationError as exc:
             migration["backups"] = [str(exc.backup_path)]
             raise
-        if _release_requires_embedding_reset(version):
+        if _release_crosses_embedding_reset_boundary(previous, version):
             try:
                 reset = apply_embedding_reset(state)
                 embedding_reset_backup = reset.get("backup")

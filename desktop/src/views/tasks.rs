@@ -1,13 +1,346 @@
 use super::super::*;
 
+fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
+    scope != "repository" && !repository_root.trim().is_empty()
+}
+
+fn advance_view_epoch(view_id: &mut u64) {
+    *view_id = view_id.wrapping_add(1);
+}
+
+fn task_event_stream(task_id: &str) -> String {
+    format!("task:{task_id}")
+}
+
+fn task_run_events_request(root: &str, task_id: &str, after: i64) -> Value {
+    request(
+        "event_page",
+        json!({"root": root, "stream": task_event_stream(task_id), "after": after}),
+    )
+}
+
+fn plan_binding_request(
+    root: &str,
+    plan_id: &str,
+    plan_task_id: &str,
+    execution_task_id: &str,
+    revision: &str,
+) -> Value {
+    request(
+        "plan_bind_task",
+        json!({"root": root, "id": plan_id, "task_id": plan_task_id,
+            "execution_id": execution_task_id, "revision": revision, "confirmed": true}),
+    )
+}
+
+fn event_trace_id(event: &Value) -> Option<&str> {
+    linked_trace(event).or_else(|| event.get("payload").and_then(linked_trace))
+}
+
+fn event_request_id(event: &Value) -> Option<&str> {
+    records::recovery_request_id(event)
+        .or_else(|| event.get("payload").and_then(records::recovery_request_id))
+}
+
+fn safe_event_summary(text: &str) -> Option<String> {
+    let text = text.trim();
+    let lower = text.to_ascii_lowercase();
+    if text.is_empty()
+        || text
+            .chars()
+            .any(|character| matches!(character, '{' | '}' | '[' | ']' | '"'))
+        || serde_json::from_str::<Value>(text).is_ok()
+        || [
+            "request_id",
+            "request id",
+            "trace_id",
+            "trace id",
+            "task_id",
+            "task id",
+            "execution_id",
+            "execution id",
+            "plan_id",
+            "plan id",
+            "id=",
+            "id:",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return None;
+    }
+    let has_opaque_identifier = text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|token| {
+            let token = token.to_ascii_lowercase();
+            [
+                "req_",
+                "req-",
+                "request_",
+                "request-",
+                "trace_",
+                "trace-",
+                "task_",
+                "task-",
+                "plan_",
+                "plan-",
+                "exec_",
+                "exec-",
+                "execution_",
+                "execution-",
+                "evt_",
+                "evt-",
+                "rcpt_",
+                "rcpt-",
+                "idemp_",
+                "idemp-",
+                "job_",
+                "job-",
+            ]
+            .iter()
+            .any(|prefix| token.starts_with(prefix))
+                || (token.len() >= 16
+                    && token.bytes().any(|byte| byte.is_ascii_digit())
+                    && token.bytes().any(|byte| byte.is_ascii_alphabetic()))
+                || (token.len() >= 8 && token.bytes().all(|byte| byte.is_ascii_digit()))
+        });
+    if has_opaque_identifier {
+        return None;
+    }
+    let concise = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(concise.chars().take(180).collect())
+}
+
+fn event_result_summary(event: &Value) -> Option<String> {
+    [
+        event["payload"]["error"]["message"].as_str(),
+        event["payload"]["error"].as_str(),
+        event["payload"]["message"].as_str(),
+        event["payload"]["summary"].as_str(),
+        event["payload"]["reason"].as_str(),
+        event["payload"]["status"].as_str(),
+        event["message"].as_str(),
+        event["summary"].as_str(),
+        event["reason"].as_str(),
+        event["status"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(safe_event_summary)
+}
+
 impl Desktop {
+    fn render_run_events(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(snapshot) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Run events")
+            .cloned()
+        else {
+            return;
+        };
+        ui.heading("Run and verification events");
+        let events = snapshot["events"].as_array().cloned().unwrap_or_default();
+        if events.is_empty() {
+            ui.label("No retained events for this task stream.");
+        }
+        for event in events {
+            let kind = event["kind"].as_str().unwrap_or("Event");
+            let seq = event["seq"].as_u64();
+            let outcome = match event["payload"]["success"].as_bool() {
+                Some(true) => "Reported success",
+                Some(false) => "Reported failure",
+                None => "Outcome not reported",
+            };
+            let trace_id = event_trace_id(&event).map(str::to_owned);
+            let request_id = event_request_id(&event).map(str::to_owned);
+            let mut open_trace = false;
+            let mut open_request = false;
+            ui.group(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(kind);
+                    if let Some(seq) = seq {
+                        ui.label(format!("Event {seq}"));
+                    }
+                    if event["payload"]["success"] == false {
+                        ui.colored_label(ui.visuals().error_fg_color, outcome);
+                    } else {
+                        ui.label(outcome);
+                    }
+                });
+                if let Some(summary) = event_result_summary(&event) {
+                    ui.label(summary);
+                } else {
+                    ui.small("No safe concise summary available; structured or identifier-like content is hidden.");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if trace_id.is_some()
+                        && ui
+                            .add_enabled(
+                                self.can_navigate(),
+                                egui::Button::new("Open linked trace"),
+                            )
+                            .clicked()
+                    {
+                        open_trace = true;
+                    }
+                    if request_id.is_some()
+                        && ui
+                            .add_enabled(
+                                self.can_navigate(),
+                                egui::Button::new("Find trace for related request"),
+                            )
+                            .clicked()
+                    {
+                        open_request = true;
+                    }
+                    if trace_id.is_none() && request_id.is_none() {
+                        ui.small("No trace or request link is recorded for this event.");
+                    }
+                });
+            });
+            if open_trace {
+                if let Some(trace_id) = trace_id {
+                    self.open_linked_trace(ctx, trace_id);
+                    return;
+                }
+            }
+            if open_request {
+                if let Some(request_id) = request_id {
+                    self.open_request_trace_search(ctx, request_id);
+                    return;
+                }
+            }
+        }
+        if let Some(gaps) = snapshot["gap_ranges"]
+            .as_array()
+            .filter(|gaps| !gaps.is_empty())
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Event history reports {} retention gap(s).", gaps.len()),
+            );
+        }
+    }
+
+    fn render_completion_gate(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(completion) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Completion gate")
+            .and_then(|snapshot| snapshot.get("completion"))
+            .cloned()
+        else {
+            return;
+        };
+        ui.heading("Completion verification");
+        let (label, color) = match completion["complete"].as_bool() {
+            Some(true) => ("Completion gate satisfied", egui::Color32::GREEN),
+            Some(false) => ("Completion gate not satisfied", ui.visuals().warn_fg_color),
+            None => (
+                "Completion gate result unavailable",
+                ui.visuals().warn_fg_color,
+            ),
+        };
+        ui.colored_label(color, label);
+        for (key, title) in [
+            ("satisfied_criteria", "Satisfied criteria"),
+            ("unsatisfied_criteria", "Unsatisfied criteria"),
+            ("stale_criteria", "Stale criteria"),
+        ] {
+            if let Some(criteria) = completion[key].as_array().filter(|items| !items.is_empty()) {
+                ui.collapsing(format!("{title} ({})", criteria.len()), |ui| {
+                    for criterion in criteria.iter().filter_map(Value::as_str) {
+                        ui.label(criterion);
+                    }
+                });
+            }
+        }
+        let receipts = completion["receipts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if !receipts.is_empty() {
+            ui.collapsing(
+                format!("Verification receipts ({})", receipts.len()),
+                |ui| {
+                    for receipt in &receipts {
+                        ui.label(format!(
+                            "{} · {}",
+                            if receipt["passed"] == true {
+                                "Passing evidence"
+                            } else {
+                                "Evidence did not pass"
+                            },
+                            receipt["criterion"]
+                                .as_str()
+                                .unwrap_or("Criterion unavailable"),
+                        ));
+                    }
+                },
+            );
+        }
+        let trace_id = receipts
+            .iter()
+            .find_map(|receipt| {
+                linked_trace(receipt).or_else(|| receipt.get("details").and_then(linked_trace))
+            })
+            .map(str::to_owned);
+        let request_id = receipts
+            .iter()
+            .find_map(|receipt| {
+                records::recovery_request_id(receipt).or_else(|| {
+                    receipt
+                        .get("details")
+                        .and_then(records::recovery_request_id)
+                })
+            })
+            .map(str::to_owned);
+        if let Some(trace_id) = trace_id {
+            if ui
+                .add_enabled(
+                    self.can_navigate(),
+                    egui::Button::new("Open linked verification trace"),
+                )
+                .clicked()
+            {
+                self.open_linked_trace(ctx, trace_id);
+            }
+        } else if let Some(request_id) = request_id {
+            if ui
+                .add_enabled(
+                    self.can_navigate(),
+                    egui::Button::new("Find trace for verification request"),
+                )
+                .clicked()
+            {
+                self.open_request_trace_search(ctx, request_id);
+            }
+        } else {
+            ui.small("The completion result includes verification receipts but no linked trace or request ID.");
+        }
+    }
+
     pub(super) fn tasks(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Vision review" {
             ui.small("Raster images are not semantically indexed. Review is opt-in and sends the selected PNG/JPEG to the configured vision route.");
-            ui.label("Image file (PNG or JPEG, maximum 8 MiB)");
-            ui.text_edit_singleline(&mut self.vision_path);
-            ui.label("Review prompt");
-            ui.text_edit_multiline(&mut self.prompt);
+            ui.horizontal(|ui| {
+                let label = ui.label("Image file (PNG or JPEG, maximum 8 MiB)");
+                ui.text_edit_singleline(&mut self.vision_path)
+                    .labelled_by(label.id);
+                if ui.button("Browse…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg"])
+                        .pick_file()
+                    {
+                        self.vision_path = path.to_string_lossy().into_owned();
+                        self.clear_response();
+                    }
+                }
+            });
+            let label = ui.label("Review prompt");
+            ui.text_edit_multiline(&mut self.prompt)
+                .labelled_by(label.id);
             if ui
                 .add_enabled(
                     !self.vision_path.trim().is_empty(),
@@ -56,12 +389,29 @@ impl Desktop {
                     );
                 }
             }
+            let request_id = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Vision review")
+                .and_then(vision_request_id)
+                .map(str::to_owned);
+            if let Some(request_id) = request_id {
+                if ui
+                    .add_enabled(
+                        self.can_edit_context(),
+                        egui::Button::new("Open related request trace"),
+                    )
+                    .clicked()
+                {
+                    self.open_request_trace_search(ctx, request_id);
+                }
+            }
             return;
         }
         if self.view == 1 {
             let previous_scope = self.memory_scope.clone();
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("memory_scope")
+                egui::ComboBox::from_label("Memory scope")
                     .selected_text(&self.memory_scope)
                     .show_ui(ui, |ui| {
                         for scope in [
@@ -76,7 +426,7 @@ impl Desktop {
                             ui.selectable_value(&mut self.memory_scope, scope.into(), scope);
                         }
                     });
-                egui::ComboBox::from_id_salt("memory_kind")
+                egui::ComboBox::from_label("Memory kind")
                     .selected_text(&self.memory_kind)
                     .show_ui(ui, |ui| {
                         for kind in [
@@ -101,6 +451,7 @@ impl Desktop {
                     });
             });
             if previous_scope != self.memory_scope {
+                advance_view_epoch(&mut self.view_id);
                 self.memory_scope_id.clear();
                 self.memory_record_id.clear();
                 self.memory_key.clear();
@@ -112,8 +463,13 @@ impl Desktop {
                 self.memory_scope.as_str(),
                 "task" | "session" | "clone" | "worktree" | "branch"
             ) {
-                ui.label(format!("Exact {} identity", self.memory_scope));
-                if ui.text_edit_singleline(&mut self.memory_scope_id).changed() {
+                let label = ui.label(format!("Exact {} identity", self.memory_scope));
+                if ui
+                    .text_edit_singleline(&mut self.memory_scope_id)
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    advance_view_epoch(&mut self.view_id);
                     self.memory_record_id.clear();
                     self.memory_key.clear();
                     self.memory_value.clear();
@@ -122,15 +478,19 @@ impl Desktop {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Server search");
-                let query_changed = ui.text_edit_singleline(&mut self.memory_query).changed();
-                ui.label("Exact key");
+                let label = ui.label("Server search");
+                let query_changed = ui
+                    .text_edit_singleline(&mut self.memory_query)
+                    .labelled_by(label.id)
+                    .changed();
+                let label = ui.label("Exact key");
                 let key_changed = ui
                     .text_edit_singleline(&mut self.memory_search_key)
+                    .labelled_by(label.id)
                     .changed();
                 let previous_status = self.memory_status.clone();
                 let previous_limit = self.memory_limit;
-                egui::ComboBox::from_id_salt("memory_status")
+                egui::ComboBox::from_label("Memory status")
                     .selected_text(if self.memory_status.is_empty() {
                         "Any status"
                     } else {
@@ -158,7 +518,7 @@ impl Desktop {
                             );
                         }
                     });
-                egui::ComboBox::from_id_salt("memory_limit")
+                egui::ComboBox::from_label("Memory limit")
                     .selected_text(format!("Up to {}", self.memory_limit))
                     .show_ui(ui, |ui| {
                         for limit in [25, 50, 100] {
@@ -174,6 +534,7 @@ impl Desktop {
                     || previous_status != self.memory_status
                     || previous_limit != self.memory_limit
                 {
+                    advance_view_epoch(&mut self.view_id);
                     self.memory_record_id.clear();
                     self.reason.clear();
                     self.clear_response();
@@ -184,18 +545,37 @@ impl Desktop {
                     self.refresh(ctx);
                 }
             });
-            ui.label("New memory key and value (text or JSON)");
-            ui.text_edit_singleline(&mut self.memory_key);
-            ui.text_edit_multiline(&mut self.memory_value);
-            if ui.button("Record memory").clicked() {
+            let label = ui.label("New memory key");
+            ui.text_edit_singleline(&mut self.memory_key)
+                .labelled_by(label.id);
+            let label = ui.label("New memory value (text or JSON)");
+            ui.text_edit_multiline(&mut self.memory_value)
+                .labelled_by(label.id);
+            if self.memory_scope == "repository" {
+                ui.small("Repository facts use the versioned Knowledge preview and save workflow.");
+                if ui.button("Open repository Knowledge").clicked() {
+                    let (page, view) =
+                        view_destination("Knowledge").expect("Knowledge view exists");
+                    self.navigate(page, view);
+                    self.refresh(ctx);
+                }
+            }
+            if ui
+                .add_enabled(
+                    memory_record_enabled(&self.memory_scope, &self.repo),
+                    egui::Button::new("Record memory"),
+                )
+                .clicked()
+            {
                 self.confirm(
                     "Record memory",
                     request("memory_record", self.memory_args("memory_record")),
                 );
             }
-            ui.label("Exact record ID (select a row or enter the ID)");
+            let label = ui.label("Exact record ID (select a row or enter the ID)");
             if ui
                 .text_edit_singleline(&mut self.memory_record_id)
+                .labelled_by(label.id)
                 .changed()
             {
                 self.reason.clear();
@@ -212,8 +592,9 @@ impl Desktop {
                     request("memory_get", self.memory_args("memory_get")),
                 );
             }
-            ui.label("Quarantine reason");
-            ui.text_edit_multiline(&mut self.reason);
+            let label = ui.label("Quarantine reason");
+            ui.text_edit_multiline(&mut self.reason)
+                .labelled_by(label.id);
             ui.horizontal_wrapped(|ui| {
                 let mutable = selected && self.memory_scope != "worktree";
                 if ui
@@ -248,7 +629,7 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 let previous = self.incident_status.clone();
                 let previous_limit = self.incident_limit;
-                egui::ComboBox::from_id_salt("incident_status")
+                egui::ComboBox::from_label("Incident status")
                     .selected_text(if self.incident_status.is_empty() {
                         "All states"
                     } else {
@@ -267,7 +648,7 @@ impl Desktop {
                             );
                         }
                     });
-                egui::ComboBox::from_id_salt("incident_limit")
+                egui::ComboBox::from_label("Incident limit")
                     .selected_text(format!("Up to {}", self.incident_limit))
                     .show_ui(ui, |ui| {
                         for limit in [25, 50, 100] {
@@ -286,8 +667,9 @@ impl Desktop {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Search prior failures and lessons");
-                ui.text_edit_singleline(&mut self.incident_query);
+                let label = ui.label("Search prior failures and lessons");
+                ui.text_edit_singleline(&mut self.incident_query)
+                    .labelled_by(label.id);
                 if ui
                     .add_enabled(
                         !self.incident_query.trim().is_empty(),
@@ -306,42 +688,151 @@ impl Desktop {
                     );
                 }
             });
-            ui.small("Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded.");
-            ui.collapsing("Record incident or verified lesson", |ui| {
-                ui.label("Incident operation class and message");
-                ui.text_edit_singleline(&mut self.incident_kind);
-                ui.text_edit_multiline(&mut self.incident_message);
-                ui.label("Root cause (optional)");
-                ui.text_edit_multiline(&mut self.incident_cause);
-                ui.label("Verified fix (optional; leave empty if unverified)");
-                ui.text_edit_multiline(&mut self.incident_fix);
+            ui.collapsing("Record repository incident", |ui| {
+                let mut changed = false;
+                egui::ComboBox::from_label("Operation")
+                    .selected_text(&self.incident_operation_class)
+                    .show_ui(ui, |ui| {
+                        for operation in ["agent", "command", "tool", "mcp", "verification"] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.incident_operation_class,
+                                    operation.into(),
+                                    operation,
+                                )
+                                .changed();
+                        }
+                    });
+                let label = ui.label("Error class");
+                changed |= ui
+                    .text_edit_singleline(&mut self.incident_error_class)
+                    .labelled_by(label.id)
+                    .changed();
+                let label =
+                    ui.label("Redacted failure description (do not include secrets or raw dumps)");
+                changed |= ui
+                    .text_edit_multiline(&mut self.incident_message)
+                    .labelled_by(label.id)
+                    .changed();
+                let label = ui.label("Root cause");
+                changed |= ui
+                    .text_edit_multiline(&mut self.incident_root_cause)
+                    .labelled_by(label.id)
+                    .changed();
+                let label = ui.label("Verified fix");
+                changed |= ui
+                    .text_edit_multiline(&mut self.incident_verified_fix)
+                    .labelled_by(label.id)
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.incident_resolved, "Resolved")
+                    .changed();
+                ui.horizontal(|ui| {
+                    ui.label("Confidence");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut self.incident_confidence)
+                                .range(0.0..=1.0)
+                                .speed(0.01),
+                        )
+                        .changed();
+                });
+                if changed {
+                    self.clear_response();
+                }
+                let ready = !self.repo.trim().is_empty()
+                    && !self.incident_error_class.trim().is_empty()
+                    && !self.incident_message.trim().is_empty()
+                    && (!self.incident_resolved || !self.incident_verified_fix.trim().is_empty());
                 if ui
-                    .add_enabled(
-                        !self.incident_kind.trim().is_empty()
-                            && !self.incident_message.trim().is_empty(),
-                        egui::Button::new("Record incident"),
-                    )
+                    .add_enabled(ready, egui::Button::new("Preview incident record"))
                     .clicked()
                 {
-                    self.confirm(
-                        "Record incident",
+                    self.submit(
+                        ctx,
+                        "Incident preview".into(),
                         request(
-                            "incident",
-                            json!({"root": self.repo,
-                        "kind": self.incident_kind, "message": self.incident_message,
-                        "cause": self.incident_cause, "fix": self.incident_fix, "confirmed": true}),
+                            "incident_record_preview",
+                            json!({"root": self.repo, "incident": incident_record_args(
+                            &self.incident_operation_class, &self.incident_error_class,
+                            &self.incident_message, &self.incident_root_cause,
+                            &self.incident_verified_fix, self.incident_resolved,
+                            self.incident_confidence)}),
                         ),
                     );
                 }
+                let preview = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Incident preview");
+                let preview_digest = preview
+                    .and_then(|value| value["preview_digest"].as_str())
+                    .filter(|digest| {
+                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .map(str::to_owned);
+                let expected_revision = preview
+                    .and_then(|value| value["expected_revision"].as_str())
+                    .filter(|revision| {
+                        revision.is_empty()
+                            || revision.len() == 64
+                                && revision.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .map(str::to_owned);
+                if let Some(id) = preview.and_then(|value| value["after"]["id"].as_str()) {
+                    ui.small(format!("Reviewed incident ID: {id}"));
+                }
+                let writable = preview.is_some_and(|value| value["writable_mode"] == true);
+                if ui
+                    .add_enabled(
+                        writable && preview_digest.is_some() && expected_revision.is_some(),
+                        egui::Button::new("Save reviewed incident"),
+                    )
+                    .clicked()
+                {
+                    if let (Some(digest), Some(revision)) = (preview_digest, expected_revision) {
+                        let operation_id = format!("incident_{}", &digest[..32]);
+                        self.confirm(
+                            "Save reviewed incident",
+                            request(
+                                "incident_record_save",
+                                json!({"root": self.repo, "incident": incident_record_args(
+                                &self.incident_operation_class, &self.incident_error_class,
+                                &self.incident_message, &self.incident_root_cause,
+                                &self.incident_verified_fix, self.incident_resolved,
+                                self.incident_confidence), "expected_revision": revision,
+                                "preview_digest": digest, "operation_id": operation_id,
+                                "confirmed": true}),
+                            ),
+                        );
+                    }
+                }
             });
+            ui.small("Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded.");
+            if ui.button("Open repository Knowledge").clicked() {
+                let (page, view) = view_destination("Knowledge").expect("Knowledge view exists");
+                self.navigate(page, view);
+                self.refresh(ctx);
+            }
             return;
         }
+        ui.small(format!(
+            "Task scope: {}",
+            if self.repo.trim().is_empty() {
+                "select a repository root"
+            } else {
+                self.repo.trim()
+            }
+        ));
         ui.horizontal_wrapped(|ui| {
-            ui.label("Server-side task search");
-            let query_changed = ui.text_edit_singleline(&mut self.task_query).changed();
+            let label = ui.label("Server-side task search");
+            let query_changed = ui
+                .text_edit_singleline(&mut self.task_query)
+                .labelled_by(label.id)
+                .changed();
             let previous_status = self.task_status.clone();
             let previous_limit = self.task_limit;
-            egui::ComboBox::from_id_salt("task_status_filter")
+            egui::ComboBox::from_label("Task status filter")
                 .selected_text(if self.task_status.is_empty() {
                     "All states"
                 } else {
@@ -372,7 +863,7 @@ impl Desktop {
                         );
                     }
                 });
-            egui::ComboBox::from_id_salt("task_page_size")
+            egui::ComboBox::from_label("Task page size")
                 .selected_text(format!("{} rows", self.task_limit))
                 .show_ui(ui, |ui| {
                     for size in [25, 50, 100, 250] {
@@ -387,7 +878,13 @@ impl Desktop {
                 self.task_back.clear();
                 self.clear_response();
             }
-            if ui.button("Search tasks").clicked() {
+            if ui
+                .add_enabled(
+                    !self.repo.trim().is_empty(),
+                    egui::Button::new("Search tasks"),
+                )
+                .clicked()
+            {
                 self.task_offset = 0;
                 self.task_back.clear();
                 self.refresh(ctx);
@@ -412,7 +909,7 @@ impl Desktop {
             }
             if ui
                 .add_enabled(
-                    next.is_some() && self.task_back.len() < 500,
+                    !self.repo.trim().is_empty() && next.is_some() && self.task_back.len() < 500,
                     egui::Button::new("Next page"),
                 )
                 .clicked()
@@ -435,63 +932,155 @@ impl Desktop {
             }
             ui.label(format!("Offset {}", self.task_offset));
         });
-        if self.current() == "Run history" {
-            ui.label(
-                "Select a task from the table or enter its ID. History stays repository-scoped.",
-            );
-            if ui.text_edit_singleline(&mut self.entity).changed() {
-                self.history_cursor = 0;
-                self.clear_response();
+        if self.current() == "Tasks" {
+            let plan_binding = self
+                .plan_draft
+                .as_ref()
+                .filter(|draft| !draft.task_id.is_empty())
+                .map(|draft| {
+                    (
+                        draft.plan_id.clone(),
+                        draft.task_id.clone(),
+                        draft.revision.clone(),
+                        draft
+                            .edited
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Plan task")
+                            .to_owned(),
+                    )
+                });
+            if let Some((plan_id, plan_task_id, revision, title)) = plan_binding {
+                ui.group(|ui| {
+                    ui.strong("Selected plan task");
+                    ui.label(title);
+                    ui.small("Choose an execution task row below. Binding requires a persisted session and matching acceptance criteria.");
+                    if ui
+                        .add_enabled(
+                            !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                            egui::Button::new("Bind selected execution task"),
+                        )
+                        .clicked()
+                    {
+                        self.confirm(
+                            "Bind execution task",
+                            plan_binding_request(
+                                &self.repo,
+                                &plan_id,
+                                &plan_task_id,
+                                &self.entity,
+                                &revision,
+                            ),
+                        );
+                    }
+                });
             }
+            if ui
+                .add_enabled(
+                    !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                    egui::Button::new("Open selected task run history"),
+                )
+                .clicked()
+            {
+                let task_id = self.entity.clone();
+                if let Some((page, view)) = view_destination("Run history") {
+                    self.navigate(page, view);
+                    self.clear_response();
+                    self.entity = task_id.clone();
+                    self.history_cursor = 0;
+                    self.submit(
+                        ctx,
+                        "Run events".into(),
+                        task_run_events_request(&self.repo, &task_id, 0),
+                    );
+                }
+            }
+        }
+        if self.current() == "Run history" {
+            ui.label("Choose a task row above. Run history stays repository-scoped.");
+            ui.small(if self.entity.is_empty() {
+                "No task selected."
+            } else {
+                "Task selected from the list."
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.label("After sequence");
                 ui.add(egui::DragValue::new(&mut self.history_cursor).range(0..=i64::MAX));
-                if ui.button("Inspect run events").clicked() {
-                    self.submit(ctx, "Run events".into(), request("event_page",
-                        json!({"root": self.repo, "stream": self.entity, "after": self.history_cursor})));
+                if ui
+                    .add_enabled(
+                        !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                        egui::Button::new("Inspect run events"),
+                    )
+                    .clicked()
+                {
+                    self.submit(
+                        ctx,
+                        "Run events".into(),
+                        task_run_events_request(&self.repo, &self.entity, self.history_cursor),
+                    );
                 }
-                let next = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Run events")
+                let next = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Run events")
                     .and_then(|v| v["next_seq"].as_i64());
                 if let Some(next) = next {
-                    if ui.add_enabled(next > self.history_cursor, egui::Button::new("Next event page")).clicked() {
+                    if ui
+                        .add_enabled(
+                            next > self.history_cursor,
+                            egui::Button::new("Next event page"),
+                        )
+                        .clicked()
+                    {
                         self.history_cursor = next;
-                        self.submit(ctx, "Run events".into(), request("event_page",
-                            json!({"root": self.repo, "stream": self.entity, "after": self.history_cursor})));
+                        self.submit(
+                            ctx,
+                            "Run events".into(),
+                            task_run_events_request(&self.repo, &self.entity, self.history_cursor),
+                        );
                     }
                 }
             });
+            self.render_run_events(ui, ctx);
             return;
+        }
+        if self.current() == "Tasks" {
+            ui.small(if self.entity.is_empty() {
+                "Choose a task row above."
+            } else {
+                "Task selected from the list."
+            });
         }
         ui.collapsing("Create task contract", |ui| {
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("task_scope").selected_text(&self.task_scope).show_ui(ui, |ui| {
+                egui::ComboBox::from_label("Contract scope").selected_text(&self.task_scope).show_ui(ui, |ui| {
                     for scope in ["task", "session", "repository", "branch", "worktree", "clone", "global"] { ui.selectable_value(&mut self.task_scope, scope.into(), scope); }
                 });
-                egui::ComboBox::from_id_salt("task_risk").selected_text(&self.task_risk).show_ui(ui, |ui| {
+                egui::ComboBox::from_label("Risk profile").selected_text(&self.task_risk).show_ui(ui, |ui| {
                     for risk in ["low", "normal", "high", "critical"] { ui.selectable_value(&mut self.task_risk, risk.into(), risk); }
                 });
             });
-            ui.label("Goal");
-            ui.text_edit_multiline(&mut self.goal);
-            ui.label("Acceptance criteria (one per line)");
-            ui.text_edit_multiline(&mut self.criteria);
+            let label = ui.label("Goal");
+            ui.add(egui::TextEdit::multiline(&mut self.goal).desired_rows(5)).labelled_by(label.id);
+            let label = ui.label("Acceptance criteria (one per line)");
+            ui.add(egui::TextEdit::multiline(&mut self.criteria).desired_rows(5)).labelled_by(label.id);
             ui.collapsing("Additional contract fields", |ui| {
-                ui.label("Description");
-                ui.text_edit_multiline(&mut self.description);
-                ui.label("Non-goals (one per line)");
-                ui.text_edit_multiline(&mut self.task_non_goals);
-                ui.label("Constraints (one per line)");
-                ui.text_edit_multiline(&mut self.task_constraints);
-                ui.label("Session ID (optional; required for plan binding)");
-                ui.text_edit_singleline(&mut self.task_session);
-                ui.label("SLO profile (optional JSON object)");
-                ui.text_edit_multiline(&mut self.task_slo);
+                let label = ui.label("Description");
+                ui.add(egui::TextEdit::multiline(&mut self.description).desired_rows(4)).labelled_by(label.id);
+                let label = ui.label("Non-goals (one per line)");
+                ui.add(egui::TextEdit::multiline(&mut self.task_non_goals).desired_rows(3)).labelled_by(label.id);
+                let label = ui.label("Constraints (one per line)");
+                ui.add(egui::TextEdit::multiline(&mut self.task_constraints).desired_rows(3)).labelled_by(label.id);
+                let label = ui.label("Session ID (optional; required for plan binding)");
+                ui.text_edit_singleline(&mut self.task_session).labelled_by(label.id);
+                let label = ui.label("SLO profile (optional JSON object)");
+                ui.text_edit_multiline(&mut self.task_slo).labelled_by(label.id);
             });
             ui.small("Goal scope describes the contract; repository authorization still uses the explicit selected root.");
             if let Some(error) = &self.task_form_error {
                 ui.colored_label(egui::Color32::RED, error);
             }
-            if ui.add_enabled(!self.goal.trim().is_empty(), egui::Button::new("Create task")).clicked() {
+            if ui.add_enabled(!self.repo.trim().is_empty() && !self.goal.trim().is_empty(), egui::Button::new("Create task")).clicked() {
                 match task_create_payload(TaskCreateInput {
                     root: &self.repo,
                     goal: &self.goal,
@@ -511,22 +1100,58 @@ impl Desktop {
                     Err(error) => self.task_form_error = Some(error),
                 }
             }
+            if ui.add_enabled(
+                !self.repo.trim().is_empty() && !self.entity.trim().is_empty() && !self.reason.trim().is_empty()
+                    && !self.task_contract_revision.trim().is_empty(),
+                egui::Button::new("Revise selected task contract"),
+            ).clicked() {
+                match task_revision_payload(TaskCreateInput {
+                    root: &self.repo,
+                    goal: &self.goal,
+                    criteria: &self.criteria,
+                    scope: &self.task_scope,
+                    risk_profile: &self.task_risk,
+                    description: &self.description,
+                    non_goals: &self.task_non_goals,
+                    constraints: &self.task_constraints,
+                    session_id: &self.task_session,
+                    slo_json: &self.task_slo,
+                }, &self.entity, &self.reason, &self.task_contract_revision) {
+                    Ok(payload) => {
+                        self.task_form_error = None;
+                        self.confirm("Revise selected task contract", payload);
+                    }
+                    Err(error) => self.task_form_error = Some(error),
+                }
+            }
         });
-        ui.label("Task ID and reason (repository required)");
-        ui.text_edit_singleline(&mut self.entity);
-        ui.text_edit_singleline(&mut self.reason);
+        ui.label(if self.entity.is_empty() {
+            "No task selected. Choose a task row above."
+        } else {
+            "Task selected from the list."
+        });
+        let label = ui.label("Transition reason");
+        ui.text_edit_singleline(&mut self.reason)
+            .labelled_by(label.id);
+        ui.small(if self.task_contract_revision.is_empty() {
+            "Inspect the selected task to load its current contract revision."
+        } else {
+            "Current task contract revision loaded."
+        });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Check completion receipts").clicked() {
+            if ui.add_enabled(!self.repo.trim().is_empty() && !self.entity.trim().is_empty(), egui::Button::new("Check completion receipts")).clicked() {
                 self.submit(ctx, "Completion gate".into(), request("task_gate",
                     json!({"root": self.repo, "id": self.entity})));
             }
-            egui::ComboBox::from_id_salt("task_target").selected_text(&self.task_target).show_ui(ui, |ui| {
+            egui::ComboBox::from_label("Task target").selected_text(&self.task_target).show_ui(ui, |ui| {
                 for state in ["active", "verifying", "blocked", "planned", "waiting", "cancelled", "abandoned"] {
                     ui.selectable_value(&mut self.task_target, state.into(), state);
                 }
             });
-            for (title, action) in [("Inspect", "get"), ("Complete", "complete"), ("Fail", "fail"), ("Transition", "transition")] {
-                if ui.button(title).clicked() {
+            for (title, action) in [("Inspect task contract", "get"), ("Complete", "complete"), ("Fail", "fail"), ("Transition", "transition")] {
+                let enabled = !self.repo.trim().is_empty() && !self.entity.trim().is_empty()
+                    && (action == "get" || !self.reason.trim().is_empty());
+                if ui.add_enabled(enabled, egui::Button::new(title)).clicked() {
                     let data = request("task", json!({"root": self.repo, "id": self.entity,
                         "reason": self.reason, "status": self.task_target, "action": action, "confirmed": true}));
                     if action == "get" { self.submit(ctx, title.into(), data); }
@@ -534,5 +1159,133 @@ impl Desktop {
                 }
             }
         });
+        self.render_completion_gate(ui, ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{Completed, Desktop, RunningOperation};
+    use super::{
+        advance_view_epoch, event_request_id, event_result_summary, event_trace_id,
+        memory_record_enabled, plan_binding_request, safe_event_summary, task_run_events_request,
+    };
+    use serde_json::json;
+    use std::sync::mpsc;
+
+    #[test]
+    fn repository_memory_writes_require_the_knowledge_workflow() {
+        assert!(!memory_record_enabled("repository", "C:\\repo"));
+        assert!(!memory_record_enabled("session", "  "));
+        assert!(memory_record_enabled("session", "C:\\repo"));
+    }
+
+    #[test]
+    fn memory_scope_change_advances_the_view_fence_for_pending_reads() {
+        let mut app = Desktop::new();
+        app.repo = "/repo".into();
+        app.memory_scope = "session".into();
+        app.memory_scope_id = "session_old".into();
+        let request_id = 1;
+        let scope_id = app.scope_id;
+        let pending_view_id = app.view_id;
+        app.next_request_id = request_id;
+        app.operation_views.insert(request_id, pending_view_id);
+        let (tx, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id,
+            scope_id,
+            key: "read:memory".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Memory".into(),
+            mutating: false,
+            receiver,
+        });
+        tx.send(Completed {
+            request_id,
+            scope_id,
+            view_id: pending_view_id,
+            label: "Memory".into(),
+            result: Ok(json!({"success":true,"records":[{"key":"old scope"}]})),
+            probe: false,
+            live: false,
+        })
+        .unwrap();
+
+        app.memory_scope_id = "session_new".into();
+        advance_view_epoch(&mut app.view_id);
+        app.receive();
+
+        assert!(app.snapshot.is_none());
+        assert!(app.background_results.contains_key(&request_id));
+        assert!(app.status.contains("previous view"));
+    }
+
+    #[test]
+    fn task_run_link_uses_the_backend_task_event_stream() {
+        assert_eq!(
+            task_run_events_request("/repo", "task_alpha", 12),
+            json!({"op":"event_page","args":{"root":"/repo","stream":"task:task_alpha","after":12}})
+        );
+    }
+
+    #[test]
+    fn event_links_resolve_only_recorded_trace_or_request_fields() {
+        let event = json!({
+            "kind": "task.failed",
+            "payload": {
+                "trace_id": "trace_123",
+                "request_id": "request_123",
+                "error": {"message": "verification command failed"}
+            }
+        });
+        assert_eq!(event_trace_id(&event), Some("trace_123"));
+        assert_eq!(event_request_id(&event), Some("request_123"));
+        assert_eq!(
+            event_result_summary(&event).as_deref(),
+            Some("verification command failed")
+        );
+        assert_eq!(event_trace_id(&json!({"event_id": "evt_123"})), None);
+    }
+
+    #[test]
+    fn event_summaries_hide_structured_payloads_and_internal_identifiers() {
+        assert_eq!(
+            safe_event_summary("verification command failed"),
+            Some("verification command failed".into())
+        );
+        assert_eq!(
+            safe_event_summary(r#"{"error":"verification failed"}"#),
+            None
+        );
+        assert_eq!(
+            safe_event_summary("request failed for request_123abc"),
+            None
+        );
+        assert_eq!(safe_event_summary("trace_id: trace_123abc"), None);
+        assert_eq!(
+            safe_event_summary("worker failed for 12345678901234567890"),
+            None
+        );
+    }
+
+    #[test]
+    fn hiding_an_unsafe_error_does_not_hide_recorded_trace_links() {
+        let event = json!({
+            "payload": {"success": false, "error": "request_id=request_123abc"},
+            "trace_id": "trace_123abc"
+        });
+        assert_eq!(event_result_summary(&event), None);
+        assert_eq!(event_trace_id(&event), Some("trace_123abc"));
+        assert_eq!(event["payload"]["success"], false);
+    }
+
+    #[test]
+    fn plan_binding_uses_selected_plan_and_execution_records() {
+        assert_eq!(
+            plan_binding_request("/repo", "plan_release", "ship_ui", "task_exec", "rev_1"),
+            json!({"op":"plan_bind_task","args":{"root":"/repo","id":"plan_release",
+                "task_id":"ship_ui","execution_id":"task_exec","revision":"rev_1","confirmed":true}})
+        );
     }
 }

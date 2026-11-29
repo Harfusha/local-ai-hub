@@ -151,7 +151,7 @@ def test_checkpoint_store_roundtrip_preserves_fields_at_mcp_wire(tmp_path, monke
     assert actual["next_action"] == checkpoint.next_action
     assert actual["affected_paths"] == list(checkpoint.affected_paths)
     assert actual["evidence_ids"] == list(checkpoint.evidence_ids)
-    assert actual["blockers"] == list(checkpoint.blockers)
+    assert actual.get("blockers") == list(checkpoint.blockers), actual
     assert actual["state_data"]["marker"] == "kept"
     assert actual["state_data"]["memory_context"]["context"]["task_id"] == task.task_id
 
@@ -162,6 +162,7 @@ def test_registered_mcp_checkpoint_roundtrip_with_real_store(tmp_path, monkeypat
 
     _activate_coord(monkeypatch)
     store = _store(tmp_path)
+    monkeypatch.setattr(store, "_task_memory_context", lambda task_id, *_a, **_k: _memory(task_id=task_id))
     task = store.create(_contract(), ScopeContext(), task_id="registered-wire-roundtrip")
 
     class StoreTransport:
@@ -205,6 +206,7 @@ def test_registered_mcp_checkpoint_roundtrip_with_real_store(tmp_path, monkeypat
         for key in ("phase", "next_action", "affected_paths", "evidence_ids", "blockers"):
             assert actual[key] == checkpoint[key]
         assert actual["state_data"]["marker"] == checkpoint["state_data"]["marker"]
+        assert actual["state_data"]["memory_audit_pending"] is True
 
 
 def test_registered_mcp_task_list_sanitizes_private_state_without_memory(tmp_path, monkeypatch):
@@ -267,8 +269,10 @@ def test_registered_mcp_task_list_rejects_budget_too_small_without_dropping_task
     visible = json.loads(next(item.text for item in contents if item.type == "text"))
     structured = result[1] if isinstance(result, tuple) else visible
     for response in (visible, structured):
-        assert response["success"] is False
-        assert response.get("error")
+        assert response["success"] is True
+        assert response["partial"] is True
+        assert response["tasks"][0]["task_id"] == "large-task"
+        assert response["next_offset"] == 1
 
 
 def test_task_without_memory_context_still_preflights_full_response_budget(tmp_path, monkeypatch):
@@ -526,7 +530,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
         1.0,
     )
 
-    with pytest.raises(ValueError, match="contract must be an object"):
+    with pytest.raises(ValueError, match="task contract requires goal"):
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -538,15 +542,179 @@ def test_goal_contract_rejects_non_string_goal(goal):
         GoalContract.from_dict({"goal": goal})
 
 
-@pytest.mark.parametrize("alias", ["title", "description", "summary", "intent", "prompt", "query", "goal", "task", "criteria", "acceptance_criteria"])
+@pytest.mark.parametrize("alias", ["title", "description", "summary", "intent", "prompt", "query", "task", "criteria"])
 def test_http_task_create_requires_canonical_contract(alias):
     from local_ai_hub.http_server import _task_create_contract
 
-    with pytest.raises(ValueError, match="contract must be an object"):
+    with pytest.raises(ValueError, match="task_create (requires contract.goal|accepts contract fields only inside contract)"):
         _task_create_contract({alias: "legacy task text"})
 
     object_contract = _task_create_contract({"contract": {"goal": "canonical goal"}})
     assert object_contract.goal == "canonical goal"
+
+
+@pytest.mark.parametrize("field", [
+    "goal", "objective", "task", "title", "description", "scope", "acceptance_criteria",
+    "criteria", "non_goals", "constraints", "risk_profile", "slo_profile", "paths", "criterion",
+])
+def test_http_task_create_rejects_flat_contract_fields(field):
+    from local_ai_hub.http_server import _task_create_contract
+
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
+        _task_create_contract({field: "Fix agent responses"})
+
+
+def test_http_task_create_accepts_nested_contract_fields():
+    from local_ai_hub.http_server import _task_create_contract
+
+    contract = _task_create_contract({
+        "contract": {
+            "goal": "Fix agent responses",
+            "acceptance_criteria": ["partial pages retain cursors"],
+        },
+    })
+    assert contract.acceptance_criteria == ("partial pages retain cursors",)
+
+
+def test_http_task_create_rejects_conflicting_goal_sources():
+    from local_ai_hub.http_server import _task_create_contract
+
+    with pytest.raises(ValueError, match="contract fields only inside contract"):
+        _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
+
+
+def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    current = SimpleNamespace(owner="agent")
+    updated = SimpleNamespace(task_id="task-revise", to_dict=lambda: {"task_id": "task-revise"})
+    calls = []
+    task_store = SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True),
+        revise_contract=lambda *args, **kwargs: calls.append((args, kwargs)) or updated,
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
+    handler = SimpleNamespace(
+        _send=lambda status, body: calls.append((status, body)),
+        _agent=lambda: "agent",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: current,
+    )
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": "task-revise", "contract": {
+            "goal": "Updated", "description": "", "acceptance_criteria": ["criterion"],
+            "scope": "task", "non_goals": [], "constraints": [],
+            "risk_profile": "normal", "slo_profile": {},
+        }, "context": {"session_id": "session-2"},
+        "reason": "requirements clarified", "expected_revision": 3,
+    })
+
+    assert calls[0][0] == ("task-revise", GoalContract(goal="Updated", acceptance_criteria=("criterion",)))
+    assert calls[0][1] == {
+        "actor": "agent", "reason": "requirements clarified", "expected_revision": 3,
+        "session_id": "session-2",
+    }
+    assert calls[1][0] == 200
+    assert calls[1][1]["task"]["task_id"] == "task-revise"
+
+
+def test_http_task_contract_revision_rejects_incomplete_and_extra_fields(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    writes = []
+    task_store = SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True),
+        revise_contract=lambda *args, **kwargs: writes.append((args, kwargs)),
+    )
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store))
+    responses = []
+    handler = SimpleNamespace(
+        _send=lambda status, body: responses.append((status, body)),
+        _agent=lambda: "agent",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: SimpleNamespace(owner="agent"),
+    )
+    contract = {
+        "goal": "goal", "description": "", "acceptance_criteria": [], "scope": "task",
+        "non_goals": [], "constraints": [], "risk_profile": "normal", "slo_profile": {},
+    }
+    for invalid in ({key: value for key, value in contract.items() if key != "description"},
+                    {**contract, "title": "legacy alias"}):
+        handle_agent_state_tasks(handler, {
+            "action": "revise", "task_id": "task-revise", "contract": invalid,
+            "reason": "update", "expected_revision": 1,
+        })
+        assert responses[-1][0] == 400
+        assert responses[-1][1]["terminal"] is True
+    assert not writes
+
+
+def test_http_task_contract_revision_preserves_owner_cas_and_receipt_invalidation(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+
+    store = _store(tmp_path)
+    task = store.create(
+        GoalContract(goal="Revise safely", acceptance_criteria=("old criterion",)),
+        ScopeContext(repository_id=str(tmp_path.resolve()), session_id="session-1"),
+        actor="owner", task_id="task-revise-real",
+    )
+    store.add_verification_receipt(task.task_id, "old criterion", "receipt-old")
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
+    responses = []
+    handler = SimpleNamespace(
+        _send=lambda status, body: responses.append((status, body)),
+        _agent=lambda: "owner",
+        _authorization_root=str(tmp_path),
+        _request_task=lambda *_args: store.get(task.task_id),
+    )
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": {
+            "goal": "Updated safely", "description": "New details",
+            "acceptance_criteria": ["new criterion"], "scope": "repository",
+            "non_goals": ["unrelated"], "constraints": ["stay local"],
+            "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+        }, "context": {"session_id": "session-2"},
+        "reason": "requirements clarified", "expected_revision": 1,
+    })
+
+    revised = store.get(task.task_id)
+    assert responses[-1][0] == 200
+    assert revised.contract.to_dict() == {
+        "goal": "Updated safely", "description": "New details",
+        "acceptance_criteria": ["new criterion"], "scope": "repository",
+        "non_goals": ["unrelated"], "constraints": ["stay local"],
+        "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30},
+    }
+    assert revised.context.session_id == "session-2"
+    assert revised.context.repository_id == str(tmp_path.resolve())
+    assert revised.checkpoint.state_data["contract_revision"] == 2
+    assert revised.verification_receipts == {}
+
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": revised.contract.to_dict(),
+        "context": {"session_id": "session-2"},
+        "reason": "stale edit", "expected_revision": 1,
+    })
+    assert responses[-1][0] == 409
+    assert store.get(task.task_id).contract.goal == "Updated safely"
+
+    handler._agent = lambda: "different-owner"
+    handle_agent_state_tasks(handler, {
+        "action": "revise", "task_id": task.task_id, "contract": {
+            "goal": "Unsafe", "description": "", "acceptance_criteria": ["unsafe"],
+            "scope": "task", "non_goals": [], "constraints": [],
+            "risk_profile": "normal", "slo_profile": {},
+        }, "context": {"session_id": "session-3"},
+        "reason": "wrong owner", "expected_revision": 2,
+    })
+    assert responses[-1][0] == 403
+    assert store.get(task.task_id).contract.goal == "Updated safely"
+    assert store.get(task.task_id).context.session_id == "session-2"
 
 
 def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
@@ -763,7 +931,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
-            "task": "wire task",
+            "contract": {"goal": "wire task"},
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -772,23 +940,21 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         structured = result[1] if isinstance(result, tuple) else visible
         return visible, structured
 
-    rejected, rejected_structured = invoke(128)
+    soft_limited, soft_limited_structured = invoke(128)
     assert client.requests[-1]["response_budget_tokens"] == 128
-    assert rejected_structured.get("mutation_applied") is False, {
-        key: rejected_structured.get(key)
-        for key in ("error", "status_code", "request_id", "mutation_applied", "operation_not_started", "task_id", "context_id")
-    }
-    assert rejected_structured["operation_not_started"] is True
-    assert rejected_structured["request_id"] == "request-wire"
+    assert soft_limited_structured["success"] is False
+    assert soft_limited_structured["request_id"] == "request-wire"
+    assert soft_limited_structured["mutation_applied"] is False
+    assert soft_limited_structured["operation_not_started"] is True
+    assert soft_limited_structured["response_budget"]["returned_tokens"] <= 128
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
-    assert accepted_structured["context_id"] == "context-wire"
+    assert accepted_structured.get("context_id") == "context-wire", accepted_structured
     assert accepted_structured["request_id"] == "request-wire"
     assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
-    assert "original_tokens" not in accepted["response_budget"]
     assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
-    assert accepted["response_budget"]["returned_tokens"] <= adequate_budget
+    assert task_memory_wire_tokens(accepted_structured, 2048) <= 2048
 
 
 @pytest.mark.parametrize("action", ["fail", "transition", "complete"])
@@ -1190,7 +1356,7 @@ def test_http_cleanup_worktree_maps_response_budget_preflight(monkeypatch):
 
     def reject_budget(*args, **kwargs):
         calls.append(kwargs)
-        raise CheckpointResponseBudgetError(128, 129)
+        raise CheckpointResponseBudgetError(kwargs["response_budget_tokens"], 129)
 
     task_store = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True), cleanup_worktree=reject_budget,
@@ -1228,6 +1394,7 @@ def test_http_cleanup_worktree_maps_response_budget_preflight(monkeypatch):
 @pytest.mark.parametrize("action", ["ask", "answer"])
 def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeypatch, action):
     from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
 
     calls = []
 
@@ -1243,7 +1410,7 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store, recovery=None, debug_traces=None))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_agent_state_tasks_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
+    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_agent_state_tasks")
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/tasks"
     handler.headers = {"Content-Type": "application/json"}
@@ -1264,7 +1431,7 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     responses = []
     handler._send = lambda status, payload: responses.append((status, payload))
 
-    handler.do_POST()
+    handle_agent_state_tasks(handler, handler._read_json())
 
     assert calls[-1]["response_budget_tokens"] == 128
     status, body = responses[-1]

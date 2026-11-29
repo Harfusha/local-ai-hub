@@ -150,12 +150,22 @@ class CommandOutputMixin:
                 self._public_active(dict(v, age_ms=max(0, int((now - float(v.get("started_at", now))) * 1000))))
                 for v in self._active_commands.values()
             ]
+            recent = [
+                {
+                    "execution_id": item["execution_id"],
+                    "class": item["class"],
+                    "outcome": item["outcome"],
+                    "duration_ms": item["duration_ms"],
+                    "age_ms": max(0, int((now - item["finished_at"]) * 1000)),
+                }
+                for item in reversed(self._recent_commands)
+            ]
             blocked_by_reason = dict(sorted(self._blocked_by_reason.items(), key=lambda kv: (-kv[1], kv[0]))[:12])
         return {
             "enabled": self.enabled, "hits": self.hits, "misses": self.misses, "cancelled": self.cancelled,
             "coalesced_waiters": self.coalesced, "coalesced_wait_timeouts": self.coalesced_timeouts, "executed": self.executed,
             "blocked": self.blocked, "blocked_by_reason": blocked_by_reason,
             "suppressed": self.suppressed, "suppression_cache": self.suppression_cache.stats(),
-            "active_count": len(active), "active": active[:24],
+            "active_count": len(active), "active": active[:24], "recent": recent,
             "success_cache": self.success_cache.stats(), "failure_cache": self.failure_cache.stats(),
         }

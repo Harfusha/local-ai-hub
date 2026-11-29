@@ -437,7 +437,7 @@ def generate_tests(
 
     if cancel_event is not None and cancel_event.is_set():
         return {"success": False, "cancelled": True, "reason": "cancelled"}
-    if payload.get("fast_scaffold") or payload.get("template_only") or payload.get("deterministic"):
+    if payload.get("template_only") or payload.get("deterministic"):
         clean_sym = re.sub(r"[^A-Za-z0-9_]", "_", symbol) or "target"
         pending_reason = "Replace scaffold with behavior-based assertions before enabling this test."
         if framework == "pytest":
@@ -447,33 +447,36 @@ def generate_tests(
                 f"def test_{clean_sym}_basic():\n"
                 f"    \"\"\"Unit test scaffold for {clean_sym}.\"\"\"\n"
                 f"    # TODO: instantiate and verify {clean_sym} behavior\n"
-                "    assert True\n"
+                "    pass\n"
             )
         elif framework == "jest":
             scaffold = (
                 f"describe('{clean_sym}', () => {{\n"
-                f"    it.skip('basic behavior', () => {{\n"
-                f"        // TODO: test {clean_sym}\n"
-                "        expect(true).toBe(true);\n"
-                "    });\n"
+                f"    test.todo('basic behavior for {clean_sym}');\n"
                 "});\n"
             )
-        else:
+        elif framework == "nunit":
             scaffold = (
                 "using NUnit.Framework;\n\n"
                 "[TestFixture]\n"
                 f"public class {clean_sym}Tests {{\n"
                 f"    [Test, Ignore({json.dumps(pending_reason, separators=(',', ':'))})]\n"
                 "    public void Test_Basic() {\n"
-                "        Assert.Pass();\n"
                 "    }\n"
                 "}\n"
+            )
+        else:
+            scaffold = (
+                f"def test_{clean_sym}_basic():\n"
+                f"    raise NotImplementedError({json.dumps(pending_reason, separators=(',', ':'))})\n"
             )
         return {
             "success": True,
             "framework": framework,
             "test_code": scaffold,
             "method": "template-scaffold",
+            "complete": False,
+            "requires_review": True,
             "symbol": symbol,
             "path": path,
         }

@@ -1,7 +1,5 @@
 """Public planner regressions against real file-backed workspace operations."""
 
-from pathlib import Path
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -25,23 +23,23 @@ def public_planner(tmp_path):
     return services, str(root)
 
 
-def test_adoption_rejects_over_capacity_before_any_plan_write(public_planner, tmp_path):
-    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME
-    services, root = public_planner
-    state_dir = Path(services.config["server"]["state_dir"])
-    state_dir.mkdir(parents=True)
-    items = [{
-        "item_id": f"legacy_{index}", "title": f"Legacy {index}", "status": "planned",
-        "priority": "medium", "assignee": "", "milestone": "", "linked_task_id": "",
-        "created_at": 1.0, "updated_at": float(index), "labels": [], "details": {},
-    } for index in range(1001)]
-    (state_dir / ARCHIVE_NAME).write_text(
-        json.dumps({"schema_version": 1, "items": items, "milestones": []}), encoding="utf-8",
-    )
-    with pytest.raises(RepoPlanConflictError, match="1000"):
-        services.plan_adopt_legacy_board(root=root, plan_id="plan_adopted", title="Adopted")
-    assert not (Path(root) / ".local-ai-hub/plans/plan_adopted.plan.json").exists()
-    assert len(json.loads((state_dir / ARCHIVE_NAME).read_text(encoding="utf-8"))["items"]) == 1001
+def test_legacy_board_import_is_not_a_runtime_operation(public_planner):
+    services, _root = public_planner
+    assert not hasattr(services, "plan_adopt_legacy_board")
+    assert not hasattr(RepoPlanWorkspace, "adopt_legacy_board_items")
+    assert validate_operation_arguments("local_ai_coord", "plan_adopt_legacy_board", {})
+
+
+def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
+    import sys
+    from tools import hubctl
+
+    monkeypatch.setattr(sys, "argv", [
+        "hubctl.py", "knowledge", "handoff-preflight", "--root", ".",
+    ])
+    with pytest.raises(SystemExit) as error:
+        hubctl.main()
+    assert error.value.code == 2
 
 
 def test_real_public_plan_lifecycle(public_planner):
@@ -73,6 +71,40 @@ def test_real_public_plan_lifecycle(public_planner):
     archived = services.plan_archive(root=root, plan_id="plan_release",
                                      expected_revision=deleted["file_revision"])
     assert archived["plan"]["lifecycle"] == "archived"
+
+
+def test_public_plan_list_returns_truthful_pages(public_planner):
+    services, root = public_planner
+    assert services.plan_init(root=root)["success"]
+    for index in range(4):
+        assert services.plan_create(root=root, plan_id=f"plan_{index}", title=f"Plan {index}")["success"]
+
+    first = services.plan_list(root=root, limit=2, offset=0)
+    second = services.plan_list(root=root, limit=2, offset=first["next_offset"])
+
+    assert [plan["id"] for plan in first["plans"]] == ["plan_0", "plan_1"]
+    assert first["offset"] == 0 and first["next_offset"] == 2
+    assert first["partial"] is True and first["complete"] is False
+    assert [plan["id"] for plan in second["plans"]] == ["plan_2", "plan_3"]
+    assert second["offset"] == 2 and second["next_offset"] is None
+    assert second["partial"] is False and second["complete"] is True
+
+
+def test_plan_list_schema_publishes_bounded_default_and_cursor():
+    schema = operation_input_schema("local_ai_coord", "plan_list")
+    assert schema["properties"]["limit"]["default"] == 50
+    assert schema["properties"]["offset"]["default"] == 0
+    assert schema["properties"]["offset"]["minimum"] == 0
+
+
+def test_hub_client_list_plans_forwards_cursor(monkeypatch):
+    client = HubClient.__new__(HubClient)
+    forwarded = {}
+    monkeypatch.setattr(client, "coord", lambda **kwargs: forwarded.update(kwargs) or {"success": True})
+
+    assert client.list_plans("C:/repo", limit=20, offset=40)["success"] is True
+    assert forwarded == {"action": "plan_list", "root": "C:/repo", "query": "",
+                         "limit": 20, "offset": 40}
 
 
 @pytest.mark.parametrize("revision", [0, False, "", [], {}])
@@ -162,19 +194,24 @@ def test_http_plan_endpoint_ignores_shared_changed_paths_transport_metadata(publ
     from local_ai_hub.http_post_repository_analysis import handle_post_plan
 
     services, root = public_planner
+    assert services.plan_init(root=root)["success"]
+    for index in range(3):
+        assert services.plan_create(root=root, plan_id=f"plan_{index}", title=f"Plan {index}")["success"]
     responses = []
     handler = SimpleNamespace(_send=lambda code, body: responses.append((code, body)))
 
     assert handle_post_plan(
         handler,
-        {"root": root, "changed_paths": ["src/changed.py"]},
+        {"root": root, "limit": 1, "offset": 1, "changed_paths": ["src/changed.py"]},
         "/api/coord/plan_list",
         SimpleNamespace(services=services),
     )
     code, body = responses[0]
     assert code == 200
     assert body["success"] is True
-    assert body["plans"] == []
+    assert [plan["id"] for plan in body["plans"]] == ["plan_1"]
+    assert body["offset"] == 1 and body["next_offset"] == 2
+    assert body["has_more"] is True
 
 
 def test_real_http_client_mcp_plan_roundtrip(public_planner, monkeypatch):

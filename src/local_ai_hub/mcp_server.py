@@ -77,17 +77,14 @@ from local_ai_hub.state_lifecycle import ensure_state_version
 from local_ai_hub.task_memory_wire import (
     mcp_wire_tokens as _task_memory_mcp_wire_tokens,  # noqa: F401
     normalize_task_memory_response as _normalize_task_memory_response,  # noqa: F401
+    restore_checkpoint_projection_fields as _restore_checkpoint_projection_fields,  # noqa: F401
     task_memory_essential_response as _task_memory_essential_response,  # noqa: F401
     task_memory_original_tokens as _task_memory_original_tokens,  # noqa: F401
     task_memory_projection as _task_memory_projection,  # noqa: F401
     task_private_state_projection as _task_private_state_projection,  # noqa: F401
 )
 from local_ai_hub.routing import semantic_handoff_hint, targeted_semantic_handoff  # noqa: F401
-from local_ai_hub.mcp_lifecycle_contracts import (
-    async_job_lifecycle_contract as _async_job_lifecycle_contract_impl,
-    semantic_handoff_contract as _semantic_handoff_contract_impl,
-    task_delivery_contract as _task_delivery_contract_impl,
-)
+from local_ai_hub import mcp_lifecycle_contracts
 from local_ai_hub.mcp_tool_descriptions import (
     describe_artifact,
     describe_coord,
@@ -194,7 +191,6 @@ from local_ai_hub.mcp_response_budget import (
     _reuse_state as _reuse_state,  # noqa: F401
     _search_page_with_prefix as _search_page_with_prefix,  # noqa: F401
     _search_prefix_fitting as _search_prefix_fitting,  # noqa: F401
-    _subminimum_budget_rejection as _subminimum_budget_rejection,  # noqa: F401
     _validate_context_pack_inputs as _validate_context_pack_inputs,  # noqa: F401
 )
 
@@ -342,24 +338,12 @@ def _desc_status() -> str:
     return describe_status(_specialized_note)
 
 
-def _semantic_handoff_contract(enabled: bool, status_enabled: bool = True) -> str:
-    return _semantic_handoff_contract_impl(enabled, status_enabled)
-
-
-def _async_job_lifecycle_contract(*, include_mcp_tool: bool = True) -> str:
-    return _async_job_lifecycle_contract_impl(include_mcp_tool=include_mcp_tool)
-
-
-def _task_delivery_contract() -> str:
-    return _task_delivery_contract_impl()
-
-
 def _desc_task() -> str:
     return describe_task(
         FEATURES,
         LEAN_SCHEMAS,
         _actions_note,
-        _semantic_handoff_contract,
+        mcp_lifecycle_contracts.semantic_handoff_contract,
         _specialized_note,
     )
 
@@ -397,7 +381,7 @@ def _desc_repo() -> str:
         LEAN_SCHEMAS,
         _tier_repo_description,
         _actions_note,
-        _semantic_handoff_contract,
+        mcp_lifecycle_contracts.semantic_handoff_contract,
         _specialized_note,
     )
 
@@ -775,7 +759,7 @@ def _compact_endpoint_stats(value: Any) -> dict[str, Any]:
         kind = raw.get("type")
         name = raw.get("name")
         calls = raw.get("calls")
-        if (not isinstance(kind, str) or kind not in {"http", "mcp"} or not isinstance(name, str)
+        if (not isinstance(kind, str) or kind not in {"endpoint", "http", "mcp"} or not isinstance(name, str)
                 or isinstance(calls, bool) or not isinstance(calls, int) or calls <= 0):
             continue
         item: dict[str, Any] = {"type": kind, "name": name[:160], "calls": calls}
@@ -927,7 +911,9 @@ def _repo_validation_arguments(action: str, candidates: dict[str, Any]) -> dict[
     }
     selected.update({
         name: value for name, value in candidates.items()
-        if (name in allowed_names or name in scoped_names) and value is not None
+        if (name in allowed_names or name in scoped_names)
+        and value is not None
+        and not (name == "phase" and value == "")
     })
     return selected
 
@@ -1191,8 +1177,6 @@ __all__ = [
     '_adoption_target',
     '_agent_output',
     '_all_desc_map',
-    '_async_job_lifecycle_contract',
-    '_async_job_lifecycle_contract_impl',
     '_attach_task_context_receipt',
     '_batch_items_retained',
     '_bound_context_json',
@@ -1262,12 +1246,7 @@ __all__ = [
     '_schema_descriptor',
     '_search_page_with_prefix',
     '_search_prefix_fitting',
-    '_semantic_handoff_contract',
-    '_semantic_handoff_contract_impl',
     '_specialized_note',
-    '_subminimum_budget_rejection',
-    '_task_delivery_contract',
-    '_task_delivery_contract_impl',
     '_task_memory_essential_response',
     '_task_memory_mcp_wire_tokens',
     '_task_memory_original_tokens',

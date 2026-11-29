@@ -1340,6 +1340,15 @@ def test_async_job_replay_policy_requires_id_for_submit_and_allows_controls() ->
     assert replay_safe("/api/async-jobs", {"action": "submit"}) is False
 
 
+def test_scoped_incident_inventory_is_replay_safe_without_legacy_list_alias():
+    assert HubClient._post_replay_safe(
+        "/api/agent-state/incidents", {"action": "inventory", "root": "repo"}
+    ) is True
+    assert HubClient._post_replay_safe(
+        "/api/agent-state/incidents", {"action": "list", "root": "repo"}
+    ) is False
+
+
 def test_async_job_client_methods_keep_submit_identity_and_cover_wait_deadline(tmp_path, monkeypatch):
     client = _client(tmp_path)
     client.max_request_timeout = 100

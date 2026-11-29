@@ -13,7 +13,7 @@ from .app import (
     CommandBroker as CommandBroker,
     ContextCompiler as ContextCompiler,
     DEFAULT_IDLE_UNLOAD_SECONDS as DEFAULT_IDLE_UNLOAD_SECONDS,
-    DashboardUpdates as DashboardUpdates,
+    DesktopUpdates as DesktopUpdates,
     DebugTraceStore as DebugTraceStore,
     DeterministicEngine as DeterministicEngine,
     EmbeddingModel as EmbeddingModel,
@@ -79,7 +79,7 @@ LocalAIApp = None
 class AppRuntimeMixin:
     def __init__(self, config_path: str | None = None):
         self.config = load_config(config_path)
-        self.dashboard_updates = DashboardUpdates(self.config.get("_config_path"))
+        self.desktop_updates = DesktopUpdates(self.config.get("_config_path"))
         state_dir = Path(self.config["server"]["state_dir"])
         ensure_state_version(state_dir)
         require_canonical_agent_state_database(state_dir)
@@ -397,7 +397,7 @@ class AppRuntimeMixin:
             from .hardware import detect_hardware
             threading.Thread(target=detect_hardware, name="local-ai-hardware-warmup", daemon=True).start()
             def _status_ticker() -> None:
-                # Avoid making periodic refreshes compete with MCP/dashboard
+                # Avoid making periodic refreshes compete with MCP/native desktop
                 # callers when a status collection runs longer than its cache TTL.
                 while not self._shutdown.wait(30.0):
                     try:
@@ -539,7 +539,8 @@ class AppRuntimeMixin:
         phases = (
             "lint_daemons", "context_warmup", "status_dependencies", "helper_threads",
             "recovery", "preprocessor", "external_tools", "work_orchestrator",
-            "async_jobs", "execution_pool", "background_gpu", "scheduler", "telemetry",
+            "async_jobs", "execution_pool", "scheduler", "embeddings", "reranker",
+            "background_gpu", "telemetry",
             "deterministic", "code_index", "logging",
         )
 
@@ -604,6 +605,10 @@ class AppRuntimeMixin:
                         and (value.get("cleanup_unconfirmed") is True or value.get("success") is False)
                     ):
                         raise RuntimeError(f"{component_name} cleanup was not confirmed")
+            elif name in {"embeddings", "reranker"}:
+                component = getattr(self, name, None)
+                callback = getattr(component, "close", None)
+                result = callback(timeout_seconds=remaining) if callable(callback) else None
             elif name == "logging":
                 result = shutdown_logging()
             else:
@@ -809,7 +814,6 @@ class AppRuntimeMixin:
                 "preprocessing": fs.preprocessing,
                 "subagents": fs.subagents,
                 "agent_os": fs.agent_os,
-                "dashboard": fs.dashboard,
                 "work_orchestrator": fs.work_orchestrator,
                 "vision": fs.vision,
             },

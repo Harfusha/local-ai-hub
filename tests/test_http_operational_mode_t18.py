@@ -101,17 +101,10 @@ def test_mode_get_and_admin_post_are_tokenless_for_loopback(monkeypatch) -> None
     assert admin_post._authorized() is True
 
 
-def test_dashboard_shell_stays_online_in_maintenance_without_token(monkeypatch) -> None:
-    app = SimpleNamespace(config={"monitoring": {"dashboard_enabled": True}, "features": {"dashboard": True}})
-    monkeypatch.setattr(http_server, "APP", app)
+def test_legacy_dashboard_shell_route_is_not_served() -> None:
     handler = _handler("/dashboard")
-    handler._require_authorized = lambda: pytest.fail("dashboard shell must not require API token")
-    handler._send_html = lambda status, html: handler.responses.append((status, html))
-
     handler.do_GET()
-
-    assert handler.responses[0][0] == 200
-    assert "activityModeBadge" in handler.responses[0][1]
+    assert handler.responses[0][0] == 404
 
 
 def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp_path) -> None:
@@ -119,9 +112,9 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
         state_store = SimpleNamespace(enabled=True)
 
         def list_tasks(self, **_kwargs):
-            return http_server.TaskPage()
+            return http_server.TaskPage(total_count=0, active_count=0)
 
-        def count(self, status=None):
+        def count(self, *_args, **_kwargs):
             return 0
 
     _install_mode_api(monkeypatch, "gaming")
@@ -141,7 +134,10 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
 
     assert handler.responses == [(200, {
         "success": True, "tasks": [], "total_count": 0, "active_count": 0,
+        "global_total_count": 0, "global_active_count": 0,
+        "count_scope": "repository", "root": str(tmp_path),
         "offset": 0, "limit": 20, "next_offset": 0, "has_more": False,
+        "query_truncated": False,
     })]
 
 
@@ -287,10 +283,13 @@ def test_context_pack_is_gated_in_both_paused_modes(monkeypatch, mode: str) -> N
     ("/api/async-jobs", {"action": "status", "job_id": "job-1"}),
     ("/api/async-jobs", {"action": "result", "job_id": "job-1"}),
     ("/api/async-jobs", {"action": "cancel", "job_id": "job-1"}),
+    ("/api/async-jobs", {"action": "retry", "job_id": "job-1", "root": "C:/repo", "confirmed": True}),
     ("/api/work-orders", {"action": "status", "id": "work-1"}),
     ("/api/work-orders", {"action": "wait", "id": "work-1"}),
     ("/api/work-orders", {"action": "get", "id": "work-1"}),
     ("/api/work-orders", {"action": "cancel", "id": "work-1"}),
+    ("/api/work-orders", {"action": "inventory", "root": "C:/repo"}),
+    ("/api/recovery-journal", {"action": "inventory"}),
     ("/api/speculative-lint", {"action": "status", "execution_id": "lint-1"}),
     ("/api/speculative-lint", {"action": "cancel", "execution_id": "lint-1"}),
 ])
@@ -326,6 +325,12 @@ def test_gaming_mode_allows_existing_async_job_result(
 
     assert http_server._http_mode_policy("POST", "/api/async-jobs", payload) == "existing_job"
     assert http_server._http_mode_gate_error("POST", "/api/async-jobs", payload) is None
+    retry_payload = {"action": "retry", "job_id": "job-1", "root": "C:/repo", "confirmed": True}
+    assert http_server._http_mode_policy("POST", "/api/async-jobs", retry_payload) == "existing_job"
+    assert http_server._http_mode_gate_error("POST", "/api/async-jobs", retry_payload) is None
+    recovery_payload = {"action": "inventory"}
+    assert http_server._http_mode_policy("POST", "/api/recovery-journal", recovery_payload) == "existing_job"
+    assert http_server._http_mode_gate_error("POST", "/api/recovery-journal", recovery_payload) is None
 
 
 @pytest.mark.parametrize(("path", "payload"), [
@@ -795,10 +800,8 @@ def test_in_process_cuda_release_timeout_keeps_runtime_unload_incomplete(monkeyp
     assert "in_process_cuda:embeddings" in stored["remaining"]
 
 
-def test_activity_mode_ui_distinguishes_pending_unload() -> None:
-    html = http_server.DASHBOARD_HTML
-    assert "VRAM unload in progress." in html
-    assert "VRAM unload incomplete." in html
+def test_http_server_has_no_legacy_dashboard_html_asset() -> None:
+    assert not hasattr(http_server, "DASHBOARD_HTML")
 
 
 def test_admin_mode_post_defers_unload_if_inference_active(monkeypatch) -> None:

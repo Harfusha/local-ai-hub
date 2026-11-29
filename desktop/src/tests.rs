@@ -1,0 +1,1329 @@
+use super::*;
+
+fn queue_completion(app: &mut Desktop, label: &str, result: Result<Value, String>, mutating: bool) {
+    app.next_request_id = app.next_request_id.wrapping_add(1);
+    let request_id = app.next_request_id;
+    let scope_id = app.scope_id;
+    let view_id = app.view_id;
+    app.operation_views.insert(request_id, view_id);
+    let key = if mutating {
+        format!("mutation:test:{label}")
+    } else {
+        format!("read:{label}")
+    };
+    let (tx, receiver) = mpsc::channel();
+    app.operations.push(RunningOperation {
+        request_id,
+        scope_id,
+        key,
+        conflict_scope: app.repo.clone(),
+        label: label.into(),
+        mutating,
+        receiver,
+    });
+    app.sync_busy();
+    tx.send(Completed {
+        request_id,
+        scope_id,
+        view_id,
+        label: label.into(),
+        result,
+        probe: false,
+        live: false,
+    })
+    .unwrap();
+}
+
+fn queue_running(app: &mut Desktop, label: &str, key: &str, mutating: bool) {
+    let (tx, receiver) = mpsc::channel();
+    drop(tx);
+    app.next_request_id = app.next_request_id.wrapping_add(1);
+    app.operation_views.insert(app.next_request_id, app.view_id);
+    app.operations.push(RunningOperation {
+        request_id: app.next_request_id,
+        scope_id: app.scope_id,
+        key: key.into(),
+        conflict_scope: app.repo.clone(),
+        label: label.into(),
+        mutating,
+        receiver,
+    });
+    app.sync_busy();
+}
+
+#[test]
+fn semaphore_acquire_request_preserves_ttl_and_wait_timeout() {
+    assert_eq!(
+        semaphore_acquire_request("gpu", "worker", 3, 45, 12),
+        json!({
+            "op": "semaphore_acquire",
+            "args": {"name": "gpu", "id": "worker", "capacity": 3,
+                     "ttl_seconds": 45, "timeout": 12, "confirmed": true}
+        })
+    );
+}
+
+#[test]
+fn activity_page_request_carries_sequence_cursor() {
+    assert_eq!(
+        activity_page_request(17),
+        json!({
+            "op": "read", "args": {"view": "Activity", "after": 17}
+        })
+    );
+}
+
+#[test]
+fn incident_record_args_preserves_scoped_form_fields() {
+    assert_eq!(
+        incident_record_args(
+            "command",
+            "RuntimeError",
+            "redacted failure",
+            "cause",
+            "fix",
+            true,
+            0.9
+        ),
+        json!({"operation_class": "command", "error_class": "RuntimeError",
+              "redacted_message": "redacted failure", "root_cause": "cause",
+              "verified_fix": "fix", "resolved": true, "confidence": 0.9})
+    );
+}
+
+#[derive(Default)]
+struct MemoryStorage(BTreeMap<String, String>);
+
+impl eframe::Storage for MemoryStorage {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.to_owned(), value);
+    }
+
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn pricing_profile_selection_persists_as_a_desktop_preference() {
+    let mut storage = MemoryStorage::default();
+    assert_eq!(load_pricing_profile(Some(&storage)), "");
+
+    save_pricing_profile(&mut storage, "gpt-6");
+    assert_eq!(load_pricing_profile(Some(&storage)), "gpt-6");
+
+    save_pricing_profile(&mut storage, "");
+    assert_eq!(load_pricing_profile(Some(&storage)), "");
+}
+
+#[test]
+fn compact_board_uses_narrower_cards_and_shorter_titles() {
+    assert!(Desktop::new().board_compact);
+    let (compact_width, compact_title_chars, compact_spacing) = board_density(true);
+    let (full_width, full_title_chars, full_spacing) = board_density(false);
+
+    assert!(compact_width < full_width);
+    assert!(compact_title_chars < full_title_chars);
+    assert!(compact_spacing < full_spacing);
+}
+#[test]
+fn updates_view_loads_the_native_update_status_contract() {
+    assert_eq!(view_request("Updates", "", "")["op"], "update_status");
+}
+
+#[test]
+fn work_order_inventory_is_root_scoped_and_scope_reset_drops_its_cursor() {
+    let request = work_order_inventory_request("C:/repo", "queued", 25, 50, "updated_at", false);
+    assert_eq!(request["op"], "work_order");
+    assert_eq!(
+        request["args"],
+        json!({
+            "action":"inventory", "root":"C:/repo", "status":"queued", "limit":25, "offset":50,
+            "sort":"updated_at", "descending":false,
+        })
+    );
+
+    let mut app = Desktop::new();
+    app.work_order_status = "queued".into();
+    app.work_order_offset = 50;
+    app.work_order_sort = "state".into();
+    app.async_job_state = "failed".into();
+    app.async_job_action = "reason".into();
+    app.async_job_offset = 50;
+    app.reset_scope();
+    assert!(app.work_order_status.is_empty());
+    assert_eq!(app.work_order_offset, 0);
+    assert_eq!(app.work_order_sort, "created_at");
+    assert!(app.async_job_state.is_empty());
+    assert!(app.async_job_action.is_empty());
+    assert_eq!(app.async_job_offset, 0);
+}
+
+#[test]
+fn async_job_inventory_request_preserves_repository_filters_and_cursor() {
+    let mut app = Desktop::new();
+    app.repo = "C:/repo".into();
+    app.async_job_state = "failed".into();
+    app.async_job_action = "reason".into();
+    app.async_job_since_seconds = 86400;
+    app.async_job_limit = 25;
+    app.async_job_offset = 50;
+    app.async_job_sort = "updated_at".into();
+    app.async_job_descending = false;
+    assert_eq!(
+        app.async_job_inventory_request(),
+        json!({"op":"async_job","args":{
+            "action":"inventory", "root":"C:/repo", "state":"failed", "job_action":"reason",
+            "since_seconds":86400, "limit":25, "offset":50, "sort":"updated_at", "descending":false,
+        }})
+    );
+}
+
+#[test]
+fn recovery_journal_inventory_uses_bounded_paging() {
+    let mut app = Desktop::new();
+    app.recovery_journal_limit = 100;
+    app.recovery_journal_offset = 50;
+    app.recovery_journal_state = "failed".into();
+    app.recovery_journal_action = "write".into();
+    app.recovery_journal_since_seconds = 86400;
+    assert_eq!(
+        app.recovery_journal_inventory_request(),
+        json!({
+            "op":"recovery_journal_inventory", "args":{
+                "limit":100,"offset":50,"sort":"updated_at","descending":true,
+            "state":"failed","journal_action":"write","since_seconds":86400,
+            }
+        })
+    );
+}
+
+#[test]
+fn async_job_inventory_requires_selected_repository_before_refresh() {
+    let mut app = Desktop::new();
+    let (page, view) = view_destination("Async jobs").expect("async jobs view exists");
+    app.page = page;
+    app.view = view;
+    app.repo.clear();
+
+    app.refresh(&egui::Context::default());
+
+    assert_eq!(
+        app.status,
+        "Select a repository root to list its async jobs."
+    );
+    assert!(app.operations.is_empty());
+}
+
+#[test]
+fn work_order_reset_restores_inventory_filter_and_paging_defaults() {
+    let mut app = Desktop::new();
+    app.work_order_status = "failed".into();
+    app.work_order_limit = 100;
+    app.work_order_offset = 75;
+    app.work_order_sort = "state".into();
+    app.work_order_descending = false;
+
+    app.reset_work_order_filters();
+
+    assert!(app.work_order_status.is_empty());
+    assert_eq!(app.work_order_limit, 50);
+    assert_eq!(app.work_order_offset, 0);
+    assert_eq!(app.work_order_sort, "created_at");
+    assert!(app.work_order_descending);
+}
+
+#[test]
+fn update_actions_use_explicit_check_and_exact_candidate_confirmation() {
+    assert_eq!(update_check_request()["op"], "update_check");
+
+    let install = update_install_request("8.2.0", "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(install["op"], "update_install");
+    assert_eq!(install["args"]["version"], "8.2.0");
+    assert_eq!(
+        install["args"]["revision"],
+        "0123456789abcdef0123456789abcdef01234567"
+    );
+    assert_eq!(install["args"]["confirmed"], true);
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&install).into_iter().collect();
+    assert_eq!(items.get("version").map(String::as_str), Some("8.2.0"));
+    assert_eq!(
+        items.get("revision").map(String::as_str),
+        Some("0123456789abcdef0123456789abcdef01234567")
+    );
+}
+
+#[test]
+fn benchmark_confirmation_shows_exact_model_prompt_and_limits() {
+    let payload = request(
+        "benchmark_run",
+        json!({
+            "model": "qwen:7b", "prompt": "def add(a, b):", "num_tokens": 40,
+            "context_tokens": 8192, "confirmed": true
+        }),
+    );
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&payload).into_iter().collect();
+    assert_eq!(items.get("model").map(String::as_str), Some("qwen:7b"));
+    assert_eq!(
+        items.get("prompt").map(String::as_str),
+        Some("def add(a, b):")
+    );
+    assert_eq!(items.get("num_tokens").map(String::as_str), Some("40"));
+    assert_eq!(
+        items.get("context_tokens").map(String::as_str),
+        Some("8192")
+    );
+}
+
+#[test]
+fn update_install_requires_an_available_candidate_in_the_current_view() {
+    let available = json!({
+        "success": true,
+        "eligible": true,
+        "check": {
+            "status": "update_available",
+            "target_version": "8.2.0",
+            "revision": "0123456789abcdef0123456789abcdef01234567"
+        }
+    });
+    assert_eq!(
+        update_candidate("Updates", &available),
+        Some(("8.2.0", "0123456789abcdef0123456789abcdef01234567"))
+    );
+    assert_eq!(update_candidate("Overview", &available), None);
+    let mut failed = available.clone();
+    failed["success"] = json!(false);
+    assert_eq!(update_candidate("Updates", &failed), None);
+    let mut incomplete = available.clone();
+    incomplete.as_object_mut().unwrap().remove("success");
+    assert_eq!(update_candidate("Updates", &incomplete), None);
+    assert_eq!(
+        update_candidate(
+            "Updates",
+            &json!({"eligible":false,"check":{"status":"update_available","target_version":"8.2.0","revision":"0123456789abcdef0123456789abcdef01234567"}})
+        ),
+        None
+    );
+    assert_eq!(
+        update_candidate(
+            "Updates",
+            &json!({"eligible":true,"check":{"status":"checking","target_version":"8.2.0","revision":"0123456789abcdef0123456789abcdef01234567"}})
+        ),
+        None
+    );
+}
+
+#[test]
+fn failed_request_history_shortcut_resets_filters_and_cursor() {
+    let mut app = Desktop::new();
+    app.filter = "stale query".into();
+    app.request_status = "all".into();
+    app.request_action = "old.action".into();
+    app.request_period = "3600".into();
+    app.request_sort = "duration_ms".into();
+    app.request_desc = false;
+    app.telemetry_before = 250;
+
+    app.select_failed_request_history();
+
+    assert!(app.filter.is_empty());
+    assert_eq!(app.request_status, "failed");
+    assert!(app.request_action.is_empty());
+    assert!(app.request_period.is_empty());
+    assert_eq!(app.request_sort, "created_at");
+    assert!(app.request_desc);
+    assert_eq!(app.telemetry_before, 0);
+}
+
+#[test]
+fn request_history_reset_restores_unfiltered_defaults() {
+    let mut app = Desktop::new();
+    app.filter = "stale query".into();
+    app.request_status = "failed".into();
+    app.request_action = "old.action".into();
+    app.request_period = "3600".into();
+    app.request_sort = "duration_ms".into();
+    app.request_desc = false;
+    app.telemetry_before = 250;
+
+    app.reset_request_filters();
+
+    assert!(app.filter.is_empty());
+    assert_eq!(app.request_status, "all");
+    assert!(app.request_action.is_empty());
+    assert!(app.request_period.is_empty());
+    assert_eq!(app.request_sort, "created_at");
+    assert!(app.request_desc);
+    assert_eq!(app.telemetry_before, 0);
+}
+
+#[test]
+fn telemetry_history_paging_tracks_newer_and_newest_page_cursors() {
+    let mut app = Desktop::new();
+
+    app.telemetry_page_older(90);
+    app.telemetry_page_older(40);
+    assert_eq!(app.telemetry_before, 40);
+    assert_eq!(app.telemetry_page_back, [0, 90]);
+
+    assert!(app.telemetry_page_newer());
+    assert_eq!(app.telemetry_before, 90);
+    assert!(app.telemetry_page_newer());
+    assert_eq!(app.telemetry_before, 0);
+    assert!(!app.telemetry_page_newer());
+
+    app.telemetry_page_older(90);
+    app.reset_telemetry_paging();
+    assert_eq!(app.telemetry_before, 0);
+    assert!(app.telemetry_page_back.is_empty());
+}
+
+#[test]
+fn client_workflows_are_named_and_cover_preview_before_mutation() {
+    assert_eq!(
+        CLIENT_OPERATIONS,
+        [
+            ("Client status", "Client status"),
+            ("Detect clients", "Detect client"),
+            ("Preview instruction install", "Preview client instructions"),
+            ("Install client instructions", "Inject client instructions"),
+            ("Preview instruction removal", "Preview instruction removal"),
+            ("Remove client instructions", "Remove client instructions"),
+            ("Preview client configuration", "Preview client config"),
+            ("Apply VS Code configuration", "Apply VS Code config"),
+        ]
+    );
+}
+
+#[test]
+fn client_mutation_confirmation_shows_exact_root_and_client() {
+    let payload = operator_request(
+        "Inject client instructions",
+        "C:\\repo",
+        json!({"client":"codex"}),
+        true,
+    );
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&payload).into_iter().collect();
+    assert_eq!(items.get("root").map(String::as_str), Some("C:\\repo"));
+    assert_eq!(
+        items.get("name").map(String::as_str),
+        Some("Inject client instructions")
+    );
+    assert_eq!(items.get("client").map(String::as_str), Some("codex"));
+    assert_eq!(payload["args"]["confirmed"], true);
+}
+
+#[test]
+fn native_renderer_is_glow() {
+    assert!(matches!(native_options().renderer, eframe::Renderer::Glow));
+}
+
+#[test]
+fn agent_operations_have_named_native_destinations() {
+    assert_eq!(
+        AGENT_OPERATIONS,
+        [
+            ("Inspect agent storage", "Agent storage inventory"),
+            ("Generate agent artifacts", "Generate agent artifacts"),
+        ]
+    );
+}
+
+#[test]
+fn agent_artifact_confirmation_shows_deploy_choice() {
+    let payload = operator_request(
+        "Generate agent artifacts",
+        "",
+        json!({"install":true}),
+        true,
+    );
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&payload).into_iter().collect();
+    assert_eq!(items.get("install").map(String::as_str), Some("true"));
+}
+
+#[test]
+fn instruction_stage_confirmation_shows_exact_model_and_scope() {
+    let single = instruction_stage_request("C:\\repo", "model-a", "C:\\stage", false);
+    assert_eq!(single["args"]["root"], "C:\\repo");
+    assert_eq!(single["args"]["fields"]["all-agents"], false);
+    let items: std::collections::BTreeMap<_, _> = confirmation_items(&single).into_iter().collect();
+    assert_eq!(
+        items.get("staging-dir").map(String::as_str),
+        Some("C:\\stage")
+    );
+
+    let all_agents = instruction_stage_request("", "model-b", "", true);
+    assert_eq!(all_agents["args"]["root"], "");
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&all_agents).into_iter().collect();
+    assert_eq!(items.get("all-agents").map(String::as_str), Some("true"));
+    assert_eq!(items.get("model").map(String::as_str), Some("model-b"));
+}
+
+#[test]
+fn project_config_patch_contains_only_changed_fields_and_revision() {
+    let baseline = json!({
+        "exclude_paths": ["build"],
+        "force_include_paths": [],
+        "model_profile": "balanced"
+    });
+    let patch = project_config_update_patch(&baseline, "build\n.cache\n", "", "balanced");
+    assert_eq!(patch, json!({"exclude_paths":["build", ".cache"]}));
+    assert_eq!(
+        project_config_update_patch(&baseline, "build", "", "balanced"),
+        json!({})
+    );
+    let request = project_config_update_request("C:/repo", "a".repeat(64).as_str(), patch);
+    assert_eq!(request["op"], "project_config_update");
+    assert_eq!(request["args"]["root"], "C:/repo");
+    assert_eq!(request["args"]["expected_revision"], "a".repeat(64));
+    assert_eq!(request["args"]["confirmed"], true);
+}
+
+#[test]
+fn approved_all_agent_action_confirmation_omits_repository_root() {
+    let fields = json!({"all-agents":true,"model":"model-b"});
+    let root = operator_scope_root("Stage compressed instructions", "C:\\repo", &fields);
+    let payload = operator_request("Stage compressed instructions", root, fields, true);
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&payload).into_iter().collect();
+    assert_eq!(payload["args"]["root"], "");
+    assert!(!items.contains_key("root"));
+    assert_eq!(items.get("all-agents").map(String::as_str), Some("true"));
+    assert_eq!(items.get("model").map(String::as_str), Some("model-b"));
+}
+
+#[test]
+fn knowledge_operations_are_named_and_bounded() {
+    assert_eq!(KNOWLEDGE_OPERATIONS.len(), 22);
+    assert_eq!(KNOWLEDGE_OPERATIONS.first(), Some(&"Knowledge catalog"));
+    assert_eq!(KNOWLEDGE_OPERATIONS.last(), Some(&"Handoff resume apply"));
+}
+
+#[test]
+fn knowledge_mutations_use_only_successful_current_preview_values() {
+    let export = json!({"preview":true,"expected_revision":"rev-a","preview_digest":"digest-a"});
+    assert_eq!(
+        knowledge_preview_values("Handoff export preview", &export),
+        Some(("digest-a", Some("rev-a")))
+    );
+    let resume = json!({"preview":true,"resume_allowed":true,"revision":"rev-b","preview_digest":"digest-b"});
+    assert_eq!(
+        knowledge_preview_values("Handoff resume preview", &resume),
+        Some(("digest-b", Some("rev-b")))
+    );
+    let batch = json!({"success":true,"preview":true,"preview_digest":"digest-c"});
+    assert_eq!(
+        knowledge_preview_values("Knowledge batch preview", &batch),
+        Some(("digest-c", None))
+    );
+    let blocked = json!({"preview":true,"resume_allowed":false,"revision":"rev-b","preview_digest":"digest-b"});
+    assert_eq!(
+        knowledge_preview_values("Handoff resume preview", &blocked),
+        None
+    );
+    assert_eq!(
+        knowledge_preview_values("Handoff export preview", &json!({"preview":false})),
+        None
+    );
+    assert_eq!(knowledge_preview_values("unrelated preview", &export), None);
+}
+
+#[test]
+fn maintenance_cli_operations_have_named_native_destinations() {
+    assert_eq!(
+        MAINTENANCE_OPERATIONS,
+        [
+            ("Clean build/cache files", "Clean build/cache files"),
+            (
+                "Cleanup agent state and inspect ports",
+                "Cleanup agent state and inspect ports",
+            ),
+            ("Optimize offline databases", "Optimize offline databases"),
+        ]
+    );
+    assert!(view_destination("Maintenance").is_some());
+    assert!(!PAGES
+        .iter()
+        .any(|(_, views)| views.contains(&"Operator tools")));
+}
+
+#[test]
+fn project_inventory_links_only_to_existing_scoped_views() {
+    for target in [
+        "Project config",
+        "Plans",
+        "Tasks",
+        "Memory",
+        "Incidents",
+        "Worktrees",
+        "Endpoint analytics",
+    ] {
+        assert!(
+            view_destination(target).is_some(),
+            "missing project destination: {target}"
+        );
+    }
+}
+
+#[test]
+fn task_creation_sends_canonical_nested_contract() {
+    let payload = task_create_payload(TaskCreateInput {
+        root: "/repo",
+        goal: "  Build a native app  ",
+        criteria: "first criterion\n\n second criterion  \n",
+        scope: "repository",
+        risk_profile: "high",
+        description: "  Scoped description  ",
+        non_goals: "one\ntwo",
+        constraints: "constraint",
+        session_id: "session-1",
+        slo_json: "{\"max_runtime_seconds\":30}",
+    })
+    .unwrap();
+
+    assert_eq!(payload["op"], "task_create");
+    assert_eq!(payload["args"]["root"], "/repo");
+    assert_eq!(
+        payload["args"]["contract"],
+        json!({
+            "goal":"  Build a native app  ",
+            "acceptance_criteria":["first criterion", "second criterion"],
+            "scope":"repository",
+            "risk_profile":"high",
+            "description":"  Scoped description  ",
+            "non_goals":["one", "two"],
+            "constraints":["constraint"],
+            "slo_profile":{"max_runtime_seconds":30}
+        })
+    );
+    assert_eq!(
+        payload["args"]["context"],
+        json!({"session_id":"session-1"})
+    );
+    assert_eq!(payload["args"]["confirmed"], true);
+    assert!(payload["args"].get("criteria").is_none());
+}
+
+#[test]
+fn task_creation_rejects_non_object_slo_json() {
+    for invalid in ["not json", "[]", "42", "null"] {
+        assert!(task_create_payload(TaskCreateInput {
+            root: "/repo",
+            goal: "goal",
+            criteria: "criterion",
+            scope: "task",
+            risk_profile: "normal",
+            description: "",
+            non_goals: "",
+            constraints: "",
+            session_id: "",
+            slo_json: invalid,
+        })
+        .is_err());
+    }
+}
+
+#[test]
+fn task_revision_uses_full_contract_and_explicit_session_scope() {
+    let payload = task_revision_payload(
+        TaskCreateInput {
+            root: "/repo",
+            goal: "Updated goal",
+            criteria: "one\ntwo",
+            scope: "repository",
+            risk_profile: "high",
+            description: "Updated details",
+            non_goals: "unrelated",
+            constraints: "stay local",
+            session_id: "session-2",
+            slo_json: "{\"max_runtime_seconds\":30}",
+        },
+        "task-1",
+        "requirements clarified",
+        "4",
+    )
+    .unwrap();
+
+    assert_eq!(payload["op"], "task");
+    assert_eq!(payload["args"]["action"], "revise");
+    assert_eq!(payload["args"]["id"], "task-1");
+    assert_eq!(payload["args"]["reason"], "requirements clarified");
+    assert_eq!(payload["args"]["root"], "/repo");
+    assert_eq!(payload["args"]["context"]["session_id"], "session-2");
+    assert_eq!(payload["args"]["contract"]["goal"], "Updated goal");
+    assert_eq!(
+        payload["args"]["contract"]["acceptance_criteria"],
+        json!(["one", "two"])
+    );
+    assert_eq!(payload["args"]["contract"]["risk_profile"], "high");
+    assert_eq!(
+        payload["args"]["contract"]["slo_profile"]["max_runtime_seconds"],
+        30
+    );
+    assert_eq!(payload["args"]["confirmed"], true);
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&payload).into_iter().collect();
+    assert_eq!(items.get("id").map(String::as_str), Some("task-1"));
+    assert_eq!(
+        items.get("reason").map(String::as_str),
+        Some("requirements clarified")
+    );
+    assert_eq!(
+        items.get("contract.goal").map(String::as_str),
+        Some("Updated goal")
+    );
+    assert_eq!(
+        items.get("session_id").map(String::as_str),
+        Some("session-2")
+    );
+}
+
+#[test]
+fn task_creation_confirmation_shows_nested_contract_fields() {
+    let payload = task_create_payload(TaskCreateInput {
+        root: "/repo",
+        goal: "Build a native app",
+        criteria: "Tests pass",
+        scope: "repository",
+        risk_profile: "high",
+        description: "Replace dashboard",
+        non_goals: "No web UI",
+        constraints: "No legacy behavior",
+        session_id: "session-2",
+        slo_json: "{\"max_runtime_seconds\":30}",
+    })
+    .unwrap();
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&payload).into_iter().collect();
+
+    assert_eq!(items.get("root").map(String::as_str), Some("/repo"));
+    assert_eq!(
+        items.get("contract.goal").map(String::as_str),
+        Some("Build a native app")
+    );
+    assert_eq!(
+        items
+            .get("contract.acceptance_criteria")
+            .map(String::as_str),
+        Some("[\"Tests pass\"]")
+    );
+    assert_eq!(
+        items.get("contract.scope").map(String::as_str),
+        Some("repository")
+    );
+    assert_eq!(
+        items.get("contract.risk_profile").map(String::as_str),
+        Some("high")
+    );
+    assert_eq!(
+        items.get("contract.description").map(String::as_str),
+        Some("Replace dashboard")
+    );
+    assert_eq!(
+        items.get("contract.non_goals").map(String::as_str),
+        Some("[\"No web UI\"]")
+    );
+    assert_eq!(
+        items.get("contract.constraints").map(String::as_str),
+        Some("[\"No legacy behavior\"]")
+    );
+    assert_eq!(
+        items.get("contract.slo_profile").map(String::as_str),
+        Some("{\"max_runtime_seconds\":30}")
+    );
+    assert_eq!(
+        items.get("session_id").map(String::as_str),
+        Some("session-2")
+    );
+}
+
+#[test]
+fn scoped_views_are_named_operations() {
+    assert_eq!(
+        view_request("Plan board", "/repo", "plan_1"),
+        json!({"op":"plan_board","args":{"view":"Plan board","root":"/repo","id":"plan_1"}})
+    );
+}
+#[test]
+fn rows_are_bounded() {
+    let mut rows = Vec::new();
+    flatten(&json!(vec![1; MAX_ROWS + 10]), "", 0, &mut rows);
+    assert_eq!(rows.len(), MAX_ROWS);
+}
+#[test]
+fn context_switch_discards_scope_bound_targets_and_cursors() {
+    let mut app = Desktop::new();
+    app.entity = "old-task".into();
+    app.plan_task = "old-plan-card".into();
+    app.revision = "old-revision".into();
+    app.memory_scope_id = "old-session".into();
+    app.goal = "old repository goal".into();
+    app.task_contract_revision = "17".into();
+    app.task_scope = "repository".into();
+    app.task_risk = "critical".into();
+    app.prompt = "old prompt".into();
+    app.archive_path = "old export path".into();
+    app.stream_id = "old-stream".into();
+    app.history_cursor = 42;
+    app.event_cursor = 42;
+    app.trace_offset = 100;
+    app.trace_content_offset = 200;
+    app.task_offset = 100;
+    app.incident_message = "old incident".into();
+    app.incident_root_cause = "old cause".into();
+    app.incident_verified_fix = "old fix".into();
+    app.incident_resolved = true;
+    app.snapshot = Some(json!({"old": true}));
+    app.pending = Some(Pending {
+        label: "old operation".into(),
+        payload: json!({}),
+    });
+    assert!(!app.can_edit_context());
+    app.reset_scope();
+    assert!(app.can_edit_context());
+    assert!(app.pending.is_none() && app.snapshot.is_none());
+    assert!(app.entity.is_empty() && app.plan_task.is_empty() && app.revision.is_empty());
+    assert!(app.task_contract_revision.is_empty());
+    assert_eq!(app.task_scope, "task");
+    assert_eq!(app.task_risk, "normal");
+    assert!(app.incident_message.is_empty() && app.incident_root_cause.is_empty());
+    assert!(app.incident_verified_fix.is_empty() && !app.incident_resolved);
+    assert!(app.memory_scope_id.is_empty() && app.stream_id.is_empty());
+    assert!(app.goal.is_empty() && app.prompt.is_empty() && app.archive_path.is_empty());
+    assert_eq!(
+        (
+            app.history_cursor,
+            app.event_cursor,
+            app.trace_offset,
+            app.trace_content_offset,
+            app.task_offset
+        ),
+        (0, 0, 0, 0, 0)
+    );
+    app.installation_open = true;
+    assert!(!app.can_edit_context());
+}
+#[test]
+fn inspecting_exact_task_loads_full_contract_and_revision_into_editor() {
+    let mut app = Desktop::new();
+    app.entity = "task-1".into();
+    app.repo = "/repo".into();
+    let task = json!({
+        "task_id": "task-1",
+        "contract": {
+            "goal": "Goal", "description": "Description", "acceptance_criteria": ["one", "two"],
+            "scope": "repository", "non_goals": ["outside"], "constraints": ["local"],
+            "risk_profile": "high", "slo_profile": {"max_runtime_seconds": 30}
+        },
+        "context": {"session_id": "session-1"},
+        "checkpoint": {"state_data": {"contract_revision": 7}}
+    });
+
+    assert!(app.load_task_contract(&task));
+    assert_eq!(app.goal, "Goal");
+    assert_eq!(app.description, "Description");
+    assert_eq!(app.criteria, "one\ntwo");
+    assert_eq!(app.task_scope, "repository");
+    assert_eq!(app.task_risk, "high");
+    assert_eq!(app.task_non_goals, "outside");
+    assert_eq!(app.task_constraints, "local");
+    assert_eq!(app.task_session, "session-1");
+    assert_eq!(
+        serde_json::from_str::<Value>(&app.task_slo).unwrap(),
+        json!({"max_runtime_seconds":30})
+    );
+    assert_eq!(app.task_contract_revision, "7");
+    assert_eq!(app.repo, "/repo");
+    let different = json!({"task_id":"task-2","contract":{"goal":"Do not load"}});
+    assert!(!app.load_task_contract(&different));
+    assert_eq!(app.goal, "Goal");
+}
+
+#[test]
+fn confirmation_includes_exact_mutation_identity_and_excludes_binary_or_secrets() {
+    let payload = request(
+        "model_manage",
+        json!({"model":"fixture:7b", "action":"delete",
+        "execution_id":"task_a","revision":"rev_1","depends_on_json":"[]",
+        "archive_password":"secret","image":"large-bytes"}),
+    );
+    let items: std::collections::BTreeMap<_, _> =
+        confirmation_items(&payload).into_iter().collect();
+    assert_eq!(items.get("model").map(String::as_str), Some("fixture:7b"));
+    assert_eq!(
+        items.get("execution_id").map(String::as_str),
+        Some("task_a")
+    );
+    assert_eq!(items.get("revision").map(String::as_str), Some("rev_1"));
+    assert_eq!(items.get("depends_on_json").map(String::as_str), Some("[]"));
+    assert!(!items.contains_key("archive_password") && !items.contains_key("image"));
+}
+
+#[test]
+fn all_native_views_render_offline_without_spawning_adapter() {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.repo = "/repo".into();
+    let ctx = egui::Context::default();
+    for (page, (_, views)) in PAGES.iter().enumerate() {
+        for (view, name) in views.iter().enumerate() {
+            app.navigate(page, view);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 500.0),
+                )),
+                ..Default::default()
+            };
+            let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+            assert!(!output.shapes.is_empty(), "No shapes rendered for {name}");
+            assert!(
+                app.busy.is_none() && app.operations.is_empty(),
+                "Unexpected adapter for {name}"
+            );
+            assert!(app.pending.is_none(), "Unexpected confirmation for {name}");
+        }
+    }
+}
+#[test]
+fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {
+    let mut app = Desktop::new();
+    assert!(!app.auto_log);
+    app.navigate(7, 1);
+    assert_eq!(app.current(), "Service health");
+    app.auto_log = true;
+    app.navigate(7, 0);
+    assert!(!app.auto_log);
+    app.navigate(7, 1);
+    app.auto_log = true;
+    queue_completion(&mut app, "Service health", Err("offline".into()), false);
+    app.receive();
+    assert!(!app.auto_log);
+    assert!(app.status.contains("offline"));
+}
+#[test]
+fn support_archive_password_is_not_indexed_by_generic_search() {
+    let mut app = Desktop::new();
+    queue_completion(
+        &mut app,
+        "Export encrypted diagnostics",
+        Ok(
+            json!({"success":true,"file":"support.zip","bytes":100,"archive_password":"fixture-secret"}),
+        ),
+        true,
+    );
+    app.receive();
+    assert!(app
+        .rows
+        .iter()
+        .all(|row| !row.path.contains("password") && !row.value.contains("fixture-secret")));
+    assert_eq!(
+        app.snapshot.as_ref().unwrap()["archive_password"],
+        "fixture-secret"
+    );
+    assert!(!app.reveal_trace);
+    app.navigate(10, 0);
+    assert!(app.snapshot.is_none());
+}
+#[test]
+fn failed_worker_invalidates_previous_snapshot_and_mutation_revision() {
+    let mut app = Desktop::new();
+    app.snapshot = Some(json!({"success":true}));
+    app.revision = "stale".into();
+    queue_completion(&mut app, "Edit plan task", Err("conflict".into()), true);
+    app.receive();
+    assert!(app.snapshot.is_none() && app.revision.is_empty());
+    assert!(app.busy.is_none() && app.operations.is_empty());
+    assert!(app.status.contains("conflict"));
+}
+
+#[test]
+fn ui_async_stale_view_completion_does_not_replace_current_view() {
+    let mut app = Desktop::new();
+    queue_completion(
+        &mut app,
+        "Plans",
+        Ok(json!({"success": true, "items": ["old scope"]})),
+        false,
+    );
+
+    app.navigate(1, 0);
+    app.receive();
+
+    assert!(app.snapshot.is_none());
+    assert!(app.busy.is_none() && app.operations.is_empty());
+    assert!(app.status.contains("previous view; result retained"));
+}
+
+#[test]
+fn root_scope_change_discards_cached_view_payloads_and_fences_late_results() {
+    let mut app = Desktop::new();
+    app.repo = "/repo-a".into();
+    app.snapshot_view = "Projects".into();
+    app.snapshot = Some(json!({"success":true,"items":["repo-a"]}));
+    app.entity = "repo-a selection".into();
+    app.cache_current_view();
+    queue_completion(
+        &mut app,
+        "Projects",
+        Ok(json!({"success":true,"items":["late repo-a response"]})),
+        false,
+    );
+    let old_scope = app.scope_id;
+
+    app.repo = "/repo-b".into();
+    app.reset_scope();
+    app.receive();
+
+    assert_ne!(app.scope_id, old_scope);
+    assert!(app.snapshot.is_none());
+    assert!(app.rows.is_empty());
+    assert!(app.entity.is_empty());
+    assert!(app.view_cache.is_empty());
+    assert!(app
+        .status
+        .contains("previous repository scope; result retained"));
+}
+
+#[test]
+fn navigating_restores_this_views_response_and_shared_draft_without_changing_scope() {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.repo = "/repo".into();
+    app.snapshot_view = "Overview".into();
+    app.snapshot = Some(json!({"success":true,"home":true}));
+    app.status = "Overview: response received".into();
+    app.entity = "overview selection".into();
+    let scope_id = app.scope_id;
+    let (projects_page, projects_view) = view_destination("Projects").unwrap();
+    let (home_page, home_view) = view_destination("Overview").unwrap();
+
+    app.navigate(projects_page, projects_view);
+    assert!(app.snapshot.is_none());
+    assert!(app.entity.is_empty());
+    assert_eq!(app.scope_id, scope_id);
+    app.snapshot_view = "Projects".into();
+    app.snapshot = Some(json!({"success":true,"projects":true}));
+    app.entity = "project selection".into();
+
+    app.navigate(home_page, home_view);
+
+    assert_eq!(app.scope_id, scope_id);
+    assert_eq!(app.snapshot_view, "Overview");
+    assert_eq!(app.snapshot.as_ref().unwrap()["home"], true);
+    assert_eq!(app.status, "Overview: response received");
+    assert_eq!(app.entity, "overview selection");
+}
+
+#[test]
+fn evicted_view_response_is_reported_when_reopened() {
+    let mut app = Desktop::new();
+    app.snapshot_view = "Overview".into();
+    app.snapshot = Some(json!({"success":true}));
+    app.cache_current_view();
+    app.trim_view_cache(0);
+
+    app.restore_view(0, 0);
+
+    assert!(app.snapshot.is_none());
+    assert!(app.status.contains("was evicted"));
+    assert!(app.status.contains("Refresh to load it again"));
+}
+
+#[test]
+fn ui_async_trace_index_destination_follows_page_order() {
+    let (page, view) = view_destination("Trace index").unwrap();
+    assert_eq!(PAGES[page].1[view], "Trace index");
+}
+
+#[test]
+fn ui_async_read_and_mutation_navigation_preserves_operation_scope() {
+    let mut app = Desktop::new();
+    queue_running(&mut app, "Overview", "read:{\"view\":\"Overview\"}", false);
+    assert!(app.can_navigate());
+    assert!(app.can_edit_context());
+    app.navigate(1, 0);
+    assert_eq!(app.page, 1);
+
+    queue_running(&mut app, "Save settings", "mutation:settings:null", true);
+    assert!(app.can_navigate());
+}
+
+#[test]
+fn ui_async_operation_admission_allows_distinct_keys_and_rejects_same_scope_conflict() {
+    let mut app = Desktop::new();
+    let first = json!({"op":"read", "args":{"view":"Overview"}});
+    let second = json!({"op":"read", "args":{"view":"Projects"}});
+    let (first_key, _) = request_operation_key(&first);
+    let (second_key, _) = request_operation_key(&second);
+    queue_running(&mut app, "Overview", &first_key, false);
+
+    assert!(!app.operation_conflicts_in_scope(&second_key, false, &app.repo));
+    assert!(app.operation_conflicts_in_scope(&first_key, false, &app.repo));
+
+    let (mutation_key, mutation) = request_operation_key(&json!({"op":"save_settings"}));
+    assert!(mutation);
+    queue_running(&mut app, "Save settings", &mutation_key, true);
+    app.navigate(2, 0);
+    assert!(app.operation_conflicts_in_scope(&mutation_key, mutation, &app.repo));
+    let (other_mutation, _) = request_operation_key(&json!({"op":"other_write"}));
+    assert!(!app.operation_conflicts_in_scope(&other_mutation, true, &app.repo));
+}
+
+#[test]
+fn ui_async_stale_mutation_completion_is_retained_without_replacing_new_view() {
+    let mut app = Desktop::new();
+    queue_completion(
+        &mut app,
+        "Save settings",
+        Ok(json!({"success": true, "revision": "r2"})),
+        true,
+    );
+    let request_id = app.next_request_id;
+    app.navigate(2, 0);
+    app.receive();
+
+    assert!(app.snapshot.is_none());
+    assert_eq!(
+        app.background_results[&request_id].result.as_ref().unwrap()["revision"],
+        "r2"
+    );
+    assert!(app.status.contains("result retained as request"));
+}
+
+#[test]
+fn ui_async_mismatched_request_id_is_marked_unknown() {
+    let mut app = Desktop::new();
+    queue_completion(&mut app, "Overview", Ok(json!({"success": true})), false);
+    app.operations[0].request_id += 1;
+    app.receive();
+    assert!(app.snapshot.is_none());
+    assert_eq!(app.background_results.len(), 1);
+}
+
+#[test]
+fn ui_async_escape_does_not_claim_running_worker_was_cancelled() {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    let (tx, receiver) = mpsc::channel();
+    app.operations.push(RunningOperation {
+        request_id: 1,
+        scope_id: app.scope_id,
+        key: "mutation:test:Save settings".into(),
+        conflict_scope: app.repo.clone(),
+        label: "Save settings".into(),
+        mutating: true,
+        receiver,
+    });
+    app.sync_busy();
+    let ctx = egui::Context::default();
+    let _ = crate::run_ui_frame(
+        &ctx,
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    assert_eq!(app.operations.len(), 1);
+    assert!(!app.status.contains("cancelled"));
+    drop(tx);
+}
+
+#[test]
+fn ui_async_disconnected_worker_reports_unknown_outcome() {
+    let mut app = Desktop::new();
+    queue_running(&mut app, "Save settings", "mutation", true);
+    app.receive();
+    assert!(app.operations.is_empty());
+    assert!(app.status.contains("outcome unknown"));
+}
+
+#[test]
+fn overview_workload_drilldowns_resolve_to_existing_native_views() {
+    let expected = [
+        ("Active API requests", "Active requests"),
+        ("Queued work", "Scheduler queue"),
+        ("Running work", "Scheduler running"),
+        ("Async jobs", "Async jobs"),
+        ("Work orders", "Work orders"),
+        ("Health and dependencies", "Runtime health"),
+        ("Endpoint analytics", "Endpoint analytics"),
+        ("Model and route utilization", "Model statistics"),
+        ("Cache layers", "Cache layers"),
+        ("Token efficiency", "Telemetry report"),
+        ("Hardware and accelerators", "Hardware"),
+        ("Preprocessing projects", "Projects"),
+    ];
+    assert_eq!(OVERVIEW_DRILLDOWNS, expected.as_slice());
+    let mut app = Desktop::new();
+    for (_, target) in OVERVIEW_DRILLDOWNS {
+        let (page, view) = view_destination(target).expect("drilldown target exists");
+        assert_eq!(PAGES[page].1[view], *target);
+        app.navigate(page, view);
+        assert_eq!(app.current(), *target);
+    }
+}
+
+#[test]
+fn navigation_preserves_view_state_and_repository_scope() {
+    let mut app = Desktop::new();
+    app.repo = "/repo".into();
+    app.entity = "old".into();
+    app.memory_record_id = "old-record".into();
+    app.lease_owner = "old-owner".into();
+    app.reason = "old continuation".into();
+    app.event_cursor = 123;
+    app.task_offset = 100;
+    app.knowledge_init_operation_id = "init".into();
+    app.knowledge_save_operation_id = "save".into();
+    app.knowledge_review_operation_id = "review".into();
+    app.knowledge_batch_operation_id = "batch".into();
+    app.knowledge_handoff_export_operation_id = "handoff".into();
+    app.incident_message = "old incident".into();
+    let scope_id = app.scope_id;
+    let (memory_page, memory_view) = view_destination("Memory").unwrap();
+    app.navigate(memory_page, memory_view);
+    assert_eq!(app.current(), "Memory");
+    assert_eq!(app.repo, "/repo");
+    assert_eq!(app.scope_id, scope_id);
+    assert!(app.entity.is_empty() && app.reason.is_empty());
+    assert_eq!(app.memory_record_id, "old-record");
+    assert_eq!(app.lease_owner, "old-owner");
+    assert_eq!(app.knowledge_init_operation_id, "init");
+    assert_eq!(app.knowledge_save_operation_id, "save");
+    assert_eq!(app.knowledge_review_operation_id, "review");
+    assert_eq!(app.knowledge_batch_operation_id, "batch");
+    assert_eq!(app.knowledge_handoff_export_operation_id, "handoff");
+    assert_eq!(app.incident_message, "old incident");
+    assert_eq!((app.event_cursor, app.task_offset), (123, 100));
+    app.pending = Some(Pending {
+        label: "pending".into(),
+        payload: json!({}),
+    });
+    let (projects_page, projects_view) = view_destination("Projects").unwrap();
+    app.navigate(projects_page, projects_view);
+    assert_eq!(app.current(), "Memory");
+    assert!(app.pending.is_some());
+}
+#[test]
+fn knowledge_operation_id_must_not_be_reused_by_another_mutation() {
+    assert!(knowledge_operation_id_is_unique(
+        " batch-1 ",
+        &["init-1", "save-1", "review-1", "batch-1", "handoff-1"]
+    ));
+    assert!(!knowledge_operation_id_is_unique(
+        "same",
+        &["same", "save-1", "same", "batch-1", "handoff-1"]
+    ));
+    assert!(knowledge_operation_id_is_unique("", &["", "save-1"]));
+}
+#[test]
+fn trace_links_use_only_explicit_valid_trace_ids() {
+    assert_eq!(
+        linked_trace(&json!({"trace_id":"trace_1-2","request_id":"different"})),
+        Some("trace_1-2")
+    );
+    assert_eq!(linked_trace(&json!({"request_id":"req_1"})), None);
+    for id in ["", "../config", "a/b", "a?b", "a b", "č"] {
+        assert_eq!(linked_trace(&json!({"trace_id":id})), None);
+    }
+    assert_eq!(linked_trace(&json!({"trace_id":123})), None);
+}
+#[test]
+fn vision_trace_link_requires_success_and_bounded_request_id() {
+    assert_eq!(
+        vision_request_id(&json!({"success":true,"request_id":"req_123"})),
+        Some("req_123")
+    );
+    assert_eq!(
+        vision_request_id(&json!({"success":false,"request_id":"req_123"})),
+        None
+    );
+    assert_eq!(
+        vision_request_id(&json!({"success":true,"request_id":"  "})),
+        None
+    );
+    assert_eq!(
+        vision_request_id(&json!({"success":true,"request_id":"x".repeat(129)})),
+        None
+    );
+}
+#[test]
+fn operational_log_filter_is_case_insensitive_and_missing_is_unknown() {
+    let response = json!({"lines": ["INFO ready", "ERROR timeout", "error retry"]});
+    assert_eq!(
+        filtered_log_lines(&response, " ERROR ").unwrap(),
+        vec!["ERROR timeout", "error retry"]
+    );
+    assert_eq!(filtered_log_lines(&response, "").unwrap().len(), 3);
+    assert!(filtered_log_lines(&json!({}), "").is_none());
+    assert!(filtered_log_lines(&response, "absent").unwrap().is_empty());
+}
+#[test]
+fn plan_draft_preserves_unedited_fields_and_binds_target_revision() {
+    let response = json!({"success":true,"file_revision":"rev1","plan":{"id":"plan_a",
+        "title":"Plan","description":"Plan description","tasks":{"task_a":{"title":"Task",
+        "description":"Complete task description","acceptance_criteria":["first","second"],
+        "next_action":"test","blocker":null,"accountable_role":"developer"}}}});
+    let mut draft = PlanDraft::from_response(&response, "plan_a", "task_a").unwrap();
+    assert!(draft.matches("plan_a", "task_a", "rev1"));
+    assert!(!draft.matches("plan_a", "task_b", "rev1"));
+    assert!(!draft.matches("plan_a", "task_a", "rev2"));
+    assert!(draft.patch().is_empty());
+    draft.edited.insert("next_action".into(), json!("review"));
+    assert_eq!(
+        Value::Object(draft.patch()),
+        json!({"next_action":"review"})
+    );
+    assert!(PlanDraft::from_response(&response, "other", "task_a").is_none());
+    assert!(PlanDraft::from_response(&response, "plan_a", "missing").is_none());
+}
+#[test]
+fn plan_draft_edits_spec_refs_for_plans_and_tasks() {
+    let spec_refs = json!([{"path":"docs/spec.md","revision":{"kind":"working",
+        "content_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]);
+    let response = json!({"success":true,"file_revision":"rev1","plan":{"id":"plan_a",
+        "title":"Plan","description":"Description","spec_refs":spec_refs,"tasks":{"task_a":{
+        "title":"Task","description":"Task description","spec_refs":spec_refs}}}});
+    for task_id in ["", "task_a"] {
+        let mut draft = PlanDraft::from_response(&response, "plan_a", task_id).unwrap();
+        let loaded: Value =
+            serde_json::from_str(draft.edited["spec_refs_json"].as_str().unwrap()).unwrap();
+        assert_eq!(loaded, spec_refs);
+        draft.edited.insert("spec_refs_json".into(), json!("[]"));
+        assert_eq!(draft.patch()["spec_refs_json"], json!("[]"));
+    }
+}
+#[test]
+fn plan_draft_preserves_multiline_criteria_without_lossy_editing() {
+    let response = json!({"success":true,"file_revision":"rev1","plan":{"id":"plan_a",
+        "tasks":{"task_a":{"title":"Task","description":"Text","acceptance_criteria":["one\ntwo"]}}}});
+    let draft = PlanDraft::from_response(&response, "plan_a", "task_a").unwrap();
+    assert!(!draft.edited.contains_key("criteria"));
+    assert!(draft.patch().is_empty());
+}
+#[test]
+fn response_paths_are_stable() {
+    let mut rows = Vec::new();
+    flatten(&json!({"tasks":[{"id":"x"}]}), "", 0, &mut rows);
+    assert_eq!(rows[0].path, "tasks[0].id");
+    assert_eq!(rows[0].value, "x");
+}

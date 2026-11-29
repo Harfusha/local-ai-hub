@@ -196,6 +196,7 @@ def test_hardware_benchmark_projection_keeps_measurements_inside_response_budget
 
     monkeypatch.setattr(mcp_server, "CLIENT", BenchmarkClient())
     monkeypatch.setattr(mcp_server, "TaskAction", Literal["hardware_benchmark"])
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda *_args: True)
 
     result = mcp_server.local_ai_task(
         action="hardware_benchmark", model="qwen3.5:4b-nvfp4", prompt="measure",
@@ -287,7 +288,7 @@ def test_task_action_contract_accepts_canonical_task_inputs_and_rejects_aliases(
 def test_benchmark_ignores_tool_schema_defaults_but_rejects_overrides():
     assert validate_operation_arguments("local_ai_task", "benchmark", {}) is None
     assert validate_operation_arguments("local_ai_task", "benchmark", {"path": ""}) is None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"audio_path": ""}) is None
+    assert validate_operation_arguments("local_ai_task", "benchmark", {"audio_path": ""}) is not None
     assert validate_operation_arguments("local_ai_task", "benchmark", {"cloud_fallback": False}) is None
     assert validate_operation_arguments("local_ai_task", "benchmark", {"complexity": "auto"}) is None
     assert validate_operation_arguments(

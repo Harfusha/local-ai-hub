@@ -36,6 +36,10 @@ COMMAND_BROKER_IMPLEMENTATION = tuple(
 )
 MODULE_RELOCATIONS = {
     "src/local_ai_hub/commands.py": COMMAND_BROKER_IMPLEMENTATION,
+    # Keep the measured baseline identity while sourcing coverage from its domain name.
+    "src/local_ai_hub/dashboard_contracts.py": (
+        "src/local_ai_hub/operator_settings_contracts.py",
+    ),
 }
 FUNCTION_RELOCATIONS = {
     "src/local_ai_hub/http_server.py::Handler._require_authorized":

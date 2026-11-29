@@ -17,6 +17,7 @@ def _safety_fixture(tmp_path: Path):
     root.mkdir()
     config_path = tmp_path / "config.toml"
     config_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         '[hardware]\nprofile="cpu"\n',
         encoding="utf-8",

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from local_ai_hub import process_utils
+from local_ai_hub import git_worktrees
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStore
@@ -17,7 +17,7 @@ def test_cleanup_reconciles_removed_worktree_after_completion_checkpoint_failure
     repo.mkdir()
     store = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
     monkeypatch.setattr(
-        process_utils, "prepare_git_worktree",
+        git_worktrees, "prepare_git_worktree",
         lambda root, **kwargs: type("Plan", (), {
             "repo_root": str(repo),
             "ttl_seconds": 3600.0,
@@ -43,7 +43,7 @@ def test_cleanup_reconciles_removed_worktree_after_completion_checkpoint_failure
         })(),
     )
     monkeypatch.setattr(
-        process_utils, "create_git_worktree",
+        git_worktrees, "create_git_worktree",
         lambda _root, **kwargs: kwargs["prepared_plan"].response_metadata(),
     )
     task = store.create(
@@ -54,7 +54,7 @@ def test_cleanup_reconciles_removed_worktree_after_completion_checkpoint_failure
     worktree = Path(task.checkpoint.state_data["worktree"]["worktree_path"])
     worktree.mkdir()
     ownership = dict(task.checkpoint.state_data["worktree"])
-    monkeypatch.setattr(process_utils, "get_git_worktree_ownership", lambda *_a, **_k: ownership)
+    monkeypatch.setattr(git_worktrees, "get_git_worktree_ownership", lambda *_a, **_k: ownership)
     removed = []
 
     def remove(_repo, target, **kwargs):
@@ -62,10 +62,10 @@ def test_cleanup_reconciles_removed_worktree_after_completion_checkpoint_failure
         removed.append(kwargs["worktree_id"])
         return {"success": True, "worktree_removed": True, "branch_deleted": True}
 
-    monkeypatch.setattr(process_utils, "remove_git_worktree", remove)
+    monkeypatch.setattr(git_worktrees, "remove_git_worktree", remove)
     verify_calls = []
     monkeypatch.setattr(
-        process_utils, "verify_git_worktree_cleanup_complete",
+        git_worktrees, "verify_git_worktree_cleanup_complete",
         lambda *_a, **_k: verify_calls.append(True) or {"success": True},
         raising=False,
     )
@@ -99,7 +99,7 @@ def test_cleanup_reconciles_removed_worktree_after_completion_checkpoint_failure
         )
         real_checkpoint(task.task_id, changed_checkpoint, actor=task.owner, idempotency_key="tamper-cleanup-path")
 
-    monkeypatch.setattr(process_utils, "get_git_worktree_ownership", lambda *_a, **_k: None)
+    monkeypatch.setattr(git_worktrees, "get_git_worktree_ownership", lambda *_a, **_k: None)
     monkeypatch.setattr(store, "checkpoint", real_checkpoint)
     second = store.cleanup_worktree(task.task_id, actor=task.owner)
 

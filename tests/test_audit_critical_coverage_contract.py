@@ -181,6 +181,25 @@ def test_split_broker_retains_aggregate_historical_threshold_and_requires_every_
     assert any(paths[0] in error for error in result["errors"])
 
 
+def test_renamed_settings_contract_keeps_historical_threshold_without_old_module():
+    historical = "src/local_ai_hub/dashboard_contracts.py"
+    current = "src/local_ai_hub/operator_settings_contracts.py"
+    baseline = _baseline(_report({current: _module(8, 10)}), modules=[current])
+    baseline["modules"] = {historical: _summary(8, 10)}
+
+    report = _report({current: _module(8, 10)})
+    assert critical_coverage.check_report(report, baseline, required_modules=[historical])["success"]
+
+    report["files"][current] = _module(7, 10)
+    assert not critical_coverage.check_report(report, baseline)["success"]
+
+    report["files"].pop(current)
+    report["files"][historical] = _module(10, 10)
+    result = critical_coverage.check_report(report, baseline)
+    assert not result["success"]
+    assert any(current in error for error in result["errors"])
+
+
 @pytest.mark.parametrize("historical,actual", critical_coverage.FUNCTION_RELOCATIONS.items())
 def test_relocated_function_must_be_measured_at_implementation(historical, actual):
     old_path, old_name = historical.split("::")

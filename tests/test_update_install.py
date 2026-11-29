@@ -1,10 +1,14 @@
+import hashlib
 import json
 import sqlite3
+import subprocess
 from contextlib import closing
 from threading import Thread
 
 import pytest
 
+from local_ai_hub import agent_state_migration
+from local_ai_hub.project_identity import project_scope_id
 from local_ai_hub.state_lifecycle import read_state_version, write_state_version
 from tools import state_migrations, update_install
 
@@ -150,6 +154,19 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "7.9.9")
     layout(source, "8.0.0")
+    subprocess.run(["git", "init", "--quiet", str(install)], check=True, capture_output=True)
+    (install / ".local-ai-hub").mkdir()
+    (install / ".local-ai-hub" / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(install), "add", ".local-ai-hub/.gitignore"], check=True, capture_output=True)
+    subprocess.run([
+        "git", "-C", str(install), "-c", "user.name=Fixture", "-c",
+        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout",
+    ], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(install), "remote", "add", "origin",
+         "https://example.invalid/org/update-install.git"],
+        check=True,
+    )
     (install / "config.toml").write_text("# preserve\n", encoding="utf-8")
     venv = install / ".venv"
     venv.mkdir()
@@ -157,6 +174,7 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     state = install / "state"
     state.mkdir()
     (state / "service.managed").touch()
+    (state / "agent_state.sqlite").touch()
     write_state_version(state, version=1)
     database = state / "rag.sqlite3"
     with closing(sqlite3.connect(database)) as con:
@@ -165,6 +183,14 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         con.commit()
 
     events = []
+    project_migrations = []
+
+    real_project_migration = agent_state_migration.migrate_project_state_on_update
+
+    def migrate_project_state(state_dir, repo_root):
+        project_migrations.append((state_dir, repo_root))
+        events.append("project-state-migration")
+        return real_project_migration(state_dir, repo_root)
 
     def migrate(path):
         events.append("state-migration")
@@ -188,6 +214,7 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
     monkeypatch.setattr(update_install, "venv_python", lambda _venv: tmp_path / "python.exe")
     monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
+    monkeypatch.setattr(agent_state_migration, "migrate_project_state_on_update", migrate_project_state)
     monkeypatch.setattr(update_install, "run_state_migrations", lambda path, **kwargs: state_migrations.run_state_migrations(
         path, migrations=(migration,), target_version=2, **kwargs,
     ))
@@ -224,7 +251,10 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         "8.0.0", "7.9.9", 1, tmp_path / "recovery",
     )
 
-    assert events == ["state-migration", "embedding-reset", "start-candidate", "start-previous"], result["message"]
+    assert events == ["project-state-migration", "state-migration", "embedding-reset", "start-candidate", "start-previous"], result["message"]
+    assert project_migrations == [(state, install)]
+    manifest = json.loads((install / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
+    assert manifest["project_id"] == project_scope_id(install)
     assert result["success"] is False
     assert result["previous_install_restored"] is True
     assert read_state_version(state) == 1
@@ -233,6 +263,53 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         # The v8 vector wipe survives payload rollback; old embeddings must not
         # return from the retained state snapshot.
         assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() == ("8.0",)
+
+
+def test_embedding_reset_only_runs_when_update_crosses_v8_boundary(tmp_path, monkeypatch):
+    install, source, state = tmp_path / "install", tmp_path / "source", tmp_path / "state"
+    install.mkdir()
+    source.mkdir()
+    (install / ".venv").mkdir()
+    (install / "config.toml").write_text("", encoding="utf-8")
+    state.mkdir()
+    recovery = tmp_path / "recovery"
+    events = []
+
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
+    monkeypatch.setattr(update_install, "venv_python", lambda _venv: tmp_path / "python.exe")
+    monkeypatch.setattr(
+        update_install,
+        "run_state_migrations",
+        lambda *_args, **_kwargs: {"status": "current", "version": 3, "backups": []},
+    )
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args: (True, "stopped"))
+
+    def reset(_state):
+        events.append("reset")
+        return {"status": "migrated", "backup": None}
+
+    monkeypatch.setattr(update_install, "apply_embedding_reset", reset)
+    def replace_payload(*_args, **callbacks):
+        stopped, detail = callbacks["before_commit"]()
+        return callbacks["after_swap"]() if stopped else (False, detail)
+
+    monkeypatch.setattr(update_install, "replace_install_payload", replace_payload)
+
+    result = update_install._activate(
+        source,
+        install,
+        state,
+        tmp_path / "wheel.whl",
+        tmp_path / "wheelhouse",
+        "8.1.0",
+        "8.0.0",
+        3,
+        recovery,
+    )
+
+    assert result["success"] is True
+    assert events == []
 
 
 def test_update_lock_blocks_other_operations(tmp_path):
@@ -250,3 +327,62 @@ def test_update_lock_blocks_other_operations(tmp_path):
         thread.start()
         thread.join(timeout=2)
     assert attempted == [True]
+
+
+@pytest.mark.parametrize(
+    ("service_success", "headless", "desktop_error"),
+    [(True, False, None), (True, True, None), (False, False, None), (True, False, "release unavailable")],
+)
+def test_update_main_installs_desktop_only_after_service_success(
+    tmp_path, monkeypatch, capsys, service_success, headless, desktop_error
+):
+    from tools import install_desktop
+
+    install = tmp_path / "install"
+    install.mkdir()
+    wheel = tmp_path / "release.whl"
+    wheel.write_bytes(b"verified wheel")
+    report = tmp_path / "install-report.json"
+    revision, version, previous = "a" * 40, "8.2.3", "8.2.2"
+    if headless:
+        (install / ".desktop-disabled").touch()
+
+    events, reports, desktop_calls = [], [], []
+    monkeypatch.setattr(update_install, "managed_target", lambda _: None)
+    monkeypatch.setattr(update_install, "verify_source_revision", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_install, "installed_version", lambda _: version)
+    monkeypatch.setattr(update_install, "_has_link_component", lambda _: False)
+    monkeypatch.setattr(update_install, "configured_state", lambda _: install / "state")
+
+    def install_candidate(*args):
+        events.append("service")
+        return {"success": service_success}
+
+    def install_release(*args):
+        desktop_calls.append(args)
+        events.append("desktop")
+        if desktop_error:
+            raise RuntimeError(desktop_error)
+        return install / "bin" / "desktop" / version / "local-ai-hub-desktop"
+
+    monkeypatch.setattr(update_install, "install_candidate", install_candidate)
+    monkeypatch.setattr(install_desktop, "install_release", install_release)
+    monkeypatch.setattr(update_install, "write_install_report", lambda path, result: reports.append((path, result)))
+    monkeypatch.setattr("sys.argv", [
+        "update_install.py", str(install), str(wheel),
+        hashlib.sha256(wheel.read_bytes()).hexdigest(), revision, version, previous, str(report),
+    ])
+
+    exit_code = update_install.main()
+    printed = json.loads(capsys.readouterr().out)
+    assert reports == [(report, printed)]
+    assert events == ["service"] + (["desktop"] if service_success and not headless else [])
+    assert desktop_calls == ([(install, version, revision)] if service_success and not headless else [])
+    assert exit_code == (0 if service_success else 1)
+    if not service_success:
+        assert "desktop" not in printed
+    if headless:
+        assert printed["desktop"] == {"skipped": True, "reason": "headless installation preference"}
+    elif desktop_error:
+        assert printed["desktop"] == {"success": False, "error": desktop_error}
+        assert printed["success"] is True

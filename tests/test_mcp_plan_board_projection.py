@@ -82,6 +82,7 @@ def test_plan_list_budget_rejection_reports_size_before_inner_clipping(
     monkeypatch.setattr(mcp_server, "CLIENT", CoordBackend({"success": True, "plans": plans}))
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _cfg: diagnostics_enabled)
+    monkeypatch.setattr(mcp_server, "agent_diagnostics_enabled", lambda _cfg, _arguments: diagnostics_enabled)
     content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
         "action": "plan_list",
         "root": str(tmp_path),
@@ -89,8 +90,8 @@ def test_plan_list_budget_rejection_reports_size_before_inner_clipping(
         "response_profile": "minimal",
     }))
 
-    assert result["success"] is False
-    assert result["status_code"] == 413
+    assert result["success"] is False, result
+    assert result.get("status_code") == 413, repr(result)
     assert "Reduce limit or narrow query" in result["error"]
     assert "plans" not in result
     budget = result["response_budget"]

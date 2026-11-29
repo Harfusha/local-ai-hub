@@ -154,8 +154,9 @@ _CURRENT_ROUTE_PATHS = {
  'post_ingest_diagram_1': ['/api/rag/ingest_diagram'],
 }
 _CURRENT_ADDED_ROUTES = {
-    'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
     'post_updates_1': {'paths': ['/api/updates'], 'before': 'post_admin_mode_1'},
+    'post_project_config_1': {'paths': ['/api/project/config'], 'before': 'post_browser_capability_1'},
+    'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
  'post_laya_decision_1': {'paths': ['/api/laya/decision'], 'before': 'post_agent_state_memory_1'},
     'post_diagnostics_export_1': {'paths': ['/api/diagnostics/export'], 'before': 'post_benchmark_1'},
     'post_task_browser_1': {'paths': ['/api/task/browser'], 'before': 'post_repo_split_changes_1'},
@@ -179,7 +180,6 @@ _CURRENT_ADDED_ROUTES = {
  'post_coord_plan_validate_1': {'paths': ['/api/coord/plan_validate'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_archive_1': {'paths': ['/api/coord/plan_archive'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_board_view_1': {'paths': ['/api/coord/plan_board_view'], 'before': 'post_benchmark_run_1'},
- 'post_coord_plan_adopt_legacy_board_1': {'paths': ['/api/coord/plan_adopt_legacy_board'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_bind_task_1': {'paths': ['/api/coord/plan_bind_task'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_reconcile_steering_1': {'paths': ['/api/coord/plan_reconcile_steering'], 'before': 'post_benchmark_run_1'},
  'post_gpu_reservation_1': {'paths': ['/api/gpu-reservation'], 'before': 'post_delegate_repo_1'},
@@ -404,9 +404,25 @@ def test_browser_capture_purge_uses_capability_guarded_handler() -> None:
 @pytest.mark.parametrize("path, expected", [
     ("/api/async-jobs", "_handle_post_async_jobs"),
     ("/api/work-orders", "_handle_post_work_orders"),
+    ("/api/recovery-journal", "_handle_post_recovery_journal"),
 ])
 def test_job_routes_select_scoped_named_handler(path, expected) -> None:
     assert select_post_handler(select_http_routes("POST", path)) == expected
+
+
+def test_recovery_journal_inventory_is_metadata_only(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from local_ai_hub import http_server
+
+    journal = SimpleNamespace(inventory=lambda **kwargs: {
+        "success": True, "requests": [{"request_id": "r1"}], "total": 1, "offset": kwargs["offset"],
+    })
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(recovery=journal))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+    handler._handle_post_recovery_journal({"action": "inventory", "offset": 25})
+    assert responses == [(200, {"success": True, "requests": [{"request_id": "r1"}], "total": 1, "offset": 25})]
 
 
 @pytest.mark.parametrize("action, timeout, expected", [
@@ -433,6 +449,38 @@ def test_async_named_handler_dispatches_action_without_tenant_identity(monkeypat
         payload["timeout_seconds"] = timeout
     handler._handle_post_async_jobs(payload)
     assert responses == [(200, {"success": True, "observed": expected})]
+
+
+def test_async_named_handler_safe_retry_requires_exact_confirmed_root(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub import http_server
+
+    calls = []
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=SimpleNamespace(
+        retry=lambda job_id, root: calls.append((job_id, root)) or {"success": True, "job_id": "retry-1"},
+    )))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+    root = str(tmp_path.resolve())
+    handler._handle_post_async_jobs({
+        "action": "retry", "job_id": "failed-1", "root": root, "confirmed": True,
+    })
+    assert responses == [(200, {"success": True, "job_id": "retry-1"})]
+    assert calls == [("failed-1", root)]
+
+    handler._handle_post_async_jobs({
+        "action": "retry", "job_id": "failed-1", "root": root,
+        "confirmed": True, "payload": {"secret": "must-not-pass"},
+    })
+    assert responses[-1][0] == 400
+    assert len(calls) == 1
+
+    handler._handle_post_async_jobs({
+        "action": "retry", "job_id": "failed-1", "root": root, "confirmed": False,
+    })
+    assert responses[-1][0] == 400
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("action", ["status", "wait", "result", "cancel"])
@@ -598,6 +646,29 @@ def test_work_order_named_actions_keep_arguments(monkeypatch, payload, method, t
     handler._send = lambda status, value: responses.append((status, value))
     handler._handle_post_work_orders(payload)
     assert responses == [(200, {"success": True, "observed": tail})]
+
+
+def test_work_order_inventory_named_handler_forwards_root_and_page(monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import http_server
+
+    work = SimpleNamespace(enabled=True)
+    work.inventory = lambda root, *, status, limit, offset, sort, descending: {
+        "success": True, "observed": (root, status, limit, offset, sort, descending),
+    }
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(work_orchestrator=work))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    responses = []
+    handler._send = lambda status, value: responses.append((status, value))
+
+    handler._handle_post_work_orders({
+        "action": "inventory", "root": "C:/repo", "status": "queued", "limit": 25, "offset": 50,
+        "sort": "updated_at", "descending": False,
+    })
+
+    assert responses == [(200, {
+        "success": True, "observed": ("C:/repo", "queued", 25, 50, "updated_at", False),
+    })]
 
 
 @pytest.mark.parametrize("name, message, retryable", [

@@ -38,11 +38,26 @@ def make_task(tmp_path):
             ), actor="user")
         tasks.set_memory_adoption(memory_store=memory, context_compiler=ContextCompiler(state, task_store=tasks, memory_store=memory))
         task_id = f"checkpoint-memory-{count}"
+        original_memory_context = tasks._task_memory_context
+        if record is not None:
+            memory_snapshot = {
+                "schema_version": 2,
+                "context": {
+                    "root": str(root), "coordination_id": repository_id, "task_id": task_id,
+                    "session_id": "", "clone_id": "", "worktree_id": "", "branch": "",
+                },
+                "instruction": "",
+                "items": [{"id": record.record_id, "volatile": volatile}],
+                "warnings": [],
+                "estimated_tokens": 1,
+            }
+            tasks._task_memory_context = lambda *_args, **_kwargs: memory_snapshot
         task = tasks.create(
             GoalContract(goal="Fix parser identifier tokenization"),
             ScopeContext(repository_id=repository_id, task_id=task_id),
             task_id=task_id, repo_root=str(root),
         )
+        tasks._task_memory_context = original_memory_context
         return tasks, memory, root, task, record
 
     try:
@@ -51,16 +66,22 @@ def make_task(tmp_path):
         trace_context.reset_context(token)
 
 
-def test_next_checkpoint_requires_declaration_without_mutating_task_or_events(make_task):
+def test_next_checkpoint_defers_missing_declaration_until_completion(make_task):
     tasks, _, _, task, _ = make_task()
     before = tasks.state_store.events(f"task:{task.task_id}")
+    updated = tasks.checkpoint(task.task_id, TaskCheckpoint(phase="edit"))
+    assert updated.checkpoint.state_data["memory_audit_pending"] is True
+    assert updated.checkpoint.state_data["memory_context"] == task.checkpoint.state_data["memory_context"]
+    assert updated.owner == task.owner
+    assert asdict(updated.context) == asdict(task.context)
+    after_checkpoint = tasks.state_store.events(f"task:{task.task_id}")
     with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
-        tasks.checkpoint(task.task_id, TaskCheckpoint(phase="edit"))
-    after = tasks.get(task.task_id)
-    assert after.checkpoint == task.checkpoint
-    assert after.owner == task.owner
-    assert asdict(after.context) == asdict(task.context)
-    assert tasks.state_store.events(f"task:{task.task_id}") == before
+        tasks.validate_completion(task.task_id)
+    assert tasks.get(task.task_id) == updated
+    assert tasks.state_store.events(f"task:{task.task_id}") == after_checkpoint
+    before_checkpoints = sum(event.kind == "task.checkpointed" for event in before)
+    after_checkpoints = sum(event.kind == "task.checkpointed" for event in after_checkpoint)
+    assert after_checkpoints == before_checkpoints + 1
 
 
 @pytest.mark.parametrize("use_memory", [True, False])

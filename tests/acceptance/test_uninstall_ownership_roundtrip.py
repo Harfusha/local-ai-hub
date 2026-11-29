@@ -69,6 +69,46 @@ def test_uninstall_deactivates_owned_skills_across_configured_hosts(tmp_path: Pa
     assert (unmanaged / "SKILL.md").read_text(encoding="utf-8") == "user skill\n"
 
 
+def test_uninstall_removes_owned_desktop_launcher_after_install_tree(tmp_path: Path, monkeypatch) -> None:
+    import builtins
+
+    home = tmp_path / "home"
+    install = tmp_path / "install"
+    home.mkdir()
+    install.mkdir()
+    setup.write_install_manifest(install)
+    launcher_cleanup = []
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(uninstall, "configured_install_dir", lambda: install)
+    monkeypatch.setattr(uninstall, "stop_hub", lambda _install: uninstall.StopResult("stopped"))
+    monkeypatch.setattr(uninstall, "clean_external_configurations", lambda *_args: None)
+    monkeypatch.setattr(uninstall, "owned_skill_targets", lambda *_args: [])
+    monkeypatch.setattr(uninstall, "get_user_homes", lambda: [])
+    monkeypatch.setattr(sys, "argv", ["uninstall.py"])
+
+    from tools import install_desktop
+    monkeypatch.setitem(sys.modules, "tools.update_transaction", None)
+
+    original_import = builtins.__import__
+
+    def import_before_removal(name, *args, **kwargs):
+        if name == "tools.install_desktop":
+            assert install.exists()
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_before_removal)
+
+    monkeypatch.setattr(
+        install_desktop,
+        "remove_platform_launcher",
+        lambda root: launcher_cleanup.append((Path(root), install.exists())),
+    )
+
+    assert uninstall.main() == 0
+    assert not install.exists()
+    assert launcher_cleanup == [(install, False)]
+
+
 def test_all_agent_mcp_entries_roundtrip_and_user_edits_survive(tmp_path: Path, monkeypatch) -> None:
     home = tmp_path / "home"
     install = tmp_path / "install"

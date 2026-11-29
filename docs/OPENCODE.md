@@ -1,5 +1,65 @@
 # OpenCode integration (in progress)
 
+## Continuation status (2026-11-27)
+
+- `opencode mcp list` reports `local-ai-hub` and `browser-mcp` connected. The
+  stale `scan2cad` server still fails because its configured root is a removed
+  pytest temporary directory. Connection does not prove that OpenCode exposes
+  Hub tools to the model or that a model request succeeds. The current profile
+  statically points the Hub MCP and goal plugin at this master checkout,
+  preserves the disabled direct Ollama provider, and routes through
+  `http://127.0.0.1:11435/api`.
+- The configured Gemma model limit is 131,072 context tokens with 4,096 output
+  tokens. This is profile configuration only; the running server's effective
+  context and Q4 KV cache mode are not verified.
+- The configured Hub provider remains the route for local model requests. After
+  the managed Hub restart, a fresh status read reports Hub and Ollama online,
+  `degraded: false`, active model `qwen3.5:9b-nvfp4`, and VRAM pressure
+  `unknown`. `nvidia-smi` reports 16,303 MiB total, 9,804 MiB used and 6,192
+  MiB free; the independent GPU reservation status is free. This does not
+  verify the configured Gemma route, effective context, or GPU admission for
+  OpenCode. No model inference was run in this continuation.
+- The production AppContainer launcher smoke had an unknown/truncated result.
+  Process inspection found no OpenCode run process, but one empty generated
+  temporary directory remains and its cleanup was not verified. Production
+  isolation and child-process cleanup therefore remain unaccepted. The
+  isolated fake-Hub managed-launcher test had mixed results: two runs timed out
+  before a Hub request, while two later runs passed and sent the expected POSTs.
+  No source change explained the difference; treat reliability as unverified.
+- `TaskStore.complete` now uses the shared `work_fencing.sqlite3` store with a
+  unique owner, monotonic task attempt, exact hashed task scope and
+  `commit_guard`. Focused task lifecycle and fence tests pass (35 passed, 1
+  Windows symlink-privilege skip); working-checkout `release_check.py
+  --allow-installed` passes. Live OpenCode inference, runtime Laya/provider
+  receipts, and trusted task completion receipts remain unverified.
+
+## Static OpenCode profile check (2026-11-27)
+
+Read-only inspection of `%USERPROFILE%/.config/opencode/opencode.json` found the
+default model `local-ai-hub/gemma4:12b-128k`. The `local-ai-hub` provider uses
+`@opencode/ai/providers/openai-compatible` with `baseURL` set to
+`http://127.0.0.1:11435/api`. Every configured agent model override in this
+file uses the `local-ai-hub/` provider prefix. This records the configured
+route; it does not prove a successful live model request.
+
+The same file has `mcp.servers` entries named `scan2cad` and `local-ai-hub`,
+matching the current OpenCode V2 MCP configuration shape. Static entries do
+not prove that OpenCode connected, trusted the server, or exposed its tools to
+the model. No `opencode mcp list`, UI, model inference, or profile write was
+performed for this check. See the [OpenCode MCP server configuration](https://opencode.ai/docs/mcp-servers/).
+
+The focused launcher test `python -m pytest tests/test_opencode_local_launcher.py -q`
+passed (4 tests). It uses a fake session and temporary files; it does not prove
+production AppContainer transport, live MCP visibility, or real-model inference.
+
+The OpenCode MCP adapter now sets `PYTHONPATH` only to a resolved `src` folder
+inside the Hub install root, or to an empty value when that folder is absent.
+It no longer copies the launching process's `PYTHONPATH` into OpenCode's MCP
+server environment. Regression coverage is in
+`tests/unit/test_client_adapter_opencode.py` and passes with the focused
+gateway suite (15 tests); this is configuration-level evidence, not live MCP
+or sandbox acceptance.
+
 ## Current host snapshot (2026-11-25)
 
 Read-only checks found OpenCode `v2.2.5`; `opencode mcp list` reports
@@ -129,13 +189,20 @@ the goal plugin and the local Ollama inventory, and downloads the candidate
 only when permitted. It does not change the active hardware profile or select
 a model. GPU admission, isolation and end-to-end acceptance remain unverified.
 
-The normal Hub generator writes `generated/opencode-mcp.json` using the
-OpenCode V2 `mcp.servers` format. Normal setup also merges a Hub-owned native
-stdio server into the OpenCode `mcp.servers.local-ai-hub` key and preserves
-other servers. The extension plugin leaves MCP transport to OpenCode's native
-client in this mode, while retaining its context, post-edit and permission
-hooks. It uses Code Mode so the full Hub catalog is not injected into every
-prompt. The older isolated plugin-adapter run failed during MCP initialization;
+The generator writes a generic MCP manifest at `generated/mcp-servers.json`;
+it does not write `generated/opencode-mcp.json`. OpenCode setup writes its
+native stdio server directly to the profile key
+`mcp.servers.local-ai-hub`, preserving other servers. The managed AppContainer
+launcher uses its named-pipe bridge and does not consume that generated file;
+`opencode_local.py --diagnostics` now reports the manifest as `not_required`.
+A read-only profile inspection on 2026-11-27 found `local-ai-hub` in both
+`opencode.json` and `opencode.jsonc`; the JSONC file also contains
+`browser-mcp`, while JSON contains `scan2cad`. This duplicate cross-file entry
+was left untouched. Static configuration does not prove which file OpenCode
+loads or that the server is connected. The extension plugin leaves MCP
+transport to OpenCode's native client in this mode, while retaining its
+context, post-edit and permission hooks. It uses Code Mode so the full Hub
+catalog is not injected into every prompt. The older isolated plugin-adapter run failed during MCP initialization;
 direct JSON-RPC against that server returned its complete catalog (about
 498 KB). OpenCode 2.2.5's native client then timed out on that catalog, so the
 OpenCode profile now advertises compact action schemas while keeping Hub-side
@@ -658,10 +725,12 @@ remain unverified or unfinished.
 
 Fresh runtime evidence on 2026-11-25: installed `gemma4:12b-128k` metadata
 reports Gemma 4 11.9B, `Q4_K_M`, model context 262144 and configured `num_ctx`
-131072. Hub's verifiable Ollama profile reports Flash Attention enabled and
-`kv_cache_type=q4_0`. Gemma is not in the active Hub model roles; those remain
-Qwen 2.5 Coder 3B/7B and Qwen 3.5 9B, so the current OpenCode gateway will not
-advertise or accept Gemma as a configured route.
+131072. The 2026-11-25 status displayed Flash Attention and
+`kv_cache_type=q4_0`, but those fields reflected Hub launch configuration, not
+a live Ollama environment read. Current status labels KV as
+`kv_cache_type_configured=q4_0` with `kv_cache_type_runtime_verified=false`;
+the active server's cache type remains unverified. Gemma was not in the active
+Hub model roles at that snapshot.
 
 With the GPU reservation endpoint reporting `free`, scheduler `active_model`
 null and `ollama ps` empty, a real Hub benchmark ran this Gemma model at 32768
@@ -1191,11 +1260,15 @@ not invoke a Hub tool. The isolated server and its children were stopped and
 cleanup was confirmed. A separate direct MCP handshake previously listed
 seven Hub tools; that is not evidence that this OpenCode session invoked them.
 
-The current user config still has the Hub plugin and its local server options,
-but its native `mcp.servers` list contains only `scan2cad` and it has no local
-Hub provider entry or default model. The plugin configuration may expose Hub
-tools independently of `mcp list`; this has not been observed in a live session.
-The running user service and config remain unchanged.
+This read-only inspection is an earlier 2026-11-27 snapshot: that config had the
+Hub plugin and local server options, but its native `mcp.servers` list contained
+only `scan2cad` and no local Hub provider/default model. Treat this as historical,
+not current profile state. The user later reported that `opencode mcp list
+--print-logs --log-level debug` showed `browser-mcp` and `local-ai-hub` connected;
+the global JSON retained two approved Hub plugin paths and the JSONC additions
+were reverted. This report was not independently rerun and does not prove model
+routing, visible tool invocation, or managed AppContainer acceptance. No live
+profile or service operation was performed for this update.
 
 Current inference readiness is not a Gemma test slot: Hub reports
 `qwen2.5-coder:7b-instruct-q4_K_M` active, Ollama reports it at 16,384 context
@@ -1358,3 +1431,15 @@ Investigation of the OpenCode 2.2.5 binary and runtime identified the root cause
 
 3. **Passive Post-Tool Static Verification (`PostToolUse`, `execute.after`):**
    - Already active: checks modified Python files with shadow compiler for syntax errors and violations, injecting diagnostic context directly into tool output.
+
+### Continuation checkpoint — 2026-11-28, managed native commands
+
+- `tools/setup.py::sync_opencode_plugin_config` now merges `/local-ai-hub-plan`, `/local-ai-hub-review`, and `/local-ai-hub-verify` through OpenCode's native [`commands` config](https://opencode.ai/docs/commands/). Each selects the `local-ai-hub` agent and asks it to discover the available action from the active MCP schema instead of embedding an action list.
+- Setup preserves existing command entries, fails closed on an unowned name collision, and records ownership so rollback restores the previous config. `python -m pytest tests/test_setup.py -q`: 135 passed; tests use isolated temporary configs.
+- No live OpenCode profile was changed or command load claimed. The managed launcher remains fail-closed. Live command visibility, AppContainer internal transport (`EACCES`), real-model inference, GPU admission, and authentic receipt acceptance remain unverified.
+
+### Continuation checkpoint — 2026-11-28, Hub-routed model requests
+
+- Managed setup defines OpenCode's `local-ai-hub` OpenAI-compatible provider at the configured Hub `/api` endpoint and disables OpenCode's auto-discovered Ollama provider. It registers only configured local model roles; Hub gateway validates the selected model against configured and installed inventory, then submits `/api/chat` through Hub policy and scheduler. Explicit model selection remains supported; client-supplied context overrides are rejected.
+- Fresh focused validation: `python -m pytest tests/test_opencode_gateway.py tests/test_setup.py -q` — **150 passed**. This covers isolated setup and mocked Hub routing; it does not prove the live profile, active Hub process, GPU admission, or real inference.
+- No service, OpenCode profile, model, or GPU state changed. Managed AppContainer launch remains fail-closed because OpenCode's internal local client/server transport is denied by strict ProcessContainer networking (`EACCES`).

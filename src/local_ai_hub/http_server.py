@@ -41,11 +41,6 @@ from .features import FeatureSet  # noqa: F401
 from .http_transport import RequestHeadReader  # noqa: F401
 from .http_headers import apply_cors_headers  # noqa: F401
 from .operation_contracts import capability_feature_gate, capability_minimum_profile, capability_profile_available
-from .http_event_cursor import (
-    MAX_EVENT_SEQUENCE,  # noqa: F401
-    encode_agent_event_cursor as _encode_agent_event_cursor,  # noqa: F401
-    parse_agent_event_cursor as _parse_agent_event_cursor,  # noqa: F401
-)
 from .http_transcription import (
     _ActiveTranscriptionRegistry,
     _invoke_cancellable_request,  # noqa: F401
@@ -197,7 +192,7 @@ from .response_budget import _reconcile_existing_budget  # noqa: F401
 from .trace_context import reset_context, reset_observer, set_context, set_observer  # noqa: F401
 from .http_route_registry import select_get_handler, select_http_routes, select_post_handler  # noqa: F401
 from .http_post_repository_analysis import handle_post_repository_analysis, handle_post_plan  # noqa: F401
-from .config import ConfigError as ConfigError, deep_merge as deep_merge, load_config, save_runtime_overrides as save_runtime_overrides, validate_config as validate_config
+from .config import ConfigError as ConfigError, RuntimeOverrideConflict as RuntimeOverrideConflict, deep_merge as deep_merge, load_config, runtime_override_revision as runtime_override_revision, save_runtime_overrides as save_runtime_overrides, validate_config as validate_config
 from .delivery import decide_delivery  # noqa: F401
 from .resilience import RecoveryJournal  # noqa: F401
 from .sqlite_support import connect_sqlite, is_busy_error  # noqa: F401
@@ -342,7 +337,7 @@ _GAMING_DRAIN_TIMEOUT_SECONDS = 4.5
 
 
 # Monitoring/control reads must never appear as workload. Keep this hard safety set
-# independent of user config so a dashboard refresh cannot create immortal active jobs.
+# independent of user config so a UI refresh cannot create immortal active jobs.
 MONITOR_PATHS = {
     "/health", "/ready", "/api/live", "/api/live/status",
     "/api/status", "/api/mode", "/api/capabilities", "/api/metrics", "/api/adoption",
@@ -472,6 +467,7 @@ HTTP_MODE_OPERATOR_POST_PATHS = frozenset({"/api/admin/mode"})
 HTTP_MODE_ACTION_POST_PATHS = frozenset({
     "/api/async-jobs",
     "/api/work-orders",
+    "/api/recovery-journal",
     "/api/speculative-lint",
 })
 
@@ -509,10 +505,11 @@ def _http_admin_action(method: str, path: str) -> str | None:
             return "maintenance"
         return {
             "/api/admin/mode": "mode.control",
-            "/api/updates": "maintenance",
             "/api/bundle/import": "bundle.import",
             "/api/config": "config.write",
             "/api/config/update": "config.write",
+            "/api/project/config": "config.write",
+            "/api/updates": "maintenance",
             "/api/db/query": "db.query",
             "/api/models/manage": "model.manage",
         }.get(path)
@@ -600,12 +597,14 @@ def _redact_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
     security_settings = config.get("security")
     if isinstance(security_settings, dict) and "users" in security_settings:
         raise ValueError("security.users was removed; configuration projection requires canonical settings")
+    from .diagnostics_export import _redact_config
+
     serialized_config = json_dumps(config, default=str)
     config_stamp = hashlib.sha256(serialized_config.encode("utf-8")).hexdigest()
     cached = getattr(_redact_config_secrets, "_cached", None)
     if cached is not None and cached[0] == config_stamp:
         return json.loads(cached[1])
-    view = json.loads(serialized_config)
+    view = _redact_config(config)
     if "_config_path" in view:
         view["_config_path"] = _safe_config_file_label(view["_config_path"])
     if "_runtime_override_path" in view:
@@ -636,7 +635,7 @@ def _http_mode_action(path: str, payload: Mapping[str, Any] | None = None) -> st
     if path == "/api/speculative-lint":
         action = str((payload or {}).get("action", "submit")).strip().lower().replace("-", "_")
         return "speculative_lint" if action == "submit" else f"speculative_lint_{action}"
-    if path in {"/api/async-jobs", "/api/work-orders"}:
+    if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action_key = "action" if path == "/api/work-orders" else ("job_action" if "job_action" in (payload or {}) else "action")
         return str((payload or {}).get(action_key, "submit")).strip().lower().replace("-", "_")
     if path == "/api/delegate":
@@ -655,15 +654,15 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         return "blocked"
     if path in HTTP_MODE_OPERATOR_POST_PATHS:
         return "operator"
-    if path in {"/api/async-jobs", "/api/work-orders"}:
+    if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action = _http_mode_action(path, payload)
     else:
         action = str((payload or {}).get("action", "")).strip().lower().replace("-", "_")
     if path == "/api/evaluation" and action == "report":
         return "gaming_read"
-    if path == "/api/async-jobs" and action in {"status", "wait", "result", "cancel", "evaluation_report"}:
+    if path == "/api/async-jobs" and action in {"status", "wait", "result", "cancel", "retry", "evaluation_report"}:
         return "existing_job"
-    if path == "/api/work-orders" and action in {"status", "wait", "get", "cancel"}:
+    if path in {"/api/work-orders", "/api/recovery-journal"} and action in {"status", "wait", "get", "cancel", "inventory"}:
         return "existing_job"
     if path == "/api/speculative-lint" and action in {"status", "cancel"}:
         return "existing_job"
@@ -673,7 +672,7 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         return "gaming_read"
     if path == "/api/agent-state/memory" and action in {"get", "list", "search"}:
         return "gaming_read"
-    if path == "/api/agent-state/incidents" and action in {"get", "list"}:
+    if path == "/api/agent-state/incidents" and action in {"get", "list", "inventory"}:
         return "gaming_read"
     if path == "/api/agent-state/verification" and action in {"get", "list", "status"}:
         return "gaming_read"
@@ -1228,8 +1227,6 @@ def _telemetry_http_outcome(status: int, data: Any, path: str = "") -> tuple[boo
     success = status < 400 and payload.get("success") is not False
     if payload.get("policy_blocked"):
         return True, "policy_block", False
-    if status == 404 and str(path).startswith("/" + "v" + "1/"):
-        return True, "compatibility_404", False
     if payload.get("in_progress"):
         return True, "in_progress", False
     if payload.get("terminal") and status < 500:
@@ -1312,7 +1309,7 @@ class RequestBodyError(ValueError):
 
 _CANONICAL_AGENT_ACTION = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 _AGENT_TASK_ACTIONS = frozenset({
-    "create", "list", "get", "transition", "complete", "fail",
+    "create", "list", "get", "revise", "transition", "complete", "fail",
     "checkpoint", "rollback", "resume", "heartbeat", "ask", "answer",
     "cleanup_worktree", "reap_expired", "curate_dataset", "budget_increase",
     "claim", "adopt", "repair_session", "projection_restore_preview", "projection_restore",
@@ -1472,10 +1469,17 @@ class LocalAIHTTPServer(ThreadingHTTPServer):
 
 
 def _task_create_contract(payload: Mapping[str, Any]) -> GoalContract:
-    """Parse the canonical task contract object."""
+    """Parse the canonical nested GoalContract for a new task."""
+    if any(key in payload for key in (
+        "goal", "objective", "task", "title", "description", "scope", "acceptance_criteria",
+        "criteria", "non_goals", "constraints", "risk_profile", "slo_profile", "paths", "criterion",
+    )):
+        raise ValueError("task_create accepts contract fields only inside contract")
     contract_data = payload.get("contract")
     if not isinstance(contract_data, Mapping):
-        raise ValueError("contract must be an object")
+        raise ValueError("task_create requires contract.goal")
+    if not isinstance(contract_data.get("goal"), str) or not contract_data["goal"].strip():
+        raise ValueError("task_create requires contract.goal")
     return GoalContract.from_dict(contract_data)
 
 
@@ -1666,7 +1670,6 @@ __all__ = [
     'IncidentFingerprint',
     'LocalAIApp',
     'LocalAIHTTPServer',
-    'MAX_EVENT_SEQUENCE',
     'MAX_HTTP_PAGE_RESPONSE_BYTES',
     'MAX_MEMORY_QUERY_LIMIT',
     'MAX_PAGE_SIZE',
@@ -1726,7 +1729,6 @@ __all__ = [
     '_bound_agent_event_page_impl',
     '_completion_revision_or_stop',
     '_config_update_failure_payload',
-    '_encode_agent_event_cursor',
     '_get_mode_unload_status',
     '_http_admin_action',
     '_http_hardware_capability_error',
@@ -1750,7 +1752,6 @@ __all__ = [
     '_normalize_trace_content',
     '_ollama_runner_present',
     '_operational_mode_api',
-    '_parse_agent_event_cursor',
     '_parse_include_body',
     '_parse_memory_scope',
     '_perform_deferred_gaming_release',

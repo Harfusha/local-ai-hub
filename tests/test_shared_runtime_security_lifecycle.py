@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import subprocess
@@ -24,6 +25,19 @@ def _handler(headers: dict[str, str], *, method: str = "GET", path: str = "/api/
     handler.path = path
     handler.client_address = ("127.0.0.1", 23456)
     return handler
+
+
+def _task_scope(root):
+    from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
+
+    canonical_root = str(Path(root).resolve())
+    return {
+        "version": 4,
+        "project_id": project_scope_id(canonical_root),
+        "worktree_id": worktree_scope_id(canonical_root),
+        "repo_root": canonical_root,
+        "snapshot_id": repository_snapshot_id(canonical_root),
+    }
 
 
 def _project_state(root: Path, state_dir: Path):
@@ -822,14 +836,14 @@ def test_task_lookup_is_bound_to_repository_root(tmp_path, monkeypatch):
     task_a = SimpleNamespace(task_id="same-task", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     assert http_server.Handler._task_matches_request(task_a, str(root_a.resolve())) is True
     assert http_server.Handler._task_matches_request(task_a, str(root_b.resolve())) is False
 
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         config=app.config,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task_a if task_id == "same-task" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task_a if task_id == "same-task" else None),
     ))
     allowed = _handler({})
     assert http_server.Handler._request_task(allowed, "same-task", str(root_a.resolve())) is task_a
@@ -853,7 +867,7 @@ def test_task_access_uses_default_root_policy_when_allowed_roots_empty(tmp_path,
     task = SimpleNamespace(
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-a"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+            "_agent_task_scope": _task_scope(root),
         }),
     )
     rootless_task = SimpleNamespace(
@@ -878,13 +892,13 @@ def test_task_completion_rejects_missing_owner(tmp_path, monkeypatch):
         owner="",
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-test"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+            "_agent_task_scope": _task_scope(root),
         }),
     )
     app = SimpleNamespace(
         config={"server": {"state_dir": str(tmp_path)}},
         agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda _task_id: task),
+        agent_tasks=SimpleNamespace(get=lambda _task_id, **_kwargs: task),
         agent_verification=object(),
     )
     app.agent_tasks.state_store = SimpleNamespace(enabled=True)
@@ -895,7 +909,7 @@ def test_task_completion_rejects_missing_owner(tmp_path, monkeypatch):
         app,
     )
 
-    assert responses[0][0] == 403
+    assert responses[0][0] == 403, responses[0]
     assert responses[0][1]["error_code"] == "task_owner_mismatch"
 
 
@@ -1083,14 +1097,14 @@ def test_memory_task_query_requires_existing_task_in_bound_root(tmp_path, monkey
     task = SimpleNamespace(task_id="known-task", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-root-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         config={"security": {
             "allowed_roots": [str(tmp_path)],
         }},
         agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "known-task" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "known-task" else None),
     ))
 
     missing = _handler({})
@@ -1119,12 +1133,12 @@ def test_verification_scope_requires_existing_task_owned_by_root(tmp_path, monke
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-root-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(tmp_path)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None)))
 
     allowed = _handler({})
     assert http_server.Handler._bind_task_payload(allowed, {"root": str(root_a), "task_id": "task-a"}) is True
@@ -1149,7 +1163,7 @@ def test_verification_routes_reject_foreign_task_before_access(tmp_path, monkeyp
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-root-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     calls = []
     app = SimpleNamespace(
@@ -1157,7 +1171,7 @@ def test_verification_routes_reject_foreign_task_before_access(tmp_path, monkeyp
             "allowed_roots": [str(tmp_path)],
         }},
         agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None),
         recovery=SimpleNamespace(
             lookup=lambda *_args, **_kwargs: None,
             begin=lambda *_args, **_kwargs: None,
@@ -1243,7 +1257,7 @@ def test_task_reaper_canonical_action_is_scoped_and_retired_aliases_reject(tmp_p
         task_id="task-1",
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-actual"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": canonical_root},
+            "_agent_task_scope": _task_scope(canonical_root),
         }),
     )
     app = SimpleNamespace(
@@ -1253,7 +1267,7 @@ def test_task_reaper_canonical_action_is_scoped_and_retired_aliases_reject(tmp_p
         agent_state=state,
         agent_tasks=SimpleNamespace(
             state_store=SimpleNamespace(enabled=True),
-            get=lambda task_id: task if task_id == "task-1" else None,
+            get=lambda task_id, **_kwargs: task if task_id == "task-1" else None,
             reap_expired_heartbeats=lambda now=None, *, auto_recover=False, repo_root=None, task_id=None, response_budget_tokens=None: calls.append((
                 "reap", {"auto_recover": auto_recover, "repo_root": repo_root, "task_id": task_id}
             )) or ["task-1"],
@@ -1298,7 +1312,7 @@ def test_task_reaper_uses_authenticated_token_and_explicit_repository_root(tmp_p
         task_id="task-1",
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-real-task"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": canonical_root},
+            "_agent_task_scope": _task_scope(canonical_root),
         }),
     )
     app = SimpleNamespace(
@@ -1308,7 +1322,7 @@ def test_task_reaper_uses_authenticated_token_and_explicit_repository_root(tmp_p
         agent_state=state,
         agent_tasks=SimpleNamespace(
             state_store=SimpleNamespace(enabled=True),
-            get=lambda task_id: task if task_id == "task-1" else None,
+            get=lambda task_id, **_kwargs: task if task_id == "task-1" else None,
             reap_expired_heartbeats=lambda **kwargs: calls.append(kwargs) or ["task-1"],
         ),
     )
@@ -1973,7 +1987,8 @@ def test_config_route_exposes_file_labels_without_host_paths(monkeypatch, tmp_pa
     override_path = tmp_path / "private" / "runtime-overrides.toml"
     app = SimpleNamespace(
         config={
-            "security": {},
+            "security": {"api_token": "model-view-secret-fixture"},
+            "models": {"general": "local-7b"},
             "_config_path": str(config_path),
             "_runtime_override_path": str(override_path),
         },
@@ -1983,10 +1998,49 @@ def test_config_route_exposes_file_labels_without_host_paths(monkeypatch, tmp_pa
 
     assert responses[0][0] == 200
     payload = responses[0][1]
-    assert "api_token" not in payload["config"]["security"]
+    assert payload["config"]["security"]["api_token"] == "[REDACTED]"
+    assert payload["config"]["models"]["general"] == "local-7b"
+    assert "model-view-secret-fixture" not in str(payload)
     assert payload["config_path"] == "hub.toml"
     assert payload["runtime_override_path"] == "runtime-overrides.toml"
     assert str(tmp_path) not in str(payload)
+    assert payload["settings_provenance"] == {"available": False, "entries": []}
+
+
+def test_config_route_reports_safe_setting_defaults_effective_values_and_sources(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+
+    defaults = tmp_path / "defaults.toml"
+    user = tmp_path / "hub.toml"
+    runtime = tmp_path / "runtime.toml"
+    defaults.write_text(
+        '[hardware]\nprofile = "auto"\n[features]\ntasks = true\n'
+        '[telemetry]\nmode = "minimal"\n', encoding="utf-8",
+    )
+    user.write_text('[features]\ntasks = false\n', encoding="utf-8")
+    runtime.write_text('[hardware]\nprofile = "high"\n', encoding="utf-8")
+    app = SimpleNamespace(config={
+        "hardware": {"profile": "high"},
+        "features": {"tasks": False},
+        "telemetry": {"mode": "minimal"},
+        "_defaults_path": str(defaults), "_config_path": str(user),
+        "_runtime_override_path": str(runtime),
+    }, recovery=None)
+    responses = _dispatch_get(monkeypatch, "/api/config", app)
+
+    assert responses[0][0] == 200
+    entries = {row["key"]: row for row in responses[0][1]["settings_provenance"]["entries"]}
+    assert entries["hardware.profile"] == {
+        "key": "hardware.profile", "default": "auto", "effective": "high",
+        "source": "runtime overrides",
+    }
+    assert entries["features.tasks"] == {
+        "key": "features.tasks", "default": True, "effective": False,
+        "source": "user config",
+    }
+    assert entries["telemetry.mode"]["source"] == "defaults"
+    assert len(responses[0][1]["settings_provenance"]["revision"]) == 64
+    assert str(tmp_path) not in str(responses[0][1])
 
 
 def test_config_update_reset_exposes_file_label_without_host_path(monkeypatch, tmp_path):
@@ -2000,7 +2054,9 @@ def test_config_update_reset_exposes_file_label_without_host_path(monkeypatch, t
     )
     override_path = tmp_path / "private" / "runtime-overrides.toml"
     monkeypatch.setattr(http_server, "save_runtime_overrides", lambda *args, **kwargs: override_path)
-    responses = _dispatch_post(monkeypatch, "/api/config/update", {"action": "reset"}, app)
+    responses = _dispatch_post(monkeypatch, "/api/config/update", {
+        "action": "reset", "expected_revision": hashlib.sha256(b"").hexdigest(),
+    }, app)
 
     assert responses[0][0] == 200
     assert responses[0][1]["runtime_override_path"] == "runtime-overrides.toml"
@@ -2023,7 +2079,7 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     responses = _dispatch_post(
         monkeypatch,
         "/api/config/update",
-        {"settings": {"features.status": False}},
+        {"settings": {"features.status": False}, "expected_revision": hashlib.sha256(b"").hexdigest()},
         app,
     )
 
@@ -2034,6 +2090,42 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     assert private_path not in str(log_calls)
     assert log_calls[0][0][0] == "config update rejected stage=%s error_type=%s"
     assert log_calls[0][0][-1] == "OSError"
+
+
+def test_config_update_reports_stale_revision_as_retryable_conflict(monkeypatch, tmp_path):
+    app = SimpleNamespace(
+        config={"security": {}, "_config_path": str(tmp_path / "hub.toml")},
+        recovery=None,
+    )
+    monkeypatch.setattr(
+        http_server, "save_runtime_overrides",
+        lambda *args, **kwargs: (_ for _ in ()).throw(http_server.RuntimeOverrideConflict("private path")),
+    )
+    response = _dispatch_post(monkeypatch, "/api/config/update", {
+        "settings": {"features.status": False},
+        "expected_revision": hashlib.sha256(b"").hexdigest(),
+    }, app)[0]
+
+    assert response[0] == 409
+    assert response[1]["error_code"] == "revision_conflict"
+    assert response[1]["terminal"] is False
+    assert response[1]["retryable"] is True
+    assert "private path" not in str(response[1])
+
+
+def test_config_update_rejects_malformed_revision(monkeypatch, tmp_path):
+    app = SimpleNamespace(config={"security": {}, "_config_path": str(tmp_path / "hub.toml")}, recovery=None)
+    writes = []
+    monkeypatch.setattr(http_server, "save_runtime_overrides", lambda *args, **kwargs: writes.append(args))
+
+    response = _dispatch_post(monkeypatch, "/api/config/update", {
+        "settings": {"features.status": False},
+        "expected_revision": "not-a-revision",
+    }, app)[0]
+
+    assert response[0] == 400
+    assert response[1]["error_code"] == "revision_invalid"
+    assert writes == []
 
 
 @pytest.mark.parametrize(("path", "expected_status"), [
@@ -2251,12 +2343,12 @@ def test_context_compile_binds_existing_task_root_without_changing_task_id_contr
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-context-real",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+        "_agent_task_scope": _task_scope(root),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(root)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None)))
     handler = _handler({})
     payload = {"action": "compile", "task_id": "task-a", "session_id": "session-context-real"}
 
@@ -2277,12 +2369,12 @@ def test_context_compile_rejects_foreign_or_unknown_task_before_compile(tmp_path
     task_a = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(tmp_path)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task_a if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task_a if task_id == "task-a" else None)))
 
     for payload in ({"task_id": "missing"}, {"task_id": "task-a", "root": str(root_b)}):
         handler = _handler({})
@@ -2299,14 +2391,14 @@ def test_task_event_reads_allow_only_owned_task_stream(tmp_path, monkeypatch):
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-events-real",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+        "_agent_task_scope": _task_scope(root),
     }))
     calls = []
     app = SimpleNamespace(
         config={"security": {
             "allowed_roots": [str(root)],
         }},
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None),
         agent_state=SimpleNamespace(
             enabled=True,
             db_path=agent_state.db_path,
@@ -2344,12 +2436,12 @@ def test_task_blackboard_access_requires_owned_task_board(tmp_path, monkeypatch)
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-board-real",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+        "_agent_task_scope": _task_scope(root),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(root)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None)))
 
     allowed = _handler({})
     payload = {"action": "update", "root": str(root), "task_id": "task-a", "board_id": "task:task-a"}

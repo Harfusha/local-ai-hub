@@ -353,8 +353,19 @@ def copy_install_tree(
 
 
 def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dict[str, Any]:
-    """Run ordered state migrations and the v8 vector reset for installer paths."""
+    """Run the one-time project cutover, ordered state migrations, and v8 vector reset."""
+    project_migration: dict[str, Any] | None = None
+    project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
+    git_marker = SOURCE_ROOT / ".git"
+    if state_dir.is_dir() and (
+        project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
+    ):
+        from local_ai_hub.agent_state_migration import migrate_project_state_on_update
+
+        project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT)
     result = run_state_migrations(state_dir, create_backup=create_backup)
+    if project_migration is not None:
+        result["project_state_migration"] = project_migration
     version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     if version_parts(version) >= (8, 0, 0):
         needs_reset_backup = create_backup and result.get("status") != "initialize"
@@ -814,7 +825,9 @@ def sync_opencode_plugin_config(
         "timeout": {"startup": 60000, "catalog": 60000},
     }
     desired = [
-        {"package": str(plugin_root), "options": {"server": server}},
+        {"package": str(plugin_root), "options": {
+            "server": server, "hubURL": f"http://127.0.0.1:{hub_port}",
+        }},
         {"package": str(goal_root), "options": {
             "hubURL": f"http://127.0.0.1:{hub_port}", "actor": "opencode-local",
         }},
@@ -845,6 +858,12 @@ def sync_opencode_plugin_config(
             # still lowers the effective context when live VRAM is unknown/low.
             "limit": {"context": _opencode_model_context_limit(model_id, models_cfg, execution_cfg), "output": 2048},
         }
+    provider_models["auto"] = {
+        "name": "Local AI Hub / Auto",
+        "modelID": "auto",
+        "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+        "limit": {"context": _opencode_model_context_limit(preferred_model, models_cfg, execution_cfg), "output": 2048},
+    }
     desired_provider = {
         "name": "Local AI Hub",
         "package": "@opencode/ai/providers/openai-compatible",
@@ -1017,6 +1036,60 @@ def sync_opencode_plugin_config(
     agents = dict(agents)
     agents["local-ai-hub"] = managed_agent
     data["agents"] = agents
+    managed_commands = {
+        "local-ai-hub-plan": {
+            "description": "Inspect the active Local AI Hub plan",
+            "agent": "local-ai-hub",
+            "template": (
+                "Inspect the active Local AI Hub plan for this repository. Discover the exact plan action from the "
+                "currently exposed Hub MCP tool schema, call only that action, and report in-progress or blocked "
+                "items and the next action. Do not create or mutate a plan. Focus: $ARGUMENTS."
+            ),
+        },
+        "local-ai-hub-review": {
+            "description": "Review the current diff with Local AI Hub",
+            "agent": "local-ai-hub",
+            "template": (
+                "Review the current repository diff with the bounded review action exposed by the current Hub MCP "
+                "schema. Report findings with file and line evidence. Do not edit files or execute commands. "
+                "Focus: $ARGUMENTS."
+            ),
+        },
+        "local-ai-hub-verify": {
+            "description": "Verify task-bound receipts with Local AI Hub",
+            "agent": "local-ai-hub",
+            "template": (
+                "Verify the existing Agent OS task bound to this authenticated OpenCode session. Discover the exact "
+                "verification action from the current Hub MCP schema and accept only authentic task/session-bound "
+                "receipts. Never invent identity or receipts; report blocked when evidence is absent. "
+                "Do not change task state. Focus: $ARGUMENTS."
+            ),
+        },
+    }
+    commands = data.get("commands", {})
+    if not isinstance(commands, dict):
+        log(f"OpenCode commands preserved because 'commands' is not an object: {path}")
+        return False
+    commands_container_created = "commands" not in data
+    commands = dict(commands)
+    managed_command_preimages: dict[str, Any] = {}
+    commands_already_configured = all(commands.get(name) == command for name, command in managed_commands.items())
+    for name, command in managed_commands.items():
+        if name in commands and commands[name] != command:
+            if _ACTIVE_INSTALL_ROOT is None:
+                log(f"OpenCode command preserved because ownership cannot be verified: {name} in {path}")
+                return False
+            try:
+                assert_external_json_key_writable(
+                    _ACTIVE_INSTALL_ROOT, path, container="commands", key=name, current_value=commands[name],
+                )
+            except ValueError:
+                log(f"OpenCode command preserved; merge Hub command manually: {name} in {path}")
+                return False
+        if commands.get(name) != command:
+            managed_command_preimages[name] = commands.get(name)
+            commands[name] = command
+    data["commands"] = commands
     default_agent_preimage = data.get("default_agent")
     if default_agent_preimage is None:
         data["default_agent"] = "local-ai-hub"
@@ -1025,7 +1098,8 @@ def sync_opencode_plugin_config(
         data["model"] = f"local-ai-hub/{preferred_model}"
     if (current is not missing and plugins == current and local_provider_preimage == desired_provider
             and managed_mcp_preimage == native_mcp_server and model_preimage is not None
-            and managed_agent_preimage == managed_agent and default_agent_preimage is not None):
+            and managed_agent_preimage == managed_agent and commands_already_configured
+            and default_agent_preimage is not None):
         return True
     backup(path, backup_enabled)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1048,6 +1122,10 @@ def sync_opencode_plugin_config(
             record_external_json_container(
                 _ACTIVE_INSTALL_ROOT, path, container_path="agents", container_type="object",
             )
+        if commands_container_created:
+            record_external_json_container(
+                _ACTIVE_INSTALL_ROOT, path, container_path="commands", container_type="object",
+            )
         record_external_json_key(
             _ACTIVE_INSTALL_ROOT, path, container="", key="plugins",
             preimage=previous, postimage=plugins,
@@ -1064,6 +1142,11 @@ def sync_opencode_plugin_config(
             _ACTIVE_INSTALL_ROOT, path, container="agents", key="local-ai-hub",
             preimage=managed_agent_preimage, postimage=managed_agent,
         )
+        for name, preimage in managed_command_preimages.items():
+            record_external_json_key(
+                _ACTIVE_INSTALL_ROOT, path, container="commands", key=name,
+                preimage=preimage, postimage=managed_commands[name],
+            )
         if default_agent_preimage is None:
             record_external_json_key(
                 _ACTIVE_INSTALL_ROOT, path, container="", key="default_agent",
@@ -3483,7 +3566,10 @@ def copilot_hook_path() -> Path:
 
 
 def opencode_config_dirs() -> list[Path]:
-    """Return OpenCode's canonical user config root or its explicit override."""
+    """Return OpenCode's user config root, honoring XDG isolation first."""
+    xdg_config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg_config_home:
+        return [Path(xdg_config_home).expanduser() / "opencode"]
     configured = os.environ.get("OPENCODE_HOME", "").strip()
     if configured:
         return [Path(configured).expanduser()]
@@ -5889,7 +5975,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             binary = install_release(install_dir, version, args.expected_revision)
             log(f"Verified native desktop installed: {binary}")
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
-            log(f"Native desktop not installed (Hub remains usable headlessly): {exc}")
+            log(f"Native desktop install incomplete (Hub remains usable headlessly): {exc}")
     log("Desktop: python tools/hubctl.py desktop (build/install native binary first if absent)")
     return 0
 

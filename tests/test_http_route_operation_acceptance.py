@@ -24,6 +24,7 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskPage
 from local_ai_hub.client import HubClient
+from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from local_ai_hub.scheduler import AffinityScheduler
 
 
@@ -178,6 +179,8 @@ def test_http_post_declaration_not_found_returns_http_404(
     assert exc_info.value.code == 404
     body = json.loads(exc_info.value.read().decode("utf-8"))
     exc_info.value.close()
+    request_id = body.pop("request_id")
+    assert isinstance(request_id, str) and request_id
     assert body == {
         "success": False,
         "status_code": 404,
@@ -185,7 +188,6 @@ def test_http_post_declaration_not_found_returns_http_404(
         "retryable": False,
         "error_code": "declaration_not_found",
         "error": "Declaration of 'missing_symbol' not found",
-        "request_id": body["request_id"],
     }
 
 
@@ -643,20 +645,24 @@ def test_http_get_agent_state_tasks_forwards_filters_and_serializes(running_http
         checkpoint=SimpleNamespace(
             state_data={
                 "_agent_task_scope": {
-                    "version": 2,
+                    "version": 4,
                     "repo_root": str(tmp_path.resolve()),
+                    "project_id": project_scope_id(tmp_path),
+                    "snapshot_id": repository_snapshot_id(tmp_path),
+                    "worktree_id": worktree_scope_id(tmp_path),
                 }
             }
         ),
         to_dict=lambda: {"task_id": "task-77", "status": "active", "summary": "T08 task"}
     )
 
-    def list_tasks(*, status=None, limit=100, offset=0, include_stale=False, query=""):
-        calls.append((getattr(status, "value", status), limit, offset, include_stale, query))
-        return TaskPage((task,))
+    def list_tasks(*, status=None, limit=100, offset=0, include_stale=False, query="", repo_root=None, include_counts=False):
+        calls.append((getattr(status, "value", status), limit, offset, include_stale, query, repo_root))
+        return TaskPage((task,), total_count=1, active_count=1)
 
     monkeypatch.setattr(app.agent_tasks, "list_tasks", list_tasks)
-    url = f"{base_url}/api/agent-state/tasks?status=active&limit=7&offset=3&include_stale=true"
+    root = str(tmp_path.resolve())
+    url = f"{base_url}/api/agent-state/tasks?status=active&limit=7&offset=3&include_stale=true&root={quote(root)}"
     request = urllib_request.Request(
         url, headers={}, method="GET"
     )
@@ -666,12 +672,13 @@ def test_http_get_agent_state_tasks_forwards_filters_and_serializes(running_http
         result = json.loads(response.read().decode("utf-8"))
 
     assert request.get_method() == "GET"
-    assert url == f"{base_url}/api/agent-state/tasks?status=active&limit=7&offset=3&include_stale=true"
+    assert url == f"{base_url}/api/agent-state/tasks?status=active&limit=7&offset=3&include_stale=true&root={quote(root)}"
     assert status == 200
-    assert calls == [("active", 8, 3, True, "")]
+    assert calls == [("active", 8, 3, True, "", root)]
     assert result["offset"] == 3 and result["limit"] == 7
     assert result["next_offset"] == 4 and result["has_more"] is False
     assert result["success"] is True
+    assert result["total_count"] == 1 and result["active_count"] == 1
     assert result["tasks"] == [{"task_id": "task-77", "status": "active", "summary": "T08 task"}]
 
 
@@ -695,7 +702,13 @@ def test_scoped_task_list_reuses_the_validated_request_root(running_http_hub, mo
         return SimpleNamespace(
             task_id=task_id,
             checkpoint=SimpleNamespace(state_data={
-                "_agent_task_scope": {"version": 2, "repo_root": str(path)},
+                "_agent_task_scope": {
+                    "version": 4,
+                    "repo_root": str(path),
+                    "project_id": project_scope_id(path),
+                    "snapshot_id": repository_snapshot_id(path),
+                    "worktree_id": worktree_scope_id(path),
+                },
             }),
             to_dict=lambda: {"task_id": task_id},
         )
@@ -755,8 +768,9 @@ def test_http_post_agent_state_cleanup_forwards_retention_policy(running_http_hu
     assert url == f"{base_url}/api/agent-state/cleanup"
     assert status == 200
     assert calls == [21]
-    assert result == {**response_data, "request_id": result.get("request_id")}
-    assert isinstance(result["request_id"], str) and result["request_id"]
+    request_id = result.pop("request_id")
+    assert isinstance(request_id, str) and request_id
+    assert result == response_data
 
 
 def test_http_post_agent_state_swarm_dispatch_forwards_explicit_scope(running_http_hub, monkeypatch, tmp_path):
@@ -798,8 +812,9 @@ def test_http_post_agent_state_swarm_dispatch_forwards_explicit_scope(running_ht
     assert url == f"{base_url}/api/agent-state/swarm/dispatch"
     assert status == 200
     assert calls == [payload]
-    assert result == {**response_data, "request_id": result.get("request_id")}
-    assert isinstance(result["request_id"], str) and result["request_id"]
+    request_id = result.pop("request_id")
+    assert isinstance(request_id, str) and request_id
+    assert result == response_data
 
 
 def test_http_get_agent_state_swarm_forwards_state_and_limit(running_http_hub, monkeypatch, tmp_path):

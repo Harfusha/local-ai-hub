@@ -27,11 +27,28 @@
         "Business knowledge is source-grounded, freshness-aware, and used by ordinary task/solve/review/test flows.",
         "Findings preserve uncertainty, scope, provenance, review rationale, expiry, and verification status.",
         "Dashboard, HTTP, MCP, CLI, and supported provider setup expose consistent safe operations.",
-        "Laya remains advisory; deterministic policy, evidence, permissions, and abstention govern effects."
+        "Laya remains advisory; deterministic policy, evidence, permissions, and abstention govern effects.",
+        "No runtime MCP, HTTP, client, CLI, or repository-plan action reads or imports archived legacy data; automatic update-time migration is the only legacy reader."
       ],
       "accountable_role": "primary",
       "blocker": null,
-      "clarifications": [],
+      "clarifications": [
+        {
+          "adoption": "adopted",
+          "id": "change_v4_no_runtime_legacy_20261128",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
+              "revision": {
+                "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
+                "kind": "git_commit"
+              }
+            }
+          ],
+          "summary": "Uživatel požaduje nulové runtime legacy/backward compatibility mimo jednorázovou automatickou migraci při updatu. Odstranit runtime adopci archivovaného globálního boardu.",
+          "supersedes": []
+        }
+      ],
       "depends_on": [
         {
           "plan_id": "plan_git_first_project_intelligence_v4",
@@ -40,7 +57,7 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Completed and verified.",
+      "next_action": "Source and regression contract omit runtime plan_adopt_legacy_board and legacy CLI publishers. Connected MCP server still advertises/accepts the removed board action, proving the installed runtime/schema is stale. Do not install/restart over the concurrently edited main checkout; after its owner releases it, install the verified candidate and confirm all runtime surfaces expose only the one-time update migration for old data. Then finish business-flow/provider/UI/Laya checks.",
       "order": 2,
       "spec_refs": [
         {
@@ -52,7 +69,7 @@
         }
       ],
       "title": "Complete business intelligence and human workflow",
-      "work_status": "completed"
+      "work_status": "in_progress"
     },
     "task_v4_cutover": {
       "acceptance_criteria": [
@@ -128,7 +145,7 @@
       "depends_on": [],
       "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
       "kind": "code",
-      "next_action": "Completed and verified.",
+      "next_action": "Critical ownership gap confirmed in live candidate source: app_runtime still constructs SQLite AgentStateStore, TaskStore, MemoryStore, IncidentStore, VerificationStore, BlackboardStore, ContextCompiler and LearningStore; repo_project_tasks.py is an unconnected Git-backed helper (indexed callers=0). This violates Git-only durable ownership and the no-runtime-legacy requirement. Implement canonical task/memory/incident consumers with SQLite limited to rebuildable local attempts/projections, or remove unsupported runtime persistence; then prove old data is read only by update migration. Identity, old checkout migration, linked worktree, and cross-process CAS focused scenarios pass, but do not call the cutover complete.",
       "order": 1,
       "spec_refs": [
         {
@@ -141,7 +158,7 @@
       ],
       "title": "Complete canonical Git-backed durable state",
       "work_phase": "implementation",
-      "work_status": "completed"
+      "work_status": "in_progress"
     },
     "task_v4_e2e": {
       "acceptance_criteria": [
@@ -161,7 +178,7 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
-      "next_action": "Completed and verified.",
+      "next_action": "Fresh targeted scenarios: cross-process plan CAS, two real-clone semantic-conflict handling (both divergence variants), and update migration of an old checkout all pass (4 passed). Spec §40.3 says storage inventory remains incomplete; §40.4 says no complete V4-E/UPS E2E acceptance is established. Also reconcile plan's UPS-01–14 count with spec's UPS-001–018. Continue inventory and missing end-to-end cases; prior full suite still has 18,015 passed, 928 failed, 70 errors.",
       "order": 3,
       "spec_refs": [
         {
@@ -173,7 +190,7 @@
         }
       ],
       "title": "Close E2E, security, quality, and release gates",
-      "work_status": "completed"
+      "work_status": "in_progress"
     },
     "task_v4_master": {
       "acceptance_criteria": [
@@ -192,7 +209,7 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
-      "next_action": "Completed and integrated into master.",
+      "next_action": "Integrate only after E2E gates pass; current branch is ahead of origin/master by 9 commits and is not yet the verified master result.",
       "order": 4,
       "spec_refs": [
         {
@@ -204,7 +221,7 @@
         }
       ],
       "title": "Integrate completed change into master",
-      "work_status": "completed"
+      "work_status": "in_progress"
     }
   },
   "title": "Git-first unified project intelligence V4"

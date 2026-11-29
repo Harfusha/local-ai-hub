@@ -340,6 +340,11 @@ class Reranker:
             release_model(self, used_cuda=used_cuda)
             return True
 
+    def close(self, timeout_seconds: float = 3.0) -> bool:
+        if self._model is None:
+            return True
+        return self.release(timeout_seconds) or self._model is None
+
     def _predict(
         self, pairs: list[tuple[str, str]], *, priority: int, allow_cpu_fallback: bool = True
     ) -> Any | None:

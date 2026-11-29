@@ -286,8 +286,9 @@ def test_repo_delegate_forwards_cancel_event_after_context():
     service.config = {}
     service.router = SimpleNamespace(classify=lambda *args: {"complexity": "fast"})
     service._hybrid_context = lambda *args, **kwargs: {"success": True, "context": "evidence"}
-    def delegate(payload, *, cancel_event):
+    def delegate(payload, *, cancel_event, laya_checked):
         assert cancel_event is event
+        assert laya_checked is True
         return {"success": False, "cancelled": True}
     service.delegate = delegate
     assert service.delegate_repo({"root": "C:/test", "task": "test"}, cancel_event=event)["cancelled"]
@@ -801,7 +802,7 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
         if operation == "reason":
             return hub_client.post("/api/reason", {"problem": task}, timeout=5)
         if operation == "review":
-            return hub_client.post("/api/review", {"code": task}, timeout=5)
+            return hub_client.post("/api/review", {"code": task, "delivery": "sync"}, timeout=5)
         if operation == "second_opinion":
             return hub_client.post("/api/second-opinion", {"question": task}, timeout=5)
         if operation == "compress":
@@ -809,7 +810,7 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
         if operation == "batch":
             return hub_client.post("/api/delegate/batch", {"tasks": [{"task": task}, {"task": "later"}]}, timeout=5)
         if operation == "review_diff":
-                return hub_client.post("/api/review/diff", {"diff": "diff --git a/a.py b/a.py\nindex 1111111..2222222 100644\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1 @@\n-old\n+new"}, timeout=5)
+                return hub_client.post("/api/review/diff", {"diff": "diff --git a/a.py b/a.py\nindex 1111111..2222222 100644\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1 @@\n-old\n+new", "delivery": "sync"}, timeout=5)
         if operation == "delegate_repo":
             return hub_client.post("/api/delegate/repo", {"task": task, "root": "C:/test"}, timeout=5)
         if operation == "scaffold":

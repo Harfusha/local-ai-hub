@@ -138,7 +138,7 @@ _TRACE_DETAIL_MAX_BYTES = 128 * 1024 * 1024
 
 
 class DebugTraceStore:
-    """Bounded, dashboard-only execution traces kept apart from telemetry."""
+    """Bounded, desktop-only execution traces kept apart from telemetry."""
 
     TERMINAL_STATES = {"done", "failed", "cancelled", "expired"}
     JSON_FIELDS = {"request", "effective_payload", "response"}
@@ -771,34 +771,50 @@ class DebugTraceStore:
                             "trace_id": trace_id,
                             "retryable": True,
                         }
-                next_offset = start + len(text)
-                result = {
-                    "success": True,
-                    "trace_id": trace_id,
-                    "full_payload_requested": True,
-                    "content_page": {
-                        "field": field,
-                        "encoding": encoding,
-                        "offset": start,
-                        "next_offset": next_offset,
-                        "total_chars": total_chars,
-                        "has_more": next_offset < total_chars,
-                        "storage_truncated": storage_truncated,
-                        "text": text,
-                    },
-                    "response_bytes": 0,
-                }
-                for _ in range(3):
-                    measured = len(self._encode(result).encode("utf-8"))
-                    if result["response_bytes"] == measured:
-                        break
-                    result["response_bytes"] = measured
+                def page_result(page_text: str) -> dict[str, Any]:
+                    next_offset = start + len(page_text)
+                    page_result_value = {
+                        "success": True,
+                        "trace_id": trace_id,
+                        "full_payload_requested": True,
+                        "content_page": {
+                            "field": field,
+                            "encoding": encoding,
+                            "offset": start,
+                            "next_offset": next_offset,
+                            "total_chars": total_chars,
+                            "has_more": next_offset < total_chars,
+                            "storage_truncated": storage_truncated,
+                            "text": page_text,
+                        },
+                        "response_bytes": 0,
+                    }
+                    for _ in range(3):
+                        measured = len(self._encode(page_result_value).encode("utf-8"))
+                        if page_result_value["response_bytes"] == measured:
+                            break
+                        page_result_value["response_bytes"] = measured
+                    return page_result_value
+
+                result = page_result(text)
                 if result["response_bytes"] > self.max_detail_response_bytes:
+                    low, high, best = 1, len(text), None
+                    while low <= high:
+                        chars = (low + high) // 2
+                        candidate = page_result(text[:chars])
+                        if candidate["response_bytes"] <= self.max_detail_response_bytes:
+                            best = candidate
+                            low = chars + 1
+                        else:
+                            high = chars - 1
+                    if best is not None:
+                        return best
                     return {
                         "success": False,
                         "error": "trace content page exceeds response budget",
                         "trace_id": trace_id,
-                        "retryable": True,
+                        "terminal": True,
+                        "retryable": False,
                     }
                 return result
         except sqlite3.Error:
@@ -1125,6 +1141,7 @@ class DebugTraceStore:
     def list(
         self,
         *,
+        request_id: str = "",
         kind: str = "",
         state: str = "",
         agent: str = "",
@@ -1139,7 +1156,7 @@ class DebugTraceStore:
         min_duration_ms = min(86_400_000, max(0, int(min_duration_ms)))
         where: list[str] = []
         values: list[Any] = []
-        for column, value in (("kind", kind), ("state", state), ("agent", agent), ("model", model), ("action", action)):
+        for column, value in (("request_id", request_id), ("kind", kind), ("state", state), ("agent", agent), ("model", model), ("action", action)):
             if value:
                 where.append(f"{column}=?"); values.append(str(value))
         duration_sql = "MAX(0, CAST((COALESCE(NULLIF(finished_at, 0), updated_at) - created_at) * 1000 AS INTEGER))"

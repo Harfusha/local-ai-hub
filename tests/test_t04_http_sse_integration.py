@@ -61,7 +61,7 @@ def _fixture(tmp_path, monkeypatch):
     server_thread.start()
     config = tmp_path / "client.toml"
     config.write_text(
-        f"[server]\nport={server.server_port}\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
+        f"[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport={server.server_port}\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
     )

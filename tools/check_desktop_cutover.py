@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RETIRED = {
     "local_ai_hub.dashboard", "local_ai_hub.dashboard_html",
     "local_ai_hub.dashboard_status_poller", "local_ai_hub.http_routes_ui",
+    "local_ai_hub.dashboard_contracts",
     "tools.check_dashboard", "check_dashboard",
 }
 FORBIDDEN_FILES = {
@@ -18,6 +19,7 @@ FORBIDDEN_FILES = {
     "tools/check_dashboard.py", "src/local_ai_hub/dashboard.py",
     "src/local_ai_hub/dashboard_html.py", "src/local_ai_hub/dashboard_status_poller.py",
     "src/local_ai_hub/http_routes_ui.py",
+    "src/local_ai_hub/dashboard_contracts.py",
 }
 
 
@@ -26,7 +28,7 @@ def violations(root: Path = ROOT) -> list[str]:
     paths = tracked.decode("utf-8", errors="surrogateescape").split("\0")
     problems = []
     for name in paths:
-        if name in FORBIDDEN_FILES or name.startswith("src/local_ai_hub/ui_static/"):
+        if (name in FORBIDDEN_FILES or name.startswith("src/local_ai_hub/ui_static/")) and (root / name).exists():
             problems.append(f"Retired frontend source: {name}")
         if not name.endswith(".py") or not name.startswith(("src/", "tools/", "tests/")):
             continue

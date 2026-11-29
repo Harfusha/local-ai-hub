@@ -242,6 +242,16 @@ def make_realtime_app():
     return app
 
 
+def test_runtime_profile_marks_kv_cache_as_configured_but_unverified():
+    app = make_realtime_app()
+
+    profile = app.realtime_status(light=True)["runtime_profile"]
+
+    assert profile["kv_cache_type_configured"] == "q4_0"
+    assert profile["kv_cache_type_runtime_verified"] is False
+    assert "kv_cache_type" not in profile
+
+
 def test_light_live_status_preserves_bounded_preprocessing_progress():
     app = make_realtime_app()
     project = {
@@ -249,6 +259,7 @@ def test_light_live_status_preserves_bounded_preprocessing_progress():
         "overall_progress_pct": 25.7, "phase_progress_pct": 14.4, "files": 1921,
         "hashed_files": 897, "rag_files": 0, "rag_indexed_files": 23,
         "rag_chunked_files": 18, "rag_chunks": 147, "file_cards": 0,
+        "pending_file_card_enrichment": 13,
         "active_detail": "FTS5 full-text indexing: 276/1921 files (14.4%)",
         "progress_age_seconds": 20.0, "git_common_dir": "C:/repo/.git", "is_worktree": False,
         "stats": {"large_private_payload": "must not be copied"},
@@ -261,6 +272,7 @@ def test_light_live_status_preserves_bounded_preprocessing_progress():
     assert row["rag_indexed_files"] == 23
     assert row["rag_chunked_files"] == 18
     assert row["rag_chunks"] == 147
+    assert row["pending_file_card_enrichment"] == 13
     assert row["phase_progress_pct"] == 14.4
     assert row["active_detail"] == project["active_detail"]
     assert row["is_worktree"] is False

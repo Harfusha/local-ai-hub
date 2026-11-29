@@ -14,6 +14,19 @@ from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.reranker import Reranker
 
 
+@pytest.mark.parametrize("model_type", [EmbeddingModel, Reranker])
+def test_model_close_releases_loaded_model_and_is_idempotent(model_type):
+    model = object.__new__(model_type)
+    model._model = object()
+    calls = []
+    model.release = lambda timeout_seconds=3.0: calls.append(timeout_seconds) or True
+
+    assert model.close(timeout_seconds=0.25) is True
+    assert calls == [0.25]
+    model._model = None
+    assert model.close() is True
+
+
 @pytest.fixture(autouse=True)
 def fake_owned_cuda_backend(monkeypatch):
     """Keep these lock/race tests deterministic at the new process boundary."""

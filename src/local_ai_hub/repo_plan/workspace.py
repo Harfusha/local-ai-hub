@@ -10,12 +10,13 @@ import functools
 import hashlib
 import inspect
 import json
-import re
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from local_ai_hub.project_config import resolve_project_config
+from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
 
 from .models import PlanLifecycle
 from .schema_validation import (
@@ -147,17 +148,7 @@ def _replayable_plan_edit(method):
                     raise RepoPlanConflictError("Idempotent plan snapshot revision does not match")
                 replay = {"success": True, "plan_id": values["plan_id"],
                           "file_revision": stored["file_revision"], "no_op": stored["no_op"]}
-                if method.__name__ == "adopt_legacy_board_items":
-                    response_data = stored.get("client_response_data")
-                    source_items = values.get("board_items")
-                    if (not isinstance(response_data, dict)
-                            or type(response_data.get("adopted_count")) is not int
-                            or not isinstance(source_items, list)
-                            or not 0 <= response_data["adopted_count"] <= len(source_items)):
-                        raise RepoPlanConflictError("Idempotent adoption result is invalid")
-                    count = response_data["adopted_count"]
-                    replay.update(adopted_count=count, tasks_imported=count)
-                elif method.__name__ == "delete_task":
+                if method.__name__ == "delete_task":
                     replay["task_id"] = values["task_id"]
                 elif method.__name__ == "edit_task":
                     task_id = values["task_id"]
@@ -233,6 +224,24 @@ class RepoPlanWorkspace:
         else:
             existing_paths.append(".local-ai-hub/.gitignore")
 
+        manifest_path = workspace_dir / "project.json"
+        if not manifest_path.exists():
+            from local_ai_hub.project_identity import persist_git_project_id, read_git_project_id
+            from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
+            store = RepoKnowledgeStore(self.repo_root)
+            project_id = read_git_project_id(self.repo_root) or str(uuid4())
+            try:
+                store.bootstrap(
+                    project_id, mode="shared", owner="repo-plan-init",
+                    idempotency_key=f"workspace-init-project-{project_id}",
+                    authorize_write=lambda: True,
+                )
+            except (RepoPlanConflictError, ValueError):
+                manifest, _ = store.manifest()
+                persist_git_project_id(self.repo_root, manifest["project_id"])
+            created_paths.append(".local-ai-hub/project.json")
+
         return {
             "success": True,
             "root": str(self.repo_root),
@@ -277,15 +286,19 @@ class RepoPlanWorkspace:
         lifecycle: str | None = None,
         query: str | None = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """List plans in the workspace with metadata and task counts."""
         if not self.plans_dir.exists():
             return []
 
         plans: list[dict[str, Any]] = []
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
-            raise RepoPlanValidationError("limit must be an integer from 1 to 1000")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1001:
+            raise RepoPlanValidationError("limit must be an integer from 1 to 1001")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset + limit > MAX_PAGE_WINDOW + 1:
+            raise RepoPlanValidationError(f"offset + limit must not exceed {MAX_PAGE_WINDOW}")
         query_clean = (query or "").strip().lower()
+        matched = 0
 
         for path in sorted(self.plans_dir.glob("*.plan.json")):
             rel_path = path.relative_to(self.repo_root).as_posix()
@@ -293,7 +306,9 @@ class RepoPlanWorkspace:
                 data, rev = self.storage.read_plan_file(rel_path)
             except Exception as exc:
                 logger.warning("Failed to load plan %s: %s", path, exc)
-                plans.append({"invalid": True, "rel_path": rel_path, "error": str(exc)})
+                if matched >= offset:
+                    plans.append({"invalid": True, "rel_path": rel_path, "error": str(exc)})
+                matched += 1
                 if len(plans) >= limit:
                     break
                 continue
@@ -308,6 +323,11 @@ class RepoPlanWorkspace:
                 searchable = f"{data.get('id', '')} {title} {desc}".lower()
                 if query_clean not in searchable:
                     continue
+
+            if matched < offset:
+                matched += 1
+                continue
+            matched += 1
 
             try:
                 updated_at = path.stat().st_mtime
@@ -780,122 +800,4 @@ class RepoPlanWorkspace:
             "columns": columns,
             "counts": counts,
             "total_items": total_items,
-        }
-
-    @_replayable_plan_edit
-    def adopt_legacy_board_items(
-        self,
-        plan_id: str = "default",
-        board_items: list[dict[str, Any]] | None = None,
-        title: str = "",
-        owner: str = "agent",
-        idempotency_key: str = "",
-        _client_request_fingerprint: str = "",
-    ) -> dict[str, Any]:
-        """Adopt SQLite board items into a file-backed plan without deleting the originals."""
-        items_to_adopt = board_items
-        if not isinstance(items_to_adopt, list):
-            raise RepoPlanValidationError("board_items must be a list")
-        seen_ids: dict[str, tuple[str, dict[str, Any]]] = {}
-        serialized_items: dict[str, str] = {}
-        for item in items_to_adopt:
-            if not isinstance(item, dict):
-                raise RepoPlanValidationError("legacy board item must be an object")
-            item_id = item.get("item_id", "")
-            item_title = item.get("title", "")
-            if not isinstance(item_title, str) or not isinstance(item_id, str):
-                raise RepoPlanValidationError("legacy board item ID and title must be strings")
-            if not item_title.strip():
-                raise RepoPlanValidationError("legacy board item title must not be blank")
-            if not item_id:
-                raise RepoPlanValidationError("legacy board item ID must not be empty")
-            status = item.get("status", "planned")
-            if not isinstance(status, str) or status.lower() not in {"planned", "in_progress", "active", "done", "blocked"}:
-                raise RepoPlanValidationError("legacy board item has an unsupported status")
-            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", item_id)
-            task_id = f"task_{safe_id}" if not safe_id.startswith("task_") else safe_id
-            if not TASK_ID_REGEX.fullmatch(task_id):
-                raise RepoPlanValidationError("legacy board item ID cannot form a valid task ID")
-            previous = seen_ids.get(task_id)
-            if previous is not None and (previous[0] != item_id or previous[1] != item):
-                raise RepoPlanConflictError(f"Legacy board identity collision for task '{task_id}'")
-            seen_ids[task_id] = (item_id, item)
-            try:
-                serialized_items[task_id] = json.dumps(item, ensure_ascii=False, sort_keys=True, allow_nan=False)
-            except (TypeError, ValueError, UnicodeError) as exc:
-                raise RepoPlanValidationError("legacy board item must contain finite JSON data") from exc
-        rel_path = self._plan_rel_path(plan_id)
-        full_path = self.repo_root / rel_path
-        if not full_path.exists():
-            self.init_workspace()
-            plan_dict = {"schema_version": 1, "id": plan_id, "title": title or f"Plan {plan_id}",
-                         "description": "Adopted from legacy board items", "lifecycle": "draft",
-                         "default_target_ref": "refs/heads/master", "spec_refs": [], "tasks": {}}
-            current_rev = ""
-        else:
-            plan_dict, current_rev = self.storage.read_plan_file(rel_path)
-        board_items = items_to_adopt
-
-        tasks = plan_dict.setdefault("tasks", {})
-        adopted_count = 0
-
-        for item in board_items:
-            item_id = item.get("item_id", "")
-            title = item.get("title", "").strip()
-
-            # Convert item_id to valid task_id
-            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", item_id)
-            task_id = f"task_{safe_id}" if not safe_id.startswith("task_") else safe_id
-            marker = f"Adopted from board item {item_id}"
-            preserved_description = marker + "\nLegacy board item JSON:\n" + serialized_items[task_id]
-
-            if task_id in tasks:
-                existing = tasks[task_id]
-                description = existing.get("description") if isinstance(existing, dict) else None
-                if description == marker:
-                    existing["description"] = preserved_description
-                elif description != preserved_description:
-                    raise RepoPlanConflictError(f"Legacy board identity collision for existing task '{task_id}'")
-                continue
-
-            status = item.get("status", "planned").lower()
-            plan_status = "planned"
-            if status in {"in_progress", "active"}:
-                plan_status = "in_progress"
-            elif status == "done":
-                plan_status = "done"
-            elif status == "blocked":
-                plan_status = "blocked"
-
-            tasks[task_id] = {
-                "title": title,
-                "description": preserved_description,
-                "kind": "code",
-                "work_status": plan_status,
-                "depends_on": [],
-                "clarifications": [],
-                "acceptance_criteria": [],
-                "next_action": "",
-                "blocker": None,
-            }
-            adopted_count += 1
-
-        validate_plan_dict(plan_dict, repo_root=self.repo_root)
-
-        save_res = self.storage.save_plan_file(
-            rel_path,
-            plan_dict,
-            expected_revision=current_rev,
-            owner=owner,
-            idempotency_key=idempotency_key,
-            client_request_fingerprint=_client_request_fingerprint,
-            client_response_data={"adopted_count": adopted_count} if _client_request_fingerprint else None,
-        )
-        return {
-            "success": True,
-            "plan_id": plan_id,
-            "adopted_count": adopted_count,
-            "tasks_imported": adopted_count,
-            "file_revision": save_res["file_revision"],
-            "no_op": save_res["no_op"],
         }

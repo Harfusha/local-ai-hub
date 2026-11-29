@@ -1,22 +1,34 @@
 import { createHash, randomUUID } from "node:crypto"
 import { realpath } from "node:fs/promises"
 import { createGoal, pauseGoal, resumeGoal, settleGoal } from "./core.js"
-import { completeTask, createTask, getBoundTask, getCompletedTask, runProjectCommand, validateTransportOptions } from "./transport.js"
+import { cancelTask, completeTask, createTask, getBoundTask, getCancelledTask, getCompletedTask, getGoalStateForSession, runProjectCommand, saveGoalState, validateTransportOptions } from "./transport.js"
 
 // Controllers loaded from this module share admission and state-write locks.
 // Separate module instances or processes still require an external fence.
 const inFlight = new Map()
 const locks = new Map()
 
+function taskIdForSession(sessionId) {
+  if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) {
+    throw new Error("OpenCode session ID is required for task creation")
+  }
+  return `goal-${createHash("sha256").update(sessionId, "utf8").digest("hex")}`
+}
+
+function promptIdForState(sessionId, state, text) {
+  const identity = JSON.stringify([sessionId, state.taskId, state.root, text, state.turns, state.eventIds])
+  return "msg_" + createHash("sha256").update(identity, "utf8").digest("hex").slice(0, 32)
+}
+
 // State belongs to an OpenCode session, not to the plugin's load location.
-export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskImpl = completeTask, createTaskImpl = createTask, getBoundTaskImpl = getBoundTask, getCompletedTaskImpl = getCompletedTask, runProjectCommandImpl = runProjectCommand, interruptSession = (id) => ctx.client.session.interrupt({ path: { sessionID: id } }), transport = {} } = {}) {
+export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskImpl = completeTask, cancelTaskImpl = cancelTask, createTaskImpl = createTask, getBoundTaskImpl = getBoundTask, getCancelledTaskImpl = getCancelledTask, getCompletedTaskImpl = getCompletedTask, getGoalStateImpl = getGoalStateForSession, saveGoalStateImpl = saveGoalState, runProjectCommandImpl = runProjectCommand, interruptSession = (id) => ctx.client.session.interrupt({ path: { sessionID: id } }), transport = {} } = {}) {
   const knownSessions = new Set()
   const stepSnapshots = new Map()
   const completedSequences = new Map()
   let eventStreamAvailable = true
   const key = (id) => `goal:${id}`
-  const read = (id) => ctx.storage.get(key(id))
-  const write = (id, state) => ctx.storage.set(key(id), state)
+  const readLocal = (id) => ctx.storage.get(key(id))
+  const writeLocal = (id, state) => ctx.storage.set(key(id), state)
   function finishFlight(id, flight) {
     if (inFlight.get(id) !== flight) return
     inFlight.delete(id)
@@ -40,17 +52,60 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     if (typeof session?.location?.directory !== "string") throw new Error("session directory unavailable")
     return resolveRoot(session.location.directory)
   }
+  const read = async (id) => {
+    const local = await readLocal(id)
+    if (typeof transport.baseURL !== "string") return local
+    const result = await getGoalStateImpl(id, local?.root ?? await sessionRoot(id), transport)
+    if (result?.success === true) {
+      const recovered = result.checkpoint_missing && local?.status === "BLOCKED" &&
+        local.pendingOperation === "task_create" && local.outcomeUnknown === true &&
+        local.taskId === result.state.taskId && local.root === result.state.root &&
+        local.goal === result.state.goal && local.criteria?.length === result.state.criteria.length &&
+        local.criteria.every((item, index) => item === result.state.criteria[index])
+        ? local : result.state
+      await writeLocal(id, recovered)
+      return recovered
+    }
+    if (result?.not_found === true) return local
+    throw new Error(result?.error ?? "Agent OS goal recovery state is unavailable")
+  }
+  const write = async (id, state) => {
+    if (typeof transport.baseURL !== "string") return writeLocal(id, state)
+    const result = await saveGoalStateImpl(state, id, transport)
+    if (result?.success === true) {
+      state._hubRevision = result.revision
+      return writeLocal(id, state)
+    }
+    if (result?.not_found === true) return writeLocal(id, state)
+    throw new Error(result?.error ?? "Agent OS goal checkpoint was not confirmed")
+  }
   const promptText = (state) => `Continue the goal: ${state.goal}\nTask ID: ${state.taskId}\nAcceptance criteria:\n${state.criteria.map((c) => `- ${c}`).join("\n")}\nUse goal_verify with a configured verification alias to obtain authentic Agent OS receipts; do not claim completion without evidence.`
-  const prompt = (id, state, delivery, promptId) => ctx.session.prompt({
+  const isExactTaskBinding = (state, id, result, status) => {
+    const task = result?.task
+    const criteria = task?.contract?.acceptance_criteria
+    return result?.success === true && task?.task_id === state.taskId && task?.status === status &&
+      task?.owner === (transport.actor ?? "opencode-local") && task?.repo_root === state.root &&
+      task?.context?.session_id === id && task?.contract?.goal === state.goal &&
+      task?.checkpoint?.state_data?._agent_task_scope?.version === 2 &&
+      task?.checkpoint?.state_data?._agent_task_scope?.repo_root === state.root &&
+      Array.isArray(criteria) && criteria.length === state.criteria.length &&
+      criteria.every((item, index) => item === state.criteria[index])
+  }
+  const isOpenTaskBinding = (state, id, result) => {
+    const status = result?.task?.status
+    return ["planned", "active", "verifying"].includes(status) && isExactTaskBinding(state, id, result, status)
+  }
+  const prompt = (id, state, delivery, promptId, text) => ctx.session.prompt({
     sessionID: id, delivery, id: promptId,
-    text: promptText(state),
+    text,
   })
   async function promptOrBlock(id, state, delivery) {
     if (!eventStreamAvailable) throw new Error("goal event stream is unavailable")
     const flight = inFlight.get(id)
     if (flight) flight.prompting = true
     try {
-      const promptId = `msg_${randomUUID().replaceAll("-", "")}`
+      const text = promptText(state)
+      const promptId = promptIdForState(id, state, text)
       const recorded = await locked(id, async () => {
         const current = await read(id)
         if (current?.status !== "CONTINUE" || current.epoch !== state.epoch || flight?.controller.signal.aborted) return false
@@ -60,7 +115,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         return true
       })
       if (!recorded || flight?.controller.signal.aborted || !eventStreamAvailable) return
-      const admission = await prompt(id, state, delivery, promptId)
+      const admission = await prompt(id, state, delivery, promptId, text)
       if (admission?.id !== promptId || admission?.sessionID !== id || admission?.type !== "user" ||
           admission?.payload?.text !== promptText(state)) return
       await locked(id, async () => {
@@ -88,7 +143,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       if (await read(id)) throw new Error("a goal already exists for this session")
       const root = await sessionRoot(id)
       const needsTask = spec?.taskId === undefined
-      state = { ...createGoal({ ...spec, taskId: needsTask ? `goal-${randomUUID()}` : spec.taskId, root }), epoch: randomUUID() }
+      state = { ...createGoal({ ...spec, taskId: needsTask ? taskIdForSession(id) : spec.taskId, root }), epoch: randomUUID() }
       if (flight.controller.signal.aborted) return await read(id)
       if (needsTask) {
         state = { ...state, status: "BLOCKED", outcomeUnknown: true, pendingOperation: "task_create", reason: "task creation pending; inspect Agent OS before retrying" }
@@ -112,7 +167,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         await locked(id, async () => write(id, state))
         if (flight.controller.signal.aborted) return await read(id)
         const result = await getBoundTaskImpl(state, id, { ...transport, signal: flight.controller.signal })
-        if (result?.success !== true) {
+        if (!isOpenTaskBinding(state, id, result)) {
           return await locked(id, async () => {
             const current = await read(id)
             if (!current || current.epoch !== state.epoch || flight.controller.signal.aborted) return current
@@ -141,7 +196,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
   async function pause(id, { sessionInterrupted = false } = {}) {
     const initial = await read(id)
     if (!initial) throw new Error("no goal for this session")
-    if (["DONE", "FAILED", "PAUSED"].includes(initial.status)) return initial
+    if (["DONE", "FAILED", "PAUSED", "CANCELLED"].includes(initial.status)) return initial
     const flight = inFlight.get(id)
     const uncertain = flight?.mutating === true || flight?.prompting === true
     let interrupted = sessionInterrupted
@@ -156,7 +211,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       return locked(id, async () => {
         const current = await read(id)
         if (!current) throw new Error("no goal for this session")
-        if (["DONE", "FAILED", "PAUSED"].includes(current.status)) return current
+        if (["DONE", "FAILED", "PAUSED", "CANCELLED"].includes(current.status)) return current
         const blocked = { ...current, status: "BLOCKED", epoch: randomUUID(), outcomeUnknown: true,
           reason: "OpenCode did not confirm session interruption; inspect the session and Agent OS before retrying" }
         await write(id, blocked)
@@ -166,7 +221,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     return locked(id, async () => {
       const state = await read(id)
       if (!state) throw new Error("no goal for this session")
-      if (["DONE", "FAILED", "PAUSED"].includes(state.status)) return state
+      if (["DONE", "FAILED", "PAUSED", "CANCELLED"].includes(state.status)) return state
       const paused = { ...pauseGoal(state), epoch: randomUUID(), ...(uncertain ? { outcomeUnknown: true, reason: "request outcome is unknown; inspect the session and Agent OS before retrying" } : {}) }
       await write(id, paused)
       return paused
@@ -175,7 +230,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
   async function cancel(id) {
     const state = await read(id)
     if (!state) throw new Error("no goal for this session")
-    if (["DONE", "FAILED", "PAUSED"].includes(state.status)) return state
+    if (["DONE", "CANCELLED"].includes(state.status)) return state
     const flight = inFlight.get(id)
     let interrupted
     try {
@@ -186,14 +241,46 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     if (interrupted !== true) {
       return locked(id, async () => {
         const current = await read(id)
-        if (!current || ["DONE", "FAILED", "PAUSED"].includes(current.status)) return current
+        if (!current || ["DONE", "CANCELLED"].includes(current.status)) return current
         const blocked = { ...current, status: "BLOCKED", epoch: randomUUID(), outcomeUnknown: true,
+          pendingOperation: "session_interrupt",
           reason: "OpenCode did not confirm session interruption; inspect the session and Agent OS before retrying" }
         await write(id, blocked)
         return blocked
       })
     }
-    return pause(id, { sessionInterrupted: true })
+    const pending = await locked(id, async () => {
+      const current = await read(id)
+      if (!current || ["DONE", "CANCELLED"].includes(current.status)) return current
+      if (current.epoch !== state.epoch) return current
+      const next = { ...current, status: "BLOCKED", epoch: randomUUID(), outcomeUnknown: true,
+        pendingOperation: "task_cancel", reason: "Agent OS cancellation pending; inspect the task before retrying" }
+      await write(id, next)
+      return next
+    })
+    if (!pending || pending.pendingOperation !== "task_cancel") return pending
+    let result
+    try { result = await cancelTaskImpl(state, id, transport) }
+    catch { result = { success: false, outcome_unknown: true } }
+    if (!isExactTaskBinding(state, id, result, "cancelled")) {
+      return locked(id, async () => {
+        const current = await read(id)
+        if (!current || current.epoch !== pending.epoch || current.pendingOperation !== "task_cancel") return current
+        const blocked = { ...current, outcomeUnknown: true,
+          reason: "Agent OS cancellation was not confirmed; inspect the task before retrying" }
+        await write(id, blocked)
+        return blocked
+      })
+    }
+    return locked(id, async () => {
+      const current = await read(id)
+      if (!current || current.epoch !== pending.epoch || current.pendingOperation !== "task_cancel" ||
+          current.outcomeUnknown !== true) return current
+      const { outcomeUnknown: _outcomeUnknown, pendingOperation: _pendingOperation, ...confirmed } = current
+      const cancelled = { ...confirmed, status: "CANCELLED", epoch: randomUUID(), reason: "Agent OS task cancelled" }
+      await write(id, cancelled)
+      return cancelled
+    })
   }
   async function runVerificationRequest(state, id, alias, requestId, flight) {
     if (typeof requestId !== "string" || !/^[a-f0-9]{32}$/.test(requestId)) return { settled: false }
@@ -222,10 +309,10 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     try {
       let state = await read(id)
       if (!state) throw new Error("no goal for this session")
+      if (state.status === "CANCELLED") return state
       if (state.status === "CONTINUE") return state
       if (await sessionRoot(id) !== state.root) throw new Error("session directory no longer matches the goal")
-      const verificationKey = `goal-verify:${id}`
-      const pendingVerification = await ctx.storage.get(verificationKey)
+      const pendingVerification = state.verification
       if (["BLOCKED", "PAUSED"].includes(state.status) && state.outcomeUnknown === true && !state.pendingOperation &&
           pendingVerification?.status === "pending") {
         if (!validPendingVerification(pendingVerification, state, id)) return await read(id)
@@ -235,15 +322,14 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         if (!recovered.settled || flight.controller.signal.aborted) return await read(id)
         return await locked(id, async () => {
           const current = await read(id)
-          const currentVerification = await ctx.storage.get(verificationKey)
+          const currentVerification = current?.verification
           if (!current || !["BLOCKED", "PAUSED"].includes(current.status) || current.epoch !== state.epoch ||
               current.outcomeUnknown !== true || current.pendingOperation || flight.controller.signal.aborted ||
               currentVerification?.status !== "pending" || currentVerification.requestId !== pendingVerification.requestId ||
               currentVerification.root !== state.root || currentVerification.taskId !== state.taskId ||
               currentVerification.sessionId !== id || currentVerification.alias !== pendingVerification.alias) return current
-          await ctx.storage.set(verificationKey, { ...currentVerification, status: "settled" })
           const { outcomeUnknown: _outcomeUnknown, ...confirmed } = current
-          const paused = { ...confirmed, status: "PAUSED", epoch: randomUUID(), reason: "verification outcome reconciled; resume to continue" }
+          const paused = { ...confirmed, verification: { ...currentVerification, status: "settled" }, status: "PAUSED", epoch: randomUUID(), reason: "verification outcome reconciled; resume to continue" }
           await write(id, paused)
           return paused
         })
@@ -253,7 +339,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         let binding, history, session
         try {
           binding = await getBoundTaskImpl(state, id, { ...transport, signal: flight.controller.signal })
-          if (binding?.success !== true) return await read(id)
+          if (!isOpenTaskBinding(state, id, binding)) return await read(id)
           history = await ctx.session.context({ sessionID: id })
           session = await ctx.session.get({ sessionID: id })
         } catch { return await read(id) }
@@ -285,7 +371,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         let checked
         try { checked = await getCompletedTaskImpl(state, id, { ...transport, signal: flight.controller.signal }) }
         catch { return await read(id) }
-        if (checked?.success !== true || flight.controller.signal.aborted) return await read(id)
+        if (!isExactTaskBinding(state, id, checked, "completed") || flight.controller.signal.aborted) return await read(id)
         return await locked(id, async () => {
           const current = await read(id)
           if (!current || current.epoch !== state.epoch || current.pendingOperation !== "task_complete" ||
@@ -299,7 +385,9 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       }
       if (state.pendingOperation === "task_create" && state.outcomeUnknown === true) {
         const checked = await getBoundTaskImpl(state, id, { ...transport, signal: flight.controller.signal })
-        if (checked?.success !== true || flight.controller.signal.aborted) return await read(id)
+        const checkedStatus = checked?.task?.status
+        if (!["planned", "active", "verifying"].includes(checkedStatus) ||
+            !isExactTaskBinding(state, id, checked, checkedStatus) || flight.controller.signal.aborted) return await read(id)
         state = await locked(id, async () => {
           const current = await read(id)
           if (!current || current.epoch !== state.epoch || current.pendingOperation !== "task_create" ||
@@ -311,9 +399,24 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         })
         if (!state || state.pendingOperation === "task_create" || flight.controller.signal.aborted) return await read(id)
       }
+      if (state.pendingOperation === "task_cancel" && state.outcomeUnknown === true) {
+        let checked
+        try { checked = await getCancelledTaskImpl(state, id, { ...transport, signal: flight.controller.signal }) }
+        catch { return await read(id) }
+        if (!isExactTaskBinding(state, id, checked, "cancelled") || flight.controller.signal.aborted) return await read(id)
+        return await locked(id, async () => {
+          const current = await read(id)
+          if (!current || current.epoch !== state.epoch || current.pendingOperation !== "task_cancel" ||
+              current.outcomeUnknown !== true || flight.controller.signal.aborted) return current
+          const { outcomeUnknown: _outcomeUnknown, pendingOperation: _pendingOperation, ...confirmed } = current
+          const cancelled = { ...confirmed, status: "CANCELLED", epoch: randomUUID(), reason: "Agent OS task cancellation verified" }
+          await write(id, cancelled)
+          return cancelled
+        })
+      }
       if (state.bindingUnverified === true) {
         const checked = await getBoundTaskImpl(state, id, { ...transport, signal: flight.controller.signal })
-        if (checked?.success !== true || flight.controller.signal.aborted) return await read(id)
+        if (!isOpenTaskBinding(state, id, checked) || flight.controller.signal.aborted) return await read(id)
         state = await locked(id, async () => {
           const current = await read(id)
           if (!current || current.epoch !== state.epoch || flight.controller.signal.aborted) return current
@@ -475,8 +578,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     try {
       const state = await read(id)
       if (!state || state.status !== "CONTINUE" || state.outcomeUnknown) throw new Error("goal is not ready for verification")
-      const verifyKey = `goal-verify:${id}`
-      const previous = await ctx.storage.get(verifyKey)
+      const previous = state.verification
       const pending = previous && previous.status !== "settled"
       if (pending && (!validPendingVerification(previous, state, id) || previous.alias !== alias)) {
         return { success: false, outcome_unknown: true, request_id: previous.requestId, error: "previous verification outcome is unknown" }
@@ -489,7 +591,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         const admitted = await locked(id, async () => {
           const current = await read(id)
           if (current?.status !== "CONTINUE" || current.epoch !== state.epoch || flight.controller.signal.aborted) return false
-          await ctx.storage.set(verifyKey, { status: "pending", requestId, alias, root: state.root, taskId: state.taskId, sessionId: id, epoch: state.epoch })
+          await write(id, { ...current, verification: { status: "pending", requestId, alias, root: state.root, taskId: state.taskId, sessionId: id, epoch: state.epoch } })
           flight.mutating = true
           return true
         })
@@ -501,12 +603,12 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       }
       const persisted = await locked(id, async () => {
         const current = await read(id)
-        const currentVerification = await ctx.storage.get(verifyKey)
+        const currentVerification = current?.verification
         if (current?.epoch !== state.epoch || current.status !== "CONTINUE" || flight.controller.signal.aborted ||
             currentVerification?.status !== "pending" || currentVerification.requestId !== requestId ||
             currentVerification.alias !== alias || currentVerification.root !== state.root || currentVerification.taskId !== state.taskId ||
             currentVerification.sessionId !== id) return false
-        await ctx.storage.set(verifyKey, { ...currentVerification, status: "settled" })
+        await write(id, { ...current, verification: { ...currentVerification, status: "settled" } })
         return true
       })
       if (!persisted) return { success: false, outcome_unknown: true, request_id: requestId, error: "verification state changed before reconciliation" }

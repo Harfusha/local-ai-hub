@@ -66,6 +66,40 @@ def test_telemetry_timeline_page_returns_recent_rows_before_cursor(tmp_path):
     ]
 
 
+def test_telemetry_request_history_pages_only_http_rows_with_request_context(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        store.record_http(request_id="request-old", root="C:/old", action="old", status_code=503)
+        store.record_system("not-a-request")
+        store.record_http(request_id="request-new", root="C:/new", action="new", status_code=200)
+        assert store.flush(10)
+        newest = store.get_timeline_page(limit=1, event_type="http")
+        older = store.get_timeline_page(
+            limit=1, before_id=newest["next_cursor"], event_type="http"
+        )
+    finally:
+        store.close()
+
+    assert newest["has_more"] is True
+    assert newest["enabled"] is True
+    assert newest["timeline"][0]["request_id"] == "request-new"
+    assert newest["timeline"][0]["project"] == "new"
+    assert newest["timeline"][0]["created_at"] == newest["timeline"][0]["timestamp"]
+    assert older["timeline"][0]["request_id"] == "request-old"
+    assert older["timeline"][0]["status_code"] == 503
+    assert older["has_more"] is False
+
+
+def test_telemetry_request_history_reports_disabled_state(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=False)
+    try:
+        page = store.get_timeline_page(event_type="http")
+    finally:
+        store.close()
+
+    assert page == {"enabled": False, "timeline": [], "next_cursor": None, "has_more": False}
+
+
 @pytest.mark.parametrize("before_id", [2**63 - 1, 2**63, 2**100])
 def test_telemetry_timeline_page_clamps_before_id(tmp_path, before_id):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True)
@@ -79,6 +113,8 @@ def test_http_timeline_get_and_post_page_before_cursor(tmp_path, monkeypatch, re
     store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
     request.addfinalizer(store.close)
     _record_operations(store)
+    store.record_system("not-a-request")
+    assert store.flush(10)
     monkeypatch.setattr(
         http_server,
         "APP",
@@ -123,9 +159,9 @@ def test_http_timeline_get_and_post_page_before_cursor(tmp_path, monkeypatch, re
             raise AssertionError(f"POST failed with {exc.code}: {exc.read().decode('utf-8')}") from exc
 
     try:
-        get_recent = get_page("limit=2")
+        get_recent = get_page("limit=2&event_type=http")
         get_cursor = get_recent["next_cursor"]
-        get_older = get_page(f"limit=2&before_id={get_cursor}")
+        get_older = get_page(f"limit=2&before_id={get_cursor}&event_type=http")
         post_recent = post_page({"limit": 2})
         post_cursor = post_recent["next_cursor"]
         post_older = post_page({"limit": 2, "before_id": post_cursor})
@@ -149,11 +185,11 @@ def test_http_timeline_get_and_post_page_before_cursor(tmp_path, monkeypatch, re
     assert post_recent["success"] is True
     assert post_recent["has_more"] is True
     assert [row["action"] for row in post_recent["timeline"]] == [
-        "operation_3",
         "operation_4",
+        "not-a-request",
     ]
     assert post_cursor == post_recent["timeline"][0]["id"]
     assert [row["action"] for row in post_older["timeline"]] == [
-        "operation_1",
         "operation_2",
+        "operation_3",
     ]

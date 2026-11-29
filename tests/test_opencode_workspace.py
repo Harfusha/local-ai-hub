@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -550,3 +551,62 @@ def test_snapshot_rejects_staged_symlinks_before_copyback(tmp_path: Path):
 
     assert (project / "safe.txt").read_text(encoding="utf-8") == "base"
     assert (project / "outside.txt").exists() is False
+
+
+def _create_windows_junction(link: Path, target: Path) -> None:
+    result = subprocess.run(
+        [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction behavior")
+def test_snapshot_rejects_source_junction_without_reading_external_content(tmp_path: Path):
+    project = tmp_path / "project"
+    stage = tmp_path / "stage"
+    external = tmp_path / "outside"
+    project.mkdir()
+    stage.mkdir()
+    external.mkdir()
+    (external / "secret.txt").write_text("outside", encoding="utf-8")
+    junction = project / "escape"
+    _create_windows_junction(junction, external)
+
+    try:
+        with pytest.raises(UnsafeWorkspacePathError, match="reparse point"):
+            create_workspace_snapshot(project, stage)
+
+        assert list(stage.iterdir()) == []
+        assert (external / "secret.txt").read_text(encoding="utf-8") == "outside"
+    finally:
+        junction.rmdir()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction behavior")
+def test_snapshot_rejects_staged_junction_before_copyback(tmp_path: Path):
+    project = tmp_path / "project"
+    stage = tmp_path / "stage"
+    external = tmp_path / "outside"
+    project.mkdir()
+    stage.mkdir()
+    external.mkdir()
+    (project / "safe.txt").write_text("base", encoding="utf-8")
+    (external / "secret.txt").write_text("outside", encoding="utf-8")
+    snapshot = create_workspace_snapshot(project, stage)
+    (stage / "safe.txt").write_text("changed", encoding="utf-8")
+    junction = stage / "escape"
+    _create_windows_junction(junction, external)
+
+    try:
+        with pytest.raises(UnsafeWorkspacePathError, match="reparse point"):
+            apply_workspace_changes(snapshot)
+
+        assert (project / "safe.txt").read_text(encoding="utf-8") == "base"
+        assert (project / "outside").exists() is False
+        assert (external / "secret.txt").read_text(encoding="utf-8") == "outside"
+    finally:
+        junction.rmdir()

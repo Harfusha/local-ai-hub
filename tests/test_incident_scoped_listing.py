@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 import pytest
 
 from local_ai_hub import http_server
+from local_ai_hub import http_post_agent_state
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
 
@@ -77,22 +78,30 @@ def test_negative_knowledge_search_still_rejects_empty_query(incident_rows):
         store.find_negative_knowledge("", root=root)
 
 
-def _get_incidents(monkeypatch, store, query, *, allow_root=True):
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_incidents=store))
+def _get_incidents(monkeypatch, query, *, incidents=(), allow_root=True):
+    agent_incidents = SimpleNamespace(state_store=SimpleNamespace(enabled=True))
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_incidents=agent_incidents))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_: None)
+    roots = []
+    monkeypatch.setattr(
+        http_post_agent_state, "_canonical_project_incidents",
+        lambda root, query="", limit=100: roots.append((root, query, limit)) or list(incidents),
+    )
     handler = object.__new__(http_server.Handler)
     handler.headers = {}
     handler.path = "/api/agent-state/incidents?" + urlencode(query)
     handler._reject_identity_fields = lambda _: True
     handler._require_authorized = lambda *args, **kwargs: True
     handler._begin_trace = lambda _: None
-    responses, roots = [], []
+    responses = []
     handler._send = lambda status, payload: responses.append((status, payload))
 
     def bind_root(values):
-        roots.append(values["root"][0])
+        root = values["root"][0]
         if not allow_root:
             handler._send(403, {"success": False, "error": "root is not authorized"})
+            return False
+        values["root"] = [root]
         return allow_root
 
     handler._bind_repository_root_query = bind_root
@@ -101,33 +110,57 @@ def _get_incidents(monkeypatch, store, query, *, allow_root=True):
     return responses[0], roots
 
 
-def test_scoped_get_uses_listing_and_retains_filters(monkeypatch, incident_rows):
-    store, root, _, rows = incident_rows
+def test_scoped_get_uses_canonical_project_listing(monkeypatch, incident_rows):
+    _, root, _, _ = incident_rows
     (status, payload), roots = _get_incidents(
-        monkeypatch, store, {"root": root, "status": "unresolved", "limit": 1},
+        monkeypatch, {"root": root, "resolved": "false", "limit": 1},
+        incidents=[
+            {"incident_id": "open", "resolved": False},
+            {"incident_id": "fixed", "resolved": True},
+        ],
     )
     assert status == 200 and payload["success"] is True
-    assert [r["incident_id"] for r in payload["incidents"]] == [rows["open"]]
-    assert roots == [root]
+    assert [r["incident_id"] for r in payload["incidents"]] == ["open"]
+    assert roots == [(root, "", 1)]
 
 
-@pytest.mark.parametrize("root", ["", "all", "__all__"])
-def test_global_get_keeps_existing_listing(monkeypatch, incident_rows, root):
-    store, _, _, rows = incident_rows
-    (status, payload), roots = _get_incidents(monkeypatch, store, {"root": root, "limit": 1})
-    assert status == 200 and payload["success"] is True
-    assert [r["incident_id"] for r in payload["incidents"]] == [rows["foreign"]]
+def test_get_requires_root_instead_of_global_incident_listing(monkeypatch, incident_rows):
+    (status, payload), roots = _get_incidents(monkeypatch, {"limit": 1})
+    assert status == 400 and payload["success"] is False
+    assert "requires root" in payload["error"]
     assert roots == []
 
 
-def test_scoped_get_authorizes_root_before_reading(monkeypatch, incident_rows):
-    store, root, _, _ = incident_rows
-    def unexpected_read(*args, **kwargs):
-        pytest.fail("unauthorized incident store read")
-    monkeypatch.setattr(store, "list_incidents", unexpected_read)
-    monkeypatch.setattr(store, "find_negative_knowledge", unexpected_read)
+def test_all_is_scoped_as_a_root_name_not_a_global_alias(monkeypatch):
     (status, payload), roots = _get_incidents(
-        monkeypatch, store, {"root": root}, allow_root=False,
+        monkeypatch, {"root": "all", "limit": 1}, incidents=[{"incident_id": "scoped"}],
     )
+    assert status == 200 and payload["success"] is True
+    assert [row["incident_id"] for row in payload["incidents"]] == ["scoped"]
+    assert roots == [("all", "", 1)]
+
+
+def test_scoped_get_authorizes_root_before_canonical_read(monkeypatch, incident_rows):
+    _, root, _, _ = incident_rows
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("unauthorized canonical incident read")
+    monkeypatch.setattr(http_post_agent_state, "_canonical_project_incidents", unexpected_read)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_incidents=SimpleNamespace(
+        state_store=SimpleNamespace(enabled=True),
+    )))
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_: None)
+    handler = object.__new__(http_server.Handler)
+    handler.headers = {}
+    handler.path = "/api/agent-state/incidents?" + urlencode({"root": root})
+    handler._reject_identity_fields = lambda _: True
+    handler._require_authorized = lambda *args, **kwargs: True
+    handler._begin_trace = lambda _: None
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+    handler._bind_repository_root_query = lambda _: handler._send(
+        403, {"success": False, "error": "root is not authorized"},
+    ) or False
+    handler.do_GET()
+    assert len(responses) == 1
+    status, payload = responses[0]
     assert status == 403 and payload["success"] is False
-    assert roots == [root]

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import repo_tools
+from local_ai_hub import repo_tools_inventory
 from local_ai_hub.project_config import ProjectSettings
 from local_ai_hub.repo_tools import RepositoryTools
 
@@ -36,7 +37,7 @@ def test_project_search_candidates_reuse_project_path_policy_root(tmp_path, monk
         target.write_text("needle = True\n", encoding="utf-8")
     tools = RepositoryTools({"rag": {"extensions": [".py"]}})
     project_settings = ProjectSettings(text_extensions=(".py",))
-    original_resolve = repo_tools.Path.resolve
+    original_resolve = repo_tools_inventory.Path.resolve
     target_resolves = {target: 0 for target in targets}
     base_resolves = 0
 
@@ -48,7 +49,7 @@ def test_project_search_candidates_reuse_project_path_policy_root(tmp_path, monk
             target_resolves[path] += 1
         return original_resolve(path, *args, **kwargs)
 
-    monkeypatch.setattr(repo_tools.Path, "resolve", count_target_resolves)
+    monkeypatch.setattr(repo_tools_inventory.Path, "resolve", count_target_resolves)
     candidates = list(tools._iter_project_search_files(
         tmp_path, project_settings, 25, git_inventory=targets, candidate_limit=3,
     ))

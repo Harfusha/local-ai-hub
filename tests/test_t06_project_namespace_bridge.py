@@ -42,6 +42,7 @@ def test_http_lease_blocks_command_broker_across_linked_worktrees(tmp_path: Path
     state_dir = tmp_path / "state"
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n',
         encoding="utf-8",
     )

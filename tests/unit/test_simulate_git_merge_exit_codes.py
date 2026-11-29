@@ -78,7 +78,7 @@ def test_loopback_merge_simulation_enforces_root_policy(conflicted_repo, monkeyp
     config = conflicted_repo / "hub-test.toml"
     state = conflicted_repo / "hub-state"
     config.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{state.as_posix()}"\n'
         '[agent_state]\nenabled = true\n[security]\n'
         f'allowed_roots = ["{conflicted_repo.as_posix()}"]\n', encoding="utf-8"

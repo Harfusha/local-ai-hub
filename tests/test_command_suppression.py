@@ -41,6 +41,7 @@ def test_non_mutating_policy_block_is_terminal_and_rechecked(tmp_path):
     assert second["policy_blocked"] is True
     assert second.get("suppression_cache_hit") is not True
     assert broker.stats()["blocked"] == 2
+    assert broker.stats()["recent"] == []
 
 
 def test_missing_safe_executable_is_rejected_before_spawn(tmp_path, monkeypatch):
@@ -93,4 +94,43 @@ def test_cancel_stops_active_command_and_clears_broker_state(tmp_path):
         worker.join(10)
     assert worker.is_alive() is False
     assert result["value"]["cancelled"] is True
-    assert broker.stats()["active_count"] == 0
+    stats = broker.stats()
+    assert stats["active_count"] == 0
+    assert stats["recent"][0]["outcome"] == "cancelled"
+
+
+def test_command_stats_include_redacted_recent_execution_history(tmp_path):
+    (tmp_path / "test_history.py").write_text(
+        "def test_history():\n    assert True\n",
+        encoding="utf-8",
+    )
+    broker = _broker(tmp_path)
+    command = f'"{sys.executable}" -m pytest -q test_history.py'
+
+    result = broker.run(command, str(tmp_path))
+
+    assert result["success"] is True, result
+    history = broker.stats()["recent"]
+    assert len(history) == 1
+    entry = history[0]
+    assert entry["execution_id"] == result["execution_id"]
+    assert entry["outcome"] == "succeeded"
+    assert entry["class"]
+    assert entry["duration_ms"] >= 0
+    assert entry["age_ms"] >= 0
+    assert not {"command", "cwd", "stdout", "stderr"}.intersection(entry)
+    assert broker._recent_commands.maxlen == 24
+
+
+def test_command_stats_record_failed_execution_outcome(tmp_path):
+    (tmp_path / "test_failure.py").write_text(
+        "def test_failure():\n    assert False\n",
+        encoding="utf-8",
+    )
+    broker = _broker(tmp_path)
+    command = f'"{sys.executable}" -m pytest -q test_failure.py'
+
+    result = broker.run(command, str(tmp_path))
+
+    assert result["success"] is False
+    assert broker.stats()["recent"][0]["outcome"] == "failed"

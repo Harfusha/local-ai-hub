@@ -18,7 +18,7 @@ The strict set includes:
 10. `python_shell_injection.py`
 11. `search_fusion.py`
 12. `repository_scope.py`
-13. `dashboard_contracts.py`
+13. `operator_settings_contracts.py`
 14. `operation_contracts.py`
 
 Import boundaries: Boundary modules must not import heavy runtime-only

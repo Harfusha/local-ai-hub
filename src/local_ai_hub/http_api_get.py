@@ -10,6 +10,9 @@ class HttpGetMixin:
         path = parsed.path
         if not self._reject_identity_fields(query_params := services_module.parse_qs(parsed.query, keep_blank_values=True)):
             return
+        if path in {"/", "/dashboard", "/dashboard/", "/favicon.ico"}:
+            self._send(404, {"error": "not found"})
+            return
         if "root" in query_params and query_params["root"]:
             self._request_root = str(query_params["root"][0])
         if path == "/health":
@@ -17,9 +20,6 @@ class HttpGetMixin:
             return
         if path == "/ready":
             self._handle_health_route(path)
-            return
-        if path.rstrip("/") in {"", "/dashboard", "/favicon.ico"}:
-            self._send(404, {"success": False, "error": "Web UI removed; use Local AI Hub Desktop."})
             return
         if services_module.APP is None:
             self._send(503, {"success": False, "error": "hub starting up; please retry", "status_code": 503, "retryable": True})
@@ -35,7 +35,7 @@ class HttpGetMixin:
         elif not self._require_authorized():
             return
         if path == "/api/updates":
-            self._handle_dashboard_updates()
+            self._handle_desktop_updates()
             return
         mode_error = services_module._http_mode_gate_error("GET", path)
         if mode_error is not None:
@@ -73,6 +73,7 @@ class HttpGetMixin:
                 trace_store.update(trace_id, request={"query": query})
             except Exception:
                 pass
+
         allowed_agent_state_get = {
             "/api/agent-state/memory",
             "/api/agent-state/tasks",
@@ -113,11 +114,14 @@ class HttpGetMixin:
             return
         if path in {"/api/agent-state/tasks", "/api/agent-state/incidents"}:
             roots = query.get("root", [])
-            if roots and roots[0] not in ("", "all", "__all__"):
-                if not self._bind_repository_root_query(query):
-                    return
-            else:
-                query["root"] = [""]
+            if not roots or not roots[0]:
+                name = "task" if path == "/api/agent-state/tasks" else "incident"
+                self._send(400, {
+                    "success": False, "error": f"canonical {name} listing requires root",
+                    "error_code": "root_required", "terminal": True, "retryable": False,
+                }); return
+            if not self._bind_repository_root_query(query):
+                return
         try:
             get_handler_name = services_module.select_get_handler(path)
             if get_handler_name is not None:
@@ -159,11 +163,11 @@ class HttpGetMixin:
                 if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
                 request_root = (query.get("root") or [""])[0]
-                if request_root in ("all", "__all__"):
-                    request_root = ""
+                if not request_root:
+                    self._send(400, {"success": False, "error": "canonical task listing requires root", "error_code": "root_required", "terminal": True, "retryable": False}); return
                 task_id = (query.get("task_id") or [""])[0]
                 if task_id:
-                    task = self._request_task(task_id, request_root) if request_root else services_module.APP.agent_tasks.get(task_id)
+                    task = self._request_task(task_id, request_root)
                     if task is None:
                         self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
                     self._send(200, {"success": True, "task": task.to_dict()}); return
@@ -189,78 +193,60 @@ class HttpGetMixin:
                     }); return
                 include_stale = str((query.get("include_stale") or ["false"])[0]).lower() in ("true", "1", "yes")
                 task_query = (query.get("query") or [""])[0]
-                if request_root:
-                    from .agent_tasks import _task_matches_scope
-                    from .http_scoped_tasks import page_scoped_tasks
-                    page = page_scoped_tasks(
-                        services_module.APP.agent_tasks.list_tasks,
-                        lambda task: _task_matches_scope(task, request_root),
-                        status=status_filter,
-                        limit=limit,
-                        offset=offset,
-                        include_stale=include_stale,
-                        query=task_query,
-                        repo_root=request_root,
-                    )
-                    # The query root was authorized before scanning. Revalidate the returned page before disclosure.
-                    if any(not self._task_matches_request(task, request_root) for task in page["tasks"]):
-                        self._send(409, {
-                            "success": False, "error": "repository scope changed during task paging",
-                            "terminal": True, "retryable": False,
-                        }); return
-                    response = {
-                        "success": True,
-                        "tasks": [task.to_dict() for task in page["tasks"]],
-                        "total_count": services_module.APP.agent_tasks.count(repo_root=request_root),
-                        "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE, repo_root=request_root),
-                        "global_total_count": services_module.APP.agent_tasks.count(),
-                        "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
-                        "count_scope": "repository",
-                        "root": request_root,
-                        "offset": offset,
-                        "limit": limit,
-                        "next_offset": page["next_offset"],
-                        "has_more": page["has_more"],
-                        "query_truncated": page["incomplete"],
-                    }
-                else:
-                    task_page = services_module.APP.agent_tasks.list_tasks(
-                        status=status_filter,
-                        limit=limit + 1,
-                        offset=offset,
-                        include_stale=include_stale,
-                        query=task_query,
-                    )
-                    has_more = len(task_page.tasks) > limit
-                    response = {
-                        "success": True,
-                        "tasks": [t.to_dict() for t in task_page.tasks[:limit] if not request_root or self._task_matches_request(t, request_root)],
-                        "total_count": services_module.APP.agent_tasks.count(),
-                        "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
-                        "offset": offset,
-                        "limit": limit,
-                        "next_offset": offset + min(len(task_page.tasks), limit),
-                        "has_more": has_more,
-                    }
-                    if task_page.query_truncated:
-                        response["query_truncated"] = True
+                from .agent_tasks import _task_matches_scope
+                from .http_scoped_tasks import page_scoped_tasks
+                def scoped_task_list(**kwargs):
+                    return services_module.APP.agent_tasks.list_tasks(**kwargs, include_counts=True)
+
+                page = page_scoped_tasks(
+                    scoped_task_list,
+                    lambda task: _task_matches_scope(task, request_root),
+                    status=status_filter,
+                    limit=limit,
+                    offset=offset,
+                    include_stale=include_stale,
+                    query=task_query,
+                    repo_root=request_root,
+                )
+                # The query root was authorized before scanning. Revalidate the returned page before disclosure.
+                if any(not self._task_matches_request(task, request_root) for task in page["tasks"]):
+                    self._send(409, {
+                        "success": False, "error": "repository scope changed during task paging",
+                        "terminal": True, "retryable": False,
+                    }); return
+                response = {
+                    "success": True,
+                    "tasks": [task.to_dict() for task in page["tasks"]],
+                    "total_count": page["total_count"],
+                    "active_count": page["active_count"],
+                    "global_total_count": services_module.APP.agent_tasks.count(),
+                    "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
+                    "count_scope": "repository",
+                    "root": request_root,
+                    "offset": offset,
+                    "limit": limit,
+                    "next_offset": page["next_offset"],
+                    "has_more": page["has_more"],
+                    "query_truncated": page["incomplete"],
+                }
                 self._send(200, response); return
             if path == "/api/agent-state/incidents":
                 if not getattr(services_module.APP, "agent_incidents", None) or not services_module.APP.agent_incidents.state_store.enabled:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
                 limit = int((query.get("limit") or [100])[0])
                 resolved_raw = (query.get("resolved") or [None])[0]
-                status_raw = (query.get("status") or [None])[0]
                 request_root = (query.get("root") or [""])[0]
-                if request_root in ("all", "__all__"):
-                    request_root = ""
-                if request_root:
-                    incidents = services_module.APP.agent_incidents.list_incidents(
-                        resolved=resolved_raw, limit=limit, status=status_raw, root=request_root,
-                    )
-                else:
-                    incidents = services_module.APP.agent_incidents.list_incidents(resolved=resolved_raw, limit=limit, status=status_raw)
-                self._send(200, {"success": True, "incidents": [i.to_dict() if hasattr(i, "to_dict") else i for i in incidents]}); return
+                if not request_root:
+                    self._send(400, {"success": False, "error": "canonical incident listing requires root", "terminal": True, "retryable": False}); return
+                from .http_post_agent_state import _canonical_project_incidents
+                try:
+                    incidents = _canonical_project_incidents(request_root, limit=limit)
+                except (OSError, ValueError) as exc:
+                    self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+                if resolved_raw is not None:
+                    resolved = str(resolved_raw).strip().lower() in {"true", "1", "yes"}
+                    incidents = [item for item in incidents if item.get("resolved") is resolved]
+                self._send(200, {"success": True, "incidents": incidents[:max(1, min(100, limit))]}); return
             if path == "/api/agent-state/memory":
                 if not getattr(services_module.APP, "agent_memory", None) or not services_module.APP.agent_memory.state_store.enabled:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
@@ -295,6 +281,17 @@ class HttpGetMixin:
                     if scope_val is None:
                         scope_val = services_module.AgentScope.GLOBAL
                     scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
+                    if scope_val is services_module.AgentScope.REPOSITORY:
+                        if not root_val:
+                            self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
+                        from .http_post_memory import _canonical_project_memory
+                        try:
+                            records = _canonical_project_memory(str(root_val), record_id=rec_id)
+                        except (OSError, ValueError) as exc:
+                            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+                        if not records:
+                            self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
+                        self._send(200, {"success": True, "record": records[0]}); return
                     if scope_val is services_module.AgentScope.TASK:
                         task_id_val = scope_id_val
                     elif scope_val is services_module.AgentScope.SESSION:
@@ -358,6 +355,17 @@ class HttpGetMixin:
                 if ambiguous_scope:
                     self._send(400, {"success": False, "error": "ambiguous memory scope identity", "terminal": True, "retryable": False}); return
                 scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
+                if scope_val is services_module.AgentScope.REPOSITORY:
+                    if not root_val:
+                        self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
+                    from .http_post_memory import _canonical_project_memory
+                    try:
+                        records = _canonical_project_memory(
+                            str(root_val), key=str(key_val or ""), query=str(query_val or ""), limit=limit_val,
+                        )
+                    except (OSError, ValueError) as exc:
+                        self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+                    self._send(200, {"success": True, "records": records}); return
                 if scope_val is services_module.AgentScope.TASK:
                     task_id_val = scope_id_val
                 elif scope_val is services_module.AgentScope.SESSION:
@@ -379,7 +387,15 @@ class HttpGetMixin:
                     limit=limit_val,
                     include_all_scopes=include_all_scopes,
                 )
-                self._send(200, {"success": True, "records": [r.to_dict() for r in records]}); return
+                records = [r for r in records if r.scope is not services_module.AgentScope.REPOSITORY]
+                serialized = [r.to_dict() for r in records]
+                if root_val:
+                    from .http_post_memory import _canonical_project_memory
+                    try:
+                        serialized.extend(_canonical_project_memory(str(root_val), limit=limit_val))
+                    except (OSError, ValueError) as exc:
+                        self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+                self._send(200, {"success": True, "records": serialized[:limit_val]}); return
             if path == "/api/agent-state/events":
                 agent_state = getattr(services_module.APP, "agent_state", None)
                 stream_id = (query.get("stream_id") or [""])[0]
@@ -557,8 +573,11 @@ class HttpGetMixin:
             if path == "/api/telemetry/timeline":
                 limit = (query.get("limit") or [100])[0]
                 before_id = (query.get("before_id") or [None])[0]
+                event_type = (query.get("event_type") or [None])[0]
                 try:
-                    page = services_module.APP.telemetry.get_timeline_page(limit, before_id=before_id)
+                    page = services_module.APP.telemetry.get_timeline_page(
+                        limit, before_id=before_id, event_type=event_type
+                    )
                 except (TypeError, ValueError):
                     raise
                 except Exception as exc:
@@ -601,11 +620,14 @@ class HttpGetMixin:
                 try:
                     trace_min_duration = int((query.get("min_duration_ms") or [0])[0])
                     trace_action = str((query.get("action") or [""])[0])
-                    if not 0 <= trace_min_duration <= 86_400_000 or len(trace_action) > 64:
+                    trace_request_id = str((query.get("request_id") or [""])[0]).strip()
+                    if (not 0 <= trace_min_duration <= 86_400_000 or len(trace_action) > 64
+                            or len(trace_request_id) > 160 or "\x00" in trace_request_id):
                         raise ValueError("trace filter outside allowed bounds")
                 except (TypeError, ValueError, OverflowError):
-                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000 and action of at most 64 characters", "terminal": True, "retryable": False}); return
+                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000, action of at most 64 characters, and request_id of at most 160 characters", "terminal": True, "retryable": False}); return
                 result = services_module.APP.debug_traces.list(
+                    request_id=trace_request_id,
                     kind=str((query.get("kind") or [""])[0]),
                     state=str((query.get("state") or [""])[0]),
                     agent=str((query.get("agent") or [""])[0]),
@@ -799,17 +821,19 @@ class HttpGetMixin:
                 if not canonical:
                     self._send(400, {"success": False, "error": "root is required for project configuration", "terminal": True, "retryable": False})
                     return
-                from .project_config import resolve_project_config
+                from .project_config import project_config_file_revision, resolve_project_config
                 try:
                     resolution = resolve_project_config(canonical)
                     settings = resolution.settings
                     config_file = services_module.Path(canonical) / ".local-ai.toml"
+                    config_revision = project_config_file_revision(canonical)
                     sources = list(getattr(resolution, "active_sources", getattr(resolution, "sources", ())))
                     self._send(200, {
                         "success": True,
                         "root": canonical,
                         "config_file": str(config_file),
                         "config_exists": config_file.is_file(),
+                        "config_revision": config_revision,
                         "sources": sources,
                         "settings": {
                             "exclude_paths": list(settings.exclude_paths),
@@ -1012,18 +1036,15 @@ class HttpGetMixin:
                 })
             except Exception:
                 pass
-
-    def _handle_dashboard_updates(self, *, mutate: bool = False) -> None:
-        # Existing dashboard callers remain compatible until cutover; native callers
-        # must be loopback, authenticated by normal host/origin checks, and not a browser.
+    def _handle_desktop_updates(self, *, mutate: bool = False) -> None:
         marker = self.headers.get("X-LocalAI-Client", "")
         desktop = marker == "desktop" and not self.headers.get("Origin") and not any(
             self.headers.get(name) for name in ("Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest")
         )
-        if not services_module._is_loopback_peer(self) or not (marker == "dashboard" or desktop):
+        if not services_module._is_loopback_peer(self) or not desktop:
             self._send(403, {"success": False, "error": "Update controls require the local desktop."})
             return
-        controller = getattr(services_module.APP, "dashboard_updates", None)
+        controller = getattr(services_module.APP, "desktop_updates", None)
         if controller is None:
             self._send(503, {"success": False, "error": "Update controls are unavailable."})
             return
@@ -1051,4 +1072,3 @@ class HttpGetMixin:
             self._send(503, {"success": False, "error": str(exc)})
         else:
             self._send(202, result)
-
