@@ -185,6 +185,7 @@ from .project_config import resolve_project_context
 from .state_paths import configured_state_dir
 from .agent_tasks import (
     CheckpointResponseBudgetError,  # noqa: F401
+    ConcurrentTaskUpdateError,  # noqa: F401
     CompletionGateError,  # noqa: F401
     GoalContract,
     TaskIdempotencyConflictError,  # noqa: F401

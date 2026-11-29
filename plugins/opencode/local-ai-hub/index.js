@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
+import { createRequire } from "node:module"
 import { StringDecoder } from "node:string_decoder"
 import path from "node:path"
 
@@ -9,6 +11,9 @@ const REQUEST_TIMEOUT_MS = 60000
 const HOOK_TIMEOUT_MS = 4000
 const MAX_HOOK_OUTPUT = 65536
 const MAX_STATIC_HOOKS = 4
+const MAX_HUB_ROUTE_BODY = 8 * 1024 * 1024
+const OPENCODE_CLIENT_INSTANCE_ID = randomUUID().replaceAll("-", "")
+export const opencodeClientInstanceID = OPENCODE_CLIENT_INSTANCE_ID
 const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "edit_file", "write_file", "replace"])
 const CORE_HUB_TOOLS = new Set([
   "local_ai_status",
@@ -31,6 +36,76 @@ export function selectHubTools(catalogTools) {
 
 export function usesNativeMcp(server) {
   return server?.nativeMcp === true
+}
+
+export function opencodeMcpCallParams(name, args, context) {
+  const params = { name, arguments: args }
+  const sessionID = context?.sessionID
+  if (typeof sessionID === "string" && sessionID.length > 0 && sessionID.length <= 256 && !sessionID.includes("\0")) {
+    params._meta = {
+      "ai.opencode/sessionID": sessionID,
+      "ai.opencode/clientInstanceID": OPENCODE_CLIENT_INSTANCE_ID,
+    }
+  }
+  return params
+}
+
+export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
+  if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
+  let hub
+  try { hub = new URL(configuredHubURL) } catch { throw new Error("invalid Local AI Hub route URL") }
+  if (hub.protocol !== "http:" || hub.hostname !== "127.0.0.1" || !hub.port ||
+      hub.username || hub.password || hub.pathname !== "/" || hub.search || hub.hash) {
+    throw new Error("Local AI Hub route URL must be an IPv4 loopback origin with an explicit port")
+  }
+  if (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096) {
+    throw new Error("OpenCode project root is unavailable for Hub auto routing")
+  }
+  const request = event.request
+  const url = new URL(request?.url ?? "")
+  const expectedURL = new URL("/api/chat/completions", hub.origin)
+  if (request.method !== "POST" || url.href !== expectedURL.href) {
+    throw new Error("Local AI Hub auto route endpoint did not match the configured provider")
+  }
+  if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+    throw new Error("Local AI Hub auto route requires a JSON request")
+  }
+  const reader = request.clone().body?.getReader()
+  if (!reader) throw new Error("Local AI Hub auto route request body is unavailable")
+  const chunks = []
+  let size = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MAX_HUB_ROUTE_BODY) {
+        await Promise.allSettled([reader.cancel(), request.body?.cancel()])
+        throw new Error("Local AI Hub auto route request exceeds the size limit")
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  let payload
+  try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) }
+  catch { throw new Error("Local AI Hub auto route request is not valid JSON") }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== "auto") {
+    throw new Error("Local AI Hub auto route model did not match the selected OpenCode model")
+  }
+  if (payload.root !== undefined && payload.root !== root) {
+    throw new Error("Local AI Hub auto route request contains a different repository root")
+  }
+  if (payload.root === root) return false
+  payload.root = root
+  const headers = new Headers(request.headers)
+  headers.delete("content-length")
+  event.request = new Request(request, { headers, body: JSON.stringify(payload) })
+  return true
 }
 
 export function opencodeEditedPath(tool, input) {
@@ -186,17 +261,68 @@ export function appendHubContextGuidance(event) {
 }
 
 export function openMcp(server) {
-  if (!server || !Array.isArray(server.command) || server.command.length !== 3 ||
-      typeof server.command[0] !== "string" || !path.isAbsolute(server.command[0]) ||
-      server.command[1] !== "-m" || server.command[2] !== "local_ai_hub.mcp_server" ||
+  const command = server?.command
+  const isHubModule = Array.isArray(command) && command.length === 3 &&
+    typeof command[0] === "string" && path.isAbsolute(command[0]) &&
+    command[1] === "-m" && command[2] === "local_ai_hub.mcp_server"
+  const isPipeAdapter = Array.isArray(command) && command.length === 3 &&
+    typeof command[0] === "string" && path.isAbsolute(command[0]) &&
+    typeof server?.cwd === "string" && path.isAbsolute(server.cwd) &&
+    typeof command[1] === "string" && path.isAbsolute(command[1]) &&
+    path.resolve(command[1]) === path.resolve(server.cwd, "tools", "opencode_pipe_mcp.cjs") &&
+    typeof command[2] === "string" && /^[1-9][0-9]{0,4}$/.test(command[2]) && Number(command[2]) <= 65535
+  if ((!isHubModule && !isPipeAdapter) ||
       typeof server.cwd !== "string" || !path.isAbsolute(server.cwd) ||
       !server.environment || typeof server.environment !== "object" || Array.isArray(server.environment) ||
-      Object.entries(server.environment).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string" || v.includes("\0"))) {
+      Object.entries(server.environment).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string" || v.includes("\0")) ||
+      (isPipeAdapter && Object.keys(server.environment).length > 0)) {
     throw new Error("invalid local MCP adapter configuration")
+  }
+  if (isPipeAdapter) {
+    const { forwardMcpMessage } = createRequire(import.meta.url)(command[1])
+    if (typeof forwardMcpMessage !== "function") throw new Error("managed MCP pipe client is unavailable")
+    const pending = new Set()
+    let nextId = 0
+    let closed = false
+    async function request(method, params, signal) {
+      if (closed || pending.size >= MAX_PENDING) throw new Error("MCP adapter is unavailable or busy")
+      if (signal?.aborted) throw new Error("MCP request cancelled")
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      signal?.addEventListener("abort", abort, { once: true })
+      if (signal?.aborted) controller.abort()
+      pending.add(controller)
+      try {
+        const response = await forwardMcpMessage(Number(command[2]), {
+          jsonrpc: "2.0", id: ++nextId, method, params,
+        }, controller.signal)
+        if (response.error !== undefined) throw new Error("MCP request failed")
+        if (!Object.hasOwn(response, "result")) throw new Error("invalid MCP response")
+        return response.result
+      } finally {
+        pending.delete(controller)
+        signal?.removeEventListener("abort", abort)
+      }
+    }
+    return {
+      request,
+      notify(method) {
+        if (closed) throw new Error("MCP adapter is unavailable")
+        if (!["notifications/initialized", "notifications/cancelled"].includes(method)) {
+          throw new Error("unsupported MCP notification")
+        }
+      },
+      async stop() {
+        if (closed) return
+        closed = true
+        for (const controller of pending) controller.abort()
+      },
+    }
   }
   const child = spawn(server.command[0], server.command.slice(1), {
     cwd: server.cwd, env: { ...process.env, ...server.environment }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
   })
+  const exited = new Promise(resolve => child.once("close", resolve))
   child.stderr.resume()
   const decoder = new StringDecoder("utf8")
   const pending = new Map()
@@ -204,7 +330,7 @@ export function openMcp(server) {
   let nextId = 0
   let closed = false
   function stop(reason = "MCP adapter stopped") {
-    if (closed) return
+    if (closed) return exited
     closed = true
     for (const item of pending.values()) item.reject(new Error(reason))
     pending.clear()
@@ -212,6 +338,7 @@ export function openMcp(server) {
     child.stdout.destroy()
     child.stderr.destroy()
     child.kill()
+    return exited
   }
   function consume(chunk) {
     buffer += decoder.write(chunk)
@@ -316,6 +443,7 @@ export default {
       let postEditRegistration = null
       let permissionRegistration = null
       let contextRegistration = null
+      let routeRegistration = null
       if (typeof ctx.session?.hook === "function") {
         try {
           contextRegistration = await ctx.session.hook("context", event => {
@@ -324,6 +452,12 @@ export default {
         } catch (error) {
           console.error("Local AI Hub OpenCode context hook registration failed", error)
         }
+      }
+      if (ctx.options?.hubURL !== undefined) {
+        if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
+        routeRegistration = await ctx.session.hook("http.request", async event => {
+          await routeHubAutoModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
+        }, { providerID: "local-ai-hub" })
       }
       if (typeof ctx.tool?.hook === "function") {
         const activeStaticHooks = { count: 0 }
@@ -365,7 +499,7 @@ export default {
               input: tool.inputSchema,
               options: { codemode: false },
               execute: async (args, context) => ({
-                content: JSON.stringify(await mcp.request("tools/call", { name: tool.name, arguments: args }, context?.signal))
+                content: JSON.stringify(await mcp.request("tools/call", opencodeMcpCallParams(tool.name, args, context), context?.signal))
               }),
             })
           }
@@ -377,7 +511,7 @@ export default {
             description: tool.description,
             parameters: tool.inputSchema,
             execute: async (args, context) => ({
-              content: JSON.stringify(await mcp.request("tools/call", { name: tool.name, arguments: args }, context?.signal))
+              content: JSON.stringify(await mcp.request("tools/call", opencodeMcpCallParams(tool.name, args, context), context?.signal))
             }),
           })
         }
@@ -386,6 +520,7 @@ export default {
         try { await postEditRegistration?.dispose?.() } catch {}
         try { await permissionRegistration?.dispose?.() } catch {}
         try { await contextRegistration?.dispose?.() } catch {}
+        try { await routeRegistration?.dispose?.() } catch {}
         mcp?.stop()
       }
     } catch (error) {

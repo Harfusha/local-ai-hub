@@ -386,7 +386,8 @@ class HttpAuthorizationMixin:
             if path == "/api/agent-state/verification" and action not in services_module._AGENT_VERIFICATION_ACTIONS:
                 raise services_module.RequestBodyError("unknown verification action")
             if path == "/api/agent-state/verification" and action == "project_command":
-                if set(payload) != {"action", "root", "task_id", "session_id", "alias"}:
+                required_fields = {"action", "root", "task_id", "session_id", "alias"}
+                if frozenset(payload) not in {frozenset(required_fields), frozenset(required_fields | {"attempt_fence"})}:
                     raise services_module.RequestBodyError("project_command requires exactly root, task_id, session_id and alias")
                 for field in ("root", "task_id", "session_id", "alias"):
                     required_text(field, maximum=4096 if field == "root" else 256)

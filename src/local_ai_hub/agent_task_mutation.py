@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+import hashlib
+import json
 from pathlib import Path
+import re
 import time
 from typing import Any
 import uuid
@@ -12,6 +15,7 @@ from .agent_task_models import (
     TaskCheckpoint,
     TaskState,
     TaskStatus,
+    ConcurrentTaskUpdateError,
     _canonical_repository_root,
     _preserve_checkpoint_memory_state,
     _task_scope_root,
@@ -21,6 +25,13 @@ from .agent_task_models import (
 TaskStore = None
 
 
+def _checkpoint_revision(checkpoint: TaskCheckpoint) -> str:
+    serialized = json.dumps(
+        checkpoint.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
+
+
 class TaskMutationMixin:
     def checkpoint(
         self,
@@ -28,6 +39,7 @@ class TaskMutationMixin:
         checkpoint: TaskCheckpoint,
         *,
         response_budget_tokens: int | None = None,
+        expected_revision: str | None = None,
         capture_files: bool = False,
         actor: str = "agent",
         idempotency_key: str = "",
@@ -40,9 +52,16 @@ class TaskMutationMixin:
             or response_budget_tokens < 1
         ):
             raise ValueError("response_budget_tokens must be a positive integer")
+        if expected_revision is not None and (
+            not isinstance(expected_revision, str)
+            or re.fullmatch(r"[0-9a-f]{64}", expected_revision) is None
+        ):
+            raise ValueError("expected_revision must be a lowercase SHA-256 checkpoint digest")
         current = self.get(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        if expected_revision is not None and _checkpoint_revision(current.checkpoint) != expected_revision:
+            raise ConcurrentTaskUpdateError("task checkpoint changed; reload and retry")
 
         checkpoint = _preserve_checkpoint_memory_state(
             current.checkpoint.state_data,

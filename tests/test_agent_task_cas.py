@@ -153,6 +153,62 @@ def test_competing_checkpoint_updates_use_compare_and_set(tmp_path):
     assert [event.kind for event in events].count("task.checkpointed") == 1
 
 
+def test_checkpoint_revision_cas_is_shared_by_independent_task_stores(tmp_path):
+    from local_ai_hub.agent_task_mutation import _checkpoint_revision
+
+    db_path = tmp_path / "agent-state.sqlite3"
+    first = TaskStore(AgentStateStore(db_path))
+    task = first.create(
+        GoalContract(goal="Independent store checkpoint CAS"),
+        ScopeContext(repository_id="repo-1", session_id="session-1", task_id="shared-cas"),
+        task_id="shared-cas",
+    )
+    second = TaskStore(AgentStateStore(db_path))
+    revision = _checkpoint_revision(task.checkpoint)
+    barrier = Barrier(2)
+
+    def synchronize_read(store):
+        original_get = store.get
+
+        def get(task_id):
+            snapshot = original_get(task_id)
+            if task_id == "shared-cas":
+                barrier.wait(timeout=3)
+            return snapshot
+
+        store.get = get
+        return original_get
+
+    first_get = synchronize_read(first)
+    second_get = synchronize_read(second)
+
+    def checkpoint(store, phase):
+        try:
+            return store.checkpoint(
+                "shared-cas",
+                TaskCheckpoint(phase=phase),
+                expected_revision=revision,
+                actor="opencode-local",
+                idempotency_key=f"checkpoint-{phase}",
+            )
+        except ConcurrentTaskUpdateError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda item: checkpoint(*item), ((first, "one"), (second, "two"))))
+
+    first.get = first_get
+    second.get = second_get
+    successes = [outcome for outcome in outcomes if not isinstance(outcome, Exception)]
+    conflicts = [outcome for outcome in outcomes if isinstance(outcome, ConcurrentTaskUpdateError)]
+    assert len(successes) == 1
+    assert len(conflicts) == 1
+    stored = first.get("shared-cas")
+    assert stored is not None and stored.checkpoint.phase in {"one", "two"}
+    events = first.state_store.events(stream_id="task:shared-cas")
+    assert [event.kind for event in events].count("task.checkpointed") == 1
+
+
 def test_competing_complete_calls_use_compare_and_set(tmp_path):
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)

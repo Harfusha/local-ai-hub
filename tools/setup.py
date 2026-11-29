@@ -717,7 +717,9 @@ def sync_opencode_plugin_config(
         "timeout": {"startup": 60000, "catalog": 60000},
     }
     desired = [
-        {"package": str(plugin_root), "options": {"server": server}},
+        {"package": str(plugin_root), "options": {
+            "server": server, "hubURL": f"http://127.0.0.1:{hub_port}",
+        }},
         {"package": str(goal_root), "options": {
             "hubURL": f"http://127.0.0.1:{hub_port}", "actor": "opencode-local",
         }},
@@ -748,6 +750,12 @@ def sync_opencode_plugin_config(
             # still lowers the effective context when live VRAM is unknown/low.
             "limit": {"context": _opencode_model_context_limit(model_id, models_cfg, execution_cfg), "output": 2048},
         }
+    provider_models["auto"] = {
+        "name": "Local AI Hub / Auto",
+        "modelID": "auto",
+        "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+        "limit": {"context": _opencode_model_context_limit(preferred_model, models_cfg, execution_cfg), "output": 2048},
+    }
     desired_provider = {
         "name": "Local AI Hub",
         "package": "@opencode/ai/providers/openai-compatible",
@@ -3337,6 +3345,16 @@ def provider_integration_status(
             configured = "selected_for_manual_install"
         else:
             configured = "no_components_configured"
+        lifecycle = {
+            "proposed": "selected_for_setup" if selected else "not_selected",
+            "generated": "not_observed_by_setup",
+            "configured": configured,
+            "installed": "not_observed_by_setup",
+            "trusted": "host_controlled_not_observed",
+            "connected": "not_probed_by_setup",
+            "visible": "not_probed_by_setup",
+            "runtime_verified": "not_run",
+        }
         report[name] = {
             "selected_for_setup": selected,
             "configured": configured,
@@ -3349,6 +3367,7 @@ def provider_integration_status(
             "trust": "host_controlled_not_observed",
             "connection": "not_probed_by_setup",
             "runtime_verification": "not_run",
+            "lifecycle": lifecycle,
         }
     return report
 

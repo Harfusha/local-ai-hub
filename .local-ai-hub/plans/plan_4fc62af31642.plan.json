@@ -41,7 +41,7 @@
         "Generated API coverage and agent instructions match actual enabled provider/tool inventory; no provider is described as supported beyond its implemented surface.",
         "Focused checks cover changed decision paths and host adapters; live handshake status is recorded separately for each available provider."
       ],
-      "blocker": "No actual provider handshake has been verified in this task. The prior Hub plan explicitly deferred concrete adapters; current user steering overrides that deferral. The local Laya service is available but the runtime status read reports model_resident=false.",
+      "blocker": "Focused source tests pass: OpenCode plugin 12/12; Codex plugin hooks, Antigravity hook and Laya active gateway 8/8; shared Laya decisions, advisory gate and coordinator 94/94. These tests prove local source behavior only; provider-specific live handshakes, actual Laya recommendation consumption, and runtime observations remain unverified.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -69,7 +69,7 @@
       "depends_on": [],
       "description": "User explicitly expanded scope from Codex/Antigravity endpoint routing to full active Laya use and complete integration of every provider enabled/advertised by Local AI Hub. Implement one shared local Laya service, consistent MCP and generated instruction routes, current provider plugin/hook/setup formats, truthful per-provider capability and handshake status. Concrete client adapters are now in scope. Preserve deterministic permissions, host trust/approval, bounded privacy, and fallback contracts.",
       "kind": "code",
-      "next_action": "Inventory provider setup/manifests/hooks/skills and all Laya callers; then implement active Laya routing and current provider packaging in independently verifiable units.",
+      "next_action": "Inspect current Hub provider-context and Laya decision dispatch contracts; add only focused tests if a source-backed gap exists. Keep live provider/model acceptance gated on fresh runtime receipts and safe GPU admission.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-23-laya-full-provider-integration.md",
@@ -102,7 +102,7 @@
         "Focused tests cover changed config, routing, lifecycle/recovery, receipts, GPU fencing and sandbox behavior; final acceptance separately records a real local-model and GPU run, live client handshake, installation state, and sandbox evidence."
       ],
       "accountable_role": "primary_agent",
-      "blocker": "Current default OpenCode profile still lacks a Hub native MCP entry, provider and default local model; the running service/config were preserved. Prior isolated OpenCode 2.2.5 evidence includes a real Gemma 4 12B Code Mode execute with successful Hub repository search (21 results, req_e988cc7121ac), but exact symbol lookup and task/checkpoint/resume/cancel/receipt flow remain unverified. Current readiness: Hub/Ollama online, no resident model, reservation free, 11,738 MiB free, but Hub VRAM telemetry is stale/unknown (sample_pending), so 128K/Q4 KV inference is not admitted. Focused source checks passed 167 Python tests (1 platform skip) and 14 Node tests. AppContainer + pipe + fake-model internal transport tests pass, but production snapshot/path-race/cleanup and atomic cross-process GPU fencing are not closed; managed launcher remains disabled.",
+      "blocker": "Windows AppContainer transport suite passed: tests/test_opencode_appcontainer.py 5 passed, 1 skipped; tests/test_opencode_pipe_windows_e2e.py 17 passed in 43.03 s. This proves isolated Windows AppContainer pipe transactions only; managed live OpenCode/plugin handshake and real Hub local_ai_status receipt remain unverified. Current Hub reports gpu_admission_state=unknown and vram_pressure=unknown; no model run.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -123,7 +123,7 @@
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
-      "next_action": "Resolve Hub MCP visibility in the generated isolated profile and prove current OpenCode tool catalog plus a read-only indexed Hub action; then wire the isolated managed profile install with exact rollback. Implement and verify task lifecycle/checkpoint/recovery/receipt paths and cross-process GPU admission before enabling launch. Re-sample live telemetry only for the inference decision; run the Gemma 128K/Q4 KV session only after fresh Hub admission and VRAM qualification. Keep user profile and service untouched.",
+      "next_action": "Keep launcher fail-closed. Continue source-only review of managed plugin-to-pipe path and targeted tests; do not retry live status/network. Perform target Gemma OpenCode acceptance only after fresh safe GPU admission and capacity evidence.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",

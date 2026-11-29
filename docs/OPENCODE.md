@@ -23,6 +23,19 @@ passes a repository search through the authenticated named-pipe bridge to a
 fake Hub using a test-only restricted credential. The exact brief status URL is
 also permitted by the restricted profile and tested through the fake Hub. This
 is not live Hub, installed-runtime, or GPU acceptance.
+The bounded MCP pipe now optionally advertises `local_ai_repo` with only
+`action=search`, `query`, and `limit`; the client cannot choose a root. Its
+Windows AppContainer regression invokes the real `mcp_server` repository tool
+through the host callback and `HubClient(auto_start=False)`, then checks the
+fixed lexical `/api/search` request against a fake HTTP server. Targeted checks
+passed: `tests/test_opencode_appcontainer.py` plus selected broker cases (13
+passed, 1 skipped), and
+`tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler`
+(1 passed). Broker tests also reject malformed OpenCode client identity and
+turn oversized results into bounded JSON-RPC errors (included in the latest
+10-test focused run). This proves only the isolated test callback path; a production
+launcher caller, live Hub, OpenCode UI handshake, model, and GPU remain
+unverified. The launcher remains fail-closed.
 In a separate offline test, OpenCode 2.2.5 loaded the MCP configuration but
 did not expose the server to the model; `mcp list` reported no configured
 servers. A test-only plugin using `ctx.mcp.transform` also failed to expose the
@@ -350,10 +363,10 @@ claiming that configuration as a working replacement on this machine, not LPAC
 on every Windows installation. No broader network capability or system ACL
 change was applied to force the probe to work.
 The generator can also build a per-launch V2 configuration with the Hub
-provider, `local-builder`, MCP and the `/goal` plugin. Its provider policy
+provider, `local-builder`, MCP and the `/local-ai-goal` plugin. Its provider policy
 denies other model providers and it references credentials through environment
 variables. An isolated OpenCode 2.2.5 run used this config with a fake backend;
-`/goal` appeared after asynchronous plugin initialization. Setup does not yet
+`/local-ai-goal` appeared after asynchronous plugin initialization. Setup does not yet
 install or launch this configuration. Provider policy alone does not prohibit
 network access through arbitrary tools or prove complete local-only isolation.
 The local profile rejects model names ending in `:cloud` or `-cloud` before
@@ -508,7 +521,7 @@ Hub bind is exactly `127.0.0.1`; it preserves unrelated plugins and is
 idempotent. Focused setup tests cover that merge and reject a non-loopback bind.
 This source change has not yet been applied to the live OpenCode profile. A
 private OpenCode 2.2.5 server loaded its source and
-registered `/goal`. A separate isolated probe created a real session and persisted
+registered `/local-ai-goal`. A separate isolated probe created a real session and persisted
 and recovered a paused controller state using OpenCode's plugin storage; its
 prompt was stubbed, so a complete real-agent workflow remains unverified.
 On 2026-11-25, the current setup helper generated an isolated profile from a
@@ -577,7 +590,7 @@ An isolated fake-model test also paused a goal, stopped and restarted the
 OpenCode server, and resumed the same persisted task to its turn limit. This
 does not establish recovery from an unknown request outcome or concurrent
 process safety.
-`opencode run '/goal ...'` sends ordinary prompt text in the
+`opencode run '/local-ai-goal ...'` sends ordinary prompt text in the
 tested version; use the registered command in the TUI or the session command
 API instead. This does not establish actual local-model or GPU behavior.
 An existing task must match the goal, ordered criteria, owner, project root and
@@ -585,7 +598,7 @@ session before prompting; its binding is checked again before completion.
 An unverified binding blocks continuation and can be rechecked on resume.
 With explicit acceptance criteria, the controller can create a task or bind an
 existing task ID. A real HTTP test confirmed creation with the expected owner,
-session and criteria. After unconfirmed task creation, `/goal resume` checks
+session and criteria. After unconfirmed task creation, `/local-ai-goal resume` checks
 the existing task's exact binding before continuing; it does not repeat the
 creation. Missing or mismatched task evidence leaves the goal blocked. An
 isolated real Hub HTTP test simulated losing the creation response after a
@@ -596,10 +609,10 @@ is unknown and needs operator inspection; automatic recovery is not implemented.
 Before submitting a continuation, the controller records an unknown prompt
 admission, explicit message ID and delivery mode in its durable storage, and
 clears them only after the returned ID, session, type and text all match. On
-`/goal resume`, a blocked admission can be reconciled to `PAUSED` only when the
+`/local-ai-goal resume`, a blocked admission can be reconciled to `PAUSED` only when the
 task binding matches, the current context contains the exact prompt followed by
 exactly one successful idle with no intervening user prompt, and the session reports a
-successful idle. A second `/goal resume` is needed to continue. Missing,
+successful idle. A second `/local-ai-goal resume` is needed to continue. Missing,
 compacted or ambiguous history stays blocked; recovery does not send a prompt
 or establish goal completion. Focused tests cover pause races and a real
 OpenCode 2.2.5 history with a fake model; task binding in that history test was
@@ -607,7 +620,7 @@ stubbed. Cross-process controller exclusion and an actual model remain unverifie
 An isolated OpenCode server with a fake provider also accepted a repeated
 prompt ID without a second main model request. A separate file-backed process
 exit test remains blocked when matching recovery history is unavailable.
-The goal command now exposes `/goal cancel`. It calls OpenCode's session
+The goal command now exposes `/local-ai-goal cancel`. It calls OpenCode's session
 interrupt API, pauses only after a confirmed interruption, and records
 `BLOCKED` with unknown outcome when interruption is not confirmed. Two focused
 controller tests cover confirmed and unconfirmed responses. An isolated
@@ -628,7 +641,9 @@ restricted provider credential and a 32-hex `X-LocalAI-Request-ID`; the durable
 journal rejects or replays duplicates rather than running them twice. The task
 binding and project rules must require the alias, and the broker must classify
 its exact configured command as allowed replay-safe validation. The broker runs
-it without cache and owns any receipt. A real Hub and isolated pytest project
+it without cache and owns any receipt. Session-bound project commands and
+receipt mutations also require the current task-scoped fencing token returned
+by `claim`; missing or stale tokens fail closed. A real Hub and isolated pytest project
 test covered successful and failing commands, replay, conflicting IDs, missing
 journal and wrong session. The plugin exposes `goal_verify` as a direct model
 tool with a single configured alias; it checks shell permission and the current
@@ -905,7 +920,7 @@ plan revision `bf7a1116315da179a19b3eb92de541889612643dea60ffac409ab8162ee52845`
 
 ### Lifecycle pause hardening — 2026-11-25
 
-Review found that `/goal pause` aborted only the controller's local signal and
+Review found that `/local-ai-goal pause` aborted only the controller's local signal and
 could leave the OpenCode session running. It now requests session interruption
 before persisting `PAUSED`; an unconfirmed interruption records `BLOCKED` with
 unknown outcome. Already terminal or paused goals return without interrupting
@@ -1191,13 +1206,14 @@ not invoke a Hub tool. The isolated server and its children were stopped and
 cleanup was confirmed. A separate direct MCP handshake previously listed
 seven Hub tools; that is not evidence that this OpenCode session invoked them.
 
-The current user config still has the Hub plugin and its local server options,
-but its native `mcp.servers` list contains only `scan2cad` and it has no local
-Hub provider entry or default model. The plugin configuration may expose Hub
-tools independently of `mcp list`; this has not been observed in a live session.
-The running user service and config remain unchanged.
+At the time of this 2026-11-26 probe, the user config had the Hub plugin and
+its local server options, but its native `mcp.servers` list contained only
+`scan2cad` and it had no local Hub provider entry or default model. The plugin
+configuration may expose Hub tools independently of `mcp list`; this had not
+been observed in that live session. That probe left the running user service
+and config unchanged.
 
-Current inference readiness is not a Gemma test slot: Hub reports
+Then-current inference readiness was not a Gemma test slot: Hub reported
 `qwen2.5-coder:7b-instruct-q4_K_M` active, Ollama reports it at 16,384 context
 and 100% GPU, and `nvidia-smi` reports 6,501 MiB free. No Gemma request was
 started. Real model/context admission and a model-driven OpenCode Hub tool call
@@ -1214,10 +1230,617 @@ Prior isolated evidence does include a real Gemma 4 12B Code Mode `execute` call
 
 ### Existing profile upgrade and OpenCode V2 runtime retest — 2026-11-26
 
-The current user OpenCode config is `C:\Users\Adam\.config\opencode\opencode.json`. It contains the Hub plugin and `local-builder`, but its MCP servers contain only `scan2cad`; it has no Local AI Hub provider/default model and does not register the goal lifecycle plugin. The installed config file was not changed.
+At 2026-11-26, `C:\Users\Adam\.config\opencode\opencode.json` contained the Hub plugin and `local-builder`, but its MCP servers contained only `scan2cad`; it had no Local AI Hub provider/default model and did not register the goal lifecycle plugin. That setup probe did not change the installed config file.
 
 Setup now refreshes exactly one existing Hub plugin entry in `opencode.json` through `sync_opencode_plugin_config`; this adds the current native MCP entry, goal plugin and Hub provider/model while preserving unrelated entries. It leaves JSONC and multiple-config cases untouched. The new regression test failed before this branch change and passed after it. `python -m pytest tests/test_setup.py -q` passes 110 tests; the preceding focused sandbox/gateway suite passes 167 tests with one platform skip, and the plugin/lifecycle Node suite passes 14/14.
 
 A disposable profile generated by the setup helper was read by OpenCode 2.2.5. `debug config` showed the Hub MCP server, `local-ai-hub` provider, Gemma 4 12B model at context 131072, `local-builder`, Hub agent, and both plugins. Despite that parsed config, `opencode mcp list` returned `No MCP servers configured`, and authenticated `GET /api/mcp` returned an empty `data` list. This is a live config-versus-runtime discrepancy; it does not prove tool visibility or a current-session Hub call. The candidate service was stopped and its port closed. No model request ran.
+The current official [OpenCode MCP configuration](https://opencode.ai/docs/mcp-servers/) uses the same `mcp.servers.<name>` shape and documents local `type`, `command`, `cwd`, `environment`, `codemode`, and `timeout` fields. Source inspection found no schema mismatch in the Hub-generated server entry, so no speculative config change was made. The isolated CLI reproduction is recorded in the 2026-11-29 checkpoint below; it does not establish the cause or predict non-standalone UI behavior. The live user profile remains untouched.
 
 Current Hub readiness changed during this check: Ollama has `qwen2.5-coder:7b-instruct-q4_K_M` resident at 16,384 context and 100% GPU. Hub reports `inference_active`, reservation `internal`, and nominal pressure from a previous sample; telemetry is currently `sample_pending`. This is not a Gemma test window. I left the model and shared service running.
+
+### Focused source checkpoint — 2026-11-28
+
+Current targeted checks in the integration worktree:
+
+- `node --test plugins/opencode/local-ai-hub/index.test.js` — 12 passed. The
+  Hub auto-route now compares the parsed media type exactly with
+  `application/json`, rejecting `application/jsonp` while allowing parameters.
+- `node --test tests/js/opencode_goal_cancel.test.mjs tests/js/opencode_goal_transport.test.mjs`
+  — 15 passed, including task/session binding, fencing, pending completion
+  recovery and cancellation behavior.
+- `python -m pytest tests/test_agent_task_query.py::test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence tests/test_agent_task_query.py::test_opencode_mcp_resume_round_trips_through_hub_with_session_fence tests/test_agent_state_transport.py::test_http_project_command_requires_current_task_attempt_fence tests/test_agent_tasks.py::test_checkpoint_idempotency_replay_requires_same_actor -q --tb=short --show-capture=no`
+  — 4 passed. The claim test injects a bounded test memory snapshot and proves
+  task creation stores the required initial `memory_audit`; this is test
+  evidence, not a live memory backend receipt.
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler -q --tb=short --show-capture=no`
+  — 1 passed. It executes the real `_local_ai_status` handler through the
+  AppContainer MCP pipe with `HubClient(auto_start=False)` and a test HTTP
+  server; it does not contact a live Hub.
+- `python -m pytest tests/test_opencode_gateway.py tests/test_setup.py::test_opencode_provider_uses_reasoning_model_when_general_role_is_implicit tests/test_setup.py::test_opencode_provider_prefers_explicit_opencode_model_without_changing_other_roles -q --tb=short --show-capture=no`
+  — 12 passed; no inference was started.
+- `python -m pytest tests/test_setup.py::test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_others tests/test_setup.py::test_opencode_goal_plugin_refuses_non_loopback_hub_endpoint tests/test_setup.py::test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config -q --tb=short --show-capture=no`
+  — 3 passed, covering isolated setup preservation, loopback enforcement and
+  exact rollback.
+- `git diff --check` on the focused files — exit 0.
+
+Managed OpenCode E2E remains unverified. The latest run of
+`test_managed_session_bridge_and_opencode_profile_boundary` failed during MCP
+`initialize` with `ECONNRESET` and a listener `BrokenPipeError`. A direct Node
+HTTP probe through the same AppContainer bridge passed. Other attempts completed
+MCP `initialize` and `tools/list` but did not produce the model's Hub tool call.
+The corrected Code Mode alias has not completed an E2E run. Do not treat the
+fake handler or pipe tests above as installed-profile or live-Hub acceptance.
+
+No full suite, live OpenCode profile change, service restart, real Hub status
+request, target-model inference, GPU admission test, or launcher activation was
+performed. The managed launcher remains fail-closed; real-model, GPU fencing,
+production sandbox, live MCP visibility, and authentic task/receipt acceptance
+remain open.
+
+### Follow-up source validation — 2026-11-28
+
+Fresh focused checks: `node --test plugins/opencode/local-ai-hub/index.test.js
+tests/js/opencode_pipe_mcp.test.mjs` — 15 passed;
+`python -m pytest tests/test_opencode_pipe_broker.py -q --tb=short
+--show-capture=no` — 39 passed; goal lifecycle Node tests — 15 passed; four
+task/session fencing Python tests — 4 passed; `git diff --check` — exit 0.
+These validate source contracts and isolated transport only.
+
+Current source search found `ManagedAppContainerProcessSession` and
+`start_pipe_listener` only in `src/local_ai_hub/opencode_appcontainer.py`; no
+production setup/launcher caller exists in `src` or `tools`. The CLI entrypoint
+`tools/opencode_local.py` still exits disabled with an explicit sandbox/GPU/
+cleanup blocker. Keep it fail-closed until the actual launcher, filesystem and
+network boundary, live OpenCode internal transport, real Hub status handler,
+GPU admission, and kill-on-close cleanup are wired and verified. No live profile,
+service, Hub, model, or GPU activity was used here.
+
+### Managed OpenCode MCP follow-up — 2026-11-28
+
+The isolated OpenCode 2.2.5 AppContainer E2E now starts `opencode serve`, waits
+for `GET /api/mcp` to report `local-ai-hub` connected, then runs the CLI against
+that server. Its temporary config uses native MCP with `codemode: false` and
+allows only read-only `local-ai-hub_local_ai_status`. OpenCode completed the
+status tool call through the authenticated named-pipe bridge and the test
+callback. This avoids the standalone CLI startup race; it does not validate the
+default Code Mode route.
+
+Fresh focused receipts:
+
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_session_bridge_and_opencode_profile_boundary -q --tb=short --show-capture=no`
+  — 1 passed.
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler -q --tb=short --show-capture=no`
+  — 1 passed. This uses `_local_ai_status`, `HubClient(auto_start=False)`, and
+  an isolated test HTTP server; it does not reach the live Hub.
+- `node --test tests/js/opencode_pipe_mcp.test.mjs` — 4 passed.
+- `python -m pytest tests/test_opencode_pipe_broker.py -q --tb=short --show-capture=no`
+  — 40 passed.
+- Focused `git diff --check` — exit 0.
+
+No full suite, live profile, service restart, live Hub receipt, real-model
+inference, or GPU admission ran. The production launcher remains fail-closed;
+production caller wiring, default Code Mode, production sandbox, GPU fencing,
+and authentic task/receipt acceptance remain unverified.
+
+### Fail-closed launcher diagnostic — 2026-11-28
+
+`tools/opencode_local.py` now names five concrete blockers instead of one
+summary: no verified project filesystem grant; ProcessContainer `EACCES` for
+OpenCode's local client/server transport and no verified production outbound
+deny; no fresh GPU admission/capacity/shutdown-owner receipt; no production caller for
+`ManagedAppContainerProcessSession` or real process-tree cleanup receipt; and
+no live Hub MCP tool receipt. Source search confirms there is no production
+caller in `src` or `tools` outside the class definition. The launcher still
+returns exit code 2 before starting any process.
+
+Reachability check confirms `tools/opencode_pipe_mcp.cjs` is referenced only
+by pipe tests, not by setup, the OpenCode plugin, or launcher. It proves the
+isolated test bridge but is not production MCP wiring; keep launcher disabled
+until the managed caller and security boundary are implemented and accepted.
+
+Focused check: `python -m pytest tests/test_opencode_local_launcher.py -q
+--tb=short --show-capture=no` — 2 passed; focused `git diff --check` — exit 0.
+
+### Managed pipe MCP wiring recheck — 2026-11-29
+
+Source still has no production caller for `tools/opencode_pipe_mcp.cjs`: setup
+registers the ordinary Hub MCP command, while `tools/opencode_local.py` exits
+with code 2 before launching a process. The pipe broker always advertises
+`local_ai_status` and conditionally exposes only `local_ai_repo(search)` when a
+trusted host callback is provided; the client cannot select the repository
+root. A Windows AppContainer test now drives that callback through the real
+`mcp_server` repository handler and `HubClient(auto_start=False)` against a
+fake HTTP backend. No production callback or launcher registration exists, so
+this remains test-only wiring, not the full Hub tool catalog.
+
+Focused receipts: `node --test tests/js/opencode_pipe_mcp.test.mjs` (4 passed),
+the launcher fail-closed test (2 passed), and
+`tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler`
+(1 passed). The AppContainer test calls `_local_ai_status` and the real
+`local_ai_repo(search)` MCP handler through `HubClient(auto_start=False)` against
+an isolated test HTTP server. It proves the test pipe/MCP dispatch only, not
+production setup, live Hub status, a real OpenCode UI session, or model/GPU
+acceptance. Launcher remains fail-closed.
+
+### Task resume source trace — 2026-11-28
+
+The MCP `task_resume` route adds the current OpenCode `session_id` and cached
+attempt fence before `HubClient.coord`; that client maps it to the task resume
+API. The HTTP task handler checks task/session binding, validates and renews the
+fence, and wraps `TaskStore.resume` in the fenced attempt guard. No source-level
+dispatch mismatch was found. Focused receipts: the in-process MCP-to-task-API
+round trip with a session fence passed (1 test), and OpenCode pending resume
+reconciliation passed (1 Node test). Both are isolated source tests, not live
+Hub acceptance. The previously observed live `task_resume` HTTP 500 remains
+unexplained because its exact response payload is not present in this
+checkpoint; no retry was made.
+
+### Task lease renewal regression — 2026-11-29
+
+Fenced HTTP task and verification operations now return their renewed attempt
+fence to the same caller. The OpenCode MCP coordination cache adopts only a
+same-identity fence with a later finite expiry and removes the fence from the
+model-visible result. The goal transport applies the same identity/expiry check;
+it also reads bounded error bodies so a known non-2xx response can refresh the
+client lease without exposing the token. This fixes the source-level stale-client
+lease race after server-side renewal.
+
+Focused receipts: `tests/test_agent_task_query.py::test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence`
+(1 passed), `tests/test_agent_task_query.py::test_opencode_mcp_resume_round_trips_through_hub_with_session_fence`
+(1 passed), `tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_task_checkpoint_dispatch`
+(1 passed), `tests/test_agent_state_transport.py::test_http_project_command_requires_current_task_attempt_fence`
+(1 passed), `node --test tests/js/opencode_goal_transport.test.mjs` (5 passed), and
+`node --test tests/js/opencode_goal_cancel.test.mjs` (11 passed). Focused
+`git diff --check` exited 0. These are local source tests, not live Hub receipts.
+
+Current Hub status is `running=false`. The previously observed live
+`task_resume` HTTP 500 remains unexplained and was not retried. No full suite,
+live profile, service restart, model inference, GPU admission, or sandbox
+acceptance was performed. The production launcher stays fail-closed.
+
+### Provider and Laya routing source checks — 2026-11-28
+
+The OpenCode plugin routes only the configured `local-ai-hub` provider's
+`auto` model request. It requires an explicit IPv4 loopback Hub origin, exact
+chat-completions path, POST JSON, bounded body, and matching canonical project
+root; it adds the root only when absent. MCP calls carry OpenCode session and
+per-plugin client identity in `_meta`, outside tool arguments. This metadata is
+correlation only, not authorization; Hub task ownership/fencing remains the
+authority. Plugin tests pass 12/12, including origin/body/root rejection and
+hook disposal. Setup passes focused plugin-registration and exact-rollback
+tests (2/2); they confirm `hubURL` is wired into the isolated config while
+preserving unrelated plugin data, not a live-profile install. Server dispatch
+also has a focused assertion that both metadata fields reach the tool context
+and are reset afterward (2 targeted tests pass, including bounded client-ID
+parsing).
+
+The shared repository pipeline consumes validated Laya advisories: `smart`
+can raise the model tier, `fast` cannot downgrade a protected smart baseline,
+and allowed retrieval suggestions affect active hybrid-context selection.
+Focused pipeline tests pass 6/6. These prove source behavior with injected
+test advisories; they do not prove a live Laya model recommendation or live
+OpenCode provider request. No production source changed in this checkpoint.
+
+Current task lifecycle regressions also pass: `node --test
+tests/js/opencode_goal_cancel.test.mjs tests/js/opencode_goal_transport.test.mjs`
+— 15 passed; `python -m pytest
+tests/test_agent_task_query.py::test_opencode_mcp_resume_round_trips_through_hub_with_session_fence
+-q --tb=short --show-capture=no` — 1 passed. These cover controller recovery,
+checkpoint revision, and attempt-fence behavior in tests; the live HTTP 500,
+cross-process runtime recovery, and authentic receipt acceptance remain open.
+
+### Maximum integration acceptance snapshot — 2026-11-28
+
+| # | Criterion | Evidence and current result |
+|---|---|---|
+| 1 | Managed setup, preserved config, exact rollback | Setup registers native Hub MCP, `local-ai-hub` agent, Hub plugin and `/local-ai-goal` lifecycle plugin; isolated merge/rollback tests pass and preserve unrelated config. No live managed installation was performed. |
+| 2 | OpenCode 2.2.5 visibly loads Hub MCP and invokes a real Hub repository action | Current global JSON config contains the Hub MCP server, Hub provider, and plugins, but also has a `scan2cad` server pointing at a pytest temp path. This proves configuration only; live `mcp list` was not run against that profile, and isolated AppContainer tests use a fake status handler. Not accepted. |
+| 3 | Gemma 4 12B Q4_K_M, explicit-model precedence, effective 128K/Q4-KV admission | Current Hub config and OpenCode global profile select `gemma4:12b-128k`; Hub `max_context_tokens=131072`; user env stores `OLLAMA_KV_CACHE_TYPE=q4_0`. Ollama inventory contains the 8 GB Gemma tag. `ollama ps` reports no loaded model; current free VRAM was about 14.9 GiB. Config and model presence verified; daemon cache mode and live 128K capacity/admission remain unverified. Not accepted. |
+| 4 | Model-driven task lifecycle, authorized verification, authentic receipts | Controller, transport, and session-fence tests pass. Live `task_resume` previously returned HTTP 500; response payload is unavailable. No real task receipt chain. Not accepted. |
+| 5 | Atomic GPU admission/fencing across OpenCode and Hub | Current plan records `gpu_admission_state=unknown` and `vram_pressure=unknown`; no candidate-bound inference admission. Not accepted. |
+| 6 | Production filesystem/network sandbox and owned process cleanup | AppContainer/pipe tests prove isolated transactions; launcher source reports missing workspace grant, production transport boundary, caller, and cleanup evidence. Launcher stays fail-closed. Not accepted. |
+| 7 | Truthful proposed/generated/configured/installed/trusted/connected/visible/runtime diagnostics | Setup report now emits a `lifecycle` object for all eight stages. Unobserved generation/install, host-controlled trust, unprobed connection/visibility, and unrun runtime remain explicit unknowns. `python -m pytest tests/test_setup.py -k provider_report -q --tb=short --show-capture=no` — 3 passed, 108 deselected. Live managed state remains unverified. |
+| 8 | Focused test coverage plus separate real-model/GPU/client/sandbox acceptance | Focused source tests pass as recorded above. No full suite or final live acceptance. Partial only. |
+
+This snapshot is an evidence ledger, not a completion claim. No live profile,
+Hub service, model, GPU, or launcher mutation was performed for these checks.
+
+Model/context targeted receipts: `python -m pytest
+tests/test_model_role_selection.py::test_explicit_opencode_model_uses_its_dedicated_context_ceiling
+tests/test_model_role_selection.py::test_configured_context_adapts_to_input_and_respects_ceiling_and_vram
+tests/test_opencode_gateway.py::test_auto_model_route_requires_absolute_root_and_configured_model
+-q --tb=short --show-capture=no` — 3 passed; `python -m pytest
+tests/test_model_policy_repetition.py::test_ollama_runtime_environment_threads_and_keepalive
+-q --tb=short --show-capture=no` — 1 passed. These are source/config checks,
+not live runtime-capacity evidence.
+
+HTTP gateway model-selection receipts: `python -m pytest
+tests/test_t04_public_api_contracts.py::test_chat_completions_accepts_explicit_opencode_model_role
+tests/test_t04_public_api_contracts.py::test_chat_completions_resolves_auto_to_setup_preferred_model_and_drops_root
+-q --tb=short --show-capture=no` — 2 passed. The proxy is stubbed in these
+tests; they verify selection and payload boundary, not inference.
+
+### Focused continuation — 2026-11-29
+
+An isolated OpenCode 2.2.5 CLI probe used only a temporary XDG profile and a
+fake stdio MCP server. `debug config --standalone` displayed the configured
+server, but `mcp list --standalone --print-logs --log-level debug` reported
+`No MCP servers configured` and did not spawn the fake server. The result was
+unchanged with the minimal documented `type` + `command` form and after creating
+a Git project. This does not identify the upstream cause or establish behavior
+in a non-standalone OpenCode UI session; no live profile was read or changed.
+
+A focused AppContainer regression initially failed because its test-only
+`observe_mcp_request` wrapper dropped the newly supplied `repo_search_handler`
+keyword. The wrapper now forwards that callback to the real broker handler.
+`python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_session_bridge_and_opencode_profile_boundary tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler -q --tb=short --show-capture=no`
+— 2 passed. `node --test plugins/opencode/local-ai-hub/index.test.js tests/js/opencode_pipe_mcp.test.mjs tests/js/opencode_goal_transport.test.mjs tests/js/opencode_goal_cancel.test.mjs`
+— 32 passed. `git diff --check` for the edited documentation and E2E test —
+exit 0.
+
+Fresh focused acceptance checks also passed: model/context routing and API
+payload boundaries (6 tests), task/session fence and checkpoint idempotency
+(4 tests), and the fail-closed launcher regression (2 tests). Commands:
+
+- `python -m pytest tests/test_model_role_selection.py::test_explicit_opencode_model_uses_its_dedicated_context_ceiling tests/test_model_role_selection.py::test_configured_context_adapts_to_input_and_respects_ceiling_and_vram tests/test_opencode_gateway.py::test_auto_model_route_requires_absolute_root_and_configured_model tests/test_model_policy_repetition.py::test_ollama_runtime_environment_threads_and_keepalive tests/test_t04_public_api_contracts.py::test_chat_completions_accepts_explicit_opencode_model_role tests/test_t04_public_api_contracts.py::test_chat_completions_resolves_auto_to_setup_preferred_model_and_drops_root -q --tb=short --show-capture=no` — 6 passed.
+- `python -m pytest tests/test_agent_task_query.py::test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence tests/test_agent_task_query.py::test_opencode_mcp_resume_round_trips_through_hub_with_session_fence tests/test_agent_state_transport.py::test_http_project_command_requires_current_task_attempt_fence tests/test_agent_tasks.py::test_checkpoint_idempotency_replay_requires_same_actor -q --tb=short --show-capture=no` — 4 passed.
+- `python -m pytest tests/test_opencode_local_launcher.py -q --tb=short --show-capture=no` — 2 passed.
+
+The ordinary launcher CLI now dispatches through `_run_managed`; that runner
+still exits before creating or starting any process while the blockers remain.
+`python -m pytest tests/test_opencode_local_launcher.py -q --tb=short --show-capture=no`
+— 3 passed, including the CLI-to-runner dispatch regression.
+
+The remaining managed-config join is now source-mapped: setup currently writes
+the provider `baseURL` and plugin `hubURL` to the fixed Hub port and registers
+the direct Hub MCP command. The AppContainer bridge instead publishes a
+per-session loopback port; `tools/opencode_pipe_mcp.cjs` requires that port as
+its command argument. No production caller stages an isolated config with both
+URLs and the pipe adapter, then launches OpenCode after the bridge is ready.
+The root `mcp.servers` entry and the plugin's `options.server` are separate
+config fields. Keep the plugin option for the Python executable and Hub
+checkout used by post-edit and permission hooks; point only the root MCP entry
+at the Node pipe adapter. The AppContainer still needs a staged, trusted hook
+runtime because the current option references the host install. This is the
+concrete next source integration; it must not overwrite the user's shared
+config or bypass launcher gates.
+
+These remain isolated/source checks. Production pipe callback registration,
+live `task_resume` HTTP 500, real-model/GPU admission, current-profile MCP
+visibility, and production sandbox/cleanup are unresolved; launcher remains
+fail-closed. Full suite was not run.
+
+### Authorized runtime follow-up — 2026-11-29
+
+The broken local model alias was repaired using the already-present Q4_K_M
+weights: `gemma4:12b-it-q4_K_M` was verified with `ollama show` as an 11.9B
+Q4_K_M model (7.47 GB), then copied to the configured `gemma4:12b-128k` alias.
+Ollama reports model metadata context length 262144; the installed Hub config
+limits the OpenCode role to 131072 tokens. No inference ran, the model is not
+loaded, and runtime 128K admission remains unverified.
+
+The installed Hub supervisor had been launching the
+`verified-execution-engine` checkout (state target 20) against state marker 11
+and repeatedly failed startup. Its supported `service.py stop` returned
+success; the supervisor process is gone, though the status file remains stale
+and reports `degraded`. A read-only state migration preflight against that
+exact source reported version 11 as migratable through nine registered steps
+to version 20. The active migration source is `C:\Users\Adam\.codex\worktrees\verified-execution-engine\.local-ai-hub`
+at HEAD `f89bdb4`. Its `tools/state_migrations.py` step 17→18 restores a
+missing task projection only for one seq-1 `task.created` event; it does not
+replay general event histories. The supported migration therefore fails closed
+for task `gemini-reranker-20261123`, whose backup stream has 33 events.
+The current OpenCode integration worktree has a separate state migrator whose
+`CURRENT_STATE_VERSION` is 11 and whose registry ends at 10→11; it cannot
+replace the active version-20 migration path.
+At the time of the earlier inspection, the original state marker was 11 and a
+verified backup was reported at
+`C:\Users\Adam\.local-ai-hub\state.backup-v11-1795942048268390300`. A fresh
+read-only recheck on 2026-11-29 found that exact path absent; its current
+availability and manifest therefore cannot be claimed. No task storage was
+edited manually. The active source
+exposes authenticated HTTP `projection_restore_preview` and restore actions;
+the preview allows recovery only when the task's complete stream is one
+`task.created` event scoped to the requested repository root. These actions are
+not exposed through the current MCP action schema. A read-only query against
+the verified backup found 33 events for `gemini-reranker-20261123`; first
+events are `task.created`, then `task.claimed`. The preview rejects this
+history as non-creation-only, so it cannot safely unblock migration. Hub is
+offline; no restore or task-state mutation was attempted. `task_repair_session`
+remains a separate sessionless-task repair. Source review found task event
+payloads are deltas and no general task-state reducer in the checkout; replay
+needs an explicit reducer with field-by-field validation before migration.
+
+The external version-20 checkout remains dirty and was not modified in this
+turn. Its focused regression
+`python -m pytest tests/test_state_migration_registry.py::test_vee_update_migration_restores_creation_only_task_projection -q --tb=short --show-capture=no`
+passed (1 test). A disposable SQLite probe recreated the two-event missing-
+projection case; migration failed closed, kept marker 17, and left the
+projection absent. Current installed state still reports marker 11;
+`supervisor.status.json` reports `degraded` / `hub failed health check`, and
+port 11435 has no listener. No service, task state, profile, model, or GPU was
+changed. These checks do not restore the historical backup or establish live
+Hub acceptance.
+
+Fresh focused checks passed:
+
+- `node --test plugins/opencode/local-ai-hub/index.test.js tests/js/opencode_pipe_mcp.test.mjs tests/js/opencode_goal_transport.test.mjs tests/js/opencode_goal_cancel.test.mjs tests/js/opencode_pipe_client.test.mjs` — 34 passed.
+- `python -m pytest tests/test_opencode_local_launcher.py tests/test_opencode_gateway.py::test_auto_model_route_requires_absolute_root_and_configured_model tests/test_agent_task_query.py::test_opencode_mcp_resume_round_trips_through_hub_with_session_fence tests/test_agent_task_query.py::test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence -q --tb=short --show-capture=no` — 6 passed.
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_session_bridge_and_opencode_profile_boundary tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler -q --tb=short --show-capture=no` — 2 passed.
+- `node --test plugins/opencode/local-ai-hub/index.test.js` — 12 passed.
+- `python -m pytest tests/test_model_role_selection.py::test_explicit_opencode_model_uses_its_dedicated_context_ceiling tests/test_model_role_selection.py::test_configured_context_adapts_to_input_and_respects_ceiling_and_vram tests/test_model_policy_repetition.py::test_ollama_runtime_environment_threads_and_keepalive tests/test_t04_public_api_contracts.py::test_chat_completions_accepts_explicit_opencode_model_role tests/test_t04_public_api_contracts.py::test_chat_completions_resolves_auto_to_setup_preferred_model_and_drops_root -q --tb=short --show-capture=no` — 5 passed.
+- `python -m pytest tests/test_setup.py::test_opencode_setup_installs_skills_in_native_global_discovery_root tests/test_setup.py::test_opencode_config_can_select_standalone_mcp_without_wizard_state tests/test_setup.py::test_opencode_plugin_setup_detects_duplicate_standalone_hub_mcp tests/test_setup.py::test_opencode_plugin_setup_detects_jsonc_mcp_without_rewriting_it tests/test_setup.py::test_opencode_plugin_route_preserves_existing_jsonc_plugin tests/test_setup.py::test_opencode_plugin_route_refreshes_existing_json_plugin tests/test_setup.py::test_opencode_goal_plugin_refuses_non_loopback_hub_endpoint -q --tb=short --show-capture=no` — 7 passed.
+- `python -m pytest tests/test_gpu_capacity_lease.py::test_capacity_lease_rejects_stale_generation_and_insufficient_capacity tests/test_gpu_capacity_lease.py::test_capacity_lease_releases_only_for_matching_owner_and_generation tests/test_external_gpu_reservation_lifecycle.py::test_consent_release_keeps_active_reservation_when_process_liveness_is_unknown tests/test_external_gpu_reservation_lifecycle.py::test_internal_and_external_claims_share_one_atomic_fence tests/test_scheduler_unknown_gpu_reaps_expired_external_reservation.py::test_unknown_internal_gpu_state_still_reaps_expired_external_reservation -q --tb=short --show-capture=no` — 5 passed.
+- `python -m pytest tests/test_scheduler_unknown_gpu_reaps_expired_external_reservation.py::test_unknown_internal_gpu_state_still_reaps_expired_external_reservation tests/test_external_gpu_reservation_lifecycle.py::test_legacy_digest_record_stays_fail_closed -q --tb=short --show-capture=no` — 2 passed; the expiry fixture now uses an owned lease while ownerless legacy digest remains fenced.
+
+The live `task_resume` HTTP 500 still has no captured response body and was not
+retried. Hub is offline due the projection blocker; no real model request,
+live OpenCode MCP handshake, GPU admission, or managed-launch acceptance was
+performed. Launcher remains fail-closed. Full suite was not run.
+
+### OpenCode Laya routing boundary — 2026-11-29
+
+OpenCode's documented `http.request` hook event includes a read-only
+`sessionID` (see the [OpenCode plugin hook contract](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/content/build/plugins/server.mdx)).
+The current Hub plugin routes only the canonical repository root. The Hub chat
+gateway validates and removes that root before forwarding to Ollama; it does
+not accept session/task metadata. By contrast, Laya model-route advice in the
+repository pipeline requires a real `task_id` plus fresh deterministic
+`evidence_ids`, and the decision evaluator verifies the task against the
+canonical root and derives its session from the persisted task. An HTTP
+`sessionID` alone is caller-supplied identity, not an authenticated task
+binding. Forwarding it as if it were one could associate Laya evidence or a
+decision with another task/session. No safe current adapter exists, so this
+turn made no source change and left automatic OpenCode chat routing on its
+configured Hub role. Provider-wide Laya participation remains unverified.
+
+The source does already contain a narrower transport: the AppContainer-local
+`opencode_pipe_client.cjs` relay carries only the fixed chat/status paths over
+the per-session 256-bit named-pipe secret; the host broker forwards chat to
+the fixed Hub endpoint and adds the host-held Hub token. This bounds the
+network bridge, but the launcher remains fail-closed and this relay does not
+yet bind the OpenCode hook `sessionID` to the Agent OS task used for Laya
+routing. The isolated bridge tests use a fake Hub endpoint, so they are not
+live provider or model acceptance.
+
+Focused source checks on this boundary passed:
+
+- `node --test plugins/opencode/local-ai-hub/index.test.js` — 12 passed.
+- `python -m pytest tests/test_pipeline_tool_evidence.py::test_laya_advisory_route_changes_active_pipeline_model_tier tests/test_pipeline_tool_evidence.py::test_laya_next_step_advisory_is_returned_as_non_executing_pipeline_guidance tests/test_pipeline_tool_evidence.py::test_laya_fast_advisory_cannot_downgrade_smart_baseline tests/test_services_laya_advisory_gate.py -q --tb=short --show-capture=no` — 5 passed.
+- `python -m pytest tests/test_provider_plugin_bundles.py::test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority tests/test_provider_plugin_bundles.py::test_orchestrator_skill_uses_live_mcp_schema_as_capability_authority -q --tb=short --show-capture=no` — 2 passed.
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_session_bridge_and_opencode_profile_boundary -q --tb=short --show-capture=no` — 1 passed. This exercises isolated AppContainer HTTP transport with a fake Hub; it is not live model acceptance.
+
+These are source tests only. The Hub listener was not present on port 11435;
+therefore no live provider/model call, Laya recommendation, profile mutation,
+GPU admission, or launcher activation was performed. Full suite remains
+deferred until source work is complete.
+
+### Task resume focused revalidation — 2026-11-29
+
+`python -m pytest tests/test_agent_task_query.py::test_opencode_mcp_resume_round_trips_through_hub_with_session_fence tests/test_mcp_coord_operation_acceptance.py::test_local_ai_coord_task_resume_forwards_task_identity_and_reason -q --tb=short --show-capture=no`
+— 2 passed. These exercise MCP dispatch and an isolated test Hub client; they
+do not reproduce or explain the previously observed live HTTP 500. No live
+request was retried.
+
+### Installed Agent State migration blocker — 2026-11-29
+
+Read-only SQLite inspection (`mode=ro`) of the installed
+`C:\Users\Adam\.local-ai-hub\state\agent_state.sqlite` found 575 task event
+streams without a task projection. Every stream has exactly one `task.created`
+event at sequence 1; all 575 retained streams are contiguous through their
+cursor `last_seq` and have `first_retained_seq=1`. The target
+`gemini-reranker-20261123` has all 33 events, but no projection. Orphan streams
+also contain checkpoint, transition, heartbeat, session-repair, claim,
+contract-revision, and host-shadow events.
+
+These logs are not complete state snapshots. `task.transitioned` stores only
+from/to status, reason, and optional waiver; the transition also sets heartbeat
+expiry and may add completion cleanup data to the checkpoint. Among orphan
+histories, 58 active transition events have no later heartbeat event and 25
+completed transitions have no later checkpoint event. All 3 contract-revision
+events omit the full contract. Replaying them would require guessing omitted
+state. The active version-20 migration intentionally restores creation-only
+histories and rejects other orphan histories; keep that fail-closed boundary.
+
+The previously reported backup path is absent. The two known partial migration
+directories contain no root-level `agent_state.sqlite`. `hubctl status` reports
+offline; the recorded supervisor PID is no longer present and port 11435 has no
+listener. No migration, task-store write, service start, model call, or GPU
+operation was performed. A verified database backup or an explicitly designed
+and reviewed lossless reconstruction is required before migration and live
+OpenCode acceptance can proceed.
+
+The current service launcher redirects child stdout/stderr to `DEVNULL`, and
+the status file retains only the generic `hub failed health check` message.
+The step 17→18 projection guard above belongs to a separate integration
+worktree and is not the installed MCP startup cause established below. The
+installed MCP profile launches `C:\Users\Adam\.local-ai-hub\src`; that
+installation declares `CURRENT_STATE_VERSION=13` while its state marker is 11.
+`ensure_state_version` therefore rejects startup before MCP initialization.
+
+The installed migration tool's read-only preflight accepted its registered
+11→12→13 chain. A backup-protected run exited before creating a backup because
+its same-volume check found 64,590,155,776 bytes free on C: and required
+90,447,242,125 bytes. D: has 223,460,106,240 bytes free, but the tool currently
+places both backup and atomic staging beside the state on C:. The migration
+was not applied; marker 11 and the database remain unchanged. Do not bypass the
+space guard or infer that the separate task-history projection migration is
+repaired. A second supported migration run used an offline copy on D:; the copy
+held 5,121 files (36,166,561,762 bytes), all copied SQLite databases passed
+`quick_check`, and non-SQLite files matched SHA-256. The migration tool created
+and retained verified backup
+`D:\LocalAIHubStateMigration-20261129\state-v11-copy.backup-v11-1795950867207813300`,
+then failed in 11→12 because a task scope references the missing checkout
+`C:\Ostatní\WoodTycoon.worktrees\p23-on-demand-world`. Strict path resolution is
+intentional; no root identity was guessed. The original C: state and marker
+remain untouched. The D: source copy and verified backup are retained; no
+cutover occurred.
+
+### Current OpenCode model configuration — 2026-11-29
+
+Read-only inspection found Hub `models.opencode=gemma4:12b-128k`, Hub
+`model_execution.opencode.max_context_tokens=131072`, and OpenCode global
+`model=local-ai-hub/gemma4:12b-128k`. The Ollama inventory lists
+`gemma4:12b-128k` and `gemma4:12b-it-q4_K_M`, both 8.0 GB; the User environment
+stores `OLLAMA_KV_CACHE_TYPE=q4_0` and `OLLAMA_FLASH_ATTENTION=1`. `ollama ps`
+reported no loaded model; `nvidia-smi` showed about 14.9 GiB free. These prove
+configuration and installed tag only, not the daemon's inherited cache
+settings, 128K capacity, or successful inference. No model was loaded and no
+GPU admission was attempted. The live OpenCode profile also contains a
+`scan2cad` MCP entry pointing to a pytest temporary directory; `opencode mcp
+list` was not run against that profile.
+
+### Isolated OpenCode MCP runtime probe — 2026-11-29
+
+An isolated project profile at `C:\Users\Adam\AppData\Local\Temp\lah-opencode-mcp-isolated-20261129` overrode `scan2cad` with `disabled: true`; the live user profile was not edited. An isolated OpenCode server bound to `127.0.0.1:48731`. Authenticated `GET /api/mcp` returned HTTP 200 with `browser-mcp=connected`, `scan2cad=disabled`, and `local-ai-hub=failed` (child exit code 1). The Hub MCP stderr identified the fail-closed state guard: `refusing to delete or migrate state. Complete an offline state conversion with backup and verified record preservation before startup.` The response proves the isolated OpenCode server attempted to launch Hub MCP and that the Hub process rejected startup; it does not prove a managed AppContainer launch, successful Hub MCP initialize/tools/list, a Hub tool call, or model inference.
+
+The isolated OpenCode server was interrupted; follow-up listener checks found ports 48731 and 11435 closed. The temporary isolated project and its disabled-server overlay remain at the path above. The live Hub database/marker and OpenCode profile remain unchanged. A verified D: backup now exists, but conversion failed because 11→12 requires the missing checkout `C:\Ostatní\WoodTycoon.worktrees\p23-on-demand-world`; no cutover occurred. A read-only inventory of the verified D: copy found 131
+scoped task projections across 68 missing repository roots (5 active, 93
+planned, 32 failed, 1 cancelled). The exact missing P23 path accounts for 10
+tasks (9 planned, 1 cancelled). `git worktree list` for
+`C:\Ostatní\WoodTycoon` lists only the main master checkout; no registered
+replacement P23 worktree exists. Retiring or remapping all missing-root tasks
+would affect unrelated repositories, including active tasks, so migration stays
+fail-closed pending an explicit recovery mapping/policy. Live Hub tool calls,
+target-model inference, and GPU admission remain unverified. Launcher remains fail-closed; full test suite remains deferred.
+
+### Managed goal MCP task route — 2026-11-29
+
+The managed named-pipe MCP broker now advertises `local_ai_goal` only when a
+host-bound absolute repository root and goal handler exist. It accepts a fixed
+task/verification action allowlist, requires OpenCode session and client
+instance metadata, checks repository/session binding, and sends those actions
+only to fixed Hub task or verification endpoints with host-side authorization.
+OpenCode's goal controller uses this route only when the managed port-file
+runtime is present; direct loopback transport remains for unmanaged use. The
+launcher still has no production `ManagedAppContainerProcessSession` caller and
+remains fail-closed.
+
+Focused checks on 2026-11-29:
+
+- `node --test tests/js/opencode_goal_pipe_setup.test.mjs plugins/opencode/local-ai-hub/index.test.js` — 14 passed.
+- `node --test tests/js/opencode_goal_transport.test.mjs` — 7 passed.
+- `python -m pytest tests/test_opencode_pipe_broker.py -q --tb=short --show-capture=no` — 56 passed.
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler -q --tb=short --show-capture=no` — 1 passed. It exercises a real AppContainer pipe client and the fixed goal handler against a fake local HTTP Hub; it does not prove the installed Hub, its task store, authentic receipts, or production launcher.
+- `python -m pytest tests/test_opencode_local_launcher.py -q --tb=short --show-capture=no` — 3 passed; launcher remains fail-closed.
+
+No full suite, live Hub request, model inference, GPU admission, profile edit,
+or service restart was performed. The state migration blocker remains. These
+source and isolated-test results do not close live installation or E2E
+acceptance.
+
+### Managed MCP and goal lifecycle boundary — 2026-11-29
+
+Source review found a remaining transport split. `tools/opencode_goal/transport.js`
+uses direct HTTP `client.request` calls to `/api/agent-state/tasks` and
+`/api/agent-state/verification` for task creation, claim, checkpoint, resume,
+completion, and verification. The bounded AppContainer bridge carries only
+chat/status HTTP and JSON-RPC `initialize`, `ping`, `tools/list`, and
+`tools/call`; host MCP dispatch currently exposes `local_ai_status` and
+optional bounded repository search, not Agent OS task mutations. The configured
+goal plugin therefore has no demonstrated task/receipt route through the
+managed named pipe. `tools/opencode_local.py` still returns 2 and has no
+production `ManagedAppContainerProcessSession` caller. Keep it disabled.
+
+Focused source evidence on this path:
+
+- `node --test tests/js/opencode_pipe_mcp.test.mjs tests/js/opencode_pipe_client.test.mjs` — 6 passed.
+- `python -m pytest tests/test_opencode_local_launcher.py -q --tb=short --show-capture=no` — 3 passed; all verify fail-closed launcher behavior.
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_session_bridge_and_opencode_profile_boundary -q --tb=short --show-capture=no` — 1 passed with a fake model and test Hub, not live task APIs.
+- `node --test plugins/opencode/local-ai-hub/index.test.js tests/js/opencode_goal_cancel.test.mjs tests/js/opencode_goal_transport.test.mjs` — 28 passed.
+- Focused broker MCP dispatch tests — 6 passed.
+
+These checks prove bounded source/test behavior, not a production task/session
+receipt over AppContainer IPC. Closing the gap needs a task-scoped, session-bound
+pipe operation with the existing Hub lease/CAS and receipt gates; no arbitrary
+HTTP relay or unrestricted tool dispatch is acceptable. The current live Hub
+migration blocker remains separate and unresolved.
+### Concurrent test process observed — 2026-11-29
+
+A later process-only check found `127.0.0.1:11435` listening under Python PID
+31556. Its parent is supervisor PID 48136, launched with the temporary pytest
+configuration
+`C:\Users\Adam\AppData\Local\Temp\pytest-of-Adam\pytest-2744\test_live_mcp_catalog_uses_fea0\enabled.toml`.
+That supervisor is a child of an already-running
+`python -m pytest --run-all --no-cache -q` process (PID 17064, created 11:42).
+This is a separate test-owned Hub instance, not evidence that the installed
+user Hub is healthy. I did not start, call, or stop it; port 11435 must not be
+described as currently closed. The isolated OpenCode probe port 48731 remains
+closed. No further tests were run while this external full-suite process was
+present.
+
+### Goal MCP fixed-action route coverage — 2026-11-29
+
+Extended the focused handler test to cover all ten allowed goal actions and
+their fixed task or verification endpoints, including host authorization,
+session propagation, claim identity, and the project-command request ID.
+`python -m pytest tests/test_opencode_pipe_broker.py::test_hub_goal_handler_uses_fixed_routes_and_host_authentication -q --tb=short --show-capture=no` — 1 passed. This remains a local fake HTTP handler test, not a live Hub task mutation or receipt.
+
+### Acceptance refresh — 2026-11-29
+
+Focused source checks since the previous snapshot:
+
+- Goal controller recovery/cancellation: `node --test tests/js/opencode_goal_cancel.test.mjs` — 11 passed.
+- Managed goal MCP setup, plugin, goal transport, and pipe adapter/client: `node --test tests/js/opencode_goal_pipe_setup.test.mjs plugins/opencode/local-ai-hub/index.test.js tests/js/opencode_goal_transport.test.mjs tests/js/opencode_pipe_mcp.test.mjs tests/js/opencode_pipe_client.test.mjs` — 27 passed. Resolver ignores a fake `node.exe` first in `PATH` and pins `process.execPath`; managed pipe requests run in-process, without a child environment.
+- Setup preservation, model role/context selection, and auto-route guard: `python -m pytest tests/test_setup.py::test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_others tests/test_setup.py::test_opencode_goal_plugin_refuses_non_loopback_hub_endpoint tests/test_setup.py::test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config tests/test_model_role_selection.py tests/test_opencode_gateway.py::test_auto_model_route_requires_absolute_root_and_configured_model -q --tb=short --show-capture=no` — 18 passed.
+- Persisted receipt completion and session-bound verification: `python -m pytest tests/test_project_verification_rules.py::test_http_task_completion_uses_persisted_project_receipts tests/test_project_verification_rules.py::test_http_task_mutations_reject_wrong_or_missing_session_binding tests/test_agent_state_transport.py::test_http_verification_route_rejects_passed_receipt_without_evidence -q --tb=short --show-capture=no` — 3 passed.
+- Shared SQLite checkpoint CAS, OpenCode task claim/resume fence, and project-command fence: `python -m pytest tests/test_agent_task_cas.py::test_checkpoint_revision_cas_is_shared_by_independent_task_stores tests/test_agent_task_query.py::test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence tests/test_agent_task_query.py::test_opencode_mcp_resume_round_trips_through_hub_with_session_fence tests/test_agent_state_transport.py::test_http_project_command_requires_current_task_attempt_fence -q --tb=short --show-capture=no` — 4 passed.
+- Managed AppContainer owned-process/listener cleanup: `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_session_cancel_confirms_owned_job_empty tests/test_opencode_pipe_windows_e2e.py::test_managed_session_stops_owned_pipe_listener_before_profile_cleanup -q --tb=short --show-capture=no` — 2 passed.
+
+Read-only runtime snapshot at 12:40 UTC: OpenCode is v2.2.5; Ollama lists
+`gemma4:12b-128k`, `gemma4:12b-it-q4_K_M`, and `gemma4:12b`; `ollama ps` is
+empty. RTX 5070 Ti reports 13,856 MiB free and 2,140 MiB used. Port 11434
+listens; Hub port 11435 has no listener. No model was loaded, no inference or
+GPU admission was attempted, and no service was started. Consequently the
+current source receipts still do not prove a live Hub, real-model OpenCode
+task, or authentic completion chain. The launcher remains fail-closed behind
+its filesystem, network, GPU-admission, process-cleanup, and live-Hub gates.
+
+### Managed AppContainer MCP port and in-process transport — 2026-11-29
+
+The managed session now waits for its owned bridge to publish a valid port, then
+passes only that numeric loopback port to OpenCode as `LOCAL_AI_PIPE_PORT`.
+`LOCAL_AI_PIPE_NAME` and `LOCAL_AI_PIPE_SECRET` remain bridge-only. The staged
+goal plugin validates the port and staged adapter path; MCP calls run through
+the plugin's in-process fixed-route adapter, avoiding child-process creation
+from inside AppContainer.
+
+Focused evidence:
+
+- `node --test tests/js/opencode_goal_pipe_setup.test.mjs plugins/opencode/local-ai-hub/index.test.js tests/js/opencode_goal_transport.test.mjs tests/js/opencode_pipe_mcp.test.mjs tests/js/opencode_pipe_client.test.mjs` — 27 passed.
+- `python -m pytest tests/test_opencode_appcontainer.py::test_session_port_is_allowed_for_opencode_but_pipe_secret_is_not tests/test_opencode_appcontainer.py::test_session_injects_verified_bridge_port_without_pipe_secret -q --tb=short --show-capture=no` — 2 passed.
+- `python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_appcontainer_mcp_status_over_pipe_uses_real_handler -q --tb=short --show-capture=no` — 1 passed. It loads the staged Hub plugin in AppContainer, exercises MCP `initialize`, `tools/list`, status, bounded repository search and task `get`/`claim` through the named pipe; Hub responses are test handlers, not the installed Hub. Node test runner uses `--preserve-symlinks` because its ESM realpath walk otherwise fails at `C:\` with `EPERM`; this does not establish behavior of the production OpenCode runtime loader.
+
+No live Hub, OpenCode model request, authentic task receipt, GPU admission,
+service restart, profile change, or full suite was run. Existing Hub state
+migration and live launcher acceptance blockers remain; launcher stays
+fail-closed.
+
+### Real OpenCode goal plugin over managed pipe — 2026-11-29
+
+The isolated Windows acceptance now stages OpenCode 2.2.5, the actual goal
+plugin, its sibling Hub plugin module, and the fixed pipe adapter in the same
+layout as the managed install. OpenCode loads the goal plugin in AppContainer;
+its `local-ai-hub-goal` MCP initialize/tools/list requests reach the host
+listener. The authenticated OpenCode API reports the unique `local-ai-goal`
+command and the configured `local-ai-hub` MCP server. The command is deliberately
+distinct from OpenCode's built-in `goal` command. The test invokes
+`local-ai-goal status` through the session command API and receives the expected
+`NO_GOAL` command error. The fake-model session calls `local_ai_status` through
+the MCP server and receives a test Hub response.
+
+Source routing review confirmed that the OpenCode chat gateway chooses only an
+installed, configured local model and sends inference through the Hub scheduler.
+It does not invoke Laya directly. The shared Hub pipeline applies typed Laya
+model-route advice only when it has a bound task, evidence IDs, and verified
+distinct route options; OpenCode's current chat request carries repository root
+but no verified task/evidence binding. Laya remains advisory and deterministic
+fallback remains authoritative. Targeted source checks: OpenCode plugin
+`node --test plugins/opencode/local-ai-hub/index.test.js` — 12 passed;
+`python -m pytest tests/test_services_laya_advisory_gate.py -q --tb=short --show-capture=no`
+— 2 passed; `python -m pytest tests/test_laya_active_gateway.py -q --tb=short --show-capture=no`
+— 3 passed. These do not prove live Laya recommendation consumption by an
+OpenCode session.
+
+`python -m pytest tests/test_opencode_pipe_windows_e2e.py::test_managed_session_bridge_and_opencode_profile_boundary -q --tb=short --show-capture=no` — 1 passed. This verifies the actual OpenCode 2.2.5 plugin loader and profile in an isolated AppContainer with fake Hub/model handlers. It does not verify live Hub state, real-model inference, an authentic task receipt, GPU fencing, or the production launcher path.

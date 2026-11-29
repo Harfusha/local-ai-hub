@@ -1,15 +1,32 @@
 import { createHash, randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import { realpath } from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { createGoal, pauseGoal, resumeGoal, settleGoal } from "./core.js"
-import { completeTask, createTask, getBoundTask, getCompletedTask, runProjectCommand, validateTransportOptions } from "./transport.js"
+import { checkpointTask, completeTask, createTask, getBoundTask, getCompletedTask, runProjectCommand, validateTransportOptions } from "./transport.js"
+import { openMcp, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
 
 // Controllers loaded from this module share admission and state-write locks.
 // Separate module instances or processes still require an external fence.
 const inFlight = new Map()
 const locks = new Map()
 
+export function resolveManagedPipeServer({ environment = process.env, moduleURL = import.meta.url } = {}) {
+  const port = environment.LOCAL_AI_PIPE_PORT
+  if (port === undefined) return null
+  if (typeof port !== "string" || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) {
+    throw new Error("managed pipe port is invalid")
+  }
+  const installRoot = path.resolve(path.dirname(fileURLToPath(moduleURL)), "../..")
+  const node = process.execPath
+  const adapter = path.join(installRoot, "tools", "opencode_pipe_mcp.cjs")
+  if (!path.isAbsolute(node) || !existsSync(adapter)) throw new Error("managed pipe runtime is unavailable")
+  return { command: [node, adapter, port], cwd: installRoot, environment: {} }
+}
+
 // State belongs to an OpenCode session, not to the plugin's load location.
-export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskImpl = completeTask, createTaskImpl = createTask, getBoundTaskImpl = getBoundTask, getCompletedTaskImpl = getCompletedTask, runProjectCommandImpl = runProjectCommand, interruptSession = (id) => ctx.client.session.interrupt({ path: { sessionID: id } }), transport = {} } = {}) {
+export function makeGoalController(ctx, { resolveRoot = realpath, checkpointTaskImpl = checkpointTask, completeTaskImpl = completeTask, createTaskImpl = createTask, getBoundTaskImpl = getBoundTask, getCompletedTaskImpl = getCompletedTask, runProjectCommandImpl = runProjectCommand, interruptSession = (id) => ctx.client.session.interrupt({ path: { sessionID: id } }), transport = {} } = {}) {
   const knownSessions = new Set()
   const stepSnapshots = new Map()
   const completedSequences = new Map()
@@ -17,6 +34,44 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
   const key = (id) => `goal:${id}`
   const read = (id) => ctx.storage.get(key(id))
   const write = (id, state) => ctx.storage.set(key(id), state)
+  const checkpointState = (state) => ({
+    status: state.status, turns: state.turns, maxTurns: state.maxTurns,
+    epoch: state.epoch, reason: state.reason, eventIds: state.eventIds,
+  })
+  const checkpointMatches = (task, snapshot) => {
+    const actual = task?.checkpoint?.state_data?._opencode_goal
+    return actual?.version === 1 && actual.status === snapshot.status && actual.turns === snapshot.turns &&
+      actual.max_turns === snapshot.maxTurns && actual.epoch === snapshot.epoch && actual.reason === snapshot.reason &&
+      Array.isArray(actual.event_ids) && actual.event_ids.length === snapshot.eventIds.length &&
+      actual.event_ids.every((id, index) => id === snapshot.eventIds[index])
+  }
+  async function saveTaskCheckpoint(state, id, flight) {
+    if (state.outcomeUnknown === true || ["DONE"].includes(state.status)) return state
+    const snapshot = checkpointState(state)
+    let result
+    try {
+      result = await checkpointTaskImpl(state, id, {
+        ...transport,
+        ...(!flight?.controller.signal.aborted ? { signal: flight?.controller.signal } : {}),
+        checkpointState: snapshot,
+      })
+    } catch { result = { success: false, outcome_unknown: false } }
+    if (result?.success === true) return state
+    return locked(id, async () => {
+      const current = await read(id)
+      if (!current || current.epoch !== state.epoch) return current
+      const { pendingOperation: _pendingOperation, pendingCheckpointState: _pendingCheckpointState, ...base } = current
+      const unknown = result?.outcome_unknown === true
+      const blocked = {
+        ...base, status: "BLOCKED", outcomeUnknown: unknown,
+        ...(unknown ? { pendingOperation: "task_checkpoint", pendingCheckpointState: snapshot } : {}),
+        reason: unknown ? "Agent OS checkpoint outcome is unknown; inspect the task before resuming" :
+          "Agent OS checkpoint could not be confirmed",
+      }
+      await write(id, blocked)
+      return blocked
+    })
+  }
   function finishFlight(id, flight) {
     if (inFlight.get(id) !== flight) return
     inFlight.delete(id)
@@ -41,6 +96,17 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
     return resolveRoot(session.location.directory)
   }
   const promptText = (state) => `Continue the goal: ${state.goal}\nTask ID: ${state.taskId}\nAcceptance criteria:\n${state.criteria.map((c) => `- ${c}`).join("\n")}\nUse goal_verify with a configured verification alias to obtain authentic Agent OS receipts; do not claim completion without evidence.`
+  const isExactTaskBinding = (state, id, result, status) => {
+    const task = result?.task
+    const criteria = task?.contract?.acceptance_criteria
+    return result?.success === true && task?.task_id === state.taskId && task?.status === status &&
+      task?.owner === (transport.actor ?? "opencode-local") && task?.repo_root === state.root &&
+      task?.context?.session_id === id && task?.contract?.goal === state.goal &&
+      task?.checkpoint?.state_data?._agent_task_scope?.version === 2 &&
+      task?.checkpoint?.state_data?._agent_task_scope?.repo_root === state.root &&
+      Array.isArray(criteria) && criteria.length === state.criteria.length &&
+      criteria.every((item, index) => item === state.criteria[index])
+  }
   const prompt = (id, state, delivery, promptId) => ctx.session.prompt({
     sessionID: id, delivery, id: promptId,
     text: promptText(state),
@@ -132,6 +198,8 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         if (state?.status !== "CONTINUE" || flight.controller.signal.aborted) return await read(id)
       }
       if (flight.controller.signal.aborted) return await read(id)
+      state = await saveTaskCheckpoint(state, id, flight)
+      if (state?.status !== "CONTINUE" || flight.controller.signal.aborted) return await read(id)
       await promptOrBlock(id, state, delivery)
       return await read(id)
     } finally {
@@ -163,7 +231,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         return blocked
       })
     }
-    return locked(id, async () => {
+    const paused = await locked(id, async () => {
       const state = await read(id)
       if (!state) throw new Error("no goal for this session")
       if (["DONE", "FAILED", "PAUSED"].includes(state.status)) return state
@@ -171,6 +239,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       await write(id, paused)
       return paused
     })
+    return await saveTaskCheckpoint(paused, id, flight)
   }
   async function cancel(id) {
     const state = await read(id)
@@ -224,6 +293,33 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
       if (!state) throw new Error("no goal for this session")
       if (state.status === "CONTINUE") return state
       if (await sessionRoot(id) !== state.root) throw new Error("session directory no longer matches the goal")
+      if (state.pendingOperation === "task_checkpoint" && state.outcomeUnknown === true &&
+          state.pendingCheckpointState && typeof state.pendingCheckpointState === "object") {
+        const target = state.pendingCheckpointState
+        const binding = await getBoundTaskImpl(state, id, { ...transport, signal: flight.controller.signal })
+        if (binding?.success !== true || flight.controller.signal.aborted) return await read(id)
+        if (!checkpointMatches(binding.task, target)) {
+          let saved
+          try {
+            saved = await checkpointTaskImpl(state, id, {
+              ...transport, signal: flight.controller.signal, checkpointState: target,
+            })
+          } catch { return await read(id) }
+          if (saved?.success !== true || flight.controller.signal.aborted) return await read(id)
+        }
+        state = await locked(id, async () => {
+          const current = await read(id)
+          if (!current || current.epoch !== state.epoch || current.pendingOperation !== "task_checkpoint" ||
+              current.outcomeUnknown !== true || flight.controller.signal.aborted) return current
+          const { pendingOperation: _pendingOperation, pendingCheckpointState: _pendingCheckpointState,
+            outcomeUnknown: _outcomeUnknown, ...confirmed } = current
+          const reconciled = { ...confirmed, status: target.status === "CONTINUE" ? "PAUSED" : target.status,
+            reason: target.reason }
+          await write(id, reconciled)
+          return reconciled
+        })
+        if (!state || state.pendingOperation === "task_checkpoint" || flight.controller.signal.aborted) return await read(id)
+      }
       const verificationKey = `goal-verify:${id}`
       const pendingVerification = await ctx.storage.get(verificationKey)
       if (["BLOCKED", "PAUSED"].includes(state.status) && state.outcomeUnknown === true && !state.pendingOperation &&
@@ -285,7 +381,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         let checked
         try { checked = await getCompletedTaskImpl(state, id, { ...transport, signal: flight.controller.signal }) }
         catch { return await read(id) }
-        if (checked?.success !== true || flight.controller.signal.aborted) return await read(id)
+        if (!isExactTaskBinding(state, id, checked, "completed") || flight.controller.signal.aborted) return await read(id)
         return await locked(id, async () => {
           const current = await read(id)
           if (!current || current.epoch !== state.epoch || current.pendingOperation !== "task_complete" ||
@@ -324,14 +420,19 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         })
         if (!state || state.bindingUnverified === true || flight.controller.signal.aborted) return await read(id)
       }
-      const next = await locked(id, async () => {
+      const binding = await getBoundTaskImpl(state, id, { ...transport, signal: flight.controller.signal })
+      if (binding?.success !== true || flight.controller.signal.aborted) return await read(id)
+      let next = await locked(id, async () => {
         const current = await read(id)
         if (!current || current.epoch !== state.epoch || flight.controller.signal.aborted) return current
         const updated = { ...resumeGoal(current), epoch: randomUUID() }
         await write(id, updated)
         return updated
       })
-      if (next?.status === "CONTINUE" && !flight.controller.signal.aborted) await promptOrBlock(id, next, delivery)
+      if (next?.status === "CONTINUE" && !flight.controller.signal.aborted) {
+        next = await saveTaskCheckpoint(next, id, flight)
+        if (next?.status === "CONTINUE" && !flight.controller.signal.aborted) await promptOrBlock(id, next, delivery)
+      }
       return await read(id)
     } finally {
       finishFlight(id, flight)
@@ -438,6 +539,7 @@ export function makeGoalController(ctx, { resolveRoot = realpath, completeTaskIm
         return updated
       })
       if (!next) return
+      if (next.status !== "DONE" && next.outcomeUnknown !== true) await saveTaskCheckpoint(next, id, flight)
       const latest = await read(id)
       if (next.status === "CONTINUE" && latest?.status === "CONTINUE" && latest.epoch === state.epoch && !flight.controller.signal.aborted) await promptOrBlock(id, next)
     } catch (error) {
@@ -521,6 +623,30 @@ export default {
   async setup(ctx) {
     if (ctx.options && Object.hasOwn(ctx.options, "tokenEnv")) throw new Error("Hub tokenEnv option was removed")
     const settings = { baseURL: ctx.options?.hubURL, actor: ctx.options?.actor ?? "opencode-local" }
+    let goalMcp = null
+    const pipeServer = ctx.options?.pipeServer ?? resolveManagedPipeServer()
+    if (pipeServer) {
+      goalMcp = openMcp(pipeServer)
+      try {
+        const initialized = await goalMcp.request("initialize", {
+          protocolVersion: "2025-11-25", capabilities: {},
+          clientInfo: { name: "local-ai-hub-goal", version: "1" },
+        })
+        if (initialized?.protocolVersion !== "2025-11-25") throw new Error("managed goal MCP protocol negotiation failed")
+        goalMcp.notify("notifications/initialized")
+        const catalog = await goalMcp.request("tools/list", {})
+        if (!Array.isArray(catalog?.tools) || !catalog.tools.some(tool => tool?.name === "local_ai_goal")) {
+          throw new Error("managed goal MCP tool is unavailable")
+        }
+        settings.clientInstanceID = opencodeClientInstanceID
+        settings.goalMcpCall = (goalArgs, sessionID, options) => goalMcp.request(
+          "tools/call", opencodeMcpCallParams("local_ai_goal", goalArgs, { sessionID }), options?.signal,
+        )
+      } catch (error) {
+        goalMcp.stop()
+        throw error
+      }
+    }
     validateTransportOptions(settings)
     const controller = makeGoalController(ctx, { transport: settings })
     await ctx.tool.transform((editor) => editor.add({
@@ -536,10 +662,10 @@ export default {
       },
     }))
     await ctx.command.transform((editor) => editor.add({
-      name: "goal",
-      description: "Receipt-gated goal: /goal {\"goal\":\"...\",\"criteria\":[\"...\"],\"taskId\":\"optional\"}; status, pause, cancel, resume",
+      name: "local-ai-goal",
+      description: "Receipt-gated goal: /local-ai-goal {\"goal\":\"...\",\"criteria\":[\"...\"],\"taskId\":\"optional\"}; status, pause, cancel, resume",
       execute: async ({ sessionID, prompt, delivery }) => {
-        const text = String(prompt.text ?? "").replace(/^\s*\/goal\b/i, "").trim()
+        const text = String(prompt.text ?? "").replace(/^\s*\/local-ai-goal\b/i, "").trim()
         if (text === "pause") { await controller.pause(sessionID); return }
         if (text === "cancel") { await controller.cancel(sessionID); return }
         if (text === "resume") { await controller.resume(sessionID, delivery); return }
@@ -563,6 +689,6 @@ export default {
       } catch { /* A failed stream is handled identically to a closed stream. */ }
       finally { await controller.eventStreamLost().catch(() => {}) }
     })()
-    return () => abort.abort()
+    return () => { abort.abort(); goalMcp?.stop() }
   },
 }

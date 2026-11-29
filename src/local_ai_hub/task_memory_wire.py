@@ -113,7 +113,7 @@ def task_memory_projection(value: Any) -> dict[str, Any] | None:
     ) if key in memory}
     projected_task = {key: copy.deepcopy(task[key]) for key in (
         "task_id", "status", "owner", "lease_id", "created_at", "updated_at",
-        "heartbeat_expires_at", "stale",
+        "heartbeat_expires_at", "stale", "checkpoint_revision",
     ) if key in task}
     # The producer owns relevance and bounded content. Preserve item wrappers
     # and metadata exactly; do not rerank or truncate advice here.

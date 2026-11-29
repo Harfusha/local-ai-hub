@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hmac
 import http.client
+import json
+import os
 import re
 import time
 import threading
@@ -14,14 +16,41 @@ SESSION_SECRET_BYTES = 32
 MAX_HTTP_HEADER_BYTES = 16_384
 MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024
 MAX_HUB_RESPONSE_BYTES = 64 * 1024 * 1024
+MAX_MCP_MESSAGE_BYTES = 65_536
+_MCP_PROTOCOL_VERSIONS = frozenset({"2025-03-26", "2025-11-25"})
 _APPCONTAINER_SID = re.compile(r"S-1-15-2-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))*\Z")
 _ANY_SID = re.compile(r"S-1-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))*\Z")
 _LOGON_SID = re.compile(r"S-1-5-5-(?:0|[1-9][0-9]*)-(?:0|[1-9][0-9]*)\Z")
 _SESSION_ID = re.compile(r"[0-9a-f]{32}\Z")
+_OPENCODE_SESSION_ID = re.compile(r"[A-Za-z0-9_.-]{1,256}\Z")
+_OPENCODE_CLIENT_INSTANCE_ID = re.compile(r"[a-f0-9]{32}\Z")
+_GOAL_ACTION_FIELDS = {
+    "create": {"action", "root", "task_id", "contract", "idempotency_key"},
+    "get": {"action", "root", "task_id", "session_id"},
+    "claim": {"action", "root", "task_id"},
+    "checkpoint": {"action", "root", "task_id", "session_id", "checkpoint", "expected_revision", "idempotency_key", "attempt_fence"},
+    "resume": {"action", "root", "task_id", "session_id", "reason", "attempt_fence"},
+    "transition": {"action", "root", "task_id", "session_id", "status", "reason", "expected_status", "expected_binding", "attempt_fence"},
+    "complete": {"action", "root", "task_id", "expected_criteria", "expected_binding", "attempt_fence"},
+    "completion": {"action", "root", "task_id", "session_id", "repository_revision"},
+    "project_command": {"action", "root", "task_id", "session_id", "alias", "request_id", "attempt_fence"},
+    "native_receipt": {"action", "root", "task_id", "criterion", "command_id"},
+}
+_GOAL_REQUIRED_FIELDS = {
+    "create": {"contract", "idempotency_key"},
+    "get": {"session_id"}, "claim": set(),
+    "checkpoint": {"session_id", "checkpoint", "expected_revision", "idempotency_key", "attempt_fence"},
+    "resume": {"session_id", "reason", "attempt_fence"},
+    "transition": {"session_id", "status", "reason", "expected_binding", "attempt_fence"},
+    "complete": {"expected_criteria", "expected_binding", "attempt_fence"},
+    "completion": {"session_id"},
+    "project_command": {"session_id", "alias", "request_id", "attempt_fence"},
+    "native_receipt": {"criterion", "command_id"},
+}
 
 
 def build_pipe_name(session_id: str) -> str:
-    """Return an unqualified per-session pipe path for the AppContainer bridge."""
+    """Return a per-session host pipe path for the AppContainer client."""
     if not isinstance(session_id, str) or _SESSION_ID.fullmatch(session_id) is None:
         raise ValueError("invalid session ID")
     return rf"\\.\pipe\lah-opencode-{session_id}"
@@ -32,6 +61,152 @@ def _appcontainer_sid(value: object) -> str:
             or _APPCONTAINER_SID.fullmatch(value) is None):
         raise ValueError("expected an AppContainer SID")
     return value
+
+
+def _goal_mcp_arguments_valid(arguments: object, metadata: object, goal_root: object) -> bool:
+    if not isinstance(arguments, dict) or not isinstance(metadata, dict):
+        return False
+    action = arguments.get("action")
+    session_id = metadata.get("ai.opencode/sessionID")
+    client_instance_id = metadata.get("ai.opencode/clientInstanceID")
+    if (action not in _GOAL_ACTION_FIELDS or set(arguments) - _GOAL_ACTION_FIELDS[action]
+            or _GOAL_REQUIRED_FIELDS[action] - set(arguments)
+            or not isinstance(goal_root, str) or not goal_root or not os.path.isabs(goal_root)
+            or not isinstance(arguments.get("root"), str)
+            or not os.path.isabs(arguments["root"])
+            or os.path.normcase(os.path.abspath(arguments["root"])) != os.path.normcase(os.path.abspath(goal_root))
+            or not isinstance(arguments.get("task_id"), str)
+            or not arguments["task_id"] or len(arguments["task_id"]) > 256
+            or "\x00" in arguments["task_id"]
+            or set(metadata) != {"ai.opencode/sessionID", "ai.opencode/clientInstanceID"}
+            or not isinstance(session_id, str) or _OPENCODE_SESSION_ID.fullmatch(session_id) is None
+            or not isinstance(client_instance_id, str)
+            or _OPENCODE_CLIENT_INSTANCE_ID.fullmatch(client_instance_id) is None
+            or ("session_id" in arguments and arguments["session_id"] != session_id)):
+        return False
+    if action in {"get", "checkpoint", "resume", "transition", "completion", "project_command"} and arguments["session_id"] != session_id:
+        return False
+    if action == "create" and (
+        not isinstance(arguments["contract"], dict)
+        or not isinstance(arguments["idempotency_key"], str) or not arguments["idempotency_key"]
+    ):
+        return False
+    if action == "checkpoint" and (
+        not isinstance(arguments["checkpoint"], dict)
+        or not isinstance(arguments["expected_revision"], str)
+        or re.fullmatch(r"[a-f0-9]{64}", arguments["expected_revision"]) is None
+        or not isinstance(arguments["idempotency_key"], str) or not arguments["idempotency_key"]
+        or not isinstance(arguments["attempt_fence"], dict)
+    ):
+        return False
+    if action == "resume" and (not isinstance(arguments["reason"], str) or not arguments["reason"] or not isinstance(arguments["attempt_fence"], dict)):
+        return False
+    if action == "transition" and (
+        arguments["status"] != "cancelled" or not isinstance(arguments["reason"], str)
+        or not isinstance(arguments["expected_binding"], dict)
+        or set(arguments["expected_binding"]) != {"goal", "session_id"}
+        or arguments["expected_binding"].get("session_id") != session_id
+        or not isinstance(arguments["expected_binding"].get("goal"), str)
+        or not isinstance(arguments["attempt_fence"], dict)
+    ):
+        return False
+    if action == "complete" and (
+        not isinstance(arguments["expected_criteria"], list)
+        or not arguments["expected_criteria"]
+        or any(not isinstance(item, str) or not item for item in arguments["expected_criteria"])
+        or not isinstance(arguments["expected_binding"], dict)
+        or set(arguments["expected_binding"]) != {"goal", "session_id"}
+        or arguments["expected_binding"].get("session_id") != session_id
+        or not isinstance(arguments["expected_binding"].get("goal"), str)
+        or not isinstance(arguments["attempt_fence"], dict)
+    ):
+        return False
+    if action == "project_command" and (
+        not isinstance(arguments["alias"], str) or not arguments["alias"]
+        or not isinstance(arguments["request_id"], str)
+        or re.fullmatch(r"[a-f0-9]{32}", arguments["request_id"]) is None
+        or not isinstance(arguments["attempt_fence"], dict)
+    ):
+        return False
+    if action == "native_receipt" and (
+        not isinstance(arguments["criterion"], str) or not arguments["criterion"]
+        or not isinstance(arguments["command_id"], str) or not arguments["command_id"]
+    ):
+        return False
+    return True
+
+
+def make_hub_goal_handler(
+    *, hub_port: int, goal_root: str, api_token: str | None = None,
+    actor: str = "opencode-local", timeout: float = 15.0,
+):
+    """Expose only task and verification routes required by the OpenCode goal plugin."""
+    if isinstance(hub_port, bool) or not isinstance(hub_port, int) or not 1 <= hub_port <= 65535:
+        raise ValueError("Hub port must be an integer from 1 to 65535")
+    if not isinstance(goal_root, str) or not goal_root or not os.path.isabs(goal_root):
+        raise ValueError("goal root must be an absolute path")
+    if api_token is not None and (
+        not isinstance(api_token, str) or not api_token or len(api_token) > 4096
+        or any(ord(char) < 0x21 or ord(char) > 0x7E for char in api_token)
+    ):
+        raise ValueError("Hub API token is invalid")
+    if not isinstance(actor, str) or re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", actor) is None:
+        raise ValueError("Hub actor is invalid")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
+        raise ValueError("goal request timeout must be greater than 0 and at most 120 seconds")
+
+    def handle(*, action: str, arguments: dict, metadata: dict) -> dict:
+        if not _goal_mcp_arguments_valid(arguments, metadata, goal_root):
+            return {"success": False, "outcome_unknown": False, "error": "goal request is not bound to this repository and session"}
+        session_id = metadata["ai.opencode/sessionID"]
+        payload = dict(arguments)
+        payload["root"] = goal_root
+        if action == "create":
+            payload["context"] = {"session_id": session_id}
+            route = "/api/agent-state/tasks"
+        elif action in {"get", "claim", "checkpoint", "resume", "transition", "complete"}:
+            if action == "claim":
+                payload.update(owner=actor, session_id=session_id,
+                               client_instance_id=metadata["ai.opencode/clientInstanceID"])
+            elif action in {"checkpoint", "resume", "transition"}:
+                payload["session_id"] = session_id
+            route = "/api/agent-state/tasks"
+        else:
+            payload["action"] = action
+            if action == "project_command":
+                payload["session_id"] = session_id
+            route = "/api/agent-state/verification"
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(body) > MAX_MCP_MESSAGE_BYTES:
+            return {"success": False, "outcome_unknown": False, "error": "goal request exceeds the permitted size"}
+        headers = {"Content-Type": "application/json", "Content-Length": str(len(body)),
+                   "X-LocalAI-Agent": actor, "Connection": "close"}
+        if action == "project_command":
+            headers["X-LocalAI-Request-ID"] = arguments["request_id"]
+        if api_token:
+            headers["Authorization"] = f"Bearer {api_token}"
+        mutating = action not in {"get", "completion"}
+        connection = http.client.HTTPConnection("127.0.0.1", hub_port, timeout=float(timeout))
+        try:
+            connection.request("POST", route, body=body, headers=headers)
+            response = connection.getresponse()
+            raw = response.read(MAX_MCP_MESSAGE_BYTES + 1)
+            if len(raw) > MAX_MCP_MESSAGE_BYTES:
+                return {"success": False, "outcome_unknown": mutating, "error": "Hub goal response exceeds the permitted size"}
+            if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                return {"success": False, "outcome_unknown": mutating, "error": "Hub goal response is not JSON"}
+            result = json.loads(raw)
+            if not isinstance(result, dict):
+                return {"success": False, "outcome_unknown": mutating, "error": "Hub goal response is invalid"}
+            if response.status >= 500 and mutating and result.get("success") is not True:
+                result.setdefault("outcome_unknown", True)
+            return result
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            return {"success": False, "outcome_unknown": mutating, "error": "Hub goal request was not confirmed"}
+        finally:
+            connection.close()
+
+    return handle
 
 
 def build_pipe_sddl(appcontainer_sid: str, owner_sid: str) -> str:
@@ -112,13 +287,7 @@ def encode_response_frame(payload: bytes, *, end: bool = False) -> bytes:
     return len(payload).to_bytes(4, "big") + payload
 
 
-def parse_hub_chat_request(raw: bytes) -> bytes:
-    """Validate one bounded OpenCode request and return only its JSON body.
-
-    The caller must construct a new HTTP request to the fixed Hub origin and
-    `/api/chat/completions` path. Incoming Host and hop-by-hop headers are never
-    returned or forwarded.
-    """
+def _parse_pipe_http_request(raw: bytes) -> tuple[str, dict[str, str], bytes]:
     if not isinstance(raw, bytes) or len(raw) > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES:
         raise ValueError("HTTP request exceeds the permitted length")
     head, separator, body = raw.partition(b"\r\n\r\n")
@@ -131,9 +300,6 @@ def parse_hub_chat_request(raw: bytes) -> bytes:
         request_line = lines[0].decode("ascii")
     except UnicodeDecodeError as exc:
         raise ValueError("invalid HTTP request line") from exc
-    if request_line != "POST /api/chat/completions HTTP/1.1":
-        raise ValueError("HTTP route is not allowed")
-
     headers: dict[str, str] = {}
     for line in lines[1:]:
         if not line or b":" not in line or line[:1] in (b" ", b"\t"):
@@ -152,6 +318,14 @@ def parse_hub_chat_request(raw: bytes) -> bytes:
             raise ValueError("invalid HTTP header value")
         headers[name] = text
 
+    return request_line, headers, body
+
+
+def parse_hub_chat_request(raw: bytes) -> bytes:
+    """Validate one bounded chat request; return only its JSON body."""
+    request_line, headers, body = _parse_pipe_http_request(raw)
+    if request_line != "POST /api/chat/completions HTTP/1.1":
+        raise ValueError("HTTP route is not allowed")
     if "transfer-encoding" in headers:
         raise ValueError("HTTP transfer encoding is not supported")
     if "expect" in headers:
@@ -165,6 +339,227 @@ def parse_hub_chat_request(raw: bytes) -> bytes:
     if not 1 <= length <= MAX_HTTP_BODY_BYTES or len(body) != length:
         raise ValueError("HTTP body length does not match its content length")
     return body
+
+
+def parse_hub_status_request(raw: bytes) -> None:
+    """Accept only the bodyless, lightweight status read used by local_ai_status."""
+    request_line, headers, body = _parse_pipe_http_request(raw)
+    if request_line != "GET /api/live/status?light=1 HTTP/1.1":
+        raise ValueError("HTTP route is not allowed")
+    if "transfer-encoding" in headers or "expect" in headers:
+        raise ValueError("HTTP transfer encoding and expectations are not supported")
+    content_length = headers.get("content-length")
+    if content_length is not None and (not content_length.isascii() or not content_length.isdecimal()
+                                       or int(content_length) != 0):
+        raise ValueError("status GET must not contain a request body")
+    if body:
+        raise ValueError("status GET must not contain a request body")
+
+
+def handle_hub_mcp_request(
+    raw: bytes, *, status_handler=None, repo_search_handler=None,
+    goal_handler=None, goal_root=None,
+) -> tuple[int, str, bytes]:
+    """Dispatch MCP lifecycle/catalog, status, and optional bounded repo search over the owned pipe."""
+    request_line, headers, body = _parse_pipe_http_request(raw)
+    if request_line != "POST /api/opencode/mcp HTTP/1.1":
+        raise ValueError("MCP HTTP route is not allowed")
+    if "transfer-encoding" in headers or "expect" in headers:
+        raise ValueError("MCP HTTP transfer encoding and expectations are not supported")
+    if headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise ValueError("MCP HTTP content type must be application/json")
+    raw_length = headers.get("content-length")
+    if not raw_length or not raw_length.isascii() or not raw_length.isdecimal():
+        raise ValueError("MCP HTTP content length is invalid")
+    length = int(raw_length)
+    if not 1 <= length <= MAX_MCP_MESSAGE_BYTES or len(body) != length:
+        raise ValueError("MCP HTTP body length is invalid")
+    try:
+        request = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("MCP request is not valid JSON") from exc
+    if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
+        raise ValueError("MCP request must be one JSON-RPC 2.0 object")
+    method = request.get("method")
+    params = request.get("params", {})
+    if set(request) - {"jsonrpc", "id", "method", "params"}:
+        raise ValueError("MCP request contains unsupported fields")
+    if "id" not in request:
+        if method == "notifications/initialized" and isinstance(params, dict) and set(params) <= {"_meta"}:
+            return 202, "application/json", b""
+        raise ValueError("MCP request ID is invalid")
+    request_id = request["id"]
+    if (type(request_id) is not int and not isinstance(request_id, str)) or (
+        isinstance(request_id, str) and (not request_id or len(request_id) > 128)
+    ):
+        raise ValueError("MCP request ID is invalid")
+    response: dict[str, object] = {"jsonrpc": "2.0", "id": request_id}
+
+    def error(code: int, message: str) -> tuple[int, str, bytes]:
+        response.pop("result", None)
+        response["error"] = {"code": code, "message": message}
+        return _mcp_json_response(response)
+
+    if not isinstance(method, str) or not isinstance(params, dict):
+        return error(-32600, "Invalid request")
+    if method == "initialize":
+        if set(params) - {"protocolVersion", "capabilities", "clientInfo", "_meta"}:
+            return error(-32602, "Invalid initialize parameters")
+        protocol_version = params.get("protocolVersion")
+        if protocol_version not in _MCP_PROTOCOL_VERSIONS:
+            return error(-32602, "Unsupported MCP protocol version")
+        response["result"] = {
+            "protocolVersion": protocol_version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "local-ai-hub-managed", "version": "1"},
+        }
+    elif method == "ping":
+        metadata = params.get("_meta", {})
+        if (set(params) - {"_meta"} or not isinstance(metadata, dict)
+                or len(json.dumps(metadata, separators=(",", ":"))) > 4096):
+            return error(-32602, "Invalid ping parameters")
+        response["result"] = {}
+    elif method == "tools/list":
+        if set(params) - {"cursor", "_meta"} or params.get("cursor") not in (None, ""):
+            return error(-32602, "Invalid tools/list parameters")
+        tools = [{
+            "name": "local_ai_status",
+            "description": "Read bounded Local AI Hub and model readiness status.",
+            "inputSchema": {
+                "type": "object", "properties": {"detail": {"type": "string", "enum": ["brief"]}},
+                "additionalProperties": False,
+            },
+        }]
+        if callable(repo_search_handler):
+            tools.append({
+                "name": "local_ai_repo",
+                "description": "Search the launcher's bound repository with bounded lexical lookup.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "const": "search"},
+                        "query": {"type": "string", "minLength": 1, "maxLength": 2048},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 8, "default": 8},
+                    },
+                    "required": ["action", "query"],
+                    "additionalProperties": False,
+                },
+            })
+        if callable(goal_handler) and isinstance(goal_root, str) and goal_root and os.path.isabs(goal_root):
+            tools.append({
+                "name": "local_ai_goal",
+                "description": "Perform a bounded Agent OS task lifecycle operation for this managed repository and OpenCode session.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": sorted(_GOAL_ACTION_FIELDS)},
+                        "root": {"type": "string", "const": goal_root},
+                        "task_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                        "session_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                        "contract": {"type": "object"}, "checkpoint": {"type": "object"},
+                        "expected_revision": {"type": "string"}, "idempotency_key": {"type": "string"},
+                        "attempt_fence": {"type": "object"}, "expected_binding": {"type": "object"},
+                        "expected_criteria": {"type": "array", "items": {"type": "string"}},
+                        "expected_status": {"type": "string"}, "status": {"type": "string"},
+                        "reason": {"type": "string"},
+                        "repository_revision": {"type": "string"}, "alias": {"type": "string"},
+                        "request_id": {"type": "string"}, "criterion": {"type": "string"},
+                        "command_id": {"type": "string"},
+                    },
+                    "required": ["action", "root", "task_id"],
+                    "additionalProperties": False,
+                },
+            })
+        response["result"] = {"tools": tools}
+    elif method == "tools/call":
+        if set(params) - {"name", "arguments", "_meta"}:
+            return error(-32602, "Invalid tools/call parameters")
+        name = params.get("name")
+        if name == "local_ai_repo":
+            arguments = params.get("arguments", {})
+            metadata = params.get("_meta", {})
+            if not callable(repo_search_handler):
+                response["result"] = {"isError": True, "content": [{"type": "text", "text": "Tool is unavailable in this managed pipe session."}]}
+                return _mcp_json_response(response)
+            query = arguments.get("query") if isinstance(arguments, dict) else None
+            limit = arguments.get("limit", 8) if isinstance(arguments, dict) else None
+            client_instance_id = metadata.get("ai.opencode/clientInstanceID") if isinstance(metadata, dict) else None
+            if (not isinstance(arguments, dict) or set(arguments) - {"action", "query", "limit"}
+                    or arguments.get("action") != "search"
+                    or not isinstance(query, str) or not query.strip() or len(query) > 2048
+                    or type(limit) is not int or not 1 <= limit <= 8
+                    or not isinstance(metadata, dict)
+                    or set(metadata) != {"ai.opencode/sessionID", "ai.opencode/clientInstanceID"}
+                    or not isinstance(metadata.get("ai.opencode/sessionID"), str)
+                    or not metadata["ai.opencode/sessionID"]
+                    or len(metadata["ai.opencode/sessionID"]) > 128
+                    or not isinstance(client_instance_id, str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", client_instance_id)
+                    or len(json.dumps(metadata, separators=(",", ":"))) > 4096):
+                return error(-32602, "Invalid local_ai_repo search arguments")
+            try:
+                result = repo_search_handler(query=query.strip(), limit=limit, metadata=metadata)
+                if not isinstance(result, dict):
+                    raise TypeError("repository search handler returned a non-object")
+                text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+                response["result"] = {"structuredContent": result, "content": [{"type": "text", "text": text}]}
+            except Exception:
+                return error(-32603, "local_ai_repo search failed")
+        elif name == "local_ai_goal":
+            arguments = params.get("arguments", {})
+            metadata = params.get("_meta", {})
+            action = arguments.get("action") if isinstance(arguments, dict) else None
+            if not callable(goal_handler) or not isinstance(goal_root, str) or not os.path.isabs(goal_root):
+                response["result"] = {"isError": True, "content": [{"type": "text", "text": "Tool is unavailable in this managed pipe session."}]}
+                return _mcp_json_response(response)
+            if (not _goal_mcp_arguments_valid(arguments, metadata, goal_root)
+                    or len(json.dumps(metadata, separators=(",", ":"))) > 4096):
+                return error(-32602, "Invalid local_ai_goal arguments or session binding")
+            try:
+                result = goal_handler(action=action, arguments=arguments, metadata=metadata)
+                if not isinstance(result, dict):
+                    raise TypeError("goal handler returned a non-object")
+                text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+                response["result"] = {"structuredContent": result, "content": [{"type": "text", "text": text}]}
+            except Exception:
+                return error(-32603, "local_ai_goal failed")
+        elif name != "local_ai_status":
+            response["result"] = {"isError": True, "content": [{"type": "text", "text": "Tool is unavailable in this managed pipe session."}]}
+        else:
+            arguments = params.get("arguments", {})
+            metadata = params.get("_meta", {})
+            if (not isinstance(arguments, dict) or set(arguments) - {"detail"}
+                    or arguments.get("detail", "brief") != "brief"
+                    or not isinstance(metadata, dict)
+                    or len(json.dumps(metadata, separators=(",", ":"))) > 4096):
+                return error(-32602, "Invalid local_ai_status arguments")
+            if not callable(status_handler):
+                response["result"] = {"isError": True, "content": [{"type": "text", "text": "Status handler is unavailable."}]}
+            else:
+                try:
+                    status = status_handler()
+                    if not isinstance(status, dict):
+                        raise TypeError("status handler returned a non-object")
+                    text = json.dumps(status, ensure_ascii=False, separators=(",", ":"))
+                    response["result"] = {"structuredContent": status, "content": [{"type": "text", "text": text}]}
+                except Exception:
+                    return error(-32603, "local_ai_status failed")
+    else:
+        return error(-32601, "Method not found")
+    try:
+        return _mcp_json_response(response)
+    except ValueError:
+        return error(-32603, "MCP response exceeds the permitted length")
+
+
+def _mcp_json_response(response: dict[str, object]) -> tuple[int, str, bytes]:
+    try:
+        body = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise ValueError("MCP result is not JSON serializable") from exc
+    if len(body) > MAX_MCP_MESSAGE_BYTES:
+        raise ValueError("MCP response exceeds the permitted length")
+    return 200, "application/json", body
 
 
 def forward_hub_chat(
@@ -218,6 +613,45 @@ def forward_hub_chat(
         if len(result) > MAX_HUB_RESPONSE_BYTES:
             raise ValueError("Hub response exceeds the permitted length")
         return response.status, content_type, result
+    finally:
+        connection.close()
+
+
+def forward_hub_status(
+    *,
+    hub_port: int,
+    api_token: str | None = None,
+    timeout: float = 5.0,
+) -> tuple[int, str, bytes]:
+    """Forward only the fixed lightweight status GET with host-held credentials."""
+    if isinstance(hub_port, bool) or not isinstance(hub_port, int) or not 1 <= hub_port <= 65535:
+        raise ValueError("Hub port must be an integer from 1 to 65535")
+    if api_token is not None and (
+        not isinstance(api_token, str) or not api_token or len(api_token) > 4096
+        or any(ord(char) < 0x21 or ord(char) > 0x7E for char in api_token)
+    ):
+        raise ValueError("Hub API token is invalid")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 600:
+        raise ValueError("Hub timeout must be greater than 0 and at most 600 seconds")
+
+    headers = {"Connection": "close", "Accept": "application/json", "X-LocalAI-Agent": "opencode"}
+    if api_token is not None:
+        headers["Authorization"] = f"Bearer {api_token}"
+    connection = http.client.HTTPConnection("127.0.0.1", hub_port, timeout=float(timeout))
+    try:
+        connection.request("GET", "/api/live/status?light=1", headers=headers)
+        response = connection.getresponse()
+        content_type = response.getheader("Content-Type", "").strip()
+        if content_type.split(";", 1)[0].strip().lower() != "application/json":
+            raise ValueError("Hub returned an unsupported status content type")
+        declared = response.getheader("Content-Length")
+        if declared is not None and (not declared.isascii() or not declared.isdecimal()
+                                     or int(declared) > MAX_HUB_RESPONSE_BYTES):
+            raise ValueError("Hub status response exceeds the permitted length")
+        body = response.read(MAX_HUB_RESPONSE_BYTES + 1)
+        if len(body) > MAX_HUB_RESPONSE_BYTES:
+            raise ValueError("Hub status response exceeds the permitted length")
+        return response.status, content_type, body
     finally:
         connection.close()
 
@@ -356,6 +790,10 @@ class WindowsOpenCodePipeListener:
         secret: bytes,
         hub_port: int,
         hub_api_token: str | None = None,
+        mcp_status_handler=None,
+        mcp_repo_search_handler=None,
+        mcp_goal_handler=None,
+        mcp_goal_root: str | None = None,
         io_timeout: float = 120.0,
     ) -> None:
         self.session_id = session_id
@@ -376,10 +814,31 @@ class WindowsOpenCodePipeListener:
             or any(ord(char) < 0x21 or ord(char) > 0x7E for char in hub_api_token)
         ):
             raise ValueError("Hub API token is invalid")
+        if mcp_status_handler is not None and not callable(mcp_status_handler):
+            raise ValueError("MCP status handler must be callable")
+        if mcp_repo_search_handler is not None and not callable(mcp_repo_search_handler):
+            raise ValueError("MCP repository search handler must be callable")
+        if mcp_goal_handler is not None and not callable(mcp_goal_handler):
+            raise ValueError("MCP goal handler must be callable")
+        if mcp_goal_root is not None and (
+            not isinstance(mcp_goal_root, str) or not mcp_goal_root or not os.path.isabs(mcp_goal_root)
+        ):
+            raise ValueError("MCP goal route requires an absolute repository root")
+        if mcp_goal_root is not None and mcp_goal_handler is None:
+            mcp_goal_handler = make_hub_goal_handler(
+                hub_port=hub_port, goal_root=mcp_goal_root, api_token=hub_api_token,
+                timeout=min(float(io_timeout), 120.0),
+            )
+        if mcp_goal_handler is not None and mcp_goal_root is None:
+            raise ValueError("MCP goal handler requires an absolute repository root")
         self.windows_session_id = windows_session_id
         self.secret = bytes(secret)
         self.hub_port = hub_port
         self.hub_api_token = hub_api_token
+        self.mcp_status_handler = mcp_status_handler
+        self.mcp_repo_search_handler = mcp_repo_search_handler
+        self.mcp_goal_handler = mcp_goal_handler
+        self.mcp_goal_root = mcp_goal_root
         self.io_timeout = float(io_timeout)
         self.pipe_ready = threading.Event()
         self._stop_event = threading.Event()
@@ -590,10 +1049,24 @@ class WindowsOpenCodePipeListener:
             if not verify_session_secret(observed_secret, self.secret):
                 raise PermissionError("named-pipe session secret did not match")
             request = _read_pipe_http_request(read_some, read_exact)
-            body = parse_hub_chat_request(request)
-            status, content_type, response_body = forward_hub_chat(
-                body, hub_port=self.hub_port, api_token=self.hub_api_token, timeout=self.io_timeout
-            )
+            request_line = request.partition(b"\r\n")[0]
+            if request_line == b"POST /api/opencode/mcp HTTP/1.1":
+                status, content_type, response_body = handle_hub_mcp_request(
+                    request, status_handler=self.mcp_status_handler,
+                    repo_search_handler=self.mcp_repo_search_handler,
+                    goal_handler=self.mcp_goal_handler, goal_root=self.mcp_goal_root,
+                )
+            elif request_line == b"GET /api/live/status?light=1 HTTP/1.1":
+                parse_hub_status_request(request)
+                status, content_type, response_body = forward_hub_status(
+                    hub_port=self.hub_port, api_token=self.hub_api_token,
+                    timeout=min(self.io_timeout, 5.0),
+                )
+            else:
+                body = parse_hub_chat_request(request)
+                status, content_type, response_body = forward_hub_chat(
+                    body, hub_port=self.hub_port, api_token=self.hub_api_token, timeout=self.io_timeout
+                )
             for frame in frame_http_response(status, content_type, response_body):
                 write_all(frame)
             if read_exact(1) != b"\x06":
@@ -622,6 +1095,8 @@ def _read_pipe_http_request(read_some, read_exact) -> bytes:
     head = bytes(raw[:header_end - 4])
     if len(head) > MAX_HTTP_HEADER_BYTES:
         raise ValueError("HTTP request header exceeds the permitted length")
+    request_line = head.split(b"\r\n", 1)[0]
+    is_status_get = request_line == b"GET /api/live/status?light=1 HTTP/1.1"
     content_lengths = []
     for line in head.split(b"\r\n")[1:]:
         if b":" not in line:
@@ -629,6 +1104,14 @@ def _read_pipe_http_request(read_some, read_exact) -> bytes:
         key, value = line.split(b":", 1)
         if key.strip().lower() == b"content-length":
             content_lengths.append(value.strip())
+    if is_status_get and not content_lengths:
+        if len(raw) != header_end:
+            raise ValueError("unexpected bytes after a bodyless status request")
+        return bytes(raw)
+    if is_status_get and len(content_lengths) == 1 and content_lengths[0].isdigit() and int(content_lengths[0]) == 0:
+        if len(raw) != header_end:
+            raise ValueError("unexpected bytes after a bodyless status request")
+        return bytes(raw)
     if len(content_lengths) != 1 or not content_lengths[0].isdigit():
         raise ValueError("HTTP content length is invalid")
     expected = int(content_lengths[0])

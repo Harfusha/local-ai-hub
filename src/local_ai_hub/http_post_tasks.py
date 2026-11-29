@@ -1,9 +1,216 @@
 from __future__ import annotations
 
+import math
+import re
 from typing import Any
 
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
+    from . import http_server as services_module
+
+    if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
+        return _handle_agent_state_tasks_impl(self, payload)
+    action = payload.get("action", "")
+    if action not in {
+        "transition", "claim", "adopt", "complete", "fail", "checkpoint", "reap_expired",
+        "rollback", "resume", "heartbeat", "cleanup_worktree",
+    }:
+        return _handle_agent_state_tasks_impl(self, payload)
+
+    task_id = str(payload.get("task_id", "")).strip()
+    root = str(payload.get("root", ""))
+    task = self._request_task(task_id, root) if task_id else None
+    if task is None:
+        return
+    bound_session = getattr(getattr(task, "context", None), "session_id", "")
+    session_id = payload.get("session_id")
+    if action == "complete" and isinstance(payload.get("expected_binding"), dict):
+        session_id = payload["expected_binding"].get("session_id")
+    if not bound_session and session_id is None:
+        return _handle_agent_state_tasks_impl(self, payload)
+    if not isinstance(session_id, str) or not session_id or bound_session != session_id:
+        self._send(409, {
+            "success": False, "error_code": "task_session_binding_mismatch",
+            "error": "task is not bound to the supplied session",
+            "terminal": True, "retryable": False, "mutation_applied": False,
+        }); return
+
+    from .work_fencing import (
+        FencingLeaseStore, LeaseLostError, LeaseUnavailableError, canonical_resource,
+    )
+
+    store = getattr(services_module.APP.agent_tasks, "fencing_store", None)
+    if not isinstance(store, FencingLeaseStore):
+        self._send(503, {
+            "success": False, "error_code": "task_fence_unavailable",
+            "error": "task/session fencing is unavailable",
+            "terminal": True, "retryable": False, "mutation_applied": False,
+        }); return
+    actor = self._agent() or "agent"
+    if action in {"claim", "adopt"}:
+        client_instance_id = payload.get("client_instance_id")
+        if not isinstance(client_instance_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", client_instance_id):
+            self._send(400, {
+                "success": False, "error_code": "task_fence_client_identity_required",
+                "error": "claim requires a bounded client_instance_id",
+                "terminal": True, "retryable": False, "mutation_applied": False,
+            }); return
+        attempt = None
+        try:
+            attempt = store.claim_attempt(
+                services_module.APP.agent_state.db_path,
+                task_id,
+                f"{actor}:{client_instance_id}",
+                ttl_seconds=300,
+                coordination_id=session_id,
+            )
+            with store.attempt_guard(attempt):
+                claimed = services_module.APP.agent_tasks.claim(
+                    task_id, str(payload.get("owner") or actor), actor=actor
+                )
+        except LeaseUnavailableError as exc:
+            self._send(409, {
+                "success": False, "error_code": "task_attempt_already_active",
+                "error": str(exc), "terminal": True, "retryable": False,
+                "mutation_applied": False,
+            }); return
+        except (KeyError, ValueError) as exc:
+            if attempt is not None:
+                store.release_attempt(attempt)
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+        except LeaseLostError as exc:
+            if attempt is not None:
+                store.release_attempt(attempt)
+            self._send(409, {
+                "success": False, "error_code": "task_fence_lost", "error": str(exc),
+                "terminal": True, "retryable": False, "mutation_applied": False,
+            }); return
+        self._send(200, {
+            "success": True, "task": claimed.to_dict(),
+            "attempt_fence": _attempt_fence_payload(attempt),
+        }); return
+
+    _run_fenced_task_operation(
+        self, payload, task_id=task_id, session_id=session_id, store=store, actor=actor,
+        operation=lambda: _handle_agent_state_tasks_impl(self, payload),
+    )
+
+
+def _run_fenced_task_operation(
+    self: Any,
+    payload: dict[str, Any],
+    *,
+    task_id: str,
+    session_id: str,
+    operation: Any,
+    store: Any = None,
+    actor: str | None = None,
+) -> tuple[bool, Any]:
+    from . import http_server as services_module
+    from .work_fencing import FencingLeaseStore, LeaseLostError, canonical_resource
+
+    store = store or getattr(services_module.APP.agent_tasks, "fencing_store", None)
+    if not isinstance(store, FencingLeaseStore):
+        self._send(503, {
+            "success": False, "error_code": "task_fence_unavailable",
+            "error": "task/session fencing is unavailable",
+            "terminal": True, "retryable": False, "mutation_applied": False,
+        }); return False, None
+    actor = actor or self._agent() or "agent"
+    attempt = _parse_task_attempt_fence(
+        payload.get("attempt_fence"),
+        task_id=task_id,
+        session_id=session_id,
+        actor=actor,
+        resource=canonical_resource(services_module.APP.agent_state.db_path),
+    )
+    if attempt is None:
+        self._send(409, {
+            "success": False, "error_code": "task_fence_required",
+            "error": "session-bound task mutation requires its active fencing token",
+            "terminal": True, "retryable": False, "mutation_applied": False,
+        }); return False, None
+    try:
+        renewed = store.renew_attempt(attempt, ttl_seconds=300)
+        attempt_fence = _attempt_fence_payload(renewed)
+        original_send = self._send
+        had_instance_send = "_send" in getattr(self, "__dict__", {})
+        instance_send = self.__dict__.get("_send") if had_instance_send else None
+
+        def send_with_renewed_fence(status: int, data: Any, *args: Any, **kwargs: Any) -> None:
+            if isinstance(status, int) and not isinstance(status, bool) and isinstance(data, dict):
+                data = {**data, "attempt_fence": attempt_fence}
+            original_send(status, data, *args, **kwargs)
+
+        self._send = send_with_renewed_fence
+        try:
+            with store.attempt_guard(renewed):
+                result = operation()
+        finally:
+            if had_instance_send:
+                self._send = instance_send
+            else:
+                del self._send
+        if isinstance(result, dict):
+            result = {**result, "attempt_fence": attempt_fence}
+        return True, result
+    except LeaseLostError as exc:
+        self._send(409, {
+            "success": False, "error_code": "task_fence_lost", "error": str(exc),
+            "terminal": True, "retryable": False, "mutation_applied": False,
+        }); return False, None
+
+
+def _attempt_fence_payload(attempt: Any) -> dict[str, Any]:
+    return {
+        "resource": attempt.resource,
+        "work_id": attempt.work_id,
+        "attempt_id": attempt.attempt_id,
+        "owner_id": attempt.owner_id,
+        "fencing_token": attempt.fencing_token,
+        "expires_at": attempt.expires_at,
+        "scope_id": attempt.scope_id,
+    }
+
+
+def _parse_task_attempt_fence(
+    value: Any,
+    *,
+    task_id: str,
+    session_id: str,
+    actor: str,
+    resource: str,
+) -> Any | None:
+    from .work_fencing import WorkAttemptFence
+
+    if type(value) is not dict or set(value) != {
+        "resource", "work_id", "attempt_id", "owner_id", "fencing_token", "expires_at", "scope_id",
+    }:
+        return None
+    if (
+        value.get("resource") != resource
+        or value.get("work_id") != task_id
+        or not isinstance(value.get("attempt_id"), str)
+        or not re.fullmatch(r"[0-9a-f]{32}", value["attempt_id"])
+        or not isinstance(value.get("owner_id"), str)
+        or not value["owner_id"].startswith(f"{actor}:")
+        or type(value.get("fencing_token")) is not int
+        or value["fencing_token"] < 1
+        or isinstance(value.get("expires_at"), bool)
+        or not isinstance(value.get("expires_at"), (int, float))
+        or not math.isfinite(float(value["expires_at"]))
+        or value.get("scope_id") != f"project:{session_id}"
+    ):
+        return None
+    return WorkAttemptFence(
+        resource=value["resource"], work_id=value["work_id"],
+        attempt_id=value["attempt_id"], owner_id=value["owner_id"],
+        fencing_token=value["fencing_token"], expires_at=float(value["expires_at"]),
+        scope_id=value["scope_id"],
+    )
+
+
+def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
     if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
@@ -112,8 +319,24 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
             }); return
     task_id = str(payload.get("task_id", "")).strip()
     if action not in {"create", "list", "reap_expired", "curate_dataset"} and task_id:
-        if self._request_task(task_id, request_root) is None:
+        bound_task = self._request_task(task_id, request_root)
+        if bound_task is None:
             return
+        if action in {
+            "transition", "claim", "adopt", "complete", "fail", "checkpoint", "reap_expired",
+            "rollback", "resume", "heartbeat", "cleanup_worktree",
+        }:
+            session_id = payload.get("session_id")
+            if action == "complete" and isinstance(payload.get("expected_binding"), dict):
+                session_id = payload["expected_binding"].get("session_id")
+            bound_session = getattr(getattr(bound_task, "context", None), "session_id", "")
+            if bound_session or session_id is not None:
+                if not isinstance(session_id, str) or not session_id or bound_session != session_id:
+                    self._send(409, {
+                        "success": False, "error_code": "task_session_binding_mismatch",
+                        "error": "task is not bound to the supplied session",
+                        "terminal": True, "retryable": False, "mutation_applied": False,
+                    }); return
     if action in {"ask", "answer"}:
         try:
             question_id = str(payload.get("question_id", "")).strip()
@@ -237,7 +460,10 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         task = services_module.APP.agent_tasks.get(str(payload.get("task_id", "")))
         if not task:
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
-        self._send(200, {"success": True, "task": task.to_dict()}); return
+        from .agent_task_mutation import _checkpoint_revision
+        task_data = task.to_dict()
+        task_data["checkpoint_revision"] = _checkpoint_revision(task.checkpoint)
+        self._send(200, {"success": True, "task": task_data}); return
     if action == "transition":
         target_status_str = str(payload.get("status", "")).strip().lower()
         try:
@@ -387,6 +613,13 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "checkpoint":
         chk_data = payload.get("checkpoint")
+        expected_revision = payload.get("expected_revision")
+        if payload.get("session_id") is not None and expected_revision is None:
+            self._send(409, {
+                "success": False, "error_code": "task_checkpoint_revision_required",
+                "error": "session-bound checkpoint requires the revision returned by task get",
+                "terminal": True, "retryable": False, "mutation_applied": False,
+            }); return
         if not isinstance(chk_data, dict):
             self._send(400, {
                 "success": False, "error": "checkpoint must be an object",
@@ -398,6 +631,7 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 str(payload.get("task_id", "")),
                 checkpoint,
                 response_budget_tokens=payload.get("response_budget_tokens"),
+                expected_revision=expected_revision,
                 actor=actor,
                 idempotency_key=idempotency_key,
             )
@@ -417,6 +651,12 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                     "required_tokens": exc.required_tokens,
                     "unit": "estimated_tokens",
                 },
+            }); return
+        except services_module.ConcurrentTaskUpdateError as exc:
+            self._send(409, {
+                "success": False, "error_code": "task_checkpoint_revision_mismatch",
+                "error": str(exc), "terminal": True, "retryable": False,
+                "mutation_applied": False,
             }); return
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return

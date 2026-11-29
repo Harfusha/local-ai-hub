@@ -403,6 +403,7 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
     assert plugins[0] == "existing-plugin"
     by_package = {entry["package"]: entry for entry in plugins if isinstance(entry, dict)}
     assert by_package[str(mcp_plugin.resolve())]["options"]["server"]["environment"]["OPENCODE_SESSION"] == "1"
+    assert by_package[str(mcp_plugin.resolve())]["options"]["hubURL"] == "http://127.0.0.1:11435"
     assert by_package[str(goal_plugin.resolve())]["options"] == {
         "hubURL": "http://127.0.0.1:11435", "actor": "opencode-local",
     }
@@ -411,11 +412,18 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {"baseURL": "http://127.0.0.1:11435/api"},
         "headers": {"X-LocalAI-Agent": "opencode"},
-        "models": {"gemma4:12b-128k": {
-            "name": "Local AI Hub / gemma4:12b-128k", "modelID": "gemma4:12b-128k",
-            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-            "limit": {"context": 16384, "output": 2048},
-        }},
+        "models": {
+            "auto": {
+                "name": "Local AI Hub / Auto", "modelID": "auto",
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 16384, "output": 2048},
+            },
+            "gemma4:12b-128k": {
+                "name": "Local AI Hub / gemma4:12b-128k", "modelID": "gemma4:12b-128k",
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 16384, "output": 2048},
+            },
+        },
     }
     assert json.loads(written)["model"] == "local-ai-hub/gemma4:12b-128k"
     configured = json.loads(written)
@@ -625,7 +633,7 @@ def test_opencode_provider_prefers_explicit_opencode_model_without_changing_othe
 
     assert written["model"] == "local-ai-hub/gemma4:12b-128k"
     assert set(written["providers"]["local-ai-hub"]["models"]) == {
-        "qwen3.5:9b-nvfp4", "gemma4:12b-128k",
+        "auto", "qwen3.5:9b-nvfp4", "gemma4:12b-128k",
     }
     assert written["providers"]["local-ai-hub"]["models"]["gemma4:12b-128k"]["limit"]["context"] == 131072
     assert written["providers"]["local-ai-hub"]["models"]["qwen3.5:9b-nvfp4"]["limit"]["context"] == 16384
@@ -1298,7 +1306,18 @@ def test_provider_report_distinguishes_configured_host_install_and_enabled_state
     assert report["claude"]["trust"] == "host_controlled_not_observed"
     assert report["claude"]["connection"] == "not_probed_by_setup"
     assert report["claude"]["runtime_verification"] == "not_run"
+    assert report["claude"]["lifecycle"] == {
+        "proposed": "selected_for_setup",
+        "generated": "not_observed_by_setup",
+        "configured": "configured_by_setup",
+        "installed": "not_observed_by_setup",
+        "trusted": "host_controlled_not_observed",
+        "connected": "not_probed_by_setup",
+        "visible": "not_probed_by_setup",
+        "runtime_verified": "not_run",
+    }
     assert report["windsurf"]["configured"] == "not_selected"
+    assert report["windsurf"]["lifecycle"]["proposed"] == "not_selected"
     assert json.loads(json.dumps(report)) == report
 
 
