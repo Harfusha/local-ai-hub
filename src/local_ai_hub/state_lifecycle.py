@@ -146,7 +146,8 @@ def ensure_state_version(
         unexpected = sorted(item.name for item in root.iterdir() if item.name not in BOOTSTRAP_STATE_ENTRIES)
         if unexpected:
             raise RuntimeError(
-                f"State version mismatch (found={current_ver}, target={target_version}, unexpected={unexpected}); "
+                f"State version mismatch (found={current_ver}, target={target_version}, "
+                f"unexpected_count={len(unexpected)}, unexpected_sample={unexpected[:8]}); "
                 "refusing to delete or migrate state. Complete an offline state conversion "
                 "with backup and verified record preservation before startup."
             )

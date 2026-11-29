@@ -75,6 +75,25 @@ def test_version_mismatch_fails_closed_without_deleting_any_state(tmp_path: Path
         assert (state_dir / STATE_VERSION_FILE).read_bytes() == marker_before
 
 
+def test_version_mismatch_diagnostic_bounds_unexpected_file_inventory(tmp_path: Path):
+    state_dir = tmp_path / "large_legacy_state"
+    state_dir.mkdir()
+    write_state_version(state_dir, version=11)
+    for index in range(100):
+        (state_dir / f"unexpected-{index:03}.lock").touch()
+
+    with pytest.raises(RuntimeError) as error:
+        ensure_state_version(state_dir, target_version=13)
+
+    message = str(error.value)
+    assert "unexpected_count=100" in message
+    assert "unexpected_sample" in message
+    assert "unexpected-000.lock" in message
+    assert "unexpected-099.lock" not in message
+    assert len(message) < 700
+    assert read_state_version(state_dir) == 11
+
+
 def test_bootstrap_supervisor_files_allowed(tmp_path: Path):
     state_dir = tmp_path / "bootstrap_state"
     state_dir.mkdir(parents=True)
