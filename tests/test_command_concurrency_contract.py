@@ -662,12 +662,21 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch) -
             self._stream = stream
             self._raised = False
 
-        def readline(self, size=-1):
-            line = self._stream.readline(size)
-            if line or self._raised:
-                return line
+        def _read(self, reader, size):
+            chunk = reader(size)
+            if chunk or self._raised:
+                return chunk
             self._raised = True
             raise OSError("injected stdout pipe read failure")
+
+        def read(self, size=-1):
+            return self._read(self._stream.read, size)
+
+        def read1(self, size=-1):
+            return self._read(self._stream.read1, size)
+
+        def readline(self, size=-1):
+            return self._read(self._stream.readline, size)
 
         @property
         def closed(self):
@@ -676,7 +685,11 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch) -
         def close(self):
             self._stream.close()
 
-    def popen_with_stdout_read_error(*_args, **kwargs):
+    def popen_with_stdout_read_error(*args, **kwargs):
+        requested = args[0] if args else kwargs.get("args", "")
+        requested_text = " ".join(requested) if isinstance(requested, (list, tuple)) else str(requested)
+        if "pytest" not in requested_text:
+            return real_popen(*args, **kwargs)
         process = real_popen([sys.executable, str(script_path)], **kwargs)
         spawned_pids.append(process.pid)
         if process.stdout is not None:

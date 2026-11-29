@@ -57,7 +57,7 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Canonical cache and Agent State paths are consistent across CommandBroker/Doctor; Doctor 29 tests and command-cache/freshness/maintenance 9 tests passed. Full focused Git-first E2E + business HTTP files: 7 passed in 198.57s after raising only the test helper timeout from 5s to 15s; prior 5s runs had 2 HTTP read timeouts. This proves behavior, not acceptable latency. Provider/browser parity, full V4 matrix, business evaluation/lifecycle remain open.",
+      "next_action": "Fresh targeted business behavior suites: repo project memory/incidents/tasks/questions + agent context/incident scope 67 passed; repo knowledge + knowledge quality + preprocessing enrichment + context-pack quality 97 passed. Existing evidence includes real HTTP and clone flows. Still not accepted: full process/business impact lifecycle, actual review/remediation receipt path, dashboard/browser and provider parity, Laya category evaluation/rollout, cross-surface parity, and performance limits.",
       "order": 2,
       "spec_refs": [
         {
@@ -145,7 +145,7 @@
       "depends_on": [],
       "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
       "kind": "code",
-      "next_action": "Removed the remaining active command-cache writer on retired cache.sqlite3; all three namespaces now use cache.sqlite. Regression proves the retired file is neither opened nor changed, canonical cache is optimized and old filename excluded; command cache/freshness/maintenance tests 9 passed. Agent State migration suites 48+28 passed. Still open: complete physical-store/file/nested JSON owner-consumer inventory and broader cross-root crash/privacy/divergence matrix.",
+      "next_action": "Update migration for old checkouts: 5 targeted cases passed covering >64 roots paging, linked worktree root recognition, unmanifested old clone accepted only on matching origin, and release update bootstrap without legacy DB. Canonical cache now unified under cache.sqlite; Doctor/maintenance/cache regression tests 38 passed across latest runs. Still open: full physical-store/file/nested JSON owner-consumer inventory, rollback/crash/privacy/divergence and full multi-root cutover proof.",
       "order": 1,
       "spec_refs": [
         {
@@ -178,7 +178,7 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
-      "next_action": "Full focused files tests/test_e2e_git_first_agent_os.py + tests/test_pr9_business_acceptance_http.py: 7 passed in 198.57s after test helper timeout increase 5s→15s; this removed the intermittent socket read timeout. Record latency as a release risk, not PASS for performance. Other focused counts: branch/multi-agent 7; Doctor 29; cache 9; migrations 76. Still open: full E01–18, store inventory, crash/privacy/divergence, live provider/browser, measured performance/churn/security and full suite.",
+      "next_action": "Fresh evidence on candidate c43d3999: command cache/concurrency 97 passed with 11 platform skips; migration/no-runtime-legacy management and state inventory 37 passed; project memory/incidents/tasks/questions/context 67 passed; repo knowledge/business context/preprocessing/context-pack 97 passed. Earlier targeted Git-first E2E+HTTP 7 passed (198.57s), clone/checkout/multi-agent/recovery 7 passed, update migration 5 passed. Full V4/UPS matrices, dashboard browser/provider parity, complete persistence inventory, benchmark/performance/churn/privacy/security, full suite and final release checks remain open. Full suite deferred until implementation closes.",
       "order": 3,
       "spec_refs": [
         {
