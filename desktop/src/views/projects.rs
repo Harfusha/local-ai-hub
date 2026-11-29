@@ -27,10 +27,12 @@ impl Desktop {
                 }
             }
             if let Some(baseline) = self.project_config_baseline.clone() {
-                ui.label("Excluded paths, one relative path per line");
-                ui.text_edit_multiline(&mut self.project_config_exclude_paths);
-                ui.label("Forced include paths, one relative path per line");
-                ui.text_edit_multiline(&mut self.project_config_force_include_paths);
+                let label = ui.label("Excluded paths, one relative path per line");
+                ui.text_edit_multiline(&mut self.project_config_exclude_paths)
+                    .labelled_by(label.id);
+                let label = ui.label("Forced include paths, one relative path per line");
+                ui.text_edit_multiline(&mut self.project_config_force_include_paths)
+                    .labelled_by(label.id);
                 egui::ComboBox::from_label("Model profile")
                     .selected_text(&self.project_config_model_profile)
                     .show_ui(ui, |ui| {

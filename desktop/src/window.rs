@@ -1127,6 +1127,46 @@ mod event_follow_tests {
     }
 
     #[test]
+    fn project_config_inputs_expose_accesskit_names() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Project config").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Project config".into();
+        app.snapshot = Some(serde_json::json!({"success":true,"sources":[]}));
+        app.project_config_baseline = Some(serde_json::json!({
+            "exclude_paths": [], "force_include_paths": [], "model_profile": "balanced"
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashMap<_, _> = update
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| node.value().map(|value| (*id, value.to_owned())))
+            .collect();
+        let input_names: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                matches!(
+                    node.role(),
+                    egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput
+                )
+            })
+            .flat_map(|(_, node)| node.labelled_by().iter())
+            .filter_map(|id| labels.get(id))
+            .map(String::as_str)
+            .collect();
+
+        assert!(input_names.contains(&"Excluded paths, one relative path per line"));
+        assert!(input_names.contains(&"Forced include paths, one relative path per line"));
+    }
+
+    #[test]
     fn request_table_shows_operation_failure_with_http_success() {
         let mut app = Desktop::new();
         app.auto_probe = false;
