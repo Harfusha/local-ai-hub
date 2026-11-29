@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import urllib.request
@@ -27,14 +28,20 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
     )
     config_path = tmp_path / "config.toml"
     config_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = false\n"
-        f'\n[telemetry]\nmode = {"full" if detailed_diagnostics else "minimal"}\n',
+        f'\n[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n'
+        f'\n[telemetry]\nmode = "{"full" if detailed_diagnostics else "minimal"}"\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
     monkeypatch.setattr(mcp_server, "CFG", {
         **mcp_server.CFG,
+        "agent_output": {
+            **mcp_server.CFG.get("agent_output", {}),
+            "detailed_diagnostics": detailed_diagnostics,
+        },
         "_defaults_path": None,
         "_config_path": str(config_path),
         "_runtime_override_path": None,
@@ -104,19 +111,15 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
 
     monkeypatch.setattr(mcp_server.CLIENT, "post", post_to_http)
     try:
-        result = mcp_server.local_ai_repo(
-            action="context",
-            root=str(tmp_path), query="inspect route",
-            task_id="context-pack-budget-e2e",
-            mode="adaptive",
-            guarded=True,
-            phase="review",
-            focus=["route contract"],
-            token_budget=512,
-            max_response_tokens=8192,
-            response_profile="compact",
-            reuse_key="t14-context-pack-e2e",
-        )
+        content, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
+            "action": "context",
+            "root": str(tmp_path), "query": "inspect route",
+            "task_id": "context-pack-budget-e2e",
+            "mode": "adaptive", "guarded": True, "phase": "review",
+            "focus": ["route contract"], "token_budget": 512,
+            "max_response_tokens": 8192, "response_profile": "compact",
+            "extra_fields": ["response_budget"], "reuse_key": "t14-context-pack-e2e",
+        }))
         artifact_id = result.get("task_context_artifact_id") if isinstance(result, dict) else None
         artifact = (
             app.artifacts.get(artifact_id, section="json:text", max_chars=50_000)
@@ -153,7 +156,12 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
         assert result["response_budget"]["original_tokens"] > 512
     else:
         assert "original_tokens" not in result["response_budget"]
-    assert result["response_budget"]["returned_tokens"] == json_tokens(result) <= 8192
+    wire = {
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+        "structuredContent": result,
+        "isError": False,
+    }
+    assert result["response_budget"]["returned_tokens"] == json_tokens(wire) <= 8192
     assert "private source detail" not in repr(result)
 
 

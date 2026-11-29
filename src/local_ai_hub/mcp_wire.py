@@ -1300,7 +1300,9 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     if isinstance(safe, dict):
         if isinstance(structured.get("response_budget"), dict):
             budget = dict(structured["response_budget"])
-            if not detail_enabled:
+            if not detail_enabled and not (
+                name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
+            ):
                 budget.pop("original_tokens", None)
             safe["response_budget"] = budget
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
