@@ -25,6 +25,73 @@ def test_mcp_plan_list_accepts_omitted_unrelated_fields(monkeypatch, tmp_path):
     assert result["plans"] == []
 
 
+def test_mcp_plan_list_returns_partial_page_when_response_budget_is_small(monkeypatch, tmp_path):
+    plans = [
+        {
+            "id": f"plan_{index}", "title": f"Plan {index}", "description": "detail " * 80,
+            "lifecycle": "active", "task_count": 2, "file_revision": "a" * 64,
+            "rel_path": f".local-ai-hub/plans/plan_{index}.plan.json", "updated_at": 1.0,
+        }
+        for index in range(50)
+    ]
+
+    class FakeClient:
+        def coord(self, **kwargs):
+            assert kwargs["action"] == "plan_list"
+            offset = kwargs.get("offset", 0)
+            limit = kwargs.get("limit", len(plans))
+            page = plans[offset:offset + limit]
+            has_more = offset + len(page) < len(plans)
+            return {
+                "success": True, "root": str(tmp_path), "plans": page, "count": len(page),
+                "offset": offset, "limit": limit, "has_more": has_more,
+                "next_offset": offset + len(page) if has_more else None,
+                "partial": has_more, "complete": not has_more,
+            }
+
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
+    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_list", "root": str(tmp_path), "limit": 50,
+        "max_response_tokens": 1024, "response_profile": "minimal",
+    }))
+
+    assert result["success"] is True, result
+    assert result["plans"]
+    assert result["partial"] is True and result["has_more"] is True, result
+    assert result["next_offset"] == len(result["plans"])
+    assert result["response_budget"]["returned_tokens"] <= 1024
+    first_ids = {plan["id"] for plan in result["plans"]}
+
+    _, next_page = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_list", "root": str(tmp_path), "limit": 50,
+        "offset": result["next_offset"], "max_response_tokens": 1024,
+        "response_profile": "minimal",
+    }))
+    assert next_page["success"] is True, next_page
+    assert next_page["plans"]
+    assert not (first_ids & {plan["id"] for plan in next_page["plans"]})
+
+
+def test_mcp_plan_list_forwards_offset(monkeypatch, tmp_path):
+    forwarded = {}
+
+    class FakeClient:
+        def coord(self, **kwargs):
+            forwarded.update(kwargs)
+            return {"success": True, "plans": [], "count": 0, "offset": 4, "limit": 5,
+                    "has_more": False, "partial": False, "complete": True}
+
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
+    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "plan_list", "root": str(tmp_path), "limit": 5, "offset": 4,
+    }))
+
+    assert result["success"] is True, result
+    assert forwarded["offset"] == 4
+
+
 @pytest.mark.parametrize("value", [None, []])
 def test_mcp_plan_list_drops_host_acceptance_metadata(monkeypatch, tmp_path, value):
     forwarded = {}

@@ -137,6 +137,13 @@ def _compact(
         and raw_value["total_items"] >= 0
     ):
         compact_max_items = max(compact_max_items, raw_value["total_items"])
+    if (
+        task_kind == "coord"
+        and options.get("action") == "plan_list"
+        and isinstance(raw_value, dict)
+        and isinstance(raw_value.get("plans"), list)
+    ):
+        compact_max_items = max(compact_max_items, len(raw_value["plans"]))
     compacted = services_module.compact_result(
         projected,
         max_text_chars=services_module.MAX_TEXT,

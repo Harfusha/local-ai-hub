@@ -225,6 +225,7 @@ def local_ai_coord(
             "plan", "plans", "file_revision", "plan_id", "rel_path", "git_branch", "git_head",
             "board", "columns", "items", "tasks",
             "project_root", "counts", "total_items", "plan_filter", "plan_task_id",
+            "offset", "limit", "count", "has_more", "next_offset", "partial", "truncated", "complete",
         ]
         projected = services_module._compact(
             result,
@@ -248,6 +249,80 @@ def local_ai_coord(
                 services_module._mcp_wire_view(projected, structured=True)
             ) > requested
         )
+        if (
+            action == "plan_list"
+            and isinstance(result, dict)
+            and result.get("success") is True
+            and isinstance(result.get("plans"), list)
+            and (
+                final_wire_over_budget
+                or not isinstance(projected, dict)
+                or projected.get("success") is not True
+                or projected.get("plans") != result["plans"]
+            )
+        ):
+            plans = result["plans"]
+            page_offset = result.get("offset", offset if isinstance(offset, int) else 0)
+            page_limit = result.get("limit", limit if isinstance(limit, int) else len(plans))
+            page_offset = page_offset if isinstance(page_offset, int) and not isinstance(page_offset, bool) else 0
+            page_limit = page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) else len(plans)
+            source_has_more = result.get("has_more") is True
+
+            def fitting_page(source_plans: list[Any], omitted: bool) -> dict[str, Any] | None:
+                low, high = 1, len(source_plans)
+                best = None
+                while low <= high:
+                    count = (low + high) // 2
+                    has_more = source_has_more or count < len(plans)
+                    candidate = {
+                        key: services_module.copy.deepcopy(result[key])
+                        for key in ("root", "request_id", "context_id")
+                        if key in result
+                    }
+                    candidate.update({
+                        "success": True,
+                        "plans": source_plans[:count],
+                        "count": count,
+                        "offset": page_offset,
+                        "limit": page_limit,
+                        "has_more": has_more,
+                        "partial": has_more,
+                        "truncated": has_more,
+                        "complete": not has_more,
+                    })
+                    if has_more:
+                        candidate["next_offset"] = page_offset + count
+                    if omitted:
+                        candidate["omitted_fields"] = ["plan descriptions and optional metadata"]
+                    compacted = services_module._compact(candidate, "coord", plan_extra)
+                    fits = (
+                        isinstance(compacted, dict)
+                        and compacted.get("success") is True
+                        and services_module.json_tokens(
+                            services_module._mcp_wire_view(compacted, structured=True)
+                        ) <= requested
+                    )
+                    if fits:
+                        best = compacted
+                        low = count + 1
+                    else:
+                        high = count - 1
+                return best
+
+            bounded = fitting_page(plans, False)
+            if bounded is None:
+                minimal_plans = [
+                    {
+                        key: plan[key]
+                        for key in ("id", "title", "lifecycle", "task_count", "file_revision", "rel_path", "updated_at")
+                        if key in plan
+                    }
+                    if isinstance(plan, dict) else plan
+                    for plan in plans
+                ]
+                bounded = fitting_page(minimal_plans, True)
+            if bounded is not None:
+                return bounded
         if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
             if (final_wire_over_budget or not isinstance(projected, dict) or projected.get("success") is not True or
                 projected.get("plan") != result.get("plan") or
