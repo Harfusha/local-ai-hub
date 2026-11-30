@@ -45,10 +45,14 @@ def context_http_hub(tmp_path, monkeypatch):
     state_dir = tmp_path / "state"
     config_path = tmp_path / "config.toml"
     config_path.write_text(
+<<<<<<< HEAD
         "\n".join((
             "[local_ai_hub]",
             "config_schema_version = 1",
             "",
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join((
+>>>>>>> origin/feat/git-change-intelligence
             "[server]",
             'bind = "127.0.0.1"',
             "port = 11435",
@@ -59,7 +63,7 @@ def context_http_hub(tmp_path, monkeypatch):
             f'allowed_roots = ["{tmp_path.as_posix()}"]',
             "[telemetry]",
             'mode = "full"',
-        )),
+        ))),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

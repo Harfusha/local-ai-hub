@@ -170,6 +170,6 @@ def test_r2_checkpoint_examples_match_documented_validator_shape(name: str) -> N
 def test_maintenance_contract_is_not_redefined_as_gaming(name: str) -> None:
     prompt = (ROOT / "docs" / name).read_text(encoding="utf-8")
     assert "`maintenance` must reject every agent MCP/API action before Agent OS database access" in prompt
-    assert "operator-only mode, health, and dashboard controls remain available" in prompt
+    assert "operator-only mode, health, and desktop app controls remain available" in prompt
     assert "both non-degraded paused modes allow" not in prompt
-    assert "maintenance safe-job exception fix remains pending" in prompt
+    assert "maintenance safe-job exception fix remains pending" not in prompt

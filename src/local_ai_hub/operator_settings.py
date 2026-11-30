@@ -1,4 +1,8 @@
+<<<<<<< HEAD:src/local_ai_hub/dashboard_contracts.py
 """Canonical dashboard input choices and small browser presentation contracts."""
+=======
+"""Canonical local operator runtime override input contract."""
+>>>>>>> origin/feat/git-change-intelligence:src/local_ai_hub/operator_settings.py
 from __future__ import annotations
 
 from html import escape
@@ -8,15 +12,15 @@ from .agent_identity import AgentScope, MemoryKind
 
 
 _FEATURES = ("status", "repo", "tasks", "rag", "commands", "coord", "artifacts",
-             "code_intelligence", "preprocessing", "subagents", "agent_os", "dashboard", "work_orchestrator")
+             "code_intelligence", "preprocessing", "subagents", "agent_os", "work_orchestrator")
 _BOOLEAN_SETTINGS = frozenset({"preprocessing.enabled",
-    "code_intelligence.enabled", "code_intelligence.serena_enabled", "monitoring.dashboard_enabled",
+    "code_intelligence.enabled", "code_intelligence.serena_enabled",
     *(f"features.{name}" for name in _FEATURES)})
 _PROFILES = frozenset({"auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"})
 _TELEMETRY_MODES = frozenset({"off", "minimal", "full"})
 
 
-def dashboard_settings_patch(requested: Any) -> dict[str, Any]:
+def operator_settings_patch(requested: Any) -> dict[str, Any]:
     if not isinstance(requested, dict):
         raise ValueError("settings must be an object")
     patch: dict[str, Any] = {}

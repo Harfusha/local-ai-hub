@@ -19,6 +19,31 @@ setup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(setup)
 
 
+def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "package.json").write_text(json.dumps({
+        "name": "local-ai-hub-frontend",
+        "description": "Local AI Hub frontend TypeScript dashboard",
+        "scripts": {"build": "node tools/build_dashboard.mjs"},
+    }), encoding="utf-8")
+    config = tmp_path / "config.toml"
+    config.write_text("# config", encoding="utf-8")
+    calls = []
+
+    def replace(*args, **kwargs):
+        calls.append((args, kwargs))
+        return True, "installed"
+
+    monkeypatch.setattr(setup, "replace_install_payload", replace)
+    assert setup.copy_install_tree(install, config)
+
+    retired = calls[0][1]["retired_files"]
+    assert "auto-update-dashboard.json" in retired
+    assert "package.json" in retired
+    assert "package.json" in calls[0][1]["retired_file_digests"]
+
+
 @pytest.mark.parametrize(
     "config_text,expected",
     [
@@ -28,7 +53,7 @@ SPEC.loader.exec_module(setup)
 )
 def test_setup_wizard_hf_download_choice_inherits_config(tmp_path, config_text, expected):
     config = tmp_path / "config.toml"
-    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n" + config_text, encoding="utf-8")
+    config.write_text(config_text, encoding="utf-8")
     effective = load_config(config, probe_hardware=False)
 
     choices = setup._setup_wizard_module.defaults_from_config(effective)
@@ -89,6 +114,18 @@ def test_provider_plugin_generation_tracks_current_hub_release_version(tmp_path,
     for provider, relative_manifest in provider_manifests.items():
         manifest = root / "plugins" / provider / "local-ai-hub" / relative_manifest
         assert json.loads(manifest.read_text(encoding="utf-8"))["version"] == "8.1.0"
+
+
+def test_all_provider_skills_ship_the_canonical_git_change_workflow():
+    source = setup.SOURCE_ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
+    content = source.read_bytes()
+    assert b"## Git Change Intelligence" in content
+    assert b"one-time update migration is the only compatibility path" in content
+    assert b"candidate-bound receipts" in content
+    providers = ("antigravity", "claude", "codex", "copilot", "cursor", "devin", "gemini")
+    for provider in providers:
+        bundled = setup.SOURCE_ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
+        assert bundled.read_bytes() == content
 
 
 def test_cursor_setup_refreshes_recognized_plugin_bundle_and_backs_up_old_files(tmp_path, monkeypatch):

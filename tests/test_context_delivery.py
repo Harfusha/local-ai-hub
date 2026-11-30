@@ -513,8 +513,13 @@ def test_taskless_context_pack_cache_identity_includes_repository_root(monkeypat
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n',
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        f'allowed_roots = ["{tmp_path.as_posix()}"]\n'),
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))
@@ -567,9 +572,14 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/git-change-intelligence
         "\n[agent_state]\nenabled = true\n"
-        "\n[telemetry]\nmode = \"full\"\n",
+        "\n[telemetry]\nmode = \"full\"\n"
+        "\n[agent_output]\ndetailed_diagnostics = true\n"),
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))
@@ -771,9 +781,13 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
         assert status == 400
         assert "adaptive" in non_adaptive_hints["error"]
 
+        hybrid_count = len(hybrid_calls)
         status, full = post({"root": str(tmp_path), "query": "route repair", "mode": "full", "max_tokens": 512})
-        assert status == 200
-        assert hybrid_calls[-1]["quality_first"] is False
+        assert status == 400
+        assert full["terminal"] is True
+        assert full["retryable"] is False
+        assert "adaptive or fast" in full["error"]
+        assert len(hybrid_calls) == hybrid_count
 
         fast_calls = []
         app.services.fast_context = lambda request: (
@@ -1671,8 +1685,13 @@ def test_context_http_preflights_guard_task_and_returns_bounded_failure(tmp_path
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n"),
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))

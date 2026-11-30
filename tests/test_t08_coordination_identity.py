@@ -320,11 +320,15 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
     subprocess.run([*git, "commit", "--quiet", "-m", "bootstrap"], check=True, timeout=15)
     config_path = tmp_path / "config.toml"
     config_path.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/git-change-intelligence
         "\n[security]\n"
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n'
-        "\n[agent_state]\nenabled = true\n",
+        "\n[agent_state]\nenabled = true\n"),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))

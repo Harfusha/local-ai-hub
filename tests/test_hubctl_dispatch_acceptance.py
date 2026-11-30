@@ -4,6 +4,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import json
 import types
 from contextlib import closing
 from pathlib import Path
@@ -183,6 +184,145 @@ def test_hubctl_stop_dispatch_calls_stop_and_reports_failure(monkeypatch, capsys
     assert capsys.readouterr().out.strip() == "stop failed"
 
 
+def test_hubctl_json_mode_reports_argument_errors_as_json(monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        _invoke(monkeypatch, "changes", "--continuation-token", "abc", "--changed-path", "src/file.py", "--json")
+
+    assert exit_info.value.code == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["success"] is False
+    assert "requires --root" in result["error"]
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+
+
+def test_hubctl_changes_summary_forwards_server_snapshot_cursor(monkeypatch, capsys, tmp_path):
+    captured = {}
+
+    class Client:
+        def __init__(self, config_path=None):
+            pass
+
+        def post(self, path, payload, timeout=None):
+            captured.update(path=path, payload=payload)
+            return {"success": True, "continuation_token": "z" * 48, "commit_ready": False}
+
+    monkeypatch.setattr(hubctl, "HubClient", Client)
+
+    assert _invoke(
+        monkeypatch, "changes", "summary", "--root", str(tmp_path), "--continuation-token", "c" * 48,
+    ) == 0
+    assert captured["path"] == "/api/repo/split_changes"
+    assert captured["payload"]["continuation_token"] == "c" * 48
+    assert '"continuation_token": "z' in capsys.readouterr().out
+
+
+def test_hubctl_snapshot_cursor_requires_unscoped_summary(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit):
+        _invoke(
+            monkeypatch, "changes", "details", "--root", str(tmp_path), "--continuation-token", "c" * 48,
+        )
+
+
+def test_hubctl_delta_forwards_current_snapshot_revision(monkeypatch, capsys, tmp_path):
+    captured = {}
+
+    class Client:
+        def __init__(self, config_path=None):
+            pass
+
+        def post(self, path, payload, timeout=None):
+            captured.update(path=path, payload=payload)
+            return {"success": True, "commit_ready": False}
+
+    monkeypatch.setattr(hubctl, "HubClient", Client)
+    current_revision = "a" * 64
+    assert _invoke(
+        monkeypatch, "changes", "delta", "--root", str(tmp_path),
+        "--expected-revision", "b" * 64, "--current-observation-revision", current_revision,
+    ) == 0
+    assert captured["path"] == "/api/repo/split_changes"
+    assert captured["payload"]["current_observed_change_set_id"] == current_revision
+    capsys.readouterr()
+
+
+def test_hubctl_delta_requires_both_summary_revisions(monkeypatch, tmp_path):
+    for options in (
+        ("--current-observation-revision", "a" * 64),
+        ("--expected-revision", "b" * 64),
+    ):
+        with pytest.raises(SystemExit) as error:
+            _invoke(monkeypatch, "changes", "delta", "--root", str(tmp_path), *options)
+        assert error.value.code == 2
+
+
+def test_hubctl_commit_reconcile_requires_apply_and_dispatches_locally(monkeypatch, capsys, tmp_path):
+    from local_ai_hub import change_commit_journal, repository_scope, state_paths
+
+    root = str(tmp_path.resolve())
+    operation_id = "a" * 32
+    calls = []
+
+    class Journal:
+        def __init__(self, _state_dir):
+            pass
+
+        def reconcile_published(self, scoped_root, scoped_operation_id):
+            calls.append((scoped_root, scoped_operation_id))
+            return {"success": True, "state": "published", "reconciled": True}
+
+    monkeypatch.setattr(hubctl, "load_config", lambda *_args: {})
+    monkeypatch.setattr(repository_scope, "authorized_repository_root", lambda _config, candidate: candidate)
+    monkeypatch.setattr(state_paths, "configured_state_dir", lambda _config: tmp_path / "state")
+    monkeypatch.setattr(change_commit_journal, "CommitJournal", Journal)
+
+    with pytest.raises(SystemExit) as error:
+        _invoke(monkeypatch, "changes", "commit-reconcile", "--root", root, "--operation-id", operation_id, "--json")
+    assert error.value.code == 2
+    assert "requires --apply" in json.loads(capsys.readouterr().out)["error"]
+    assert calls == []
+
+    with pytest.raises(SystemExit) as error:
+        _invoke(monkeypatch, "changes", "commit-reconcile", "--root", root, "--operation-id", operation_id,
+                "--apply", "--changed-path", "src/ignored.py", "--json")
+    assert error.value.code == 2
+    assert "changes commit-reconcile does not accept --changed-path" in json.loads(capsys.readouterr().out)["error"]
+    assert calls == []
+
+    with pytest.raises(SystemExit) as error:
+        _invoke(monkeypatch, "changes", "commit-reconcile", "--root", root, "--operation-id", operation_id,
+                "--apply", "--head", "HEAD", "--json")
+    assert error.value.code == 2
+    assert "changes commit-reconcile does not accept --head" in json.loads(capsys.readouterr().out)["error"]
+    assert calls == []
+
+    assert _invoke(
+        monkeypatch, "changes", "commit-reconcile", "--root", root, "--operation-id", operation_id, "--apply", "--json",
+    ) == 0
+    assert json.loads(capsys.readouterr().out)["reconciled"] is True
+    assert calls == [(root, operation_id)]
+
+
+def test_hubctl_changes_rejects_unused_options(monkeypatch, capsys, tmp_path):
+    calls = []
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def post(self, path, payload, **_kwargs):
+            calls.append((path, payload))
+            return {"success": True}
+
+    monkeypatch.setattr(hubctl, "HubClient", Client)
+    with pytest.raises(SystemExit) as error:
+        _invoke(monkeypatch, "changes", "summary", "--root", str(tmp_path), "--expected-tree", "deadbeef", "--json")
+
+    assert error.value.code == 2
+    assert "changes summary does not accept --expected-tree" in json.loads(capsys.readouterr().out)["error"]
+    assert calls == []
+
+
 def test_hubctl_restart_dispatch_stops_before_starting(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(hubctl, "stop", lambda: calls.append("stop") or True)
@@ -207,10 +347,19 @@ def test_hubctl_watch_dispatch_calls_monitor_and_returns_status(monkeypatch):
     assert Path(calls[0][1]) == hubctl.ROOT / "tools" / "monitor.py"
 
 
+<<<<<<< HEAD
 def test_hubctl_rejects_retired_dashboard_action(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         _invoke(monkeypatch, "dashboard")
     assert exc.value.code == 2
+=======
+def test_hubctl_rejects_legacy_dashboard_command(monkeypatch, capsys):
+    with pytest.raises(SystemExit) as error:
+        _invoke(monkeypatch, "dashboard")
+
+    assert error.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def test_hubctl_service_status_dispatch_reads_status_file(monkeypatch, tmp_path, capsys):

@@ -64,7 +64,11 @@ def test_wait_event_loopback_mcp_delivery(tmp_path, monkeypatch):
     config = tmp_path / "hub-test.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+>>>>>>> origin/feat/git-change-intelligence
         f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
 =======
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'

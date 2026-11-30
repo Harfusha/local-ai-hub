@@ -133,7 +133,11 @@ def test_review_transport_timeout_reports_unknown_without_duplicate_dispatch(tmp
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     config = tmp_path / "client.toml"
+<<<<<<< HEAD
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = {server.server_port}\n', encoding="utf-8")
+=======
+    config.write_text('[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nport = {server.server_port}\n'), encoding="utf-8")
+>>>>>>> origin/feat/git-change-intelligence
     client = HubClient(config_path=str(config), auto_start=False)
     try:
         result = client.post("/api/review/diff", {"root": str(root), "task": "test"}, timeout=0.25)

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from local_ai_hub import __version__, code_index as code_index_module
 from local_ai_hub.code_index import CodeIndex
-from local_ai_hub import code_index as code_index_module
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.retrieval import fuse_ranked_paths
@@ -777,7 +777,11 @@ def test_code_index_falls_back_when_tree_sitter_is_unavailable(monkeypatch, tmp_
 
 def test_call_edge_analyzer_version_rejects_stale_parse_blobs(tmp_path) -> None:
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
+<<<<<<< HEAD
     old_version = f"stale:{code_index_module._PARSER_ANALYZER_VERSION}"
+=======
+    old_version = f"{__version__}:call-edges-v15-native-point-tuples"
+>>>>>>> origin/feat/git-change-intelligence
     with closing(index._connect()) as con:
         con.execute(
             "INSERT INTO parse_blobs(content_hash,analyzer_version,language,payload_json,updated_at) VALUES(?,?,?,?,?)",

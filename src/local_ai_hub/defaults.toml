@@ -582,7 +582,11 @@ flush_interval_seconds = 0.5
 queue_size = 10000
 snapshot_interval_seconds = 60
 # Avoid self-observation noise from cheap health/status/report polling.
+<<<<<<< HEAD
 exclude_http_paths = ["/health", "/api/status", "/api/live", "/api/live/status", "/api/metrics", "/api/telemetry/report", "/api/audit/tail"]
+=======
+exclude_http_paths = ["/health", "/favicon.ico", "/api/status", "/api/live", "/api/live/status", "/api/metrics", "/api/telemetry/report", "/api/audit/tail"]
+>>>>>>> origin/feat/git-change-intelligence
 
 [logging]
 # Operational rotating logs. Do not log prompts/source/model output.

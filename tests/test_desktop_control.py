@@ -95,6 +95,7 @@ def test_scoped_read_encodes_root(tmp_path):
         client.close.assert_called_once()
 
 
+<<<<<<< HEAD
 @pytest.mark.parametrize("selected_root", ["", "/missing/selected/repository", "/repo/first"])
 @pytest.mark.parametrize("period", ["process", "window"])
 def test_projects_inventory_keeps_global_scope_and_observed_details(selected_root, period):
@@ -158,6 +159,28 @@ def test_projects_inventory_unavailable_is_not_presented_as_an_empty_list(respon
             desktop.HubControl().read("Projects")
 
         client.close.assert_called_once()
+=======
+def test_commit_reconcile_requires_explicit_confirmation_and_uses_scoped_operation(tmp_path):
+    root = str(tmp_path.resolve())
+    control = MagicMock()
+    with pytest.raises(ValueError, match="Explicit confirmation required"):
+        desktop.change_transaction(control, {"action": "commit-reconcile", "root": root})
+
+    with (
+        patch("local_ai_hub.config.load_config", return_value={}),
+        patch("local_ai_hub.repository_scope.authorized_repository_root", return_value=root),
+        patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path),
+        patch("local_ai_hub.change_commit_journal.CommitJournal") as journal,
+    ):
+        journal.return_value.reconcile_published.return_value = {"success": True, "journal_reconciled": True}
+        result = desktop.change_transaction(control, {
+            "action": "commit-reconcile", "root": root,
+            "operation_id": "a" * 32, "confirmed": True,
+        })
+
+    assert result["journal_reconciled"] is True
+    journal.return_value.reconcile_published.assert_called_once_with(root, "a" * 32)
+>>>>>>> origin/feat/git-change-intelligence
 
 
 @pytest.mark.parametrize("action", ["stop", "restart"])
@@ -407,14 +430,18 @@ def test_desktop_catalog_has_no_legacy_migration_preview_actions():
 
 
 @pytest.mark.parametrize("path", ["/", "/dashboard", "/dashboard/", "/favicon.ico"])
-def test_http_web_ui_route_is_retired(path):
+def test_removed_http_pages_return_not_found(path):
     from local_ai_hub.http_api_get import HttpGetMixin
     handler = MagicMock()
     handler.path = path
     handler._reject_identity_fields.return_value = True
     HttpGetMixin.do_GET(handler)
     handler._send.assert_called_once_with(
+<<<<<<< HEAD
         404, {"error": "not found"}
+=======
+        404, {"success": False, "error": "Route not found."}
+>>>>>>> origin/feat/git-change-intelligence
     )
 
 
@@ -468,7 +495,11 @@ def test_binary_transfer_requires_confirmation(operation):
 
 def test_native_setting_uses_canonical_allowlist_for_unsupported_keys():
     control = MagicMock()
+<<<<<<< HEAD
     with pytest.raises(ValueError, match="unsupported or invalid setting"):
+=======
+    with pytest.raises(ValueError, match="unsupported"):
+>>>>>>> origin/feat/git-change-intelligence
         desktop.dispatch(control, {"op": "setting", "args": {
             "key": "features.dashboard", "value": True, "confirmed": True}})
     control._client.assert_not_called()
@@ -612,6 +643,7 @@ def test_native_update_install_requires_confirmation():
     control._client.assert_not_called()
 
 
+<<<<<<< HEAD
 def test_operator_catalog_is_available_without_hub():
     control = MagicMock()
     result = desktop.dispatch(control, {"op": "operator_catalog"})
@@ -2410,3 +2442,152 @@ def test_vision_inspection_rejects_large_file_without_contacting_hub(tmp_path):
         with pytest.raises(ValueError, match="8 MiB"):
             desktop.dispatch(MagicMock(), {"op": "vision_inspect", "args": {"file": str(image)}})
         post.assert_not_called()
+=======
+def test_change_plan_bridge_is_read_only_and_scoped(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "change_plan", "args": {
+            "root": str(tmp_path), "mode": "summary", "offset": 4,
+            "expected_revision": "abc",
+        }})
+        assert post.call_args.args == (
+            control, "/api/repo/split_changes",
+            {"root": str(tmp_path.resolve()), "mode": "summary", "offset": 4,
+             "limit": 4, "expected_revision": "abc"},
+        )
+        assert post.call_args.kwargs["cancel_on_disconnect"] is True
+        with pytest.raises(ValueError):
+            desktop.dispatch(control, {"op": "change_plan", "args": {
+                "root": str(tmp_path), "mode": "apply",
+            }})
+
+
+def test_change_transaction_rejects_unconfirmed_or_unknown_actions(tmp_path):
+    control = MagicMock()
+    for action in ("stage-apply", "commit-staged", "annotate", "sequence-apply", "sequence-verify", "arbitrary-command"):
+        with pytest.raises(ValueError):
+            desktop.dispatch(control, {"op": "change_transaction", "args": {
+                "action": action, "root": str(tmp_path), "confirmed": False,
+            }})
+
+
+def test_local_stage_preview_bridge(tmp_path):
+    control = MagicMock()
+    with patch("local_ai_hub.config.load_config", return_value={}), \
+         patch("local_ai_hub.deterministic.DeterministicEngine"), \
+         patch("local_ai_hub.leases.ScopeLeaseStore"), \
+         patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path / "state"), \
+         patch("local_ai_hub.change_stage_execution.stage_selection", return_value={"success": True}) as stage:
+        result = desktop.dispatch(control, {"op": "change_transaction", "args": {
+            "action": "stage-preview", "root": str(tmp_path), "paths": ["a.py"],
+            "expected_revision": "a" * 64,
+        }})
+        assert result["success"]
+        assert stage.call_args.kwargs["apply"] is False
+        assert stage.call_args.kwargs["paths"] == ["a.py"]
+
+
+def test_desktop_sequence_requires_existing_receipts_and_exact_preview(tmp_path):
+    control = MagicMock()
+    common = {"root": str(tmp_path), "paths": ["a.py"], "expected_revision": "a" * 64,
+              "expected_tree": "b" * 40, "sequence": [{"paths": ["a.py"], "message": "fix: a"}]}
+    with patch("local_ai_hub.config.load_config", return_value={}), \
+         patch("local_ai_hub.deterministic.DeterministicEngine"), \
+         patch("local_ai_hub.leases.ScopeLeaseStore"), \
+         patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path / "state"), \
+         patch("local_ai_hub.change_commit_journal.CommitJournal"), \
+         patch("local_ai_hub.change_commit_execution.execute_staged_commit", return_value={"success": True}) as execute:
+        desktop.change_transaction(control, {**common, "action": "sequence-preview"})
+        assert execute.call_args.kwargs["preview_only"] is True
+        assert execute.call_args.kwargs["approved"] is False
+        execute.reset_mock()
+        with pytest.raises(ValueError, match="receipts"):
+            desktop.change_transaction(control, {**common, "action": "sequence-apply", "confirmed": True})
+        execute.assert_not_called()
+        manifest = {"environment_id": "c" * 64, "commands": [["/trusted/python", "-m", "pytest"]]}
+        desktop.change_transaction(control, {**common, "action": "sequence-apply", "confirmed": True,
+                                             "preview_digest": "d" * 64, "verification_manifest": manifest})
+        assert execute.call_args.kwargs["verification_manifest"] == manifest
+        assert execute.call_args.kwargs["preview_digest"] == "d" * 64
+        assert execute.call_args.kwargs["approved"] is True
+
+
+def test_desktop_annotation_reobserves_exact_root(tmp_path):
+    control = MagicMock()
+    record = {"atom_ids": ["a" * 64], "actor": "operator", "task_id": "task", "status": "reviewed"}
+    with patch("local_ai_hub.config.load_config", return_value={}), \
+         patch("local_ai_hub.deterministic.DeterministicEngine") as engine, \
+         patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path / "state"), \
+         patch("local_ai_hub.change_ledger.ChangeLedger") as ledger:
+        desktop.change_transaction(control, {"root": str(tmp_path), "action": "annotate",
+                                             "expected_revision": "b" * 64, "record": record, "confirmed": True})
+        engine.return_value.split_changes.assert_called_once_with(str(tmp_path.resolve()), None)
+        ledger.return_value.annotate.assert_called_once_with(engine.return_value.split_changes.return_value,
+                                                             expected_revision="b" * 64, record=record)
+
+
+def test_desktop_sequence_suggestion_does_not_invoke_mutation(tmp_path):
+    control = MagicMock()
+    with patch("local_ai_hub.config.load_config", return_value={}), \
+         patch("local_ai_hub.deterministic.DeterministicEngine") as engine, \
+         patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path / "state"), \
+         patch("local_ai_hub.change_commit_sequence.suggest_sequence", return_value={"success": True}) as suggest, \
+         patch("local_ai_hub.change_commit_execution.execute_staged_commit") as execute:
+        result = desktop.dispatch(control, {"op": "change_transaction", "args": {
+            "root": str(tmp_path), "action": "sequence-suggest",
+        }})
+        assert result["success"]
+        engine.return_value.split_changes.assert_called_once_with(str(tmp_path.resolve()), None)
+        suggest.assert_called_once_with(engine.return_value.split_changes.return_value, None)
+        execute.assert_not_called()
+
+
+def test_desktop_verification_only_executes_configured_policy_after_exact_preview(tmp_path):
+    control = MagicMock()
+    common = {"root": str(tmp_path), "paths": ["a.py"], "expected_revision": "a" * 64,
+              "expected_tree": "b" * 40, "sequence": [{"paths": ["a.py"], "message": "fix: a"}],
+              "preview_digest": "d" * 64, "verification_manifest": {"environment_id": "c" * 64,
+              "commands": [["/trusted/python", "-m", "pytest"]]}}
+    preview = {"success": True, "preview_digest": "d" * 64}
+    with patch("local_ai_hub.config.load_config", return_value={}), \
+         patch("local_ai_hub.deterministic.DeterministicEngine"), \
+         patch("local_ai_hub.leases.ScopeLeaseStore"), \
+         patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path / "state"), \
+         patch("local_ai_hub.change_commit_journal.CommitJournal"), \
+         patch("local_ai_hub.change_commit_execution.execute_staged_commit", return_value=preview) as execute, \
+         patch("local_ai_hub.change_tree_verification.commit_policy", return_value={"required": False}) as policy, \
+         patch("local_ai_hub.change_tree_verification.verify_sequence", return_value={"success": True}) as verify, \
+         patch("local_ai_hub.change_tree_verification.sequence_receipt_status", return_value={"success": True}) as status:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.change_transaction(control, {**common, "action": "sequence-verify-policy"})
+        execute.assert_not_called()
+        with pytest.raises(ValueError, match="configured git_commit"):
+            desktop.change_transaction(control, {**common, "action": "sequence-verify-policy", "confirmed": True})
+        verify.assert_not_called()
+        policy.return_value = {"required": True}
+        with pytest.raises(ValueError, match="reviewed preview"):
+            desktop.change_transaction(control, {**common, "action": "sequence-verify-policy",
+                                                  "confirmed": True, "preview_digest": "e" * 64})
+        verify.assert_not_called()
+        assert desktop.change_transaction(control, {**common, "action": "sequence-status"})["success"]
+        status.assert_called_once()
+        verify.assert_not_called()
+        assert desktop.change_transaction(control, {**common, "action": "sequence-verify-policy",
+                                                     "confirmed": True})["success"]
+        verify.assert_called_once()
+        assert execute.call_args.kwargs["preview_only"] is True
+        assert execute.call_args.kwargs["approved"] is False
+
+
+def test_desktop_policy_template_is_read_only_and_root_scoped(tmp_path):
+    control = MagicMock()
+    with patch("local_ai_hub.config.load_config", return_value={}), \
+         patch("local_ai_hub.state_paths.configured_state_dir", return_value=tmp_path / "state"), \
+         patch("local_ai_hub.change_tree_verification.verification_manifest_template",
+               return_value={"success": True, "commands_executed": False}) as template, \
+         patch("local_ai_hub.change_commit_execution.execute_staged_commit") as execute:
+        result = desktop.change_transaction(control, {"action": "verification-policy", "root": str(tmp_path)})
+        assert result["success"] and not result["commands_executed"]
+        template.assert_called_once_with(str(tmp_path.resolve()))
+        execute.assert_not_called()
+>>>>>>> origin/feat/git-change-intelligence

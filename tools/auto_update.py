@@ -208,7 +208,11 @@ def checkout_release(release: Release, destination: Path) -> None:
 
 
 def apply_update(
+<<<<<<< HEAD
     release: Release, current: str, root: Path, *, desktop_report: Path | None = None,
+=======
+    release: Release, current: str, root: Path, *, report_path: Path | None = None,
+>>>>>>> origin/feat/git-change-intelligence
     attempt: _UpdateAttempt | None = None,
 ) -> dict:
     with _guard_attempt(root) if attempt is None else nullcontext(attempt) as owned:
@@ -228,8 +232,13 @@ def apply_update(
             "target_version": release.version, "revision": release.revision,
             "checked_at": datetime.now(timezone.utc).isoformat(),
         }
+<<<<<<< HEAD
         if desktop_report is not None:
             write_install_report(desktop_report, {**details, "status": "installing"})
+=======
+        if report_path is not None:
+            write_install_report(report_path, {**details, "status": "installing"})
+>>>>>>> origin/feat/git-change-intelligence
         command = [
             sys.executable, "-I", "-B", str(entry), str(root), str(wheel), release.wheel_digest,
             release.revision, release.version, current, str(report),
@@ -275,6 +284,7 @@ def _run(args: argparse.Namespace, lifetime: ExitStack) -> dict:
     report_path: Path | None = None
     result: dict = {"checked_at": datetime.now(timezone.utc).isoformat()}
     try:
+<<<<<<< HEAD
         if args.apply or args.desktop:
             managed_target(ROOT)
         if args.desktop and not args.apply:
@@ -285,11 +295,23 @@ def _run(args: argparse.Namespace, lifetime: ExitStack) -> dict:
             if sys.prefix != sys.base_prefix:
                 raise ValueError("run with system Python outside the managed virtual environment")
             destination = ROOT / ("auto-update-desktop.json" if args.desktop else "auto-update-report.json")
+=======
+        if args.apply:
+            managed_target(ROOT)
+        if args.apply:
+            if sys.prefix != sys.base_prefix:
+                raise ValueError("run with system Python outside the managed virtual environment")
+            destination = ROOT / "auto-update-report.json"
+>>>>>>> origin/feat/git-change-intelligence
             if _has_link_component(destination):
                 raise ValueError("update report path contains a link")
             attempt = lifetime.enter_context(_guard_attempt(ROOT))
             report_path = destination
+<<<<<<< HEAD
         if args.apply or args.desktop:
+=======
+        if args.apply:
+>>>>>>> origin/feat/git-change-intelligence
             recovery = update_recovery_path(ROOT)
             if recovery.exists() or _is_link(recovery):
                 raise ValueError(f"previous update requires recovery before another install: {recovery}")
@@ -308,7 +330,11 @@ def _run(args: argparse.Namespace, lifetime: ExitStack) -> dict:
             result.update(target_version=update.version, revision=update.revision, status="update_available")
             if args.apply:
                 result.update(apply_update(
+<<<<<<< HEAD
                     update, current, ROOT, desktop_report=report_path if args.desktop else None, attempt=attempt,
+=======
+                    update, current, ROOT, report_path=report_path, attempt=attempt,
+>>>>>>> origin/feat/git-change-intelligence
                 ))
                 result["status"] = "installed" if result["success"] else "failed"
             else:
@@ -335,13 +361,19 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Print the release check as JSON")
     parser.add_argument("--expect-version")
     parser.add_argument("--expect-revision")
+<<<<<<< HEAD
     parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
+=======
+>>>>>>> origin/feat/git-change-intelligence
     args = parser.parse_args()
     pins = (args.expect_version, args.expect_revision)
     if any(pins) and (not args.apply or not all(pins)):
         parser.error("Both release pins require --apply")
+<<<<<<< HEAD
     if args.desktop and args.apply and not all(pins):
         parser.error("Desktop updates require a reviewed version and commit")
+=======
+>>>>>>> origin/feat/git-change-intelligence
     result: dict = {}
     try:
         with ExitStack() as lifetime:

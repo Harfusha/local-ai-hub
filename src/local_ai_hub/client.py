@@ -933,6 +933,7 @@ class HubClient:
         operational_action: str | None = None,
         requires_heavy_work: bool = True,
         cancel_event: threading.Event | None = None,
+        cancel_on_disconnect: bool = False,
     ) -> dict[str, Any]:
         if cancel_event is None:
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -965,7 +966,7 @@ class HubClient:
                 "Content-Type": "application/json",
                 "X-LocalAI-Agent": self.agent, "X-LocalAI-Request-ID": request_id,
             }
-            if cancel_event is not None:
+            if cancel_event is not None or cancel_on_disconnect:
                 headers["X-LocalAI-Cancel-On-Disconnect"] = "1"
             try:
                 open_options = {
@@ -1311,6 +1312,9 @@ class HubClient:
                 return True
             request_id = (payload or {}).get("request_id")
             return action == "submit" and bool(str(request_id or "").strip())
+        if path == "/api/repo/split_changes":
+            cursor = (payload or {}).get("continuation_token")
+            return isinstance(cursor, str) and bool(cursor)
         if path in {
             "/api/search",
             "/api/memory/get",
@@ -1325,6 +1329,7 @@ class HubClient:
             "/api/repo/generate_tests_for_diff",
             "/api/repo/cross_repo_contract",
             "/api/repo/hotspots",
+            "/api/git/status",
             "/api/git/diff",
             "/api/git/history_search",
             "/api/agent-state/context",
@@ -1350,6 +1355,7 @@ class HubClient:
         request_id: str | None = None,
         path_hints: Sequence[PathHint | Mapping[str, str]] | None = None,
         cancel_event: threading.Event | None = None,
+        cancel_on_disconnect: bool = False,
     ) -> dict[str, Any]:
         clean_payload = dict(payload or {})
         route = path.lower().split("?", 1)[0]
@@ -1389,6 +1395,7 @@ class HubClient:
                 timeout=timeout,
                 replay_safe=replay_safe,
                 cancel_event=cancel_event,
+                cancel_on_disconnect=cancel_on_disconnect,
             )
         return self.request(
             path,
@@ -1397,6 +1404,7 @@ class HubClient:
             replay_safe=replay_safe,
             request_id=request_id,
             cancel_event=cancel_event,
+            cancel_on_disconnect=cancel_on_disconnect,
         )
 
     def status(self, detail: str = "brief", scope: str = "process", *,
@@ -1425,13 +1433,13 @@ class HubClient:
         mode: str = "adaptive",
         **options: Any,
     ) -> dict[str, Any]:
-        if not isinstance(mode, str) or mode not in {"adaptive", "full", "fast"}:
+        if not isinstance(mode, str) or mode not in {"adaptive", "fast"}:
             return {
                 "success": False,
                 "status_code": 400,
                 "terminal": True,
                 "retryable": False,
-                "error": "context mode must be adaptive, full or fast",
+                "error": "context mode must be adaptive or fast",
             }
         mode = mode.strip().lower()
         payload = dict(options)
@@ -1755,16 +1763,11 @@ class HubClient:
                 "root": kwargs.get("root", ""),
             })
         if act.startswith("plan_"):
-            # The MCP host may append active-task path hints to every
-            # coordination call. They belong to task/repository context and
-            # are not part of the file-backed plan operation contract.
-            plan_arguments = dict(kwargs)
-            plan_arguments.pop("changed_paths", None)
-            error = validate_operation_arguments("local_ai_coord", act, plan_arguments)
+            error = validate_operation_arguments("local_ai_coord", act, kwargs)
             if error:
                 return {"success": False, "status_code": 400, "terminal": True,
                         "retryable": False, "error": error}
-            return self.post(f"/api/coord/{act}", plan_arguments)
+            return self.post(f"/api/coord/{act}", kwargs)
         return {"success": False, "error": f"unknown coord action '{action}'"}
 
 

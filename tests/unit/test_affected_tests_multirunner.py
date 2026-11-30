@@ -29,7 +29,7 @@ def test_mixed_runner_candidates_cannot_be_reported_complete(tmp_path, monkeypat
     service.code_index = SimpleNamespace(impact=lambda *_args, **_kwargs: {
         "success": True, "confidence": 1.0, "indexed_changed_files": 1,
         "changed_files_count": 1, "likely_dependents": [], "suggested_tests": [],
-    })
+    }, _is_test_path=lambda path: path.endswith(("_test.py", ".test.ts")))
 
     result = service.affected_tests(str(tmp_path), changed_paths=["src/a.py"])
 
@@ -90,7 +90,11 @@ def test_auto_patch_verification_rejects_mixed_runner_selection(
     monkeypatch.setattr(command_patch, "_patch_write_paths", lambda *_args: ["note.txt"])
     monkeypatch.setattr(command_patch, "_snapshot_patch_targets", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(command_patch, "_assert_patch_root", lambda *_args: None)
+<<<<<<< HEAD
     monkeypatch.setattr(command_patch.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stderr=b""))
+=======
+    monkeypatch.setattr(command_patch.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+>>>>>>> origin/feat/git-change-intelligence
     broker.run = Mock(return_value={"success": True, "exit_code": 0})
     fake = SimpleNamespace(
         affected_tests=lambda *_args, **_kwargs: {

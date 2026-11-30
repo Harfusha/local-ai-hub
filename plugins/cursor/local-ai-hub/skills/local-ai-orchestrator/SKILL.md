@@ -28,7 +28,11 @@ The connected MCP server's current `tools/list` schema is authoritative. Some ho
 
 Active MCP tools and profile-enabled actions:
 - `local_ai_status`: `brief`
+<<<<<<< HEAD
 - `local_ai_repo`: `profile`, `search`, `map`, `code_index`, `deterministic`, `context`, `route`, `delegate`, `solve`, `review_diff`, `impact`, `refactor_impact`, `resolve_imports`, `generate_tests`, `validate_patch`, `audit_dependencies`, `ast_outline`, `test_matrix`, `security_audit`, `git_status`, `repo_state`, `synthesize_commit`, `verify`, `affected_tests`, `topology`, `ast_refactor`, `generate_mocks`, `split_changes`, `synthesize_rules`, `code_invariants`, `generate_dataset`, `profile_digest`, `callers`, `callees`, `implementations`, `declaration`, `dead_code`, `secret_scan`, `schema_inspect`, `explain_query`, `env_compat`, `circular_dependencies`, `generate_types`, `complexity`, `api_spec`, `dependency_slice`, `migration_drift`, `package_audit`, `structural_search`, `context_budget`, `git_diff`, `git_history_search`, `hotspots`, `generate_tests_for_diff`, `cross_repo_contract`, `reachability_dead_code`, `mutation_test`, `type_stubs`, `skeletonize`, `investigate`, `diagnose`, `briefing`, `knowledge_query`, `batch_replace`, `semantic`, `intelligence`, `pipeline`, `preprocess`, `preprocess_status`, `preprocess_refresh`, `preprocess_pause`, `preprocess_resume`, `preprocess_cancel`, `preprocess_unregister`, `call_graph_diff`, `semantic_diff`, `cross_project_graph`, `cross_project_symbols`, `cross_project_impact`, `patch`, `call_graph`, `revert`, `find_files`, `git_log`, `file_info`, `source`
+=======
+- `local_ai_repo`: `profile`, `search`, `map`, `code_index`, `deterministic`, `context`, `route`, `delegate`, `solve`, `review_diff`, `impact`, `refactor_impact`, `resolve_imports`, `generate_tests`, `validate_patch`, `audit_dependencies`, `ast_outline`, `test_matrix`, `security_audit`, `git_status`, `repo_state`, `verify`, `affected_tests`, `topology`, `ast_refactor`, `generate_mocks`, `split_changes`, `synthesize_rules`, `code_invariants`, `generate_dataset`, `profile_digest`, `callers`, `callees`, `implementations`, `declaration`, `dead_code`, `secret_scan`, `schema_inspect`, `explain_query`, `env_compat`, `circular_dependencies`, `generate_types`, `complexity`, `api_spec`, `dependency_slice`, `migration_drift`, `package_audit`, `structural_search`, `context_budget`, `git_diff`, `git_history_search`, `hotspots`, `generate_tests_for_diff`, `cross_repo_contract`, `reachability_dead_code`, `mutation_test`, `type_stubs`, `skeletonize`, `investigate`, `diagnose`, `briefing`, `knowledge_query`, `batch_replace`, `semantic`, `intelligence`, `pipeline`, `preprocess`, `preprocess_status`, `preprocess_refresh`, `preprocess_pause`, `preprocess_resume`, `preprocess_cancel`, `preprocess_unregister`, `call_graph_diff`, `semantic_diff`, `cross_project_graph`, `cross_project_symbols`, `cross_project_impact`, `patch`, `call_graph`, `revert`, `find_files`, `git_log`, `file_info`, `source`
+>>>>>>> origin/feat/git-change-intelligence
 - `local_ai_task`: `delegate`, `explore`, `reason`, `continue`, `review`, `second_opinion`, `compress`, `route`, `batch`, `benchmark`, `hardware_benchmark`, `evaluation_record`, `evaluation_report`, `submit`, `status`, `wait`, `result`, `cancel`, `candidate_create`, `candidate_promote`, `speculative_draft`, `vision`, `transcribe`, `browser`, `eval_suite`, `prompt_eval`, `eval_drift`, `complete_code`, `scaffold`, `automation`
 - `local_ai_rag`: `index`, `search`, `list`, `docset_index`, `docset_search`, `ingest_document`, `ingest_diagram`
 - `local_ai_coord`: `claim`, `renew`, `release`, `leases`, `client_status`, `gpu_reservation_status`, `gpu_reservation_release`, `gpu_reservation_release_authorized`, `gpu_capacity_lease_release`, `gpu_scheduler_capacity_lease_release`, `laya_decision`, `task_create`, `task_get`, `task_checkpoint`, `task_rollback`, `task_transition`, `task_resume`, `task_list`, `task_budget_increase`, `task_repair_session`, `task_complete`, `task_fail`, `task_heartbeat`, `ask`, `answer`, `memory_record`, `memory_get`, `memory_find`, `memory_promote`, `memory_delete`, `context_compile`, `verify_receipt`, `verify_completion`, `verify_export`, `negative_knowledge_preview`, `negative_knowledge_find`, `incident_decision`, `blackboard_update`, `blackboard_get`, `blackboard_list`, `blackboard_merge`, `blackboard_delete`, `swarm_dispatch`, `swarm_step`, `swarm_status`, `swarm_list`, `swarm_cancel`, `worktree_lease`, `worktree_release`, `pubsub_publish`, `pubsub_poll`, `simulate_merge`, `curate_dataset`, `task_sync`, `task_zombie_reap`, `task_cleanup_worktree`, `wait_for_event`, `semaphore_acquire`, `semaphore_release`, `semaphore_status`, `session_briefing`, `task_claim`, `record_native_receipt`, `plan_init`, `plan_list`, `plan_get`, `plan_create`, `plan_update`, `plan_task_edit`, `plan_task_delete`, `plan_validate`, `plan_archive`, `plan_board_view`, `plan_bind_task`, `plan_reconcile_steering`
@@ -64,6 +68,17 @@ Single-owner and repository scope contract: one Local AI Hub installation on one
 
 Use `local_ai_repo(action="batch_replace", edits=[...], dry_run=true)` for preview. `staged` is not batch dry-run and is never forwarded. Each edit must exact-match once. Non-overlapping dirty Git hunks may be preserved; overlapping edits require an active path lease claimed with the actual execution owner, then pass its exact `owner` and returned `lease_id`. The engine preflights all edits, rolls back write failures, and performs no auto-commit. Set `dry_run=false` only after review.
 
+<<<<<<< HEAD
+=======
+## Git Change Intelligence
+
+For Git review and commit preparation, use the current schema's `local_ai_repo` `git_status`, `git_diff` and `split_changes` actions when exposed. Start from the exact repository root, branch, `HEAD` and fresh status. Keep existing and untracked edits owner-unknown until inspected; never stash, reset, clean or stage implicitly.
+
+Use bounded snapshot summaries and detail pages with the same observed revision. Treat summaries, groupings, model suggestions, stale indexes and incomplete coverage as advisory; inspect exact changed paths and hunks before review or mutation. Reobserve after edits, external writes or a changed snapshot. Only canonical `changed_paths` selects paths; reject retired aliases and legacy fallback behavior. The one-time update migration is the only compatibility path.
+
+Before staging, preview exact paths or hunk identities and the complete prospective tree. Every observed atom must be assigned once or explicitly excluded, blocked or unobserved. Verify each commit tree against fresh candidate-bound receipts, then publish only the explicitly approved sequence. Never bypass the preview with a direct staged commit or auto-push. If publication has an unknown outcome, inspect and reconcile its durable journal before taking another action.
+
+>>>>>>> origin/feat/git-change-intelligence
 
 ## Ownership and tiering
 
@@ -106,9 +121,11 @@ Stop escalating when evidence is sufficient; reuse cached results and bounded ev
 
 ## Context economy contract
 
+<<<<<<< HEAD
 - `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
+=======
+>>>>>>> origin/feat/git-change-intelligence
 - Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.
-- Claim savings only with a current `baseline_evidence_id`; report signed `token_savings_delta_est`, including negative values; keep `protocol_tokens_est`, `schema_tokens_est`, and `local_compute_reused_tokens_est` separate.
 - Reject `max_response_tokens` below 128; never raise the request silently.
 - Large task responses: omit `max_response_tokens` unless a cap is needed.
 - If a requested response is too large, fetch a smaller artifact page/slice; do not repeat the same oversized request.

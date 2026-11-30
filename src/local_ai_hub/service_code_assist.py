@@ -447,12 +447,23 @@ def generate_tests(
                 f"def test_{clean_sym}_basic():\n"
                 f"    \"\"\"Unit test scaffold for {clean_sym}.\"\"\"\n"
                 f"    # TODO: instantiate and verify {clean_sym} behavior\n"
+<<<<<<< HEAD
                 "    pass\n"
+=======
+                '    pytest.fail("TODO: implement behavior-based assertions")\n'
+>>>>>>> origin/feat/git-change-intelligence
             )
         elif framework == "jest":
             scaffold = (
                 f"describe('{clean_sym}', () => {{\n"
+<<<<<<< HEAD
                 f"    test.todo('basic behavior for {clean_sym}');\n"
+=======
+                f"    it.skip('basic behavior', () => {{\n"
+                f"        // TODO: test {clean_sym}\n"
+                "        throw new Error('TODO: implement behavior-based assertions');\n"
+                "    });\n"
+>>>>>>> origin/feat/git-change-intelligence
                 "});\n"
             )
         elif framework == "nunit":
@@ -462,6 +473,10 @@ def generate_tests(
                 f"public class {clean_sym}Tests {{\n"
                 f"    [Test, Ignore({json.dumps(pending_reason, separators=(',', ':'))})]\n"
                 "    public void Test_Basic() {\n"
+<<<<<<< HEAD
+=======
+                '        Assert.Fail("TODO: implement behavior-based assertions");\n'
+>>>>>>> origin/feat/git-change-intelligence
                 "    }\n"
                 "}\n"
             )

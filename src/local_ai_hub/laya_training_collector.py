@@ -404,7 +404,7 @@ class LayaTrainingCollector:
         """Batch write formatted samples grouped by inbox target file."""
         grouped: dict[Path, list[str]] = {}
         for path, data in batch:
-            grouped.setdefault(path, []).append(json.dumps(data, ensure_ascii=False) + "\n")
+            grouped.setdefault(path, []).append(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
 
         for path, lines in grouped.items():
             try:

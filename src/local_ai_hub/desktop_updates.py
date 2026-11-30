@@ -19,12 +19,20 @@ from .process_utils import hidden_run_kwargs
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 _REVISION = re.compile(r"[0-9a-f]{40}")
 _CHECK_TTL = 30 * 60
+<<<<<<< HEAD
 _REPORT = "auto-update-desktop.json"
+=======
+_REPORT = "auto-update-report.json"
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def _check_release(command: list[str]) -> dict:
     result = subprocess.run(
+<<<<<<< HEAD
         [*command, "--json", "--desktop"], check=False, capture_output=True, text=True,
+=======
+        [*command, "--json"], check=False, capture_output=True, text=True,
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8", timeout=70, **hidden_run_kwargs(),
     )
     payload = json.loads(result.stdout)
@@ -156,7 +164,11 @@ class DesktopUpdates:
                 or time.monotonic() - self._checked >= _CHECK_TTL
             ):
                 raise ValueError("Check for updates and review the current candidate before installing.")
+<<<<<<< HEAD
             command = [*self._command, "--apply", "--expect-version", version, "--expect-revision", revision, "--desktop"]
+=======
+            command = [*self._command, "--apply", "--expect-version", version, "--expect-revision", revision]
+>>>>>>> origin/feat/git-change-intelligence
             job = "local-ai-hub-update-" + hashlib.sha256(os.fsencode(self.root)).hexdigest()[:16]
             self._queued_at = time.time()
             try:

@@ -13,7 +13,7 @@ def test_vision_service(tmp_path: Path) -> None:
 
     runtime = MagicMock()
     runtime.request = MagicMock(return_value={
-        "response": '{"summary":"dashboard review","findings":[]}',
+        "response": '{"summary":"visual inspection","findings":[]}',
     })
     generation_response = runtime.request.return_value
     def request(endpoint, payload=None, timeout=None):
@@ -41,8 +41,8 @@ def test_vision_service(tmp_path: Path) -> None:
     )
 
     assert res["success"] is True
-    assert res["review"]["summary"] == "dashboard review"
-    assert res["response"] == '{"summary":"dashboard review","findings":[]}'
+    assert res["review"]["summary"] == "visual inspection"
+    assert res["response"] == '{"summary":"visual inspection","findings":[]}'
     assert runtime.request.called
     req_payload = runtime.request.call_args[0][1]
     assert len(req_payload["images"]) == 1

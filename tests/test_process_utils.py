@@ -889,6 +889,24 @@ def test_run_hidden_timeout_kills_real_windows_descendant_after_root_exit(tmp_pa
             _kill_windows_pid(grandchild_pid)
 
 
+def test_run_hidden_streams_large_stdout_to_consumer_with_bounded_capture():
+    payload_size = 5 * 1024 * 1024
+    chunks = []
+    code = "import sys; sys.stdout.buffer.write(b'x' * (5 * 1024 * 1024))"
+
+    result = process_utils.run_hidden(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        max_output_bytes=1024,
+        stdout_consumer=chunks.append,
+    )
+
+    assert result.returncode == 0
+    assert result.stdout_truncated is True
+    assert len(result.stdout) <= 1024
+    assert sum(len(chunk) for chunk in chunks) == payload_size
+
+
 def test_windows_terminate_tree_refuses_unowned_numeric_pid(monkeypatch):
     calls = []
     monkeypatch.setattr(process_utils.os, "name", "nt")

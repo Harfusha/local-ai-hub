@@ -8,7 +8,11 @@
 
 ## Local API security
 
+<<<<<<< HEAD
 The Hub accepts loopback connections only and must bind to `127.0.0.1`. No Hub API token or bearer credential exists; loopback HTTP/MCP calls need no Hub credential. Non-loopback peers are rejected before routing. Origin checks protect browser-originated mutation requests. Configured `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations. Retired token fields reject by presence. See [Security model](SECURITY_MODEL.md).
+=======
+The Hub accepts loopback connections only and must bind to `127.0.0.1`. No Hub API token or bearer credential exists; loopback HTTP/MCP calls need no Hub credential. Non-loopback peers are rejected before routing. Host and origin checks protect local operator mutations. Configured `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations. Retired token fields reject by presence. See [Security model](SECURITY_MODEL.md).
+>>>>>>> origin/feat/git-change-intelligence
 
 ## Bootstrap & One-Command Setup
 
@@ -110,6 +114,6 @@ The lightweight `/health` endpoint must return the same version as the package. 
 python -c 'import importlib.metadata as m,json,urllib.request; h=json.load(urllib.request.urlopen("http://127.0.0.1:11435/health", timeout=3)); p=m.version("local-ai-hub"); print({"health_version":h["version"],"package_version":p}); assert h["version"] == p'
 ```
 
-`python tools/selftest.py` and `python -m pytest -q` are source-checkout checks, separate from installed-instance verification. `python tools/hubctl.py clean` removes repository caches and build artifacts; it is not an installation check.
+`python tools/selftest.py` and `python -m pytest -m "critical and not slow" -q` are bounded source-checkout checks, separate from installed-instance verification. Run the full suite with `python -m pytest --run-all --no-cache -q` only when full-suite verification is requested. `python tools/hubctl.py clean` removes repository caches and build artifacts; it is not an installation check.
 
 `python tools/release_check.py` ignores disposable `__pycache__`, `.pyc`, `.pyo`, and `.pytest_cache` files in a working checkout; Git already ignores them. Use `--allow-installed` for a live checkout containing managed environments and runtime state. Validate a clean release tree with `--strict-tree`, which rejects these caches and cannot be combined with `--post-test` or `--allow-installed`. Build outputs and unrelated runtime payloads remain checked according to the selected mode.

@@ -93,11 +93,54 @@ def test_repository_analysis_named_routes_preserve_service_arguments(
     assert handler.response[1]["success"] is True
 
 
+def test_split_changes_post_route_uses_canonical_field_and_rejects_retired_fields() -> None:
+    from local_ai_hub.http_post_repository_analysis import handle_post_repository_analysis
+
+    calls = []
+
+    def split_changes(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"success": True}
+
+    app = SimpleNamespace(services=SimpleNamespace(split_changes=split_changes))
+    responses = []
+
+    class Handler:
+        headers = {}
+
+        def _send(self, status, payload):
+            responses.append((status, payload))
+
+    handler = Handler()
+    route_id = "post_repo_split_changes_1"
+    assert select_post_handler((route_id,)) == "_handle_post_repository_analysis"
+    assert handle_post_repository_analysis(
+        handler, {"root": "R", "changed_paths": ["a.py"]}, (route_id,), app,
+    ) is True
+    assert calls == [(("R", ["a.py"]), {
+        "mode": "summary", "limit": 8, "offset": 0, "base": None, "head": "HEAD",
+        "task_id": "", "expected_revision": None,
+        "current_observed_change_set_id": None, "continuation_revision": None,
+        "continuation_token": None,
+    })]
+    assert responses[-1] == (200, {"success": True})
+
+    for retired_field in ("paths", "changed_files"):
+        responses.clear()
+        assert handle_post_repository_analysis(
+            handler, {"root": "R", retired_field: ["a.py"]}, (route_id,), app,
+        ) is True
+        assert responses[-1][0] == 400
+        assert responses[-1][1]["terminal"] is True
+        assert responses[-1][1]["retryable"] is False
+    assert len(calls) == 1
+
+
 _FIXTURE = Path(__file__).parent / "fixtures" / "http_post_route_inventory_t18.json"
 _INVENTORY = json.loads(_FIXTURE.read_text(encoding="utf-8"))
 _CROSSWALK_FIXTURE = Path(__file__).parent / "fixtures" / "http_post_api_coverage_route_crosswalk_t18.json"
 _CROSSWALK = json.loads(_CROSSWALK_FIXTURE.read_text(encoding="utf-8"))
-_RETIRED_ROUTE_IDS = {"post_control_1", "post_command_1", "post_command_preflight_1", "post_command_speculative_lint_1", "post_command_daemon_1", "post_command_lint_fix_1", "post_command_http_probe_1", "post_command_mock_server_1", "post_command_diff_hunk_stage_1", "post_command_flaky_detect_1", "post_command_webhook_replay_1", "post_code_find_declaration_1"}
+_RETIRED_ROUTE_IDS = {"post_control_1", "post_command_1", "post_command_preflight_1", "post_command_speculative_lint_1", "post_command_daemon_1", "post_command_lint_fix_1", "post_command_http_probe_1", "post_command_mock_server_1", "post_command_diff_hunk_stage_1", "post_command_flaky_detect_1", "post_command_webhook_replay_1", "post_code_find_declaration_1", "post_git_synthesize_commit_1"}
 # Frozen, reviewed public-contract deltas from the immutable historical preimage.
 _CURRENT_ROUTE_PATHS = {
  'post_browser_capture_abandon_1': ['/api/browser/capture/stage', '/api/browser/capture/commit', '/api/browser/capture/abandon', '/api/browser/capture/purge'],

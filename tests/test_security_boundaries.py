@@ -99,23 +99,37 @@ def test_cross_origin_browser_requests_are_rejected():
     assert handler_external._require_authorized() is False
     assert handler_external.responses[0][0] == 403
 
+<<<<<<< HEAD
     # Desktop clients reject browser metadata.
     handler_cross_site = _create_test_handler(
         headers={
             "Host": "127.0.0.1:11435",
             "X-LocalAI-Client": "desktop",
+=======
+    # Cross-site browser requests without an Origin are rejected.
+    handler_cross_site = _create_test_handler(
+        headers={
+            "Host": "127.0.0.1:11435",
+>>>>>>> origin/feat/git-change-intelligence
             "Sec-Fetch-Site": "cross-site",
         },
     )
     assert handler_cross_site._require_authorized() is False
     assert handler_cross_site.responses[0][0] == 403
 
+<<<<<<< HEAD
     # Desktop mutation with browser metadata rejected.
+=======
+    # Browser mutations without an Origin are rejected.
+>>>>>>> origin/feat/git-change-intelligence
     handler_no_origin_mut = _create_test_handler(
         command="POST",
         headers={
             "Host": "127.0.0.1:11435",
+<<<<<<< HEAD
             "X-LocalAI-Client": "desktop",
+=======
+>>>>>>> origin/feat/git-change-intelligence
             "Sec-Fetch-Site": "same-origin",
         },
     )

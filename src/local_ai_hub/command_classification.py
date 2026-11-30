@@ -124,7 +124,11 @@ class CommandClassificationMixin:
         return True
     @staticmethod
     def _safe_label(command: str) -> str:
+<<<<<<< HEAD
         # Local UI metadata only; redact common credential-bearing options.
+=======
+        # Local desktop metadata only; redact common credential-bearing options.
+>>>>>>> origin/feat/git-change-intelligence
         text = re.sub(r"(?i)(--?(?:password|token|secret|api[-_]?key)\s*[= ]\s*)([^\s]+)", r"\1***", command.strip())
         text = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+", r"\1***", text)
         return text[:240]

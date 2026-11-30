@@ -138,7 +138,11 @@ _TRACE_DETAIL_MAX_BYTES = 128 * 1024 * 1024
 
 
 class DebugTraceStore:
+<<<<<<< HEAD
     """Bounded, desktop-only execution traces kept apart from telemetry."""
+=======
+    """Bounded operator-only execution traces kept apart from telemetry."""
+>>>>>>> origin/feat/git-change-intelligence
 
     TERMINAL_STATES = {"done", "failed", "cancelled", "expired"}
     JSON_FIELDS = {"request", "effective_payload", "response"}

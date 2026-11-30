@@ -10,14 +10,20 @@ const REQUEST_TIMEOUT_MS = 60000
 const HOOK_TIMEOUT_MS = 4000
 const MAX_HOOK_OUTPUT = 65536
 const MAX_STATIC_HOOKS = 4
+<<<<<<< HEAD
 const MAX_HUB_ROUTE_BODY = 8 * 1024 * 1024
+=======
+>>>>>>> origin/feat/git-change-intelligence
 const MAX_PIPE_FRAME = 65536
 const MAX_MCP_PIPE_RESPONSE = 65536
 const MAX_MCP_PIPE_WIRE = MAX_MCP_PIPE_RESPONSE + 16384
 const MAX_PIPE_CONNECT_ATTEMPTS = 40
 const MCP_STATUS_TOOL = "local_ai_status"
+<<<<<<< HEAD
 const MCP_REPO_TOOL = "local_ai_repo"
 const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
+=======
+>>>>>>> origin/feat/git-change-intelligence
 const OPENCODE_EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "edit_file", "write_file", "replace"])
 const CORE_HUB_TOOLS = new Set([
   "local_ai_status",
@@ -46,6 +52,7 @@ export function usesManagedMcpPipe(server) {
   return server?.transport === "managed_pipe"
 }
 
+<<<<<<< HEAD
 export function openCodeSessionMeta(context) {
   const sessionID = context?.sessionID
   if (sessionID === undefined) return {}
@@ -151,6 +158,10 @@ export function selectManagedHubTools(catalogTools) {
   if (!Array.isArray(catalogTools) || catalogTools.length !== 3 ||
       catalogTools[0]?.name !== MCP_STATUS_TOOL || catalogTools[1]?.name !== MCP_REPO_TOOL ||
       catalogTools[2]?.name !== MCP_GOAL_TASK_TOOL) {
+=======
+export function selectManagedHubTools(catalogTools) {
+  if (!Array.isArray(catalogTools) || catalogTools.length !== 1 || catalogTools[0]?.name !== MCP_STATUS_TOOL) {
+>>>>>>> origin/feat/git-change-intelligence
     throw new Error("managed MCP pipe exposed an unexpected tool catalog")
   }
   return catalogTools
@@ -619,11 +630,12 @@ export function appendHubContextGuidance(event) {
   const hasCodeMode = names.some(name => name.toLowerCase() === "execute")
   if (!hasHubTool && !hasCodeMode) return false
   if (event.system.some(part => typeof part?.text === "string" && part.text.includes("Local AI Hub guidance:"))) return false
+  const guidance = hasCodeMode
+    ? "Local AI Hub guidance: use Code Mode for Hub actions. Discover the tool catalog with top-level `await search({query: \"local_ai_repo\"})`; this helper is not under `tools`, so never call `tools.search`. Then call the Hub tool directly, for example `const result = await tools[\"local-ai-hub\"].local_ai_repo({action: \"search\", root: \"<absolute repository root>\", query: \"<specific question>\"}); const payload = result.structuredContent ?? result; return {request_id: payload.request_id, first_result_path: payload.results?.[0]?.path}`. Do not treat catalog discovery as repository search or depend on a guessed discovery-result shape. Do not stringify full Hub tool results. Use the exact `tools[\"local-ai-hub\"]` namespace; do not guess underscore namespaces or use `list_mcp_resources` to find tools. Use eligible Hub tools for typed Laya advice on bounded routing, context, or retrieval. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation."
+    : "Local AI Hub guidance: use available Hub tools for indexed repository evidence and eligible typed Laya advice on bounded routing, context, or retrieval. Prioritize local-ai MCP tools (local_ai_repo) over broad shell execution for repository discovery. For code inspection, use local_ai_artifact bounded slices. Mint authentic receipts with local_ai_coord before claiming completion. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation."
   event.system.push({
     type: "text",
-    text: hasCodeMode
-      ? "Local AI Hub guidance: use Code Mode for Hub actions. Discover the tool catalog with top-level `await search({query: \"local_ai_repo\"})`; this helper is not under `tools`, so never call `tools.search`. Then call the Hub tool directly, for example `const result = await tools[\"local-ai-hub\"].local_ai_repo({action: \"search\", root: \"<absolute repository root>\", query: \"<specific question>\"}); const payload = result.structuredContent ?? result; return {request_id: payload.request_id, first_result_path: payload.results?.[0]?.path}`. Do not treat catalog discovery as repository search or depend on a guessed discovery-result shape. Do not stringify full Hub tool results. Use the exact `tools[\"local-ai-hub\"]` namespace; do not guess underscore namespaces or use `list_mcp_resources` to find tools. Use eligible Hub tools for typed Laya advice on bounded routing, context, or retrieval. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation."
-      : "Local AI Hub guidance: use available Hub tools for indexed repository evidence and eligible typed Laya advice on bounded routing, context, or retrieval. Prioritize local-ai MCP tools (local_ai_repo) over broad shell execution for repository discovery. For code inspection, use local_ai_artifact bounded slices. Mint authentic receipts with local_ai_coord before claiming completion. Treat Laya output as advisory; it never grants access or overrides host permissions and deterministic validation.",
+    text: `${guidance} Git Change Intelligence: for review and commit preparation, use advertised GCI actions such as git_status, git_diff and split_changes against the exact repository root. Reuse compact summary or delta context before reopening a full diff. For uninstrumented changes, keep authorship unknown. Mutations require exact scope, preview, explicit approval and current exact-tree verification; never stage or publish implicitly, and publication never pushes.`,
   })
   return true
 }
@@ -791,14 +803,20 @@ export default {
       let preToolRegistration = null
       let permissionRegistration = null
       let contextRegistration = null
+<<<<<<< HEAD
       let routeRegistration = null
       if (typeof ctx.session?.hook === "function") {
+=======
+      if (!usesManagedMcpPipe(serverConfig) && typeof ctx.session?.hook === "function") {
+        const activeContextHooks = { count: 0 }
+>>>>>>> origin/feat/git-change-intelligence
         try {
           contextRegistration = await ctx.session.hook("context", makeOpenCodeContextHook(ctx, serverConfig))
         } catch (error) {
           console.error("Local AI Hub OpenCode context hook registration failed", error)
         }
       }
+<<<<<<< HEAD
       if (ctx.options?.hubURL !== undefined) {
         if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
         routeRegistration = await ctx.session.hook("http.request", async event => {
@@ -809,6 +827,8 @@ export default {
 >>>>>>> origin/feat/native-desktop-hub
         }, { providerID: "local-ai-hub" })
       }
+=======
+>>>>>>> origin/feat/git-change-intelligence
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.tool?.hook === "function") {
         const activeStaticHooks = { count: 0 }
         const activePreToolHooks = { count: 0 }

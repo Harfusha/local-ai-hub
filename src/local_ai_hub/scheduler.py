@@ -2613,9 +2613,14 @@ class AffinityScheduler:
         }
 
     def status(self) -> dict[str, Any]:
+<<<<<<< HEAD
         # Status is an advisory observation, never an admission decision. Read
         # external state and runtime statistics once before taking the queue lock;
         # disk or runtime stalls must not serialize scheduler progress.
+=======
+        # Status is an observational snapshot, not an admission decision.
+        # Avoid repeated external store reads while holding the queue lock.
+>>>>>>> origin/feat/git-change-intelligence
         external_gpu_reserved = self._external_gpu_reserved()
         external_gpu_blocked = self._external_gpu_blocks_scheduler()
         capacity_sharing_active = self._capacity_sharing_active()

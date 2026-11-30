@@ -11,6 +11,26 @@ from typing import Any, Iterable
 from .git_history_search import _git_history_timestamp
 
 
+def _service_http_status(result: Any) -> int:
+    status = result.get("status_code") if isinstance(result, dict) else None
+    return status if isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599 else 200
+
+
+def split_change_paths_from_payload(payload: Any) -> list[str] | None:
+    if not isinstance(payload, dict):
+        raise ValueError("split_changes request must be an object")
+    retired_fields = sorted({"paths", "changed_files"}.intersection(payload))
+    if retired_fields:
+        raise ValueError(f"Unsupported split_changes field(s): {', '.join(retired_fields)}; use changed_paths")
+    changed_paths = payload.get("changed_paths")
+    if changed_paths is not None and (
+        not isinstance(changed_paths, list)
+        or any(not isinstance(path, str) or not path.strip() for path in changed_paths)
+    ):
+        raise ValueError("changed_paths must be a list of non-empty strings")
+    return changed_paths
+
+
 def handle_post_plan(handler: Any, payload: dict[str, Any], path: str, app: Any) -> bool:
     """Dispatch canonical repository planner requests without scalar coercion."""
     if not path.startswith("/api/coord/plan_"):
@@ -24,16 +44,11 @@ def handle_post_plan(handler: Any, payload: dict[str, Any], path: str, app: Any)
         handler._send(404, {"success": False, "error": "unknown plan operation",
                             "terminal": True, "retryable": False})
         return True
-    # Older MCP transports attach active task paths to every coordination
-    # request. They are unrelated task context and must not invalidate the
-    # strict file-backed plan contract.
-    plan_payload = dict(payload)
-    plan_payload.pop("changed_paths", None)
-    error = validate_operation_arguments("local_ai_coord", action, plan_payload)
+    error = validate_operation_arguments("local_ai_coord", action, payload)
     if error:
         handler._send(400, {"success": False, "error": error, "terminal": True, "retryable": False})
         return True
-    arguments = {name: value for name, value in plan_payload.items() if name in actions[action]["allowed"]}
+    arguments = {name: value for name, value in payload.items() if name in actions[action]["allowed"]}
     try:
         result = getattr(app.services, action)(**arguments)
     except TimeoutError as exc:
@@ -90,6 +105,7 @@ _ROUTE_PRIORITY = (
     "post_repo_briefing_1",
     "post_repo_deterministic_1",
     "post_repo_impact_1",
+    "post_repo_split_changes_1",
 )
 
 
@@ -98,11 +114,14 @@ def handle_post_repository_analysis(
     payload: dict[str, Any],
     route_ids: Iterable[str],
     app: Any,
+    *,
+    invoke_cancellable_request: Any = None,
+    active_delegates: Any = None,
 ) -> bool:
     """Handle one extracted route; return False when route family does not match.
 
     ``route_ids`` comes from ``select_http_routes``. Branch priority follows the
-    matching legacy do_POST chain. Conversion and service exceptions intentionally
+    existing route order. Conversion and service exceptions intentionally
     escape so do_POST retains its central error and telemetry behavior.
     """
     matched = set(route_ids)
@@ -110,10 +129,51 @@ def handle_post_repository_analysis(
     if route_id is None:
         return False
 
+    if route_id == "post_repo_split_changes_1":
+        try:
+            paths = split_change_paths_from_payload(payload)
+        except ValueError as exc:
+            handler._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
+            return True
+        root = str(payload.get("root", "."))
+
+        def observe_changes(_payload: Any, *, cancel_event: Any = None) -> dict[str, Any]:
+            cancel_options = {"cancel_event": cancel_event} if cancel_event is not None else {}
+            return app.services.split_changes(
+                root, paths, mode=payload.get("mode", "summary"),
+                limit=payload.get("limit", 8), offset=payload.get("offset", 0),
+                base=payload.get("base"), head=payload.get("head", "HEAD"),
+                task_id=payload.get("task_id", ""), expected_revision=payload.get("expected_revision"),
+                current_observed_change_set_id=payload.get("current_observed_change_set_id"),
+                continuation_revision=payload.get("continuation_revision"),
+                continuation_token=payload.get("continuation_token"), **cancel_options,
+            )
+
+        cancel_on_disconnect = getattr(handler, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1"
+        connection = getattr(handler, "connection", None) if cancel_on_disconnect else None
+        if cancel_on_disconnect and (
+            connection is None or invoke_cancellable_request is None or active_delegates is None
+        ):
+            handler._send(503, {
+                "success": False,
+                "error": "disconnect cancellation is unavailable",
+                "error_code": "disconnect_cancellation_unavailable",
+                "terminal": True,
+                "retryable": False,
+            })
+            return True
+        if cancel_on_disconnect:
+            result = invoke_cancellable_request(active_delegates, observe_changes, payload, connection=connection)
+        else:
+            result = observe_changes(payload)
+        handler._send(_service_http_status(result), result)
+        return True
+
     root = str(payload.get("root", "."))
     if route_id == "post_git_status_1":
         if app.deterministic is not None:
-            handler._send(200, app.deterministic.git_status(root))
+            result = app.deterministic.git_status(root)
+            handler._send(_service_http_status(result), result)
         else:
             handler._send(200, {"success": False, "error": "deterministic engine disabled"})
         return True
@@ -192,7 +252,8 @@ def handle_post_repository_analysis(
                 return True
             if not revisions and ((base and base != "HEAD") or head):
                 revisions = {"rev1": base or "HEAD", "rev2": head or "HEAD"}
-            handler._send(200, app.services.git_diff(root, path=path, staged=staged, max_lines=max_lines, **revisions))
+            result = app.services.git_diff(root, path=path, staged=staged, max_lines=max_lines, **revisions)
+            handler._send(_service_http_status(result), result)
 
         else:
             handler._send(200, {"success": False, "error": "deterministic engine disabled"})
@@ -254,14 +315,7 @@ def handle_post_repository_analysis(
                 until=filters["until"],
                 path=filters["path"],
             )
-            result_status = result.get("status_code") if isinstance(result, dict) else None
-            status = (
-                result_status
-                if isinstance(result_status, int) and not isinstance(result_status, bool)
-                and 400 <= result_status <= 599
-                else 200
-            )
-            handler._send(status, result)
+            handler._send(_service_http_status(result), result)
         else:
             handler._send(200, {"success": False, "error": "deterministic engine disabled"})
         return True

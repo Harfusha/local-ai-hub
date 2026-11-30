@@ -50,9 +50,14 @@ def test_small_pipeline_step_through_loopback_mcp(tmp_path, monkeypatch):
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     config = tmp_path / "hub-test.toml"
     config.write_text(
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+>>>>>>> origin/feat/git-change-intelligence
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
-        f'[security]\nallowed_roots = ["{project.as_posix()}"]\n', encoding="utf-8",
+        f'[security]\nallowed_roots = ["{project.as_posix()}"]\n'
+        '[agent_output]\ndetailed_diagnostics = true\n'), encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
@@ -65,6 +70,7 @@ def test_small_pipeline_step_through_loopback_mcp(tmp_path, monkeypatch):
     try:
         _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_repo", {
             "action": "pipeline", "root": str(project), "response_profile": "compact",
+            "extra_fields": ["response_budget"],
             "steps": [{"id": "stat", "action": "file_info", "path": "small.py"}],
         }))
         step = result["step_results"][0]["result"]

@@ -218,8 +218,6 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     git_items: list[str] = []
     if "git_status" in repo_actions or "git_diff" in repo_actions:
         git_items.append('- **Git Status & Diffs**: Inspect working tree state without shell git -> `local_ai_repo(action="git_status"|"git_diff", root=ABS_ROOT)`')
-    if "synthesize_commit" in repo_actions:
-        git_items.append('- **Synthesize Commit**: Draft standardized commit message from verified diff -> `local_ai_repo(action="synthesize_commit", root=ABS_ROOT)`')
 
     if git_items:
         lines.extend(["### 4. Git Inspection & Commits (`local_ai_repo`)", *git_items, ""])
@@ -1022,7 +1020,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
             + ". Use only live MCP action enums; runtime authorization and quality gates apply."
         )
     prioritization_bullets.append(
-        "> - **Git operations**: The live MCP schema determines available Hub actions. `git_status`/`git_diff` inspect; `synthesize_commit` drafts only. None commits or pushes. Hub prioritization adds no Git approval/receipt gate; follow only explicit project gates naming exposed actions, and stop only the gated mutation if unavailable. Dashboard diagnostics change detail only."
+        "> - **Git operations**: Use the live `local_ai_repo` schema for Git inspection. Commit publication uses the reviewed sequence workflow and project verification policy; it never stages implicitly or pushes."
     )
     prioritization_bullets.append(
         "> - **Unsupported Hub operations**: If the live schema has no action, use the authorized native tool directly without calling Hub. Fallback rules apply only after an advertised Hub action fails terminally and non-retryably."
@@ -1081,7 +1079,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         f"{prioritization_directive}\n\n"
         "Load `local-ai-orchestrator` for full ownership, scope, retrieval, lifecycle, mutation, model, GPU and receipt rules.\n\n"
         "The Hub may apply eligible low-risk Laya advisories internally. Treat the resulting Hub route as advisory; Laya cannot grant host permissions, execute tools, change task state, or approve completion. Do not call or provision Laya outside the Hub workflow.\n\n"
-        "Diagnostics require dashboard toggle, not caller control, including nested, async, artifact and SSE responses. Ordinary results, failures, authorization and evidence identity remain available.\n\n"
+        "Diagnostics require operator-enabled detailed diagnostics, not caller control, including nested, async, artifact and SSE responses. Ordinary results, failures, authorization and evidence identity remain available.\n\n"
         'Only on the user\'s explicit task instruction, `task_complete` accepts `operator_waiver={"consent":true,"reason":"..."}`. It records unverified completion, not passing receipts; ownership, repository scope, mutation fences and safety checks remain. Retain the instruction; never invent consent.\n\n'
         "Keep Agent OS tasks/counters. Explicit approval: `task_budget_increase` uses write-authorized broker, absolute root, audit reason; canonical loopback needs no token or special owner/admin token. Failed-task increases preserve status/owner; resume separate. Never edit task storage. `curate_dataset` needs absolute root.\n\n"
         "Explicit approval: `task_repair_session` repairs only unbound tasks via write-authorized broker; require absolute root, task/session IDs and audit reason; bind same task/session to plan.\n\n"
@@ -1164,7 +1162,7 @@ Avoid dumping source files longer than 80 lines; prefer precise, bounded slices
 and scoped indexed search. Use `tokcount` to measure actual token use and
 `trim-run` only for supported read-only or summary-producing commands.
 
-## Safe response handling
+## Response budget and safe fallback
 
 - `response_budget.returned_tokens` measures the final serialized response envelope in `estimated_tokens` and stays at or below the requested budget.
 - Preserve protected status, error, evidence, and context-identity fields; keep exact detail artifact-backed.

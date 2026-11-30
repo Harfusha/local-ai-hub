@@ -50,7 +50,7 @@ jobs:
       - run: pyflakes src tools
       - run: ruff check src tools tests
 
-      - run: python tools/validate_ci_selectors.py
+      - run: python tools/validate_ci_selectors.py --no-collect
 
   typing:
     runs-on: ubuntu-latest
@@ -85,6 +85,19 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[dev]" -c tools/ci-constraints-py3.13.txt
 
+      - name: Git change intelligence focused regression suite
+        run: >-
+          python -m pytest -q
+          tests/test_git_change_intelligence.py
+          tests/test_change_commit_preflight.py
+          tests/test_change_commit_execution.py
+          tests/test_change_stage_execution.py
+          tests/test_change_ledger.py
+          tests/test_change_plan_projection.py
+          tests/test_change_task_context.py
+          tests/test_mcp_wire_contract.py
+      - name: Synthetic Git change context transport benchmark
+        run: python tools/benchmark_git_change_context.py --files 6 --lines 40
       - run: python tools/setup.py --config config.toml.example --generate-only --skip-agent-config --skip-companion-skills
       - run: python -m pytest -q tests/test_packaging_assets.py tests/test_provider_plugin_bundles.py
       - run: >-
@@ -346,7 +359,7 @@ jobs:
           tests/test_audit_remediation.py
           tests/test_audit_protocol_remediation.py
           tests/test_audit_transport_remediation.py
-          tests/test_audit_dashboard_remediation.py
+          tests/test_audit_telemetry_settings_remediation.py
           tests/test_audit_reliability_remediation.py
           tests/test_audit_context_delivery_remediation.py
           tests/test_audit_action_guide_remediation.py
@@ -369,6 +382,7 @@ jobs:
           tests/test_agent_identity.py
           tests/test_agent_memory.py
           tests/test_agent_memory_candidate_scope_recall.py
+          tests/unit/test_shutdown_coordinator.py
           tests/test_code_index_transaction_boundaries.py
           tests/test_file_locks.py
           tests/test_project_command_broker.py
@@ -435,8 +449,25 @@ jobs:
           path: ${{ runner.temp }}/critical-coverage.json
           if-no-files-found: error
 
+  optional-model-and-vision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install Pillow
+      - run: python -c "import torch; from PIL import Image"
+      - run: python tools/validate_ci_selectors.py
+      - run: python -m pytest -q tests/test_distill.py tests/test_dpo_loss.py tests/test_speculative_decoding.py tests/test_visual_diff.py
+
   package:
-    needs: [lint, typing, fast-contract, platform-smoke, integration, critical-coverage]
+    needs: [lint, typing, fast-contract, platform-smoke, integration, critical-coverage, optional-model-and-vision]
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:

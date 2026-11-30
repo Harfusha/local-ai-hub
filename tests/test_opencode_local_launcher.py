@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+<<<<<<< HEAD
 import importlib.util
 <<<<<<< HEAD
 =======
 import os
 >>>>>>> origin/feat/native-desktop-hub
 import shutil
+=======
+>>>>>>> origin/feat/git-change-intelligence
 import subprocess
 import sys
 import pytest
@@ -17,6 +20,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 
 
+<<<<<<< HEAD
 def _load_launcher_module():
     spec = importlib.util.spec_from_file_location("opencode_local_launcher", ROOT / "tools" / "opencode_local.py")
     module = importlib.util.module_from_spec(spec)
@@ -26,6 +30,33 @@ def _load_launcher_module():
 
 
 def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(tmp_path):
+=======
+def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(tmp_path):
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--diagnostics"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    report = json.loads(result.stdout)
+    assert report["generated_manifest"] == {
+        "path": "generated/opencode-mcp.json",
+        "status": "not_present",
+    }
+    for key in ("configured", "installed", "trusted", "connected", "user_visible_tools"):
+        assert report[key] == "NOT_VERIFIED"
+    assert report["launcher"]["status"] == "disabled"
+    assert "sandbox" in report["launcher"]["reason"].lower()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_managed_opencode_launcher_fails_closed_with_sandbox_reason():
+>>>>>>> origin/feat/git-change-intelligence
     result = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--diagnostics"],
         cwd=tmp_path,

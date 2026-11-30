@@ -409,12 +409,13 @@ def plan_text_patch(args: dict[str, Any], *, task: bool, create: bool = False) -
 
 
 def checked_post(control: HubControl, route: str, payload: dict[str, Any],
-                 timeout: float = 120.0) -> dict[str, Any]:
+                 timeout: float = 120.0, *, cancel_on_disconnect: bool = False) -> dict[str, Any]:
     client = control._client()
     try:
         if not client._online(timeout=2.0):
             raise RuntimeError("Hub is not reachable. Start Hub first.")
-        result = client.post(route, payload, timeout=timeout)
+        post_options = {"cancel_on_disconnect": True} if cancel_on_disconnect else {}
+        result = client.post(route, payload, timeout=timeout, **post_options)
         if result.get("success") is False or result.get("outcome_unknown"):
             raise RuntimeError(str(result.get("error") or "Hub did not confirm the outcome"))
         return result
@@ -579,11 +580,485 @@ def transfer(control: HubControl, op: str, args: dict[str, Any], progress=None) 
         client.close()
 
 
+<<<<<<< HEAD
 def dispatch(control: HubControl, request: dict[str, Any], progress=None) -> Any:
     from tools.desktop_dispatch import dispatch as run_operation
 
     return run_operation(sys.modules[__name__], control, request, progress)
 
+=======
+def change_transaction(control: HubControl, args: dict[str, Any]) -> dict[str, Any]:
+    """Local-only named Git operations; never dispatch arbitrary CLI arguments."""
+    from local_ai_hub.change_commit_execution import execute_staged_commit
+    from local_ai_hub.change_commit_journal import CommitJournal
+    from local_ai_hub.change_stage_execution import stage_selection
+    from local_ai_hub.config import load_config
+    from local_ai_hub.deterministic import DeterministicEngine
+    from local_ai_hub.leases import ScopeLeaseStore
+    from local_ai_hub.repository_scope import authorized_repository_root
+    from local_ai_hub.state_paths import configured_state_dir
+
+    action = args.get("action")
+    if action not in {"stage-preview", "stage-apply", "commit-list", "commit-inspect", "commit-reconcile",
+                      "annotate", "sequence-preview", "sequence-apply", "sequence-suggest",
+                      "sequence-status", "sequence-verify-policy", "verification-policy"}:
+        raise ValueError("Unsupported local Git operation")
+    if action in {"stage-apply", "annotate", "sequence-apply", "sequence-verify-policy", "commit-reconcile"} and args.get("confirmed") is not True:
+        raise ValueError("Explicit confirmation required")
+    config = load_config(control.config, probe_hardware=False)
+    root = authorized_repository_root(config, explicit_root(args.get("root")))
+    state = configured_state_dir(config)
+    if action == "commit-list":
+        return CommitJournal(state).list_recent(root)
+    if action == "commit-inspect":
+        return CommitJournal(state).inspect(root, text_field(args, "operation_id", 32))
+    if action == "commit-reconcile":
+        return CommitJournal(state).reconcile_published(root, text_field(args, "operation_id", 32))
+    if action == "verification-policy":
+        from local_ai_hub.change_tree_verification import verification_manifest_template
+
+        return verification_manifest_template(root)
+    if action == "sequence-suggest":
+        from local_ai_hub.change_commit_sequence import suggest_sequence
+
+        expected = args.get("expected_revision")
+        if expected is not None and (not isinstance(expected, str) or len(expected) != 64):
+            raise ValueError("Invalid observation revision")
+        return suggest_sequence(DeterministicEngine(config).split_changes(root, None), expected)
+    if action == "annotate":
+        from local_ai_hub.change_ledger import ChangeLedger
+
+        revision = text_field(args, "expected_revision", 64)
+        return ChangeLedger(state).annotate(
+            DeterministicEngine(config).split_changes(root, None),
+            expected_revision=revision, record=args.get("record"),
+        )
+    paths = args.get("paths")
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 64 or any(
+        not isinstance(p, str) or not p or len(p) > 4096 or "\0" in p for p in paths
+    ) or len(set(paths)) != len(paths):
+        raise ValueError("Select distinct exact repository-relative paths")
+    revision = text_field(args, "expected_revision", 64)
+    tree = args.get("expected_tree", "")
+    if not isinstance(tree, str) or len(tree) > 64:
+        raise ValueError("Invalid tree identity")
+    engine = DeterministicEngine(config)
+    leases = ScopeLeaseStore(state)
+    if action.startswith("stage-"):
+        hunks = args.get("hunk_ids", [])
+        if not isinstance(hunks, list) or len(hunks) > 64 or any(
+            not isinstance(h, str) or len(h) != 64 for h in hunks
+        ):
+            raise ValueError("Invalid hunk selection")
+        return stage_selection(config, engine, leases, root=root, paths=paths,
+                               expected_revision=revision, expected_tree=tree,
+                               apply=action == "stage-apply", hunk_ids=hunks or None)
+    if action in {"sequence-preview", "sequence-apply", "sequence-status", "sequence-verify-policy"}:
+        sequence = args.get("sequence")
+        if not isinstance(sequence, list) or not 1 <= len(sequence) <= 16:
+            raise ValueError("Supply 1–16 ordered commit groups")
+        manifest = args.get("verification_manifest")
+        digest = ""
+        if action != "sequence-preview":
+            if not isinstance(manifest, dict):
+                raise ValueError("Desktop publication requires existing exact-tree verification receipts")
+            digest = text_field(args, "preview_digest", 64)
+        elif manifest is not None:
+            raise ValueError("Preview does not accept verification commands")
+        journal = CommitJournal(state)
+        result = execute_staged_commit(
+            config, engine, leases, root=root, paths=paths,
+            expected_revision=revision, expected_tree=tree,
+            approved=action == "sequence-apply", journal=journal,
+            allow_mixed_staged=args.get("allow_mixed_staged") is True,
+            sequence=sequence, preview_only=action != "sequence-apply",
+            preview_digest=digest, verification_manifest=manifest,
+        )
+        if action in {"sequence-status", "sequence-verify-policy"} and result.get("success") is True and not result.get("cleanup_unconfirmed"):
+            from local_ai_hub.change_tree_verification import commit_policy, sequence_receipt_status, verify_sequence
+
+            if result.get("preview_digest") != digest:
+                raise ValueError("Sequence differs from reviewed preview")
+            if action == "sequence-status":
+                return sequence_receipt_status(root, result, manifest, journal)
+            # Desktop executes only explicit project policy commands, not an
+            # arbitrary caller-supplied argv. CLI remains available for local
+            # operator-defined checks on projects without this policy.
+            if not commit_policy(root, manifest, require_manifest=True)["required"]:
+                raise ValueError("Desktop verification requires configured git_commit project policy")
+            return verify_sequence(root, result, manifest, journal)
+        return result
+    raise ValueError("Use previewed commit sequence publication")
+
+
+def dispatch(control: HubControl, request: dict[str, Any]) -> Any:
+    """No caller-supplied route, executable, shell, or arbitrary action payload."""
+    op = request.get("op")
+    args = request.get("args", {})
+    if not isinstance(args, dict):
+        raise ValueError("args must be an object")
+    if op in {"bundle_import", "bundle_export", "diagnostics_export"}:
+        return transfer(control, op, args)
+    if op == "change_transaction":
+        return change_transaction(control, args)
+    if op == "change_plan":
+        root = explicit_root(args.get("root"))
+        mode = args.get("mode", "summary")
+        offset = args.get("offset", 0)
+        if mode not in {"summary", "details", "semantic", "pr", "release"}:
+            raise ValueError("Invalid read-only change plan mode")
+        if type(offset) is not int or not 0 <= offset <= 100000:
+            raise ValueError("Invalid change plan offset")
+        payload = {"root": root, "mode": mode, "offset": offset, "limit": 4}
+        for name, maximum in (("base", 512), ("head", 512), ("path", 4096), ("expected_revision", 128),
+                              ("continuation_token", 128)):
+            value = args.get(name, "")
+            if not isinstance(value, str) or len(value) > maximum or "\0" in value:
+                raise ValueError(f"Invalid {name}")
+            if value and name == "path":
+                payload["changed_paths"] = [value]
+            elif value and name != "head":
+                payload[name] = value
+        if payload.get("continuation_token") and (mode != "summary" or payload.get("changed_paths") or payload.get("base")):
+            raise ValueError("continuation_token requires an unscoped summary request")
+        if payload.get("base"):
+            payload["head"] = args.get("head") or "HEAD"
+        return checked_post(control, "/api/repo/split_changes", payload,
+                            timeout=1800.0 if mode == "semantic" else 120.0, cancel_on_disconnect=True)
+    if op == "task_page":
+        root = explicit_root(args.get("root"))
+        offset = args.get("offset", 0)
+        if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+            raise ValueError("Invalid task offset")
+        query = args.get("query", "")
+        if not isinstance(query, str) or len(query) > 4096:
+            raise ValueError("Invalid task query")
+        client = control._client()
+        try:
+            if not client._online(timeout=2.0):
+                raise RuntimeError("Hub is not reachable.")
+            result = client.get("/api/agent-state/tasks?" + urlencode({
+                "root": root, "limit": 100, "offset": offset, "include_stale": "true", "query": query
+            }), timeout=15.0, requires_heavy_work=False)
+            if result.get("success") is not True:
+                raise RuntimeError(str(result.get("error") or "Task page unavailable"))
+            return result
+        finally:
+            client.close()
+    if op == "event_page" or op == "event_stream":
+        root = explicit_root(args.get("root"))
+        stream = text_field(args, "stream", 200)
+        cursor = args.get("after", 0)
+        if type(cursor) is not int or not 0 <= cursor <= (1 << 63) - 1:
+            raise ValueError("Invalid event cursor")
+        client = control._client()
+        try:
+            if not client._online(timeout=2.0):
+                raise RuntimeError("Hub is not reachable.")
+            if op == "event_page":
+                result = client.get("/api/agent-state/events?" + urlencode({
+                    "root": root, "stream_id": stream, "after_seq": cursor, "limit": 100,
+                }), timeout=15.0, requires_heavy_work=False)
+                if result.get("success") is not True:
+                    raise RuntimeError(str(result.get("error") or "Event history unavailable"))
+                return result
+            events: list[dict[str, Any]] = []
+            controls: list[dict[str, Any]] = []
+            next_seq = cursor
+            size = 0
+            with closing(client.stream_events(stream_id=stream, after_seq=cursor,
+                                              timeout=5.0, root=root)) as stream_events:
+                for kind, event in stream_events:
+                    if kind in {"error", "replay_error"}:
+                        raise RuntimeError(str(event.get("error") or "Event stream disconnected; retry from prior cursor"))
+                    if kind in {"stream_timeout", "replay_page", "replay_limit", "replay_cursor_reset",
+                                "cursor_reset", "retention_gap", "stream.gap"}:
+                        # Keep compact control metadata; replay_page includes the replayed events again.
+                        controls.append({"kind": kind, **{k: event[k] for k in (
+                            "next_seq", "last_seq", "first_retained_seq", "gap_ranges",
+                            "cursor_reset", "requested_after_seq", "has_more") if k in event}})
+                        checkpoint = event.get("next_seq", event.get("last_seq"))
+                        if type(checkpoint) is int and checkpoint >= 0:
+                            if kind in {"replay_cursor_reset", "cursor_reset"}:
+                                next_seq = checkpoint
+                                events.clear()
+                                size = 0
+                            elif kind != "replay_limit":
+                                next_seq = max(next_seq, checkpoint)
+                        continue
+                    seq = event.get("seq")
+                    if type(seq) is not int or seq <= next_seq:
+                        continue
+                    size += len(json.dumps(event, ensure_ascii=True))
+                    if size > 4_000_000:
+                        if not events:
+                            raise RuntimeError("Single event exceeds desktop response limit")
+                        break
+                    events.append(event)
+                    next_seq = seq
+                    if len(events) >= 100:
+                        break
+            return {"success": True, "events": events, "controls": controls, "next_seq": next_seq}
+        finally:
+            client.close()
+    if op in {"update_status", "update_check", "update_install"}:
+        # Native-only fixed local route, with a server-side loopback/non-browser guard.
+        if op != "update_status" and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        body = None
+        if op == "update_check":
+            body = {"action": "check"}
+        if op == "update_install":
+            body = {"action": "install", "version": text_field(args, "version", 50),
+                    "revision": text_field(args, "revision", 40), "confirm_restart": True}
+        client = control._client()
+        connection = None
+        try:
+            if not client._online(timeout=2.0):
+                raise RuntimeError("Hub is not reachable.")
+            connection = http.client.HTTPConnection("127.0.0.1", client._http_port, timeout=30)
+            headers = {"X-LocalAI-Client": "desktop", "Content-Type": "application/json",
+                       "X-LocalAI-Agent": client.agent, "X-LocalAI-Request-ID": "req_" + uuid.uuid4().hex[:12]}
+            connection.request("GET" if body is None else "POST", "/api/updates",
+                               None if body is None else json.dumps(body).encode(), headers)
+            response = connection.getresponse()
+            raw = response.read(1_000_001)
+            if len(raw) > 1_000_000:
+                raise RuntimeError("Update response too large")
+            result = json.loads(raw)
+            if response.status not in {200, 202} or result.get("success") is not True:
+                raise RuntimeError(str(result.get("error") or "Update operation not confirmed"))
+            return result
+        finally:
+            if connection is not None:
+                connection.close()
+            client.close()
+    if op == "vision_review":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        prompt = text_field(args, "prompt", 12000)
+        file = Path(text_field(args, "file", 4096)).expanduser()
+        if not file.is_file() or file.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError("Choose an existing PNG or JPEG of at most 8 MiB")
+        with file.open("rb") as source:
+            raw = source.read(8 * 1024 * 1024 + 1)
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("Image exceeds 8 MiB")
+        mime = "image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else (
+            "image/jpeg" if raw.startswith(b"\xff\xd8\xff") else "")
+        if not mime:
+            raise ValueError("Unsupported image format; choose PNG or JPEG")
+        image = "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
+        return checked_post(control, "/api/vision/review", {"prompt": prompt, "source": "upload",
+                            "image": image}, timeout=360.0)
+    if op in {"async_job", "work_order"}:
+        action = text_field(args, "action", 20)
+        if action not in ({"status", "result", "cancel"} if op == "async_job" else {"status", "get", "cancel", "continue"}):
+            raise ValueError("Unsupported work action")
+        if action in {"cancel", "continue"} and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        payload = {"action": action, "job_id" if op == "async_job" else "work_id": text_field(args, "id", 200)}
+        if action == "continue":
+            payload["answer"] = text_field(args, "answer", 12000)
+        return checked_post(control, "/api/async-jobs" if op == "async_job" else "/api/work-orders", payload)
+    if op == "setting":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        key = text_field(args, "key", 100)
+        value = args.get("value")
+        from local_ai_hub.operator_settings import operator_settings_patch
+        operator_settings_patch({key: value})
+        return checked_post(control, "/api/config/update", {"action": "update", "settings": {key: value}})
+    if op == "trace_detail":
+        trace_id = text_field(args, "id", 200)
+        if not all(c.isalnum() or c in "_-" for c in trace_id):
+            raise ValueError("Invalid trace identifier")
+        client = control._client()
+        try:
+            if not client._online(timeout=2.0):
+                raise RuntimeError("Hub is not reachable.")
+            cursor = args.get("after", 0)
+            if type(cursor) is not int or cursor < 0:
+                raise ValueError("Invalid trace cursor")
+            result = client.get("/api/debug-traces/" + quote(trace_id, safe="") + "?" +
+                                urlencode({"since_seq": cursor, "limit": 100, "max_bytes": 4_000_000}))
+            if result.get("success") is False:
+                raise RuntimeError(str(result.get("error") or "Trace unavailable"))
+            return result
+        finally:
+            client.close()
+    if op in {"plan_update", "plan_task_create", "plan_task_edit", "plan_task_move", "plan_task_delete", "lease_release",
+              "semaphore_acquire", "semaphore_release", "worktree_prune", "worktree_release", "session_briefing"}:
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        if op == "lease_release":
+            return checked_post(control, "/api/leases/release", {"lease_id": text_field(args, "id", 200)})
+        if op == "session_briefing":
+            return checked_post(control, "/api/coord/session_briefing", {"agent_id": text_field(args, "id", 200)})
+        if op.startswith("semaphore_"):
+            payload = {"name": text_field(args, "name", 200)}
+            if op == "semaphore_release":
+                payload["lease_id"] = text_field(args, "id", 200)
+            else:
+                capacity = args.get("capacity", 1)
+                if type(capacity) is not int or not 1 <= capacity <= 100:
+                    raise ValueError("Capacity must be 1–100")
+                payload.update({"owner": text_field(args, "id", 200), "capacity": capacity, "ttl_seconds": 300})
+            return checked_post(control, "/api/coord/" + op, payload)
+        root = explicit_root(args.get("root"))
+        if op.startswith("worktree_"):
+            payload = {"root": root}
+            if op == "worktree_release":
+                payload["worktree_path"] = explicit_root(args.get("id"))
+            return checked_post(control, "/api/coord/" + op, payload)
+        payload = {"root": root, "plan_id": text_field(args, "id", 85),
+                   "expected_revision": text_field(args, "revision", 200),
+                   "owner": "desktop", "idempotency_key": "desktop-" + uuid.uuid4().hex}
+        if op == "plan_update":
+            payload.update({"title": text_field(args, "title", 160), "description": str(args.get("description", ""))[:12000]})
+        else:
+            payload["task_id"] = text_field(args, "task_id", 200)
+            if op in {"plan_task_create", "plan_task_edit"}:
+                data = {"title": text_field(args, "title", 240),
+                        "description": str(args.get("description", ""))[:12000]}
+                for key in ("next_action", "accountable_role", "blocker"):
+                    if key in args:
+                        data[key] = str(args[key])[:2000] or None
+                if "criteria" in args:
+                    data["acceptance_criteria"] = [line.strip() for line in str(args["criteria"])[:12000].splitlines() if line.strip()]
+                if op == "plan_task_create":
+                    data.update({"kind": "code", "work_status": "planned", "depends_on": [], "clarifications": []})
+                    op = "plan_task_edit"
+                payload["task_data"] = data
+            if op == "plan_task_move":
+                status = text_field(args, "status", 30)
+                if status not in {"planned", "ready", "in_progress", "blocked"}:
+                    raise ValueError("Only ordinary work states may be changed here; completion requires evidence")
+                payload["task_data"] = {"work_status": status}
+                op = "plan_task_edit"
+        return checked_post(control, "/api/coord/" + op, payload)
+    if op == "probe":
+        return {"online": control.online()}
+    if op == "read":
+        return control.read(text_field(args, "view", 100), args.get("root", ""))
+    if op == "lifecycle":
+        return control.lifecycle(text_field(args, "action", 20))
+    if op == "mode":
+        return control.mode(text_field(args, "mode", 20))
+    if op == "maintenance":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        return control.maintenance(text_field(args, "action", 100))
+    if op in {"plans", "plan_board", "worktrees", "project_config"}:
+        root = explicit_root(args.get("root"))
+        if op == "plans":
+            return checked_post(control, "/api/coord/plan_list", {"root": root})
+        if op == "plan_board":
+            return checked_post(control, "/api/coord/plan_board_view",
+                                {"root": root, "plan_id": text_field(args, "id", 100)})
+        return scoped_read(control, "/api/coord/worktrees" if op == "worktrees"
+                           else "/api/project/config", root)
+    if op == "semaphores":
+        return checked_post(control, "/api/coord/semaphore_status", {})
+    if op == "project":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        action = text_field(args, "action", 30)
+        if action not in {"register", "refresh", "unregister", "pause", "resume"}:
+            raise ValueError("Unsupported project action")
+        return checked_post(control, "/api/preprocess",
+                            {"root": explicit_root(args.get("root")), "action": action,
+                             **({"purge_data": False} if action == "unregister" else {})})
+    if op == "task":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        action = text_field(args, "action", 20)
+        if action not in {"get", "complete", "fail"}:
+            raise ValueError("Unsupported task action")
+        payload = {"root": explicit_root(args.get("root")), "action": action,
+                   "task_id": text_field(args, "id", 200)}
+        if action != "get":
+            payload["reason"] = text_field(args, "reason")
+        return checked_post(control, "/api/agent-state/tasks", payload)
+    if op in {"task_create", "memory_record", "memory_delete", "plan_create",
+              "global_preprocess", "feature"}:
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        if op == "global_preprocess":
+            action = text_field(args, "action", 30)
+            if action not in {"pause", "resume", "cleanup_deleted"}:
+                raise ValueError("Unsupported preprocessing action")
+            return checked_post(control, "/api/preprocess", {"action": action})
+        if op == "feature":
+            feature = text_field(args, "feature", 100)
+            if feature not in {"status", "repo", "tasks", "rag", "commands", "coord",
+                               "artifacts", "subagents", "agent_os"} or type(args.get("enabled")) is not bool:
+                raise ValueError("Unsupported feature or invalid boolean")
+            return checked_post(control, "/api/config/update",
+                                {"action": "update", "settings": {f"features.{feature}": args["enabled"]}})
+        root = explicit_root(args.get("root"))
+        if op == "task_create":
+            criteria = args.get("criteria", "")
+            scope, risk = args.get("scope", "task"), args.get("risk", "normal")
+            if not isinstance(criteria, str) or len(criteria) > 12000:
+                raise ValueError("Invalid acceptance criteria")
+            if scope not in {"task", "session", "repository", "system"} or risk not in {"low", "normal", "high"}:
+                raise ValueError("Invalid task scope or risk")
+            return checked_post(control, "/api/agent-state/tasks", {"root": root, "action": "create",
+                "contract": {"goal": text_field(args, "goal", 12000),
+                             "acceptance_criteria": [line.strip() for line in criteria.splitlines() if line.strip()],
+                             "scope": scope, "risk_profile": risk}})
+        if op in {"memory_record", "memory_delete"}:
+            from local_ai_hub.agent_identity import AgentScope, MemoryKind
+            scope = AgentScope(args.get("scope", "repository")).value
+            payload = {"root": root, "action": "record" if op == "memory_record" else "delete",
+                       "key": text_field(args, "key", 200), "scope": scope}
+            if scope == "task":
+                payload["task_id"] = text_field(args, "task_id", 200)
+            if scope == "session":
+                payload["session_id"] = text_field(args, "session_id", 200)
+            if op == "memory_record":
+                raw = text_field(args, "value", 12000)
+                try:
+                    value = json.loads(raw)
+                except ValueError:
+                    value = raw
+                payload.update({"value": value, "kind": MemoryKind(args.get("kind", "fact")).value, "confidence": 1.0})
+            return checked_post(control, "/api/agent-state/memory", payload)
+        return checked_post(control, "/api/coord/plan_create", {"root": root,
+            "plan_id": text_field(args, "id", 85), "title": text_field(args, "title", 160),
+            "description": str(args.get("description", ""))[:12000], "lifecycle": "active", "owner": "desktop",
+            "idempotency_key": "desktop-" + uuid.uuid4().hex})
+    if op == "incident":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        return checked_post(control, "/api/agent-state/incidents", {
+            "root": explicit_root(args.get("root")), "action": "record",
+            "operation_class": text_field(args, "kind", 200),
+            "message": text_field(args, "message"),
+            "root_cause": args.get("cause", ""), "verified_fix": args.get("fix", ""),
+        })
+    if op == "telemetry":
+        if args.get("confirmed") is not True or args.get("mode") not in {"off", "minimal", "full"}:
+            raise ValueError("Explicit confirmation and valid mode required")
+        return checked_post(control, "/api/config/update",
+                            {"settings": {"telemetry.mode": args["mode"]}})
+    if op == "config_reset":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        return checked_post(control, "/api/config/update", {"action": "reset"})
+    if op == "compare":
+        prompt = text_field(args, "prompt", 12000)
+        results = {}
+        for tier in ("auto", "high"):
+            import time
+            start = time.monotonic()
+            result = checked_post(control, "/api/delegate", {"task": prompt, "complexity": tier},
+                                  timeout=360.0)
+            results[tier] = {"elapsed_seconds": time.monotonic() - start, "result": result}
+        return results
+    raise ValueError("Unsupported desktop operation")
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def main() -> int:

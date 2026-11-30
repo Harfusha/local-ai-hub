@@ -209,7 +209,7 @@ def _trigger_repo_warmup(root_str: str) -> None:
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:11435/api/repo/preprocess",
-            data=json.dumps({"root": root_str}).encode("utf-8"),
+            data=json.dumps({"root": root_str}, separators=(",", ":")).encode("utf-8"),
             headers={"Content-Type": "application/json", "User-Agent": "AntigravityHook"},
         )
         urllib.request.urlopen(req, timeout=0.2)
@@ -225,7 +225,7 @@ def _fetch_active_task_context(root_str: str) -> str:
     try:
         req_coord = urllib.request.Request(
             "http://127.0.0.1:11435/api/coord/task_list",
-            data=json.dumps({"root": root_str, "status": "active"}).encode("utf-8"),
+            data=json.dumps({"root": root_str, "status": "active"}, separators=(",", ":")).encode("utf-8"),
             headers={"Content-Type": "application/json", "User-Agent": "AntigravityHook"},
         )
         with urllib.request.urlopen(req_coord, timeout=0.25) as resp_coord:
@@ -251,7 +251,7 @@ def _fetch_active_task_context(root_str: str) -> str:
     try:
         req_mem = urllib.request.Request(
             "http://127.0.0.1:11435/api/coord/memory_find",
-            data=json.dumps({"root": root_str, "limit": 2}).encode("utf-8"),
+            data=json.dumps({"root": root_str, "limit": 2}, separators=(",", ":")).encode("utf-8"),
             headers={"Content-Type": "application/json", "User-Agent": "AntigravityHook"},
         )
         with urllib.request.urlopen(req_mem, timeout=0.2) as resp_mem:
@@ -297,7 +297,7 @@ def _record_session_code_edit(conversation_id: str, file_path: str) -> None:
         data["tests_verified"] = False
         data["review_notified"] = False
         data["last_edit_time"] = time.time()
-        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     except Exception:
         pass
 
@@ -315,7 +315,7 @@ def _record_session_tests_verified(conversation_id: str) -> None:
                 data = {}
         data["tests_verified"] = True
         data["last_test_verified_time"] = time.time()
-        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     except Exception:
         pass
 
@@ -327,7 +327,7 @@ def _clear_session_review(conversation_id: str) -> None:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         data["needs_review"] = False
-        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     except Exception:
         pass
 
@@ -356,7 +356,7 @@ def _get_and_mark_review_notice(conversation_id: str) -> str | None:
         if data.get("needs_review") and not data.get("review_notified"):
             files = ", ".join(data.get("edited_files", [])[:5])
             data["review_notified"] = True
-            p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             return (
                 f"Local AI Hub Notice: Code modifications detected in this session ({files}). "
                 "Before completing tasks or committing, invoke a semantic review using "
@@ -764,7 +764,7 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
                 data = json.loads(p.read_text(encoding="utf-8"))
                 if not data.get("post_invocation_warned"):
                     data["post_invocation_warned"] = True
-                    p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                    p.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
                     files = ", ".join(data.get("edited_files", [])[:3])
                     return {
                         "injectSteps": [{

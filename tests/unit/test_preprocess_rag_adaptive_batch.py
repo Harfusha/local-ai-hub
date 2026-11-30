@@ -11,8 +11,12 @@ def test_preemption_reduces_batch_until_progress_and_keeps_other_roots_independe
     db = tmp_path / 'index.sqlite'
     roots = [tmp_path / 'one', tmp_path / 'two']
     with closing(sqlite3.connect(db)) as con:
+<<<<<<< HEAD
         con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL)')
         con.execute('ALTER TABLE file_refs ADD COLUMN centrality_score REAL NOT NULL DEFAULT 0.0')
+=======
+        con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0)')
+>>>>>>> origin/feat/git-change-intelligence
         con.execute('CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)')
         con.execute('CREATE TABLE file_refs_revision(root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)')
         content_hash = hashlib.sha256(b'text').hexdigest()
@@ -72,8 +76,12 @@ def test_batch_recovers_after_sustained_progress(tmp_path):
     root = tmp_path / 'repo'
     root.mkdir()
     with closing(sqlite3.connect(db)) as con:
+<<<<<<< HEAD
         con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL)')
         con.execute('ALTER TABLE file_refs ADD COLUMN centrality_score REAL NOT NULL DEFAULT 0.0')
+=======
+        con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0)')
+>>>>>>> origin/feat/git-change-intelligence
         con.execute('CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)')
         con.execute('CREATE TABLE file_refs_revision(root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)')
         content_hash = hashlib.sha256(b'text').hexdigest()
@@ -195,8 +203,12 @@ def test_real_rag_preemption_preserves_snapshot_and_reduces_batch(tmp_path, monk
     chunks[:] = [f'replacement chunk {i}' for i in range(65)]
     db = tmp_path / 'index.sqlite'
     with closing(sqlite3.connect(db)) as con:
+<<<<<<< HEAD
         con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL)')
         con.execute('ALTER TABLE file_refs ADD COLUMN centrality_score REAL NOT NULL DEFAULT 0.0')
+=======
+        con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0)')
+>>>>>>> origin/feat/git-change-intelligence
         con.execute('CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT)')
         con.execute('CREATE TABLE file_refs_revision(root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0)')
         content_hash = hashlib.sha256(path.read_bytes()).hexdigest()

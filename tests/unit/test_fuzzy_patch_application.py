@@ -22,7 +22,7 @@ def _register_test_worktree(broker, root, task_id, monkeypatch):
         def get(self, requested_task_id: str):
             if requested_task_id != task_id:
                 return None
-            return SimpleNamespace(checkpoint=SimpleNamespace(state_data={
+            return SimpleNamespace(context=SimpleNamespace(session_id="session-fuzzy"), checkpoint=SimpleNamespace(state_data={
                 "worktree": {
                     "success": True,
                     "worktree_path": str(root),

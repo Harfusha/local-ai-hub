@@ -12,6 +12,7 @@ from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
 
 
+<<<<<<< HEAD
 def test_old_checkout_can_be_explicitly_bootstrapped_once(tmp_path):
     import shutil
     import subprocess
@@ -188,6 +189,22 @@ def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
     git("switch", "-c", "other-branch")
     with pytest.raises(RepoPlanConflictError, match="checkout changed"):
         store._require_local_journal_ignored()
+=======
+def test_repository_knowledge_rejects_retired_legacy_record_publication(tmp_path):
+    result = manage_repository_knowledge(
+        {"server": {"state_dir": str(tmp_path / "state")}},
+        {
+            "root": str(tmp_path), "action": "publish_legacy_record", "kind": "task",
+            "record_id": "old-task", "expected_snapshot": "a" * 64,
+            "operation_id": "legacy-import", "apply": True,
+        },
+        authorize_operator_write=lambda: True,
+    )
+
+    assert result["success"] is False
+    assert result["status_code"] == 400
+    assert result["error"] == "Invalid knowledge management action or fields"
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path):

@@ -136,7 +136,7 @@ class LayaOutcomeRewardTracker:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             with self._lock, open(self.log_path, "a", encoding="utf-8") as f:
                 for p in pairs:
-                    f.write(json.dumps(p.to_dict()) + "\n")
+                    f.write(json.dumps(p.to_dict(), separators=(",", ":")) + "\n")
         except Exception as exc:
             logger.warning("Failed to persist Laya RL feedback: %s", exc)
 

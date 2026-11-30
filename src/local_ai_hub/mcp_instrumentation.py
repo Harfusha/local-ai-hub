@@ -334,6 +334,10 @@ def _project_minimal_agent_response(result: dict[str, Any], tool: str, action: s
     ):
         if key in result:
             minimal[key] = result[key]
+    if tool == "local_ai_coord" and action.startswith("task_"):
+        for key in ("context_id", "request_id"):
+            if key in result:
+                minimal[key] = result[key]
 
     return minimal if len(minimal) > 1 else result
 
@@ -342,6 +346,8 @@ def _agent_output(
     value: Any,
     tool: str,
     arguments: dict[str, Any],
+    *,
+    retain_internal_metadata: bool = False,
 ) -> Any:
     """Keep internal observations out of ordinary agent responses.
 
@@ -351,11 +357,29 @@ def _agent_output(
     services_module = _get_services_module()
     detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
     detail_enabled = detail_checker(services_module.CFG, arguments) if detail_checker else False
+    # Full telemetry capture stays internal. It must not turn every ordinary
+    # agent response into a diagnostics response; agent_diagnostics_enabled
+    # also requires the explicit debug profile or output-diagnostics setting.
+    internal_fields = (
+        {key: value[key] for key in ("response_budget", "token_efficiency", "request_id", "reused") if key in value}
+        if retain_internal_metadata and isinstance(value, dict) else {}
+    )
+    recovery_fields = (
+        {key: value[key] for key in ("next_action", "task_context_artifact_id") if isinstance(value.get(key), str)}
+        if tool == "local_ai_coord" and arguments.get("action") == "context_compile"
+        and isinstance(value, dict) and value.get("success") is False else {}
+    )
+    truncated = (
+        isinstance(value, dict)
+        and isinstance(value.get("response_budget"), dict)
+        and value["response_budget"].get("truncated") is True
+    )
     projector = (services_module.project_status_response if tool == "local_ai_status"
                  else services_module.project_pubsub_poll_response if tool == "local_ai_coord" and arguments.get("action") == "pubsub_poll"
                  else services_module.project_wait_event_response if tool == "local_ai_coord" and arguments.get("action") == "wait_for_event"
                  else services_module.project_agent_response)
     extra = arguments.get("extra_fields") or ()
+<<<<<<< HEAD
     result = projector(value, enabled=detail_enabled, extra_fields=extra)
     if isinstance(value, dict) and isinstance(result, dict):
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
@@ -381,6 +405,16 @@ def _agent_output(
         if tool == "local_ai_artifact" and arguments.get("action") == "source" and value.get("success") is True:
             from .source_slice import SOURCE_SLICE_FIELDS
             result.update({field: value[field] for field in SOURCE_SLICE_FIELDS if field in value})
+=======
+    profile = str(arguments.get("response_profile") or "").strip().lower()
+    task_state = tool == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
+    result = (services_module._task_private_state_projection(value)
+              if task_state and profile != "minimal"
+              else projector(value, enabled=detail_enabled, extra_fields=extra))
+    if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
+            and isinstance(value, dict) and isinstance(result, dict)):
+        result.update({key: value[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in value})
+>>>>>>> origin/feat/git-change-intelligence
     operation = arguments.get("laya_operation")
     if (tool == "local_ai_coord" and arguments.get("action") == "curate_dataset"
             and isinstance(operation, dict) and operation.get("action") == "runtime_status"
@@ -392,15 +426,41 @@ def _agent_output(
         }
         result["runtime"] = {key: item for key, item in value["runtime"].items() if key in allowed}
 
-    profile = str(arguments.get("response_profile") or "").strip().lower()
-
     # local_ai_status already has a dedicated compact projection above. The
     # generic minimal projection drops its required readiness identity fields.
     source_slice = tool == "local_ai_artifact" and arguments.get("action") == "source"
     if profile == "minimal" and tool != "local_ai_status" and not source_slice and isinstance(result, dict) and result.get("success") is True:
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
+<<<<<<< HEAD
     return result if source_slice else services_module._reconcile_existing_budget(result) or result
+=======
+    if isinstance(result, dict):
+        if retain_internal_metadata:
+            result.update(internal_fields)
+        result.update(recovery_fields)
+        if truncated:
+            result["truncated"] = True
+    result = services_module._reconcile_existing_budget(result) or result
+    # Reconciliation updates accounting after the first projection. Project
+    # once more so that private envelope fields stay off the wire by default.
+    projected = projector(result, enabled=detail_enabled, extra_fields=extra)
+    if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
+            and isinstance(result, dict) and isinstance(projected, dict)):
+        projected.update({
+            key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
+            if key in result
+        })
+        if "response_budget" in result:
+            projected["response_budget"] = result["response_budget"]
+    projected = services_module._reconcile_existing_budget(projected) or projected
+    # Error correlation is part of the public failure contract, not telemetry.
+    if isinstance(value, dict) and isinstance(projected, dict) and projected.get("success") is False:
+        if isinstance(value.get("request_id"), str):
+            projected["request_id"] = value["request_id"][:160]
+        projected.update(recovery_fields)
+    return projected
+>>>>>>> origin/feat/git-change-intelligence
 
 def _instrumented_tool(services_module: Any = None):
     if services_module is None:
@@ -531,11 +591,15 @@ def _instrumented_tool(services_module: Any = None):
                 result = fn(*args, **kwargs)
             except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
+<<<<<<< HEAD
                 failure_reason = services_module._adoption_reason(exc)
                 services_module._record_adoption(
                     fn.__name__, arguments, None, duration_ms,
                     failed=True, failure_reason=failure_reason, event_id=call_event_id,
                 )
+=======
+                services_module._record_adoption(fn.__name__, arguments, None, duration_ms, failed=True, failure=exc, event_id=call_event_id)
+>>>>>>> origin/feat/git-change-intelligence
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},
@@ -594,7 +658,7 @@ def _instrumented_tool(services_module: Any = None):
                         handoff_added = True
             identity_source = clean
             clean = services_module._agent_output(
-                clean, fn.__name__, arguments,
+                clean, fn.__name__, arguments, retain_internal_metadata=True,
             )
             if isinstance(identity_source, dict) and isinstance(clean, dict):
                 services_module._restore_checkpoint_projection_fields(identity_source, clean)
@@ -615,12 +679,17 @@ def _instrumented_tool(services_module: Any = None):
             contract_action = arguments.get(selector, parameter.default if parameter is not None else "")
             output_error = services_module.validate_operation_output(fn.__name__, str(contract_action), clean)
             if output_error is not None:
+<<<<<<< HEAD
                 compacted_result = clean
+=======
+                request_id = clean.get("request_id") if isinstance(clean, dict) else None
+>>>>>>> origin/feat/git-change-intelligence
                 clean = {
                     "success": False, "status_code": 502, "terminal": True, "retryable": False,
                     "error": f"MCP output contract failed: {output_error}",
                     "failure_kind": "output_contract_violation",
                 }
+<<<<<<< HEAD
 <<<<<<< HEAD
                 for source in (identity_source, compacted_result):
                     if not isinstance(source, dict):
@@ -650,6 +719,10 @@ def _instrumented_tool(services_module: Any = None):
                                         for item in value)):
 >>>>>>> origin/feat/native-desktop-hub
                             clean[field] = value
+=======
+                if isinstance(request_id, str):
+                    clean["request_id"] = request_id[:160]
+>>>>>>> origin/feat/git-change-intelligence
             duration_ms = (services_module.time.monotonic() - started) * 1000
             call_success = isinstance(clean, dict) and clean.get("success") is True
             services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id)

@@ -21,14 +21,18 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         config = tmp_path / "public-hub.toml"
         config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
             '[local_ai_hub]\nconfig_schema_version=1\n'
 =======
             '[local_ai_hub]\nconfig_schema_version = 1\n\n'
 >>>>>>> origin/feat/native-desktop-hub
             f'[server]\nbind="127.0.0.1"\nport={server.server_address[1]}\n'
+=======
+            '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind="127.0.0.1"\nport={server.server_address[1]}\n'
+>>>>>>> origin/feat/git-change-intelligence
             f'state_dir="{(tmp_path / "state").as_posix()}"\nmax_stream_duration_seconds=5\n'
             '[hardware]\nprofile="balanced"\n[features]\nlocal_semantic_analysis=true\n'
-            f'[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n',
+            f'[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n'),
             encoding="utf-8",
         )
         app = LocalAIApp(str(config))
@@ -158,3 +162,113 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
                 authorized_events.close()
             if deadline_events is not None:
                 deadline_events.close()
+
+
+def test_public_http_git_snapshot_recovers_lost_continuation_response(tmp_path, monkeypatch) -> None:
+    import http.client
+    import json
+    import subprocess
+    import threading
+    from contextlib import ExitStack
+    from local_ai_hub.app import LocalAIApp
+
+    with ExitStack() as cleanup:
+        server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+        server.daemon_threads = True
+        cleanup.callback(server.server_close)
+        config = tmp_path / "public-git-hub.toml"
+        config.write_text(
+            '[local_ai_hub]\nconfig_schema_version = 1\n'
+            f'[server]\nbind="127.0.0.1"\nport={server.server_address[1]}\n'
+            f'state_dir="{(tmp_path / "state").as_posix()}"\n'
+            f'[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n',
+            encoding="utf-8",
+        )
+        app = LocalAIApp(str(config))
+        cleanup.callback(app.close)
+        monkeypatch.setattr(http_server, "APP", app)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop_server() -> None:
+            server.shutdown()
+            thread.join(timeout=2)
+            assert not thread.is_alive(), "Git snapshot HTTP server thread did not stop"
+
+        cleanup.callback(stop_server)
+
+        client = HubClient(config_path=str(config), auto_start=False)
+        cleanup.callback(client.close)
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+        git("init")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        for index in range(16):
+            (repo / f"file-{index:02d}.txt").write_text("before\n", encoding="utf-8")
+        git("add", "--", ".")
+        git("commit", "-m", "fixture")
+        for index in range(16):
+            (repo / f"file-{index:02d}.txt").write_text("after\n", encoding="utf-8")
+
+        arguments = {"root": str(repo), "mode": "summary", "limit": 8}
+        first = client.post("/api/repo/split_changes", arguments, timeout=60)
+        assert first.get("success") is True, first
+        assert first["commit_ready"] is False
+        cursor = first.get("continuation_token")
+        assert isinstance(cursor, str) and cursor
+
+        response_ready = threading.Event()
+        release_response = threading.Event()
+        response_finished = threading.Event()
+        original_send = http_server.Handler._send
+
+        def disconnect_before_response(self, status, data, **kwargs):
+            if (getattr(self, "path", "") == "/api/repo/split_changes"
+                    and isinstance(data, dict)
+                    and data.get("continuation_sequence") == first["continuation_sequence"] + 1):
+                response_ready.set()
+                assert release_response.wait(60), "timed out waiting for client disconnect"
+            try:
+                return original_send(self, status, data, **kwargs)
+            finally:
+                response_finished.set()
+
+        monkeypatch.setattr(http_server.Handler, "_send", disconnect_before_response)
+        abandoned = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=60)
+        try:
+            abandoned.request(
+                "POST", "/api/repo/split_changes",
+                body=json.dumps({**arguments, "continuation_token": cursor}),
+                headers={"Content-Type": "application/json", "Connection": "close"},
+            )
+            assert response_ready.wait(60), "server did not commit the continuation response"
+        finally:
+            abandoned.close()
+            release_response.set()
+        assert response_finished.wait(60), "server did not finish the disconnected response"
+
+        recovered = client.post("/api/repo/split_changes", {**arguments, "continuation_token": cursor}, timeout=60)
+        assert recovered.get("success") is True, recovered
+        assert recovered["continuation_recovered"] is True
+        assert recovered["continuation_sequence"] == first["continuation_sequence"] + 1
+        assert recovered.get("continuation_token") != cursor
+        assert recovered["git_visible_observation_complete"] is False
+        assert recovered["commit_ready"] is False
+
+        page = recovered
+        sequences = [page["continuation_sequence"]]
+        while page.get("continuation_token"):
+            page = client.post(
+                "/api/repo/split_changes", {**arguments, "continuation_token": page["continuation_token"]}, timeout=60,
+            )
+            assert page.get("success") is True, page
+            assert page["commit_ready"] is False
+            sequences.append(page["continuation_sequence"])
+        assert sequences == sorted(set(sequences))
+        assert page["continuation_state"] == "finalized"
+        assert page["git_visible_observation_complete"] is True

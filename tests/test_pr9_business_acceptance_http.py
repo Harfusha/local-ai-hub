@@ -20,17 +20,27 @@ from local_ai_hub.repo_project_tasks import build_project_task_record
 from local_ai_hub.sqlite_support import connect_sqlite
 
 
+<<<<<<< HEAD
 def _post(base_url: str, path: str, payload: dict, *, desktop: bool = False):
+=======
+def _post(base_url: str, path: str, payload: dict, *, client: str | None = None):
+>>>>>>> origin/feat/git-change-intelligence
     headers = {
         "Content-Type": "application/json",
-        "Origin": base_url,
-        "Sec-Fetch-Site": "same-origin",
         "Connection": "close",
     }
+<<<<<<< HEAD
     if desktop:
         headers.pop("Origin")
         headers.pop("Sec-Fetch-Site")
         headers["X-LocalAI-Client"] = "desktop"
+=======
+    if client is not None:
+        headers["X-LocalAI-Client"] = client
+    else:
+        headers["Origin"] = base_url
+        headers["Sec-Fetch-Site"] = "same-origin"
+>>>>>>> origin/feat/git-change-intelligence
     request = Request(
         f"{base_url}{path}", data=json.dumps(payload).encode("utf-8"),
         headers=headers, method="POST",
@@ -258,7 +268,13 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert status == 403 and denied["success"] is False
         assert not (control / "agent-os/tasks/task-idempotent-billing.json").exists()
 
+<<<<<<< HEAD
         status, published = _post(base_url, "/api/repo/knowledge/manage", save, desktop=True)
+=======
+        status, retired_dashboard = _post(base_url, "/api/repo/knowledge/manage", save, client="dashboard")
+        assert status == 403 and retired_dashboard["success"] is False
+        status, published = _post(base_url, "/api/repo/knowledge/manage", save, client="desktop")
+>>>>>>> origin/feat/git-change-intelligence
         assert status == 200 and published["success"] is True
         assert len(published["file_revisions"]) == 4
 
@@ -413,7 +429,11 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
             "action": "projection_restore", "root": str(root), "task_id": task_id,
             "event_digest": preview["event_digest"],
         }
+<<<<<<< HEAD
         status, restored = _post(base_url, "/api/agent-state/tasks", restore, desktop=True)
+=======
+        status, restored = _post(base_url, "/api/agent-state/tasks", restore, client="desktop")
+>>>>>>> origin/feat/git-change-intelligence
         assert status == 200 and restored["restored"] is True
         assert app.agent_tasks.get(task_id).to_dict() == task.to_dict()
         assert app.agent_tasks.state_store.events(f"task:{task_id}") == original_events

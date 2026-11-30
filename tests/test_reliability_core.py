@@ -64,7 +64,11 @@ def test_invalid_explicit_config_fails_fast(tmp_path: Path):
 
 def test_config_validates_transport_limits(tmp_path: Path):
     bad = tmp_path / "bad.toml"
+<<<<<<< HEAD
     bad.write_text('[local_ai_hub]\nconfig_schema_version=1\n[server]\nport=70000\n[hardware]\nprofile="cpu"\n', encoding="utf-8")
+=======
+    bad.write_text('[local_ai_hub]\nconfig_schema_version = 1\n' + ('[server]\nport=70000\n[hardware]\nprofile="cpu"\n'), encoding="utf-8")
+>>>>>>> origin/feat/git-change-intelligence
     with pytest.raises(ConfigError, match="server.port"):
         load_config(bad)
 
@@ -278,10 +282,14 @@ def test_hub_client_can_probe_without_autostart(tmp_path: Path):
     port = _free_port()
     cfg = tmp_path / "client.toml"
     cfg.write_text(
+<<<<<<< HEAD
         f'''[local_ai_hub]
 config_schema_version = 1
 
 [server]
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]
+>>>>>>> origin/feat/git-change-intelligence
 bind="127.0.0.1"
 port={port}
 state_dir="{(tmp_path / "state").as_posix()}"
@@ -291,7 +299,7 @@ profile="cpu"
 auto_tune=false
 [prewarm]
 enabled=false
-''',
+'''),
         encoding="utf-8",
     )
     client = HubClient( config_path=str(cfg), auto_start=False)
@@ -350,9 +358,14 @@ mode="full"
             status,_,_= _request(base+"/api/status")
             if status==200: break
             time.sleep(.1)
+<<<<<<< HEAD
         status,headers,html=_request(base+"/dashboard")
         assert status==404 and b'"error":"not found"' in html
         assert headers.get("X-Content-Type-Options") == "nosniff"
+=======
+        status,_,_=_request(base+"/dashboard")
+        assert status==404
+>>>>>>> origin/feat/git-change-intelligence
         assert _request(base+"/api/status")[0] == 200
         # The HTML listener can be ready while the first bounded telemetry
         # snapshot is still warming. Wait for the asserted API contract itself.

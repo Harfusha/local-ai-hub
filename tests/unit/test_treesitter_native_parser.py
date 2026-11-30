@@ -33,7 +33,11 @@ rows = []
 expected = {
     'treesitter_parser.py': ('_extract_python', 'def _extract_python('),
     'code_index.py': ('CodeIndex', 'class CodeIndex'),
+<<<<<<< HEAD
     'mcp_tools_repo.py': ('local_ai_repo', 'def local_ai_repo('),
+=======
+    'mcp_server.py': ('_timeout', 'def _timeout('),
+>>>>>>> origin/feat/git-change-intelligence
 }
 for name in ('treesitter_parser.py', 'code_index.py', 'mcp_tools_repo.py'):
     source = Path(parser.__file__).with_name(name).read_text(encoding='utf-8')
@@ -42,8 +46,13 @@ for name in ('treesitter_parser.py', 'code_index.py', 'mcp_tools_repo.py'):
     symbol, marker = expected[name]
     source_lines = source.splitlines()
     expected_line = next(i for i, line in enumerate(source_lines, 1) if line.startswith(marker))
+<<<<<<< HEAD
     if len(source_lines) > 256:
         assert expected_line > 256
+=======
+    assert len(source_lines) > 200
+    assert expected_line > 0
+>>>>>>> origin/feat/git-change-intelligence
     match = next(row for row in outcome['result'][0] if row['name'] == symbol)
     assert match['line'] == expected_line, match
     reused = parser._worker_parse(source, 'python', source_key=name)

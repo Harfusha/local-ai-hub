@@ -38,17 +38,21 @@ def public_http_hub(tmp_path):
     config_path = tmp_path / "config.toml"
     state_dir = tmp_path / "state"
     config_path.write_text(
+<<<<<<< HEAD
         "\n".join((
             "[local_ai_hub]",
             "config_schema_version = 1",
             "",
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join((
+>>>>>>> origin/feat/git-change-intelligence
             "[server]",
             'bind = "127.0.0.1"',
             "port = 11435",
             f'state_dir = "{state_dir.as_posix()}"',
             "[security]",
             f'allowed_roots = ["{tmp_path.as_posix()}"]',
-        )),
+        ))),
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
@@ -129,6 +133,38 @@ def test_public_http_baseline_loopback_route_needs_no_hub_token(
     assert status == 200
     assert response["success"] is True
     assert calls
+
+
+def test_repo_git_status_preserves_explicit_service_http_error_status(
+    public_http_hub, monkeypatch
+):
+    base_url, app, root = public_http_hub
+    error = {
+        "success": False, "error": "snapshot is stale", "error_code": "stale_snapshot",
+        "status_code": 409, "terminal": True, "retryable": False,
+    }
+    monkeypatch.setattr(app.repo_tools, "git_status", lambda _root: error)
+
+    status, response = _post(base_url, "/api/repo/git_status", {"root": str(root)})
+
+    assert status == 409
+    assert response == error
+
+
+@pytest.mark.parametrize("status_code", [True, 600])
+def test_repo_git_status_ignores_invalid_service_http_error_status(
+    public_http_hub, monkeypatch, status_code
+):
+    base_url, app, root = public_http_hub
+    error = {"success": False, "error": "service failure", "status_code": status_code}
+    monkeypatch.setattr(app.repo_tools, "git_status", lambda _root: error)
+
+    status, response = _post(base_url, "/api/repo/git_status", {"root": str(root)})
+
+    assert status == 400
+    assert response == {
+        **error, "status_code": 400, "terminal": True, "retryable": False,
+    }
 
 
 def test_public_http_baseline_maintenance_gate_precedes_body_and_service(

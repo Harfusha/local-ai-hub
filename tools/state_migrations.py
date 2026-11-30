@@ -464,6 +464,7 @@ def _migrate_incident_placeholder_10_to_11(state: Path) -> None:
         raise RuntimeError("agent incident state failed verification after 10->11 migration")
 
 
+<<<<<<< HEAD
 def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
     database = state / "agent_state.sqlite"
     if not database.exists():
@@ -590,10 +591,126 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
                     ).rowcount
                     if changed != 1:
                         raise RuntimeError(f"task changed during 11->12 migration: {task_id}")
+=======
+def _state_schema_v12(state: Path) -> bool:
+    if not _state_schema_v11(state):
+        return False
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema_v2
+
+    return verify_schema_v2(state / DATABASE_NAME)
+
+
+def _state_schema_v13(state: Path) -> bool:
+    if not _state_schema_v11(state):
+        return False
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema_v3
+
+    return verify_schema_v3(state / DATABASE_NAME)
+
+
+def _migrate_change_snapshot_sessions_11_to_12(state: Path) -> None:
+    from local_ai_hub.change_snapshot_sessions import (
+        DATABASE_NAME, _create_schema_v2, migrate_v1_sessions_for_update, verify_schema_v2,
+    )
+
+    database = state / DATABASE_NAME
+    if not database.exists():
+        _create_schema_v2(database)
+    elif not verify_schema_v2(database):
+        migrate_v1_sessions_for_update(database)
+    if not verify_schema_v2(database):
+        raise RuntimeError("Git snapshot session schema failed verification after state 11->12 migration")
+
+
+def _migrate_change_snapshot_sessions_12_to_13(state: Path) -> None:
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, migrate_v2_sessions_for_update, verify_schema_v3
+
+    database = state / DATABASE_NAME
+    migrate_v2_sessions_for_update(database)
+    if not verify_schema_v3(database):
+        raise RuntimeError("Git snapshot session schema failed verification after state 12->13 migration")
+
+
+def _git_change_ledger_schema_v14(state: Path) -> bool:
+    database = state / "git-change-ledger.sqlite"
+    if not database.exists():
+        return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm"))
+    if not database.is_file() or database.is_symlink():
+        return False
+    try:
+        with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=5.0)) as con:
+            tables = {str(row[0]) for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )}
+            return con.execute("PRAGMA quick_check").fetchone() == ("ok",) and \
+                "change_broker_postimages_v1" not in tables
+    except sqlite3.DatabaseError:
+        return False
+
+
+def _state_schema_v14(state: Path) -> bool:
+    return _state_schema_v13(state) and _git_change_ledger_schema_v14(state)
+
+
+def _state_schema_v15(state: Path) -> bool:
+    if not _state_schema_v11(state) or not _git_change_ledger_schema_v14(state):
+        return False
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema
+
+    return verify_schema(state / DATABASE_NAME)
+
+
+def _state_schema_v16(state: Path) -> bool:
+    if not _state_schema_v15(state):
+        return False
+    from local_ai_hub.change_commit_journal import verify_commit_journal_for_update
+
+    return verify_commit_journal_for_update(state / "git-commit-journal.sqlite")
+
+
+def _migrate_change_snapshot_sessions_14_to_15(state: Path) -> None:
+    from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, migrate_v3_sessions_for_update, verify_schema
+
+    database = state / DATABASE_NAME
+    migrate_v3_sessions_for_update(database)
+    if not verify_schema(database):
+        raise RuntimeError("Git snapshot session schema failed verification after state 14->15 migration")
+
+
+def _migrate_git_commit_journal_15_to_16(state: Path) -> None:
+    from local_ai_hub.change_commit_journal import migrate_commit_journal_for_update, verify_commit_journal_for_update
+
+    database = state / "git-commit-journal.sqlite"
+    migrate_commit_journal_for_update(database)
+    if not verify_commit_journal_for_update(database):
+        raise RuntimeError("Git commit journal schema failed verification after state 15->16 migration")
+
+
+def _migrate_git_change_ledger_13_to_14(state: Path) -> None:
+    database = state / "git-change-ledger.sqlite"
+    if not database.exists():
+        if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm")):
+            raise RuntimeError("Git change ledger sidecar exists without its database")
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("Git change ledger path is not a regular database file")
+    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("Git change ledger database failed integrity check")
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )}
+        if "change_broker_postimages_v1" in tables:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                con.execute("DROP TABLE change_broker_postimages_v1")
+>>>>>>> origin/feat/git-change-intelligence
                 con.commit()
             except Exception:
                 con.rollback()
                 raise
+<<<<<<< HEAD
         elif converted:
             return False
         return con.execute("PRAGMA quick_check").fetchone() == ("ok",)
@@ -670,6 +787,12 @@ def _state_schema_v13(state: Path) -> bool:
 def _migrate_task_scopes_12_to_13(state: Path) -> None:
     if not _task_scopes_v13(state, migrate=True):
         raise RuntimeError("task scope migration failed verification after 12->13 conversion")
+=======
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("Git change ledger database failed integrity check after state 13->14 migration")
+    if not _git_change_ledger_schema_v14(state):
+        raise RuntimeError("Git change ledger schema failed verification after state 13->14 migration")
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def _migrate_agent_schema_6_to_7(state: Path) -> None:
@@ -834,8 +957,16 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(8, 9, _migrate_endpoint_stats_8_to_9, _state_schema_v9),
     StateMigration(9, 10, _migrate_laya_telemetry_9_to_10, _state_schema_v10),
     StateMigration(10, 11, _migrate_incident_placeholder_10_to_11, _state_schema_v11),
+<<<<<<< HEAD
     StateMigration(11, 12, _migrate_task_scopes_11_to_12, _state_schema_v12),
     StateMigration(12, 13, _migrate_task_scopes_12_to_13, _state_schema_v13),
+=======
+    StateMigration(11, 12, _migrate_change_snapshot_sessions_11_to_12, _state_schema_v12),
+    StateMigration(12, 13, _migrate_change_snapshot_sessions_12_to_13, _state_schema_v13),
+    StateMigration(13, 14, _migrate_git_change_ledger_13_to_14, _state_schema_v14),
+    StateMigration(14, 15, _migrate_change_snapshot_sessions_14_to_15, _state_schema_v15),
+    StateMigration(15, 16, _migrate_git_commit_journal_15_to_16, _state_schema_v16),
+>>>>>>> origin/feat/git-change-intelligence
 )
 
 
@@ -1261,6 +1392,20 @@ def run_state_migrations(
     plan = inspect_state_migration_path(root, migrations=migrations, target_version=target_version)
     if plan["status"] == "initialize":
         result = ensure_state_version(root, target_version)
+        if target_version >= 12:
+            from local_ai_hub.change_snapshot_sessions import (
+                DATABASE_NAME, _create_schema_v2, create_schema, verify_schema, verify_schema_v2,
+            )
+
+            database = root / DATABASE_NAME
+            if not database.exists():
+                if target_version >= 13:
+                    create_schema(database)
+                else:
+                    _create_schema_v2(database)
+            verified = verify_schema(database) if target_version >= 13 else verify_schema_v2(database)
+            if not verified:
+                raise RuntimeError("Git snapshot session schema failed verification during state initialization")
         return {**result, "backups": []}
     current = int(plan["version"])
     if plan["status"] == "current":

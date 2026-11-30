@@ -129,7 +129,7 @@ def test_isolated_http_mode_enriches_two_projects_with_real_model(tmp_path: Path
     assert len({port, model_port, unused_port}) == 3
     state = tmp_path / "state"
     config = tmp_path / "config.toml"
-    config.write_text(f'''[server]
+    config.write_text('[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]
 bind="127.0.0.1"
 port={port}
 state_dir="{state.as_posix()}"
@@ -172,7 +172,7 @@ file_batch_size=1
 watchdog_enabled=false
 [code_intelligence]
 enabled=false
-''', encoding="utf-8")
+'''), encoding="utf-8")
     from local_ai_hub.config import load_config
     effective = load_config(str(config), probe_hardware=False)
     assert effective["headless"]["autostart_ollama"] is True

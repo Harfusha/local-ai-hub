@@ -158,6 +158,18 @@ def test_business_context_is_bounded_and_untrusted(tmp_path):
     assert '"freshness":"stale"' in build_knowledge_context(str(root), "paid order", token_budget=400)["text"]
 
 
+def test_business_context_marks_deleted_source_unknown_and_revalidation(tmp_path):
+    root = tmp_path / "repo"
+    _setup(root)
+    _save(RepoKnowledgeStore(root), _rule(root))
+    (root / "order.py").unlink()
+
+    result = build_knowledge_context(str(root), "paid order", token_budget=400)
+
+    assert '"freshness":"unknown"' in result["text"]
+    assert result["needs_revalidation"] is True
+
+
 def test_finding_review_is_bound_to_current_subject_and_preserved(tmp_path):
     root = tmp_path / "repo"
     _setup(root)

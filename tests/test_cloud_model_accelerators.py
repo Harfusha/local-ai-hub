@@ -38,7 +38,7 @@ def _register_test_worktree(broker: CommandBroker, root: Path, task_id: str, mon
                     "repo_root": repo_root,
                     "branch": branch,
                 }
-            }))
+            }), context=SimpleNamespace(session_id=f"session-{task_id}"))
 
     broker.set_task_store(TaskStore())
     install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
@@ -430,9 +430,15 @@ def test_task_scaffold(tmp_path: Path):
     ("framework", "required", "forbidden"),
     [
         ("pytest", "@pytest.mark.skip", "assert True"),
+<<<<<<< HEAD
             ("nunit", "[Test, Ignore(", "Assert.Pass()"),
         ("jest", "test.todo(", "expect(true).toBe(true)"),
         ("other", "NotImplementedError(", "assert True"),
+=======
+        ("nunit", "[Test, Ignore(", "Assert.Pass()"),
+        ("jest", "it.skip(", "expect(true).toBe(true)"),
+        ("other", "[Test, Ignore(", "Assert.Pass()"),
+>>>>>>> origin/feat/git-change-intelligence
     ],
 )
 def test_generate_tests_template_scaffold_is_explicitly_incomplete(
@@ -446,8 +452,11 @@ def test_generate_tests_template_scaffold_is_explicitly_incomplete(
 
     assert result["success"] is True
     assert result["method"] == "template-scaffold"
+<<<<<<< HEAD
     assert result["complete"] is False
     assert result["requires_review"] is True
+=======
+>>>>>>> origin/feat/git-change-intelligence
     assert required in result["test_code"]
     assert forbidden not in result["test_code"]
 
@@ -460,8 +469,13 @@ def test_generate_tests_template_jest_scaffold_escapes_symbol(tmp_path: Path):
         {"symbol": symbol, "framework": "jest", "template_only": True},
     )
 
+<<<<<<< HEAD
     assert "name____process_exit_1_____" in result["test_code"]
     assert "process.exit(1)" not in result["test_code"]
+=======
+    assert symbol not in result["test_code"]
+    assert "describe('name____process_exit_1_____'," in result["test_code"]
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def test_treesitter_go_and_rust():

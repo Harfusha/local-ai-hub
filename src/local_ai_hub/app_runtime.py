@@ -81,7 +81,10 @@ class AppRuntimeMixin:
         self.config = load_config(config_path)
         self.desktop_updates = DesktopUpdates(self.config.get("_config_path"))
         state_dir = Path(self.config["server"]["state_dir"])
-        ensure_state_version(state_dir)
+        state_initialization = ensure_state_version(state_dir)
+        from .change_snapshot_sessions import ensure_fresh_install_schema
+
+        ensure_fresh_install_schema(state_dir, state_initialization)
         require_canonical_agent_state_database(state_dir)
         saving = self.config.get("token_saving", {})
         self.started_at = time.time()
@@ -260,6 +263,7 @@ class AppRuntimeMixin:
             self.artifacts, self.telemetry, self.repo_tools, self.repo_state,
             code_index=self.code_index, evidence=self.evidence, learner=self.learner, tuner=self.tuner, deterministic=self.deterministic, external_tools=self.external_tools,
         )
+        self.agent_context.set_git_change_service(self.services)
         self.services.set_laya_decision_evaluator(self.evaluate_laya_decision)
         self.async_jobs = AsyncJobManager(
             self.config, self.scheduler, self.artifacts, self._execute_async_task,
@@ -305,7 +309,11 @@ class AppRuntimeMixin:
         self.code_index.set_reindex_callback(self.preprocessor.notify_path_changed)
         try:
             self._recover_pending_bundle_imports()
+<<<<<<< HEAD
         except BaseException:
+=======
+        except Exception:
+>>>>>>> origin/feat/git-change-intelligence
             self.close()
             raise
         self.token_router = LosslessTokenRouter(self.config, self.services)
@@ -397,7 +405,11 @@ class AppRuntimeMixin:
             from .hardware import detect_hardware
             threading.Thread(target=detect_hardware, name="local-ai-hardware-warmup", daemon=True).start()
             def _status_ticker() -> None:
+<<<<<<< HEAD
                 # Avoid making periodic refreshes compete with MCP/native desktop
+=======
+                # Avoid making periodic refreshes compete with MCP/desktop
+>>>>>>> origin/feat/git-change-intelligence
                 # callers when a status collection runs longer than its cache TTL.
                 while not self._shutdown.wait(30.0):
                     try:
@@ -700,7 +712,7 @@ class AppRuntimeMixin:
             runner = getattr(self, "_execute_async_task_admitted", None)
             if callable(runner):
                 return runner(action, payload)
-            return self._execute_async_task_admitted(self, action, payload)
+            return LocalAIApp._execute_async_task_admitted(self, action, payload)
 
     def _execute_async_task_admitted(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         from .async_jobs import report_job_progress

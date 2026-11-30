@@ -101,8 +101,12 @@ def test_sdk_wrappers_send_exact_route_and_payload(
     config = tmp_path / "config.toml"
     state_dir = tmp_path / "state"
     config.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 49191\nstate_dir = "{state_dir.as_posix()}"\n',
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 49191\nstate_dir = "{state_dir.as_posix()}"\n'),
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config), auto_start=False)
@@ -128,8 +132,12 @@ def test_mutating_post_reports_unknown_outcome_after_transport_exception(
     config = tmp_path / "config.toml"
     state_dir = (tmp_path / "state").as_posix()
     config.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nport = 49192\nstate_dir = "{state_dir}"\n',
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nport = 49192\nstate_dir = "{state_dir}"\n'),
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config), auto_start=False)

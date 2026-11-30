@@ -98,7 +98,11 @@ def test_agent_config_merge_is_idempotent_and_parses_every_supported_host(tmp_pa
         payload = json.loads((home / relative).read_text(encoding="utf-8"))
         assert payload["user_settings"] == {"keep": True}
         assert payload[container]["external"]["command"] == "keep"
-        assert "local-ai" in payload[container]
+        assert ("local-ai" not in payload[container]) is (relative == ".gemini/config/mcp_config.json")
+    antigravity_plugin = json.loads(
+        (home / ".gemini/config/plugins/local-ai-hub/mcp_config.json").read_text(encoding="utf-8")
+    )
+    assert "local-ai" in antigravity_plugin["mcpServers"]
     codex_payload = tomllib.loads(codex_config.read_text(encoding="utf-8"))
     assert codex_payload["model"]["provider"] == "user"
     assert codex_payload["mcp_servers"]["external"]["command"] == "keep"
@@ -136,6 +140,7 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
         (install_dir / "src" / "local_ai_hub" / "defaults.toml").read_text(encoding="utf-8")
     )
     _assert_portable_keys_are_supported(config, defaults)
+    assert "dashboard" not in config.get("features", {})
     assert defaults == source_defaults
 
     project = tomllib.loads((install_dir / "pyproject.toml").read_text(encoding="utf-8"))
@@ -151,8 +156,11 @@ def test_dry_install_copy_keeps_portable_toml_version_models_policy_and_schemas(
         "data/*.json",
     ]
     assert not (install_dir / "src" / "local_ai_hub" / "ui_static").exists()
+<<<<<<< HEAD
     assert (install_dir / "desktop" / "Cargo.toml").is_file()
     assert (install_dir / "desktop" / "Cargo.lock").is_file()
+=======
+>>>>>>> origin/feat/git-change-intelligence
     assert (install_dir / "src" / "local_ai_hub" / "automation_browser.js").read_bytes() == (
         ROOT / "src" / "local_ai_hub" / "automation_browser.js"
     ).read_bytes()

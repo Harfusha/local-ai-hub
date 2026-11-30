@@ -10,7 +10,7 @@ import pytest
 
 
 @pytest.fixture
-def dashboard_server(tmp_path, monkeypatch):
+def hub_server(tmp_path, monkeypatch):
     from local_ai_hub.app import LocalAIApp
     import local_ai_hub.http_server as module
     config = tmp_path / "config.toml"
@@ -34,8 +34,8 @@ def dashboard_server(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("value", [0, 1, [], {}])
-def test_dashboard_telemetry_mode_rejects_non_enum_values(dashboard_server, value):
-    endpoint, config = dashboard_server
+def test_telemetry_mode_rejects_non_enum_values(hub_server, value):
+    endpoint, config = hub_server
     request = urllib.request.Request(endpoint + "/api/config/update", method="POST",
         data=json.dumps({"settings": {"telemetry.mode": value}}).encode(),
         headers={"Content-Type": "application/json"})

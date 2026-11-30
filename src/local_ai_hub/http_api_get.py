@@ -96,6 +96,15 @@ class HttpGetMixin:
         if path == "/ready":
             self._handle_health_route(path)
             return
+<<<<<<< HEAD
+=======
+        if path.rstrip("/") in {"", "/favicon.ico"}:
+            self._send(404, {"success": False, "error": "Route not found."})
+            return
+        if not path.startswith("/api/") and path not in {"/export", "/metrics"}:
+            self._send(404, {"success": False, "error": "Route not found."})
+            return
+>>>>>>> origin/feat/git-change-intelligence
         if services_module.APP is None:
             self._send(503, {"success": False, "error": "hub starting up; please retry", "status_code": 503, "retryable": True})
             return
@@ -174,7 +183,7 @@ class HttpGetMixin:
             if not self._bind_swarm_query(query):
                 return
         root_scoped_repo_get_paths = {
-            "/api/git/status", "/api/git/diff", "/api/git/history_search", "/api/git/synthesize_commit",
+            "/api/git/status", "/api/git/diff", "/api/git/history_search",
             "/api/hotspots", "/api/symbol_callgraph", "/api/audit_dependencies", "/api/refactor_impact", "/api/test_matrix",
             "/api/resolve_imports", "/api/security_audit", "/api/search",
             "/api/preprocess", "/api/preprocess/status", "/api/coord/worktrees", "/api/project/config",
@@ -1099,15 +1108,6 @@ class HttpGetMixin:
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
-            if path == "/api/git/synthesize_commit":
-                root = (query.get("root") or ["."])[0]
-                hint = (query.get("hint") or [""])[0]
-                task_id = (query.get("task_id") or [""])[0]
-                if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.services.synthesize_commit(root, hint, task_id=task_id))
-                else:
-                    self._send(200, {"success": False, "error": "deterministic engine disabled"})
-                return
             if path == "/api/models":
                 models = services_module.APP.runtime.installed_models()
                 self._send(200, {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "ollama"} for m in models]}); return
@@ -1137,6 +1137,10 @@ class HttpGetMixin:
                 })
             except Exception:
                 pass
+<<<<<<< HEAD
+=======
+
+>>>>>>> origin/feat/git-change-intelligence
     def _handle_desktop_updates(self, *, mutate: bool = False) -> None:
         marker = self.headers.get("X-LocalAI-Client", "")
         desktop = marker == "desktop" and not self.headers.get("Origin") and not any(

@@ -87,6 +87,15 @@ class CommandTransactionExecuteMixin:
                 "retryable": False,
                 "error": str(exc)[:512],
             }
+        try:
+            session_id = self._task_session_id(task_id)
+        except Exception as exc:
+            return {
+                "success": False, "transaction_id": transaction_id,
+                "transaction_status": "discarded", "failure_kind": "session_identity_unavailable",
+                "error": str(exc)[:256], "outcome_unknown": False,
+                "terminal": True, "retryable": False,
+            }
         if not attempt_key:
             attempt_key = self._attempt_key(command, str(source), timeout=timeout)
         if not command_key:
@@ -492,6 +501,25 @@ class CommandTransactionExecuteMixin:
                                 self._remove_transaction_journal(journal_path, journal_payload)
                                 and directory_fsync_supported
                             )
+                            # Observational provenance must not change an already
+                            # committed import into a retryable mutation failure.
+                            try:
+                                from .change_ledger import ChangeLedger
+
+                                receipt_count = ChangeLedger(self._transaction_state_dir.parent).record_broker_transitions(
+                                    str(source), task_id=task_id, attempt_id=work_attempt_fence.attempt_id,
+                                    session_id=session_id, owner_id=work_attempt_fence.owner_id,
+                                    scope_id=work_attempt_fence.scope_id or work_attempt_fence.resource,
+                                    lease_id=fencing_lease.lease_id,
+                                    fencing_token=fencing_lease.fencing_token,
+                                    authorized_paths=fencing_lease.paths,
+                                    transaction_id=transaction_id,
+                                    files={path: (source_snapshot.files[path], imported_files[path])
+                                           for path in changed_paths},
+                                )
+                                result["broker_transition_receipts"] = receipt_count
+                            except Exception:
+                                result["broker_transition_receipts_unavailable"] = True
                     except (RuntimeError, ValueError) as exc:
                         if commit_started:
                             raise

@@ -1,8 +1,13 @@
 # API surface coverage
 
 Deterministic source inventory. Status describes static evidence, not runtime health or asserted behavior. Full contracts, fixtures, provenance, and coverage details live in `API_COVERAGE.json`.
+<<<<<<< HEAD
 Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_completion`.
 <!-- coverage-task-id: task_pr10_completion -->
+=======
+Reproduce with `python tools/surface_inventory.py --check --task-id gci-commit-orchestration-2026-11-27`.
+<!-- coverage-task-id: gci-commit-orchestration-2026-11-27 -->
+>>>>>>> origin/feat/git-change-intelligence
 
 | Surface | Name | Evidence status | Owner | Operation ID |
 |---|---|---|---|---|
@@ -14,6 +19,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | MCP tool | local_ai_task | confirmed | src/local_ai_hub/mcp_server.py | op-7a23fcfac359 |
 | MCP tool | local_ai_work | confirmed | src/local_ai_hub/mcp_server.py | op-03c0d96ee7cf |
 | HTTP GET | / | confirmed | src/local_ai_hub/http_api_get.py | op-800251923dac |
+| HTTP GET | /api/ | confirmed | src/local_ai_hub/http_api_get.py | op-1e6f8017b8c6 |
 | HTTP GET | /api/adoption | confirmed | src/local_ai_hub/http_api_get.py | op-d7a085a0f07e |
 | HTTP GET | /api/agent-state/ | confirmed | src/local_ai_hub/http_api_get.py | op-d736c2ec2b2e |
 | HTTP GET | /api/agent-state/blackboard | confirmed | src/local_ai_hub/http_api_get.py | op-66a4a6771935 |
@@ -46,7 +52,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | HTTP GET | /api/git/diff | confirmed | src/local_ai_hub/http_api_get.py | op-17c7e91d83eb |
 | HTTP GET | /api/git/history_search | confirmed | src/local_ai_hub/http_api_get.py | op-7a1ad536c026 |
 | HTTP GET | /api/git/status | confirmed | src/local_ai_hub/http_api_get.py | op-24f2d752c5cc |
-| HTTP GET | /api/git/synthesize_commit | confirmed | src/local_ai_hub/http_api_get.py | op-dd694a634a57 |
 | HTTP GET | /api/hardware/gpu | confirmed | src/local_ai_hub/http_api_get.py | op-de165174a0b1 |
 | HTTP GET | /api/hardware/system | confirmed | src/local_ai_hub/http_api_get.py | op-78ed3cf2876b |
 | HTTP GET | /api/leases | confirmed | src/local_ai_hub/http_api_get.py | op-0d024b687389 |
@@ -80,10 +85,15 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | HTTP GET | /api/telemetry/timeline | confirmed | src/local_ai_hub/http_api_get.py | op-d7ed59a7d1a4 |
 | HTTP GET | /api/test_matrix | confirmed | src/local_ai_hub/http_api_get.py | op-7e21dfa39869 |
 | HTTP GET | /api/updates | confirmed | src/local_ai_hub/http_api_get.py | op-8550411fe905 |
+<<<<<<< HEAD
 | HTTP GET | /dashboard | confirmed | src/local_ai_hub/http_api_get.py | op-f5f8517aa982 |
 | HTTP GET | /dashboard/ | confirmed | src/local_ai_hub/http_api_get.py | op-3fe387e00bbe |
+=======
+| HTTP GET | /export | confirmed | src/local_ai_hub/http_api_get.py | op-ebf1a71b82f7 |
+>>>>>>> origin/feat/git-change-intelligence
 | HTTP GET | /favicon.ico | confirmed | src/local_ai_hub/http_api_get.py | op-85e915b2262e |
 | HTTP GET | /health | confirmed | src/local_ai_hub/http_api_get.py | op-fdaca5a0d036 |
+| HTTP GET | /metrics | confirmed | src/local_ai_hub/http_api_get.py | op-ffc460034a09 |
 | HTTP GET | /ready | confirmed | src/local_ai_hub/http_api_get.py | op-a5f57d02a8dd |
 | HTTP OPTIONS | /api/browser/ | conditional | tools/surface_inventory.py | op-e354e9379c82 |
 | HTTP OPTIONS | /api/vision/review | conditional | tools/surface_inventory.py | op-498bfb3d062d |
@@ -186,7 +196,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | HTTP POST | /api/git/diff | confirmed | src/local_ai_hub/http_route_registry.py | op-3631e7d6a1f4 |
 | HTTP POST | /api/git/history_search | confirmed | src/local_ai_hub/http_route_registry.py | op-f94556281c61 |
 | HTTP POST | /api/git/status | confirmed | src/local_ai_hub/http_route_registry.py | op-32774709009e |
-| HTTP POST | /api/git/synthesize_commit | confirmed | src/local_ai_hub/http_route_registry.py | op-99533a46fb0e |
 | HTTP POST | /api/gpu-reservation | confirmed | src/local_ai_hub/http_route_registry.py | op-ccefa6cfe07a |
 | HTTP POST | /api/laya/decision | confirmed | src/local_ai_hub/http_route_registry.py | op-97c1f90bf95a |
 | HTTP POST | /api/leases/claim_batch | confirmed | src/local_ai_hub/http_route_registry.py | op-cf5ba5179dc2 |
@@ -320,10 +329,14 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | MCP action local_ai_coord | memory_record | confirmed | src/local_ai_hub/generator.py | op-90b617e52e5c |
 | MCP action local_ai_coord | negative_knowledge_find | confirmed | src/local_ai_hub/generator.py | op-d40ecfa5c1c9 |
 <<<<<<< HEAD
+<<<<<<< HEAD
 | MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
 =======
 | MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-565b1684340b |
 >>>>>>> origin/feat/native-desktop-hub
+=======
+| MCP action local_ai_coord | negative_knowledge_record | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
+>>>>>>> origin/feat/git-change-intelligence
 | MCP action local_ai_coord | plan_archive | confirmed | src/local_ai_hub/generator.py | op-cab729821b3e |
 | MCP action local_ai_coord | plan_bind_task | confirmed | src/local_ai_hub/generator.py | op-f722d32ece3d |
 | MCP action local_ai_coord | plan_board_view | confirmed | src/local_ai_hub/generator.py | op-89489a592e6d |
@@ -456,7 +469,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | MCP action local_ai_repo | source | confirmed | src/local_ai_hub/generator.py | op-6e23a8795056 |
 | MCP action local_ai_repo | split_changes | confirmed | src/local_ai_hub/generator.py | op-929bf5e6106e |
 | MCP action local_ai_repo | structural_search | confirmed | src/local_ai_hub/generator.py | op-f98d38248780 |
-| MCP action local_ai_repo | synthesize_commit | confirmed | src/local_ai_hub/generator.py | op-24b5da3a8c9d |
 | MCP action local_ai_repo | synthesize_rules | confirmed | src/local_ai_hub/generator.py | op-adf35c87317d |
 | MCP action local_ai_repo | test_matrix | confirmed | src/local_ai_hub/generator.py | op-57f5c5d88d5a |
 | MCP action local_ai_repo | topology | confirmed | src/local_ai_hub/generator.py | op-fda3cc91631a |
@@ -499,7 +511,9 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | MCP action schema gap local_ai_coord | relation_traverse | confirmed | src/local_ai_hub/mcp_server.py | op-4788e51bcd53 |
 | MCP action schema gap local_ai_coord | task_adopt | confirmed | src/local_ai_hub/mcp_server.py | op-0d77dc6fe2ff |
 | MCP action schema gap local_ai_coord | update | confirmed | src/local_ai_hub/mcp_server.py | op-7895aef1d660 |
+| MCP action schema gap local_ai_repo | adaptive | confirmed | src/local_ai_hub/mcp_server.py | op-8a5e7e14dbba |
 | MCP action schema gap local_ai_repo | delegate | confirmed | src/local_ai_hub/mcp_server.py | op-f4fd3aad1a27 |
+| MCP action schema gap local_ai_repo | fast | confirmed | src/local_ai_hub/mcp_server.py | op-27c91cdf402d |
 | MCP action schema gap local_ai_repo | local_ai_repo | confirmed | src/local_ai_hub/mcp_server.py | op-4ba9ed44d182 |
 | MCP action schema gap local_ai_repo | review_diff | confirmed | src/local_ai_hub/mcp_server.py | op-cfb8fcdce2fc |
 | MCP action schema gap local_ai_repo | serena | confirmed | src/local_ai_hub/mcp_server.py | op-dcd134194c84 |
@@ -670,6 +684,11 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | HubClient target | POST /api/rag/ingest_diagram | confirmed | src/local_ai_hub/client.py | op-69fef0ffcfae |
 | HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-c7342144ec03 |
 | CLI operation | agent-state | confirmed | tools/hubctl.py | op-7e8d2221e554 |
+<<<<<<< HEAD
+=======
+| CLI operation | caveman-compress | confirmed | tools/hubctl.py | op-0cf2adc425ec |
+| CLI operation | changes | confirmed | tools/hubctl.py | op-a0fea7dd2b24 |
+>>>>>>> origin/feat/git-change-intelligence
 | CLI operation | clean | confirmed | tools/hubctl.py | op-02e6bf344b35 |
 | CLI operation | cleanup | confirmed | tools/hubctl.py | op-78d6f8c8a97e |
 | CLI operation | client | confirmed | tools/hubctl.py | op-da36ff18484a |

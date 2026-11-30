@@ -19,15 +19,36 @@ def _client(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
 =======
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        "[local_ai_hub]\nconfig_schema_version=1\n"
+>>>>>>> origin/feat/git-change-intelligence
         "[server]\nport=39123\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
     )
     return HubClient(config_path=str(config), auto_start=False)
+
+
+def test_post_can_request_disconnect_cancellation_without_local_event(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    captured = {}
+    monkeypatch.setattr(client, "_online", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        client, "_pooled_open",
+        lambda _method, _path, _body, headers, _timeout: captured.update(headers) or b'{"success":true}',
+    )
+
+    result = client.post(
+        "/api/repo/split_changes", {"root": str(tmp_path)}, cancel_on_disconnect=True,
+    )
+
+    assert result["success"] is True
+    assert captured["X-LocalAI-Cancel-On-Disconnect"] == "1"
 
 
 def test_auto_start_timeout_terminates_and_reaps_only_its_child(tmp_path, monkeypatch):
@@ -652,6 +673,47 @@ def test_post_uses_explicit_request_id_across_safe_retry(tmp_path, monkeypatch):
 
     assert result["success"] is True
     assert request_ids == ["stable-client-id", "stable-client-id"]
+
+
+def test_git_status_post_replays_after_transport_loss(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    request_ids = []
+
+    def pooled_open(_method, _path, _body, headers, _timeout):
+        request_ids.append(headers["X-LocalAI-Request-ID"])
+        if len(request_ids) == 1:
+            raise URLError("connection lost")
+        return b'{"success":true,"status":"clean"}'
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+
+    result = client.post("/api/git/status", {"root": "repo"}, timeout=1,
+                         request_id="stable-git-status-id")
+
+    assert result == {"success": True, "status": "clean"}
+    assert request_ids == ["stable-git-status-id", "stable-git-status-id"]
+
+
+def test_split_changes_continuation_replays_but_initial_snapshot_does_not(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    request_ids = []
+    cursor_payload = {"root": "repo", "continuation_token": "c" * 32}
+
+    assert HubClient._post_replay_safe("/api/repo/split_changes", {"root": "repo"}) is False
+
+    def pooled_open(_method, _path, _body, headers, _timeout):
+        request_ids.append(headers["X-LocalAI-Request-ID"])
+        if len(request_ids) == 1:
+            raise URLError("continuation response lost")
+        return b'{"success":true,"continuation_token":"next-cursor"}'
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+
+    result = client.post("/api/repo/split_changes", cursor_payload, timeout=1,
+                         request_id="stable-snapshot-cursor")
+
+    assert result == {"success": True, "continuation_token": "next-cursor"}
+    assert request_ids == ["stable-snapshot-cursor", "stable-snapshot-cursor"]
 
 
 def test_post_rejects_malformed_request_ids_before_network(tmp_path, monkeypatch):
@@ -1311,10 +1373,14 @@ def test_continue_conversation_sends_task_over_real_http_and_keeps_transcript(tm
     config = tmp_path / "conversation-client.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
 =======
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        f"[local_ai_hub]\nconfig_schema_version=1\n\n"
+>>>>>>> origin/feat/git-change-intelligence
         f"[server]\nport={server.server_port}\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",

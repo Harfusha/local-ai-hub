@@ -53,6 +53,16 @@ def _compact(
         services_module._restore_checkpoint_projection_fields(value, projected_memory)
         return services_module._normalize_task_memory_response(projected_memory)
     raw_value = value
+    # Reject malformed envelopes before compaction can discard correlation data.
+    tool, action = options.get("tool"), options.get("action")
+    if tool == "local_ai_repo" and action == "code_index" and isinstance(raw_value, dict):
+        error = services_module.validate_operation_output(tool, action, raw_value)
+        if error is not None:
+            failure = {"success": False, "status_code": 500, "terminal": True, "retryable": False,
+                       "error": f"MCP output contract failed: {error}", "failure_kind": "output_contract_violation"}
+            if isinstance(raw_value, dict) and isinstance(raw_value.get("request_id"), str):
+                failure["request_id"] = raw_value["request_id"][:160]
+            return failure
     exact_artifact_text = None
     exact_artifact_slices = None
     exact_source_text = None
@@ -186,12 +196,9 @@ def _compact(
         compacted.update({
             key: raw_value[key] for key in ("request_id", "context_id") if key in raw_value
         })
-    if task_kind == "status" and isinstance(raw_value, dict) and "guide_cards" in raw_value:
-        # Empty required-field arrays are meaningful in authored guide cards.
-        # Generic empty-value pruning must not invalidate their wire schema.
-        compacted.update({key: raw_value[key] for key in (
-            "guide_cards", "guide_scope", "guide_tips", "schema_token_reduction_verified",
-        ) if key in raw_value})
+    if task_kind == "status" and isinstance(projected, dict) and isinstance(compacted, dict):
+        # Status contract fields are already sanitized; generic compaction must not drop them.
+        compacted.update({key: projected[key] for key in services_module._STATUS_PROTECTED_KEYS if key in projected})
     if task_kind == "command" and isinstance(raw_value, dict) and isinstance(compacted, dict):
         if isinstance(raw_value.get("test_summary"), dict):
             compacted["test_summary"] = raw_value["test_summary"]

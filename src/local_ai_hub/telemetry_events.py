@@ -207,8 +207,8 @@ class TelemetryEventMixin:
                 event[key] = ctx[key]
         self._publish_live(kind, self._clean_event(event))
 
-    def _refresh_dashboard_report_writer(self, report: dict[str, Any]) -> dict[str, Any]:
-        """Refresh cached dashboard writer evidence without querying SQLite."""
+    def _refresh_telemetry_report_writer(self, report: dict[str, Any]) -> dict[str, Any]:
+        """Refresh cached status-view writer evidence without querying SQLite."""
         refreshed = dict(report)
         summary = refreshed.get("summary")
         if isinstance(summary, dict):
@@ -254,7 +254,7 @@ class TelemetryEventMixin:
 
         Signed net deltas are stored independently from inference context reduction.
         Gross savings, protocol cost and schema exposure remain separate so the
-        dashboard can explain the accounting without double counting.
+        the operator view can explain the accounting without double counting.
         """
         if not isinstance(event, dict):
             raise TypeError("tool accounting event must be an object")

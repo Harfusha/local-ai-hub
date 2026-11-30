@@ -322,13 +322,17 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Experimental Hub-backed OpenCode launcher")
     parser.add_argument("--model", help="Explicit installed Ollama model")
+<<<<<<< HEAD
     parser.add_argument("--context-tokens", type=int, default=32768,
                         help="OpenCode model context limit (default: 32768)")
+=======
+>>>>>>> origin/feat/git-change-intelligence
     parser.add_argument(
         "--diagnostics",
         action="store_true",
         help="Print read-only integration evidence without launching OpenCode",
     )
+<<<<<<< HEAD
 <<<<<<< HEAD
     parser.add_argument(
         "--acceptance-smoke",
@@ -337,10 +341,13 @@ def main(argv: list[str] | None = None) -> int:
     )
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> origin/feat/git-change-intelligence
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--config", help="Hub configuration path")
     parser.add_argument("--executable", type=Path, help="Verified OpenCode 2.2.5 executable")
     parser.add_argument("--timeout-seconds", type=float, default=28_800)
+<<<<<<< HEAD
     parser.add_argument("--hub-port", type=int, default=11435, help="Loopback Local AI Hub HTTP port")
     parser.add_argument("opencode_args", nargs=argparse.REMAINDER,
                         help="Optional OpenCode command and arguments after --")
@@ -354,12 +361,22 @@ def main(argv: list[str] | None = None) -> int:
                     "OpenCode setup writes mcp.servers directly to its profile; "
                     "the managed launcher uses a named-pipe bridge"
                 ),
+=======
+    args = parser.parse_args(argv)
+    if args.diagnostics:
+        manifest_path = Path(__file__).resolve().parents[1] / "generated" / "opencode-mcp.json"
+        report = {
+            "generated_manifest": {
+                "path": "generated/opencode-mcp.json",
+                "status": "present" if manifest_path.is_file() else "not_present",
+>>>>>>> origin/feat/git-change-intelligence
             },
             "configured": "NOT_VERIFIED",
             "installed": "NOT_VERIFIED",
             "trusted": "NOT_VERIFIED",
             "connected": "NOT_VERIFIED",
             "user_visible_tools": "NOT_VERIFIED",
+<<<<<<< HEAD
             "launcher": {
                 "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
                 "mode": "Windows AppContainer + named-pipe bridge",
@@ -379,11 +396,15 @@ def main(argv: list[str] | None = None) -> int:
 >>>>>>> origin/feat/native-desktop-hub
                 ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
             },
+=======
+            "launcher": {"status": "disabled", "reason": _SANDBOX_BLOCKER},
+>>>>>>> origin/feat/git-change-intelligence
         }
         print(json.dumps(report, sort_keys=True))
         return 0
     if args.model is None:
         parser.error("--model is required unless --diagnostics is used")
+<<<<<<< HEAD
 <<<<<<< HEAD
     if args.acceptance_smoke:
         if args.context_tokens != 8192 or not 0 < args.timeout_seconds <= 180:
@@ -398,6 +419,13 @@ def main(argv: list[str] | None = None) -> int:
 =======
 >>>>>>> origin/feat/native-desktop-hub
     return _run_managed(args)
+=======
+    if os.name != "nt":
+        print("Experimental launcher currently supports Windows only.", file=sys.stderr)
+        return 2
+    print(_SANDBOX_BLOCKER, file=sys.stderr)
+    return 2
+>>>>>>> origin/feat/git-change-intelligence
 
 
 if __name__ == "__main__":

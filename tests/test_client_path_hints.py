@@ -9,8 +9,12 @@ from local_ai_hub.client import HubClient
 def _client(tmp_path, port=39123):
     config = tmp_path / "config.toml"
     config.write_text(
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
         + f"[server]\nport={port}\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n",
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport={port}\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"),
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     return HubClient(config_path=str(config), auto_start=False)
@@ -34,12 +38,12 @@ def test_post_forwards_path_hints_to_search_only(tmp_path, monkeypatch):
         (
             "/api/search",
             {"query": "needle", "path_hints": list(hints)},
-            {"timeout": 360.0, "replay_safe": True, "request_id": "search-1", "cancel_event": None},
+            {"timeout": 360.0, "replay_safe": True, "request_id": "search-1", "cancel_event": None, "cancel_on_disconnect": False},
         ),
         (
             "/api/command",
             {"command": "pytest"},
-            {"timeout": 360.0, "replay_safe": False, "request_id": "command-1", "cancel_event": None},
+            {"timeout": 360.0, "replay_safe": False, "request_id": "command-1", "cancel_event": None, "cancel_on_disconnect": False},
         ),
     ]
 

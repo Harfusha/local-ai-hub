@@ -401,7 +401,7 @@ class PreprocessPhaseMixin:
             result = {"success": False, "skipped": True, "error": "project root is missing"}
         else:
             # Publish the active state before the potentially long subprocess so
-            # the dashboard cannot display a stale prior failure as RUNNING.
+            # the desktop cannot display a stale prior failure as RUNNING.
             with self._db_lock, services_module.closing(self._connect()) as con:
                 con.execute(
                     "INSERT OR REPLACE INTO external_index_state(root,backend,revision_hash,status,updated_at,error,retry_count) VALUES(?,?,?,?,?,?,?)",

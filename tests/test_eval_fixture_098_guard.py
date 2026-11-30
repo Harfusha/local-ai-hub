@@ -17,6 +17,20 @@ def _load_invocation():
 SCRIPT = Path(__file__).resolve().parents[1] / 'docs' / 'agent-evaluation' / 'fixtures' / 'case-098' / 'run.py'
 
 
+def test_case_098_active_workflow_uses_only_current_interfaces():
+    root = FIXTURE.parent
+    prompts = (root.parent / 'prompts.md').read_text(encoding='utf-8')
+    case_prompt = prompts.split('### 098 —', 1)[1].split('### 099 —', 1)[0]
+    active_docs = [
+        (FIXTURE / 'README.md').read_text(encoding='utf-8'),
+        (FIXTURE / 'zadani.md').read_text(encoding='utf-8'),
+        SCRIPT.read_text(encoding='utf-8'),
+        (root / 'README.md').read_text(encoding='utf-8'),
+        case_prompt,
+    ]
+    assert all('dashboard' not in text.casefold() for text in active_docs)
+
+
 def test_sandbox_runner_rejects_foreign_interpreter_before_writes(tmp_path):
     result = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path)], capture_output=True, text=True, timeout=10)
     assert result.returncode != 0
@@ -31,10 +45,10 @@ def test_sandbox_runner_rejects_noncanonical_task_id_before_writes(tmp_path):
     assert not (tmp_path / 'state').exists()
 
 
-def test_sandbox_runner_accepts_noninteractive_option_before_sandbox_checks(tmp_path):
+def test_sandbox_runner_rejects_retired_wait_option_before_writes(tmp_path):
     result = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path), '--no-wait'], capture_output=True, text=True, timeout=10)
     assert result.returncode != 0
-    assert 'sandbox venv interpreter' in result.stderr
+    assert 'unrecognized arguments: --no-wait' in result.stderr
     assert not (tmp_path / 'state').exists()
 
 

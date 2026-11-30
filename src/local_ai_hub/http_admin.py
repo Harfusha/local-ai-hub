@@ -70,7 +70,11 @@ class HTTPAdminMixin:
 
     def _handle_post_config_update(self, payload: dict[str, Any]) -> None:
         from . import http_server as services_module
+<<<<<<< HEAD
         from .operator_settings_contracts import operator_settings_patch
+=======
+        from .operator_settings import operator_settings_patch
+>>>>>>> origin/feat/git-change-intelligence
 
         app = services_module.APP
         action = str(payload.get("action", "update")).strip().lower()

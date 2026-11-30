@@ -269,9 +269,13 @@ def test_traversal_denied_through_loopback_mcp(fixture, monkeypatch, tmp_path):
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     config = tmp_path / "hub-test.toml"
     config.write_text(
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+>>>>>>> origin/feat/git-change-intelligence
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
-        f'[security]\nallowed_roots = ["{root.as_posix()}"]\n', encoding="utf-8",
+        f'[security]\nallowed_roots = ["{root.as_posix()}"]\n'), encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)

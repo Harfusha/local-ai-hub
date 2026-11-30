@@ -7,6 +7,7 @@ import json
 import random
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ import pytest
 from local_ai_hub import diagnostics_export, http_server
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_tasks import GoalContract, TaskPage
+from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskPage
 from local_ai_hub.client import HubClient
 from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from local_ai_hub.scheduler import AffinityScheduler
@@ -1568,6 +1569,204 @@ def test_http_structural_search_rejects_stale_inventory_revision(running_http_hu
         urllib_request.urlopen(request({"expected_revision": "invalid"}))
     assert invalid.value.code == 400
     invalid.value.close()
+
+
+def test_http_split_changes_forwards_canonical_snapshot_contract(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    calls = []
+
+    def split_changes(root, paths, **kwargs):
+        calls.append((root, paths, kwargs))
+        return {"success": True, "continuation_token": "next"}
+
+    monkeypatch.setattr(app.services, "split_changes", split_changes)
+    request = urllib_request.Request(
+        f"{base_url}/api/repo/split_changes",
+        data=json.dumps({
+            "root": str(tmp_path),
+            "mode": "summary",
+            "changed_paths": ["src/a.py"],
+            "continuation_token": "c" * 48,
+            "continuation_revision": "e" * 64,
+            "current_observed_change_set_id": "d" * 64,
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Connection": "close"},
+        method="POST",
+    )
+    with urllib_request.urlopen(request, timeout=15) as response:
+        result = json.load(response)
+    assert result["success"] is True
+    assert result["continuation_token"] == "next"
+    assert result["request_id"]
+    assert calls == [(
+        str(tmp_path), ["src/a.py"], {
+            "mode": "summary", "limit": 8, "offset": 0, "base": None, "head": "HEAD",
+            "task_id": "", "expected_revision": None,
+            "current_observed_change_set_id": "d" * 64,
+            "continuation_revision": "e" * 64,
+            "continuation_token": "c" * 48,
+        },
+    )]
+
+    for retired_field in ("paths", "changed_files"):
+        retired = urllib_request.Request(
+            f"{base_url}/api/repo/split_changes",
+            data=json.dumps({"root": str(tmp_path), retired_field: ["src/a.py"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Connection": "close"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc:
+            urllib_request.urlopen(retired, timeout=15)
+        assert exc.value.code == 400
+        rejected = json.loads(exc.value.read())
+        assert rejected["success"] is False
+        assert rejected["error"] == f"Unsupported split_changes field(s): {retired_field}; use changed_paths"
+        assert rejected["terminal"] is True
+        assert rejected["retryable"] is False
+        assert rejected["status_code"] == 400
+        assert rejected["request_id"]
+        assert len(calls) == 1
+
+
+def test_live_http_git_snapshot_projects_current_then_stale_agent_receipt(running_http_hub, tmp_path):
+    base_url, app = running_http_hub
+    task_id = "task-gci-live-receipt"
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    app.agent_tasks.create(
+        GoalContract(goal="change tracked source", acceptance_criteria=("pytest",)),
+        ScopeContext(repository_id=str(repo_root), task_id=task_id, session_id=f"session:{task_id}"),
+        task_id=task_id,
+        repo_root=str(repo_root),
+    )
+    task = app.agent_tasks.get(task_id)
+    assert task is not None
+    app.agent_tasks.checkpoint(
+        task_id,
+        TaskCheckpoint(affected_paths=("src/a.py",), state_data=task.checkpoint.state_data),
+        actor=task.owner,
+    )
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(repo_root), *args], check=True,
+            capture_output=True, text=True, timeout=15,
+        )
+
+    git("init", "-q")
+    git("config", "user.name", "HTTP receipt acceptance")
+    git("config", "user.email", "http-receipt@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    source = repo_root / "src" / "a.py"
+    source.parent.mkdir()
+    source.write_text("before = True\n", encoding="utf-8")
+    smoke_test = repo_root / "test_gci_http_smoke.py"
+    smoke_test.write_text("def test_smoke():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    git("add", "src/a.py")
+    git("add", "test_gci_http_smoke.py")
+    git("commit", "-qm", "seed")
+    source.write_text("after = True\n", encoding="utf-8")
+
+    app.config.setdefault("commands", {})["enabled"] = True
+    command = subprocess.list2cmdline([
+        sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        "test_gci_http_smoke.py",
+    ])
+    result = app.commands.run(
+        command, str(repo_root), task_id=task_id, criterion="pytest", timeout=30,
+        bypass_cache=True,
+    )
+    assert result.get("success") is True, result
+    receipt = result.get("verification_receipt")
+    assert isinstance(receipt, dict) and receipt.get("command_id")
+    task_state = app.agent_tasks.get(task_id)
+    assert task_state is not None
+    state_data = dict(task_state.checkpoint.state_data)
+    state_data["repository_revision"] = receipt["repository_revision"]
+    app.agent_tasks.checkpoint(
+        task_id,
+        TaskCheckpoint(
+            affected_paths=task_state.checkpoint.affected_paths,
+            state_data=state_data,
+        ),
+        actor=task.owner,
+    )
+
+    def snapshot():
+        request = urllib_request.Request(
+            f"{base_url}/api/repo/split_changes",
+            data=json.dumps({"root": str(repo_root), "task_id": task_id}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Connection": "close"},
+            method="POST",
+        )
+        with _urlopen_with_error_body(request) as response:
+            return json.load(response)
+
+    current = snapshot()
+    assert current["success"] is True, current
+    candidates = [
+        candidate
+        for group in current["clusters"]
+        for candidate in group["task_candidates"]
+        if candidate["task_id"] == task_id
+    ]
+    assert len(candidates) == 1
+    verification = candidates[0]["verification"]
+    assert verification["acceptance_criteria"] == [{
+        "criterion": "pytest", "status": "verified", "receipt_ids": verification["receipt_ids"],
+    }]
+    assert verification["commit_verified"] is False
+    receipt_ids = verification["receipt_ids"]
+
+    source.write_text("after = False\n", encoding="utf-8")
+    stale = snapshot()
+    assert stale["success"] is True, stale
+    stale_candidates = [
+        candidate
+        for group in stale["clusters"]
+        for candidate in group["task_candidates"]
+        if candidate["task_id"] == task_id
+    ]
+    assert len(stale_candidates) == 1
+    stale_verification = stale_candidates[0]["verification"]
+    assert stale_verification["acceptance_criteria"] == [{
+        "criterion": "pytest", "status": "stale", "receipt_ids": receipt_ids,
+    }]
+
+    import asyncio
+    import mcp.types as mcp_types
+
+    from local_ai_hub import mcp_server
+
+    mcp_client = HubClient(config_path=app.config["_config_path"], auto_start=False)
+    mcp_client._http_port = urlsplit(base_url).port
+    previous_client = mcp_server.CLIENT
+    mcp_server.CLIENT = mcp_client
+    try:
+        request = mcp_types.CallToolRequest(
+            method="tools/call",
+            params=mcp_types.CallToolRequestParams(
+                name="local_ai_repo",
+                arguments={"action": "split_changes", "root": str(repo_root), "task_id": task_id},
+            ),
+        )
+        response = asyncio.run(
+            mcp_server.mcp._mcp_server.request_handlers[mcp_types.CallToolRequest](request)
+        ).root
+        assert response.isError is False
+        mcp_candidates = [
+            candidate
+            for group in response.structuredContent["clusters"]
+            for candidate in group["task_candidates"]
+            if candidate["task_id"] == task_id
+        ]
+        assert len(mcp_candidates) == 1
+        assert mcp_candidates[0]["verification"]["acceptance_criteria"] == [{
+            "criterion": "pytest", "status": "stale", "receipt_ids": receipt_ids,
+        }]
+    finally:
+        mcp_server.CLIENT = previous_client
+        mcp_client.close()
 
 
 def test_http_post_complete_acceptance(running_http_hub, monkeypatch, tmp_path):

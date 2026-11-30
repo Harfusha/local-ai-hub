@@ -21,11 +21,68 @@ def layout(root, version):
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
 
 
+@pytest.mark.parametrize("fail_activation", [False, True])
+def test_update_commit_journal_migration_and_rollback(tmp_path, monkeypatch, fail_activation):
+    install, source = tmp_path / "install", tmp_path / "source"
+    layout(install, "6.1.1")
+    layout(source, "6.1.2")
+    (install / "config.toml").write_text("# config", encoding="utf-8")
+    (install / ".venv").mkdir()
+    state = install / "state"
+    state_migrations.run_state_migrations(state)
+    write_state_version(state, version=15)
+    (state / "service.managed").touch()
+    journal = state / "git-commit-journal.sqlite"
+    with closing(sqlite3.connect(journal)) as db, db:
+        db.execute("""CREATE TABLE git_tree_checks_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
+            command_id TEXT NOT NULL, environment_id TEXT NOT NULL, checks TEXT NOT NULL,
+            digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+        )""")
+        db.execute("INSERT INTO git_tree_checks_v1 VALUES ('old','/repo','tree','cmd','env','[]','digest',1,2)")
+    monkeypatch.setattr(update_install, "configured_state", lambda root: state)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *args: None)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *args: None)
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *args, **kwargs: (True, "stopped"))
+
+    def start(*args, restoring=False):
+        if fail_activation and not restoring:
+            raise RuntimeError("candidate health failed")
+
+    monkeypatch.setattr(update_install, "start_service", start)
+    result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "6.1.2", "6.1.1")
+
+    assert result["success"] is not fail_activation
+    assert read_state_version(state) == (15 if fail_activation else 16)
+    if fail_activation:
+        with closing(sqlite3.connect(journal)) as db:
+            assert "attempt" not in {row[1] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
+            assert db.execute("SELECT id, root, digest FROM git_tree_checks_v1").fetchall() == [("old", "/repo", "digest")]
+    else:
+        with closing(sqlite3.connect(journal)) as db:
+            assert "attempt" in {row[1] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
+            assert db.execute("SELECT count(*) FROM git_tree_checks_v1").fetchone() == (0,)
+
+
 @pytest.mark.parametrize("failure", [None, "activation", "migration", "rollback_stop", "missing_step", "backup"])
 def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypatch, failure):
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "6.1.1")
     layout(source, "6.1.2")
+    if failure is None:
+        (install / "package.json").write_text(json.dumps({
+            "name": "local-ai-hub-frontend",
+            "description": "Local AI Hub frontend TypeScript dashboard",
+            "scripts": {"build": "node tools/build_dashboard.mjs"},
+        }), encoding="utf-8")
+        (install / "package-lock.json").write_text(json.dumps({
+            "name": "local-ai-hub-frontend",
+            "packages": {"": {"name": "local-ai-hub-frontend", "devDependencies": {"typescript": "5.7.2"}}},
+        }), encoding="utf-8")
+        (install / "tsconfig.json").write_text(json.dumps({
+            "compilerOptions": {"rootDir": "src/local_ai_hub/ui_static"},
+            "include": ["src/local_ai_hub/ui_static/**/*.ts"],
+        }), encoding="utf-8")
     config = install / "config.toml"
     config.write_bytes(b"# preserve user configuration\r\n")
     venv = install / ".venv"
@@ -104,6 +161,8 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
 
     result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "6.1.2", "6.1.1")
     assert result["success"] is (failure is None)
+    if failure is None:
+        assert not any((install / name).exists() for name in ("package.json", "package-lock.json", "tsconfig.json"))
     assert config.read_bytes() == b"# preserve user configuration\r\n"
     restored = failure in {"activation", "migration", "backup"}
     assert read_state_version(state) == (1 if restored else 3)
@@ -340,6 +399,7 @@ def test_update_lock_blocks_other_operations(tmp_path):
     assert attempted == [True]
 
 
+<<<<<<< HEAD
 @pytest.mark.parametrize(
     ("service_success", "headless", "desktop_error"),
     [(True, False, None), (True, True, None), (False, False, None), (True, False, "release unavailable")],
@@ -397,3 +457,40 @@ def test_update_main_installs_desktop_only_after_service_success(
     elif desktop_error:
         assert printed["desktop"] == {"success": False, "error": desktop_error}
         assert printed["success"] is True
+=======
+def test_dashboard_update_migration_selects_only_identified_legacy_manifests(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({
+        "name": "local-ai-hub-frontend",
+        "description": "Local AI Hub frontend TypeScript dashboard",
+        "scripts": {"build": "node tools/build_dashboard.mjs"},
+    }), encoding="utf-8")
+    (tmp_path / "package-lock.json").write_text(json.dumps({
+        "name": "local-ai-hub-frontend",
+        "packages": {"": {
+            "name": "local-ai-hub-frontend",
+            "devDependencies": {"typescript": "5.7.2"},
+        }},
+    }), encoding="utf-8")
+    (tmp_path / "tsconfig.json").write_text(json.dumps({
+        "compilerOptions": {"rootDir": "src/local_ai_hub/ui_static"},
+        "include": ["src/local_ai_hub/ui_static/**/*.ts"],
+    }), encoding="utf-8")
+    (tmp_path / "user-data.json").write_text('{"keep":true}', encoding="utf-8")
+
+    retired, digests = update_install.legacy_dashboard_manifests(tmp_path)
+
+    assert retired == ("package.json", "package-lock.json", "tsconfig.json")
+    assert set(digests) == set(retired)
+    assert (tmp_path / "user-data.json").exists()
+
+
+def test_dashboard_update_migration_preserves_unrelated_package_manifest(tmp_path):
+    package = tmp_path / "package.json"
+    package.write_text(json.dumps({"name": "user-project", "scripts": {"build": "vite build"}}), encoding="utf-8")
+
+    retired, digests = update_install.legacy_dashboard_manifests(tmp_path)
+
+    assert retired == ()
+    assert digests == {}
+    assert package.exists()
+>>>>>>> origin/feat/git-change-intelligence

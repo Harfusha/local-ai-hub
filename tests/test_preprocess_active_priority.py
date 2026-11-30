@@ -18,7 +18,8 @@ def scheduler(tmp_path, monkeypatch):
         con.execute("""CREATE TABLE projects (
             root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER DEFAULT 0,
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
-            updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0
+            updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
+            last_error TEXT
         )""")
         con.commit()
     instance = ProjectPreprocessor.__new__(ProjectPreprocessor)

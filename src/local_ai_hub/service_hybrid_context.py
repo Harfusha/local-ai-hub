@@ -81,10 +81,10 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     """Build deterministic context plus bounded, soft consistency findings."""
     if not isinstance(request, ConsistencyRequest):
         raise TypeError("guarded context request must be ConsistencyRequest")
-    if not isinstance(mode, str) or mode not in {"adaptive", "fast", "full"}:
+    if not isinstance(mode, str) or mode not in {"adaptive", "fast"}:
         return {
             "success": False, "terminal": True, "retryable": False,
-            "error": "context mode must be adaptive, full or fast",
+            "error": "context mode must be adaptive or fast",
         }
     try:
         memory_revision = self._adaptive_memory_revision(request)
@@ -103,7 +103,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     request_exclude_paths = tuple(getattr(request, "exclude_paths", ()))
     request_force_include_paths = tuple(getattr(request, "force_include_paths", ()))
     effective_path_hints = request_path_hints
-    if mode in {"full", "adaptive"}:
+    if mode == "adaptive":
         from .project_config import ProjectConfigError, resolve_project_context
 
         try:
@@ -179,7 +179,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         "approval": request.approval,
         "override_reason": request.override_reason,
     }
-    if mode in {"full", "adaptive"}:
+    if mode == "adaptive":
         base = self._hybrid_context(
             request.root,
             request.query,

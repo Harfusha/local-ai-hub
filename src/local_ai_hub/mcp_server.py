@@ -258,7 +258,9 @@ try:
         max_active_scopes=int(CFG.get("workflow", {}).get("root_family_max_active_scopes", 1) or 1),
     )
     _mcp_state_dir = configured_state_dir(CFG)
-    ensure_state_version(_mcp_state_dir)
+    _state_initialization = ensure_state_version(_mcp_state_dir)
+    from local_ai_hub.change_snapshot_sessions import ensure_fresh_install_schema
+    ensure_fresh_install_schema(_mcp_state_dir, _state_initialization)
     ADOPTION_METRICS = AdoptionMetricsStore(_mcp_state_dir)
     ENDPOINT_STATS = EndpointStatsStore(_mcp_state_dir)
 except Exception as _init_exc:  # pragma: no cover
@@ -414,7 +416,7 @@ _REPO_ACTIONS = (
     "deterministic", "context", "route", "delegate", "solve", "review_diff", "impact",
     "refactor_impact", "resolve_imports", "generate_tests", "validate_patch",
     "audit_dependencies", "ast_outline", "test_matrix", "security_audit", "git_status", "repo_state",
-    "synthesize_commit", "verify", "preprocess", "preprocess_status", "preprocess_refresh",
+    "verify", "preprocess", "preprocess_status", "preprocess_refresh",
     "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister",
     "context_compile", "verify_receipt", "verify_completion",
     "cross_project_graph", "cross_project_symbols", "cross_project_impact",
@@ -427,7 +429,7 @@ _REPO_ACTIONS = (
     "structural_search", "context_budget",
     "git_diff", "git_history_search", "hotspots", "generate_tests_for_diff", "cross_repo_contract",
     "investigate",
-    "diagnose", "briefing", "pipeline", "definition", "references", "find_references", "find_symbol",
+    "diagnose", "briefing", "pipeline",
 )
 
 
@@ -702,7 +704,11 @@ def _adoption_target(arguments: dict[str, Any]) -> tuple[str, str] | None:
     return tool, action
 
 
+<<<<<<< HEAD
 def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, failure_reason: str | None = None, recommended: bool = False, event_id: str = "") -> None:
+=======
+def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, failure: BaseException | None = None, recommended: bool = False, event_id: str = "") -> None:
+>>>>>>> origin/feat/git-change-intelligence
     """Best-effort aggregate telemetry; never retain request/response values."""
     try:
         action = str(arguments.get("action") or "default").lower()
@@ -715,7 +721,11 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
         if target is not None:
             outcome, reason = "bypassed", "explicit_client_signal"
         elif failed:
+<<<<<<< HEAD
             outcome, reason = "failed", failure_reason or "other"
+=======
+            outcome, reason = "failed", _adoption_reason(failure) if failure is not None else "other"
+>>>>>>> origin/feat/git-change-intelligence
         elif payload.get("fallback_used") is True:
             outcome, reason = "fallback_used", _adoption_reason(payload.get("error"))
         elif payload.get("success") is True:
@@ -898,6 +908,8 @@ def _repo_validation_arguments(action: str, candidates: dict[str, Any]) -> dict[
         return candidates
     allowed = action_contract.get("allowed")
     scoped_names = {"max_commits", "author", "since", "until", "days", "limit"}
+    if action == "split_changes":
+        scoped_names.update({"current_observed_change_set_id", "continuation_revision", "continuation_token"})
     required_names = tuple(action_contract.get("required", ()))
     if allowed is None:
         relevant_names = set(required_names) | scoped_names

@@ -52,6 +52,7 @@ def _app(*, enabled=True, repo_state=None, services=None):
     ("/api/git/history_search", "post_git_history_search_1"),
     ("/api/repo/hotspots", "post_hotspots_1"),
     ("/api/test_matrix", "post_test_matrix_1"),
+    ("/api/repo/split_changes", "post_repo_split_changes_1"),
 ])
 def test_canonical_routes_keep_exact_single_route_id(path, expected_id):
     assert select_http_routes("POST", path) == (expected_id,)
@@ -62,7 +63,7 @@ def test_retired_route_aliases_do_not_select_a_handler(path):
     assert select_http_routes("POST", path) == ()
 
 
-def test_all_six_route_ids_resolve_to_one_named_handler():
+def test_all_seven_route_ids_resolve_to_one_named_handler():
     route_ids = (
         "post_git_status_1",
         "post_repo_state_1",
@@ -70,11 +71,102 @@ def test_all_six_route_ids_resolve_to_one_named_handler():
         "post_git_history_search_1",
         "post_hotspots_1",
         "post_test_matrix_1",
+        "post_repo_split_changes_1",
     )
     assert {route_id: POST_ROUTE_HANDLER_BOUNDARIES[route_id] for route_id in route_ids} == {
         route_id: "_handle_post_repository_analysis" for route_id in route_ids
     }
     assert select_post_handler(("post_git_status_1", "post_test_matrix_1")) == "_handle_post_repository_analysis"
+
+
+def test_split_changes_route_uses_extracted_repository_handler():
+    calls = []
+    app, _ = _app(services={
+        "split_changes": lambda *args, **kwargs: calls.append((args, kwargs)) or {"success": True},
+    })
+    handler = Handler()
+    route_ids = select_http_routes("POST", "/api/repo/split_changes")
+    payload = {
+        "root": "r", "changed_paths": ["src/a.py"], "mode": "summary",
+        "limit": 4, "offset": 8, "continuation_token": "c" * 32,
+    }
+
+    handled = handle_post_repository_analysis(handler, payload, route_ids, app)
+
+    assert handled is True
+    assert select_post_handler(route_ids) == "_handle_post_repository_analysis"
+    assert handler.responses == [(200, {"success": True})]
+    assert calls == [(("r", ["src/a.py"]), {
+        "mode": "summary", "limit": 4, "offset": 8, "base": None, "head": "HEAD",
+        "task_id": "", "expected_revision": None,
+        "current_observed_change_set_id": None, "continuation_revision": None,
+        "continuation_token": "c" * 32,
+    })]
+
+
+def test_split_changes_extracted_handler_preserves_disconnect_cancellation():
+    calls = []
+    app, _ = _app(services={
+        "split_changes": lambda *args, **kwargs: calls.append((args, kwargs)) or {"success": True},
+    })
+    handler = Handler()
+    handler.headers = {"X-LocalAI-Cancel-On-Disconnect": "1"}
+    handler.connection = object()
+    active_delegates = object()
+    cancel_event = object()
+    invocation = []
+
+    def invoke_cancellable(delegates, operation, payload, *, connection):
+        invocation.append((delegates, payload, connection))
+        return operation(payload, cancel_event=cancel_event)
+
+    handled = handle_post_repository_analysis(
+        handler, {"root": "r"}, ("post_repo_split_changes_1",), app,
+        invoke_cancellable_request=invoke_cancellable, active_delegates=active_delegates,
+    )
+
+    assert handled is True
+    assert invocation == [(active_delegates, {"root": "r"}, handler.connection)]
+    assert calls == [(("r", None), {
+        "mode": "summary", "limit": 8, "offset": 0, "base": None, "head": "HEAD",
+        "task_id": "", "expected_revision": None, "current_observed_change_set_id": None,
+        "continuation_revision": None, "continuation_token": None, "cancel_event": cancel_event,
+    })]
+
+
+def test_split_changes_rejects_disconnect_cancellation_without_runtime_support():
+    app, calls = _app(services={"split_changes": lambda *args, **kwargs: calls.append((args, kwargs))})
+    handler = Handler()
+    handler.headers = {"X-LocalAI-Cancel-On-Disconnect": "1"}
+    handler.connection = object()
+
+    handled = handle_post_repository_analysis(
+        handler, {"root": "r"}, ("post_repo_split_changes_1",), app,
+    )
+
+    assert handled is True
+    assert calls == []
+    assert handler.responses == [(503, {
+        "success": False,
+        "error": "disconnect cancellation is unavailable",
+        "error_code": "disconnect_cancellation_unavailable",
+        "terminal": True,
+        "retryable": False,
+    })]
+
+
+def test_split_changes_extracted_handler_rejects_non_object_payload():
+    app, calls = _app()
+    handler = Handler()
+
+    handled = handle_post_repository_analysis(handler, ["not-an-object"], ("post_repo_split_changes_1",), app)
+
+    assert handled is True
+    assert calls == []
+    assert handler.responses == [(400, {
+        "success": False, "error": "split_changes request must be an object",
+        "terminal": True, "retryable": False,
+    })]
 
 
 @pytest.mark.parametrize(("route_id", "payload", "expected_call"), [
@@ -101,6 +193,42 @@ def test_deterministic_routes_preserve_arguments_and_response(route_id, payload,
     assert handler.responses == [(200, {"route": expected_call[0]})]
 
 
+@pytest.mark.parametrize("route_id", [
+    "post_git_status_1", "post_git_diff_1", "post_repo_split_changes_1",
+])
+def test_git_analysis_routes_use_service_http_error_status(route_id):
+    error = {
+        "success": False, "error": "snapshot is stale", "error_code": "stale_snapshot",
+        "status_code": 409, "terminal": True, "retryable": False,
+    }
+    app, _calls = _app()
+    app.deterministic.git_status = lambda _root: error
+    app.services.git_diff = lambda *_args, **_kwargs: error
+    app.services.split_changes = lambda *_args, **_kwargs: error
+    handler = Handler()
+
+    assert handle_post_repository_analysis(handler, {"root": "r"}, (route_id,), app) is True
+
+    assert handler.responses == [(409, error)]
+
+
+@pytest.mark.parametrize("status_code", [True, 399, 600, "409"])
+@pytest.mark.parametrize("route_id", [
+    "post_git_status_1", "post_git_diff_1", "post_repo_split_changes_1",
+])
+def test_git_analysis_routes_ignore_invalid_service_http_status(route_id, status_code):
+    result = {"success": False, "error": "service failure", "status_code": status_code}
+    app, _calls = _app()
+    app.deterministic.git_status = lambda _root: result
+    app.services.git_diff = lambda *_args, **_kwargs: result
+    app.services.split_changes = lambda *_args, **_kwargs: result
+    handler = Handler()
+
+    assert handle_post_repository_analysis(handler, {"root": "r"}, (route_id,), app) is True
+
+    assert handler.responses == [(200, result)]
+
+
 def test_disabled_engine_returns_explicit_failure_body():
     app, calls = _app(enabled=False)
     handler = Handler()
@@ -108,6 +236,21 @@ def test_disabled_engine_returns_explicit_failure_body():
     assert handled is True
     assert calls == []
     assert handler.responses == [(200, {"success": False, "error": "deterministic engine disabled"})]
+
+
+def test_split_changes_http_adapter_defaults_to_summary_mode():
+    calls = []
+    app, _ = _app(services={
+        "split_changes": lambda *args, **kwargs: calls.append((args, kwargs)) or {"success": True},
+    })
+
+    handled = handle_post_repository_analysis(
+        Handler(), {"root": "r", "changed_paths": ["src/a.py"]},
+        ("post_repo_split_changes_1",), app,
+    )
+
+    assert handled is True
+    assert calls[0][1]["mode"] == "summary"
 
 
 @pytest.mark.parametrize(("field", "value"), [

@@ -78,7 +78,7 @@ def test_live_benchmark_reports_progress_after_each_request(monkeypatch, capsys)
     }))
     case = {"id": "progress-case", "query": "repo_search", "language": "en",
             "expected_paths": ["src/local_ai_hub/services.py"], "negative": False,
-            "evidence": [{"path": "src/local_ai_hub/services.py", "anchor": "def repo_search("}]}
+            "evidence": [{"path": "src/local_ai_hub/services.py", "anchor": "class LocalAIServices("}]}
 
     result = benchmark_live_search.run(root=ROOT, modes=("lexical",), repeats=1, cases=[case], progress=True)
 

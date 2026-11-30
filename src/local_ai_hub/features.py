@@ -99,7 +99,11 @@ class FeatureSet:
         # Code-intelligence backends
         self.code_intelligence: bool = self.repo and bool(feat.get("code_intelligence", True)) and bool(ci.get("enabled", True))
         self.serena: bool = self.code_intelligence and bool(ci.get("serena_enabled", True))
+<<<<<<< HEAD
         # Preprocessing & Subagents & Agent OS & Laya
+=======
+        # Preprocessing, subagents, Agent OS and Laya
+>>>>>>> origin/feat/git-change-intelligence
         self.preprocessing: bool = self.repo and bool(feat.get("preprocessing", True)) and bool(prep.get("enabled", True))
         self.subagents: bool = self.tasks and bool(feat.get("subagents", True)) and bool(sub.get("enabled", True))
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))
@@ -322,7 +326,7 @@ class FeatureSet:
             lines.append("- `local_ai_repo`: every non-trivial repo task; indexed lookup first, adaptive context for evidence gaps, targeted checks after changes.")
         if repo and self.search_summaries:
             lines.append("- Search summaries: use `summarize_results=true` only if the connected MCP schema exposes it.")
-        if repo & {"patch", "revert", "batch_replace", "ast_refactor", "generate_tests", "generate_tests_for_diff", "generate_mocks", "generate_types", "type_stubs", "synthesize_rules", "synthesize_commit", "split_changes", "resolve_imports", "delegate"}:
+        if repo & {"patch", "revert", "batch_replace", "ast_refactor", "generate_tests", "generate_tests_for_diff", "generate_mocks", "generate_types", "type_stubs", "synthesize_rules", "split_changes", "resolve_imports", "delegate"}:
             lines.append("- `local_ai_repo` generation/mutation: explicit scoped requests only; preserve approval/review gates.")
         if repo & {"preprocess", "preprocess_status", "preprocess_refresh", "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister"}:
             lines.append("- `local_ai_repo` preprocessing: register unindexed roots once; maintenance actions only on request, never retries.")

@@ -539,6 +539,7 @@ def runtime_override_path(config_path: str | os.PathLike[str]) -> Path:
     return path.with_name("config.runtime.toml")
 
 
+<<<<<<< HEAD
 def runtime_override_revision(config_path: str | os.PathLike[str]) -> str:
     target = runtime_override_path(config_path)
     return hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
@@ -554,6 +555,10 @@ def save_runtime_overrides(
         or any(char not in "0123456789abcdef" for char in expected_revision)
     ):
         raise ConfigError("runtime override revision is invalid")
+=======
+def save_runtime_overrides(config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False) -> Path:
+    """Atomically persist desktop-managed overrides without rewriting config.toml."""
+>>>>>>> origin/feat/git-change-intelligence
     target = runtime_override_path(config_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_update(target):

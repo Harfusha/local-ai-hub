@@ -129,7 +129,7 @@ def test_unsupported_tool_result_is_terminal_for_native_fallback(monkeypatch, tm
     monkeypatch.setattr(mcp_server, "_classify_mcp_operation", lambda *args: ("task", False))
     monkeypatch.setattr(mcp_server, "operational_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda cfg: True)
-    monkeypatch.setattr(mcp_server, "_agent_output", lambda value, *args: value)
+    monkeypatch.setattr(mcp_server, "_agent_output", lambda value, *args, **kwargs: value)
     monkeypatch.setattr(mcp_server, "validate_operation_output", lambda *args: None)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
@@ -152,7 +152,7 @@ def test_successful_tool_preserves_identity_until_deferred_wire_accounting(monke
     monkeypatch.setattr(mcp_server, "_classify_mcp_operation", lambda *args: ("task", False))
     monkeypatch.setattr(mcp_server, "operational_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda cfg: True)
-    monkeypatch.setattr(mcp_server, "_agent_output", lambda value, *args: value)
+    monkeypatch.setattr(mcp_server, "_agent_output", lambda value, *args, **kwargs: value)
     monkeypatch.setattr(mcp_server, "validate_operation_output", lambda *args: None)
 
     @mcp_server._instrumented_tool()
@@ -190,8 +190,12 @@ def test_direct_and_http_accounting_share_one_endpoint_event(tmp_path, monkeypat
 
     state = tmp_path / "state"
     config = tmp_path / "config.toml"
+<<<<<<< HEAD
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
                       '[observability]\nenabled = true\n[telemetry]\nmode = "full"\n', encoding="utf-8")
+=======
+    config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n[telemetry]\nmode = "full"\n', encoding="utf-8")
+>>>>>>> origin/feat/git-change-intelligence
     app = LocalAIApp(str(config))
     previous = http_server.APP
     http_server.APP = app
@@ -239,8 +243,12 @@ def test_actual_mcp_call_and_http_report_count_once_without_inference(tmp_path, 
     config = tmp_path / "config.toml"
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
                       f'[security]\nallowed_roots = ["{root.as_posix()}"]\n'
+<<<<<<< HEAD
                       '[ollama]\nenabled = false\n[observability]\nenabled = true\n'
                       '[telemetry]\nmode = "full"\n', encoding="utf-8")
+=======
+                      '[ollama]\nenabled = false\n[observability]\nenabled = true\n[telemetry]\nmode = "full"\n', encoding="utf-8")
+>>>>>>> origin/feat/git-change-intelligence
     app = LocalAIApp(str(config))
     previous = http_server.APP
     http_server.APP = app
@@ -337,7 +345,11 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
     try:
         def call(model):
             return asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "second_opinion",
+<<<<<<< HEAD
                 "question": "Check this conclusion", "candidate": "A bounded candidate", "model": model, "complexity": "fast",
+=======
+                    "question": "Check this conclusion", "candidate": "A bounded candidate", "model": model, "complexity": "fast",
+>>>>>>> origin/feat/git-change-intelligence
                 "max_response_tokens": 1600}))[1]
         allowed = call("qwen2.5-coder:7b")
         assert allowed["success"] is True, allowed.get("error", allowed)

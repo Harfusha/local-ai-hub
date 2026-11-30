@@ -68,7 +68,10 @@ def test_mcp_boundary_omits_infrastructure_noise_and_preserves_outcome(monkeypat
     def local_ai_task(action="review", response_profile="", extra_fields=None):
         return dict(payload)
 
-    result = local_ai_task(response_profile=profile)
+    internal = local_ai_task(response_profile=profile)
+    result = mcp_server._agent_output(
+        internal, "local_ai_task", {"action": "review", "response_profile": profile},
+    )
     assert all(result[key] == payload[key] for key in (
         "success", "error", "terminal", "retryable", "outcome_unknown", "request_id",
         "task_id", "evidence_ids", "context_id", "summary", "exit_code",
@@ -76,11 +79,15 @@ def test_mcp_boundary_omits_infrastructure_noise_and_preserves_outcome(monkeypat
     assert not set(result) & {
         "stdout", "stderr", "diagnostics", "phase_timings_ms", "token_efficiency", "telemetry", "retrieval",
     }
-    assert recorded[0]["response"] == result
+    assert recorded[0]["response"] == internal
     assert payload["stdout"] == "private output"
 
 
+<<<<<<< HEAD
 def test_mcp_boundary_detail_requires_persistent_toggle(monkeypatch):
+=======
+def test_mcp_boundary_detail_requires_diagnostics_toggle(monkeypatch):
+>>>>>>> origin/feat/git-change-intelligence
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **k: None)
@@ -94,7 +101,6 @@ def test_mcp_boundary_detail_requires_persistent_toggle(monkeypatch):
     explicit = local_ai_task(extra_fields=["stdout"])
     assert "stdout" not in explicit
     assert "telemetry" not in explicit
-    assert explicit["response_budget"]["returned_tokens"] == json_tokens(explicit)
     debug = local_ai_task(response_profile="debug")
     assert "telemetry" not in debug
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "full"}})

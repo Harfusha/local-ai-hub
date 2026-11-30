@@ -7,7 +7,11 @@ Confirms that:
    - Board view / Kanban (plan_board_view)
    - Session briefing (session_briefing)
    - Context compilation (ContextCompiler / context_compile)
+<<<<<<< HEAD
 3. Legacy SQLite board state is read only by the update-time archive migration.
+=======
+3. Update migration preserves legacy board data without leaving a runtime importer.
+>>>>>>> origin/feat/git-change-intelligence
 4. Agent OS task checkpoints immediately synchronize to the bound plan task.
 """
 
@@ -254,7 +258,12 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
     assert "crash recovery" in spec_path.read_text(encoding="utf-8")
 
 
+<<<<<<< HEAD
 def test_update_migrates_legacy_board_without_runtime_adoption(repo_env):
+=======
+def test_legacy_board_migration_has_no_runtime_importer(repo_env):
+    """The update archives old rows; normal runtime exposes no legacy import path."""
+>>>>>>> origin/feat/git-change-intelligence
     root, state_dir, db_path, task_db_path = repo_env
     db_path = state_dir / "agent_board.sqlite"
     now = time.time()
@@ -283,6 +292,7 @@ def test_update_migrates_legacy_board_without_runtime_adoption(repo_env):
             ],
         )
 
+<<<<<<< HEAD
     # Legacy data is read only by the update migration and remains archived.
     migrate_legacy_board_database(state_dir)
     from local_ai_hub.legacy_board_archive import read_legacy_board_archive
@@ -290,6 +300,20 @@ def test_update_migrates_legacy_board_without_runtime_adoption(repo_env):
     assert not db_path.exists()
     assert len(read_legacy_board_archive(state_dir)) == 2
     assert not hasattr(make_services(state_dir), "plan_adopt_legacy_board")
+=======
+    # Update migration preserves rows in the update archive and removes SQLite.
+    migrate_legacy_board_database(state_dir)
+    services = make_services(state_dir)
+    assert not hasattr(services, "plan_adopt_legacy_board")
+    assert not hasattr(RepoPlanWorkspace(str(root)), "adopt_legacy_board_items")
+    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
+    from local_ai_hub.client import HubClient
+    assert not db_path.exists()
+    assert not hasattr(HubClient, "adopt_legacy_board")
+    assert [item["item_id"] for item in read_legacy_board_archive(state_dir)] == ["legacy-1", "legacy-2"]
+    assert (state_dir / ARCHIVE_NAME).is_file()
+    assert not (root / ".local-ai-hub" / "plans" / "plan_migrated.plan.json").exists()
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def test_all_public_plan_http_paths_are_registered():
@@ -303,3 +327,4 @@ def test_all_public_plan_http_paths_are_registered():
     )
     for action in actions:
         assert select_http_routes("POST", f"/api/coord/{action}")
+    assert not select_http_routes("POST", "/api/coord/plan_adopt_legacy_board")

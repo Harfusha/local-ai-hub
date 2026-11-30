@@ -2,10 +2,14 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import test from "node:test"
 <<<<<<< HEAD
+<<<<<<< HEAD
 import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 =======
 import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 >>>>>>> origin/feat/native-desktop-hub
+=======
+import { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, selectHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
+>>>>>>> origin/feat/git-change-intelligence
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
@@ -24,6 +28,7 @@ test("OpenCode extension leaves Hub tool transport to the native MCP client when
   assert.equal(usesNativeMcp({}), false)
 })
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 test("OpenCode adds the canonical root to explicit Hub model requests", async () => {
   const request = new Request("http://127.0.0.1:11435/api/chat/completions", {
@@ -136,6 +141,8 @@ test("managed OpenCode context hook gives accurate static guidance without proje
   assert.equal(event.system.some(part => part.text.includes("Laya")), false)
 })
 
+=======
+>>>>>>> origin/feat/git-change-intelligence
 test("managed MCP pipe retries pre-connect pipe races, then completes one authenticated request", async () => {
   const secret = "ab".repeat(32)
   const server = {
@@ -280,6 +287,10 @@ test("OpenCode adds Laya guidance only when Hub tools are available", () => {
   assert.equal(appendHubContextGuidance(event), true)
   assert.match(event.system.at(-1).text, /Laya output as advisory/)
   assert.match(event.system.at(-1).text, /host permissions/)
+  assert.match(event.system.at(-1).text, /Git Change Intelligence/)
+  assert.match(event.system.at(-1).text, /split_changes/)
+  assert.match(event.system.at(-1).text, /authorship unknown/)
+  assert.match(event.system.at(-1).text, /exact-tree verification/)
   assert.equal(appendHubContextGuidance(event), false)
   assert.equal(appendHubContextGuidance({ system: [], tools: { read: {} } }), false)
 })

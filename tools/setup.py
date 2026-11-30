@@ -86,6 +86,7 @@ if _update_transaction_spec is None or _update_transaction_spec.loader is None:
 _update_transaction_module = importlib.util.module_from_spec(_update_transaction_spec)
 _update_transaction_spec.loader.exec_module(_update_transaction_module)
 replace_install_payload = _update_transaction_module.replace_install_payload
+RETIRED_INSTALL_FILES = _update_transaction_module.RETIRED_INSTALL_FILES
 stop_existing_runtime = _update_transaction_module.stop_existing_runtime
 installation_update_lock = _update_transaction_module.installation_update_lock
 _setup_wizard_spec = importlib.util.spec_from_file_location("_local_ai_hub_setup_wizard", Path(__file__).with_name("setup_wizard.py"))
@@ -344,8 +345,10 @@ def copy_install_tree(
     before_commit: Callable[[], tuple[bool, str]] | None = None,
     after_swap: Callable[[], tuple[bool, str]] | None = None,
 ) -> bool:
+    retired, retired_digests = _update_transaction_module.legacy_dashboard_manifests(install_dir)
     success, detail = replace_install_payload(
         UPDATE_SOURCE_ROOT, install_dir, config_source, _update_transaction_module.PAYLOAD_FILES,
+        retired_files=(*RETIRED_INSTALL_FILES, *retired), retired_file_digests=retired_digests,
         before_commit=before_commit, after_swap=after_swap,
     )
     log(detail if success else f"ERROR: {detail}")
@@ -2336,10 +2339,10 @@ def generate_provider_plugin_skills() -> None:
 
 
 def sync_packaged_defaults(root: Path | None = None) -> bool:
-    """Copy the repository defaults into the package, which ships that file at runtime."""
-    source_root = (root or SOURCE_ROOT).resolve()
-    repository_defaults = source_root / "defaults.toml"
-    packaged_defaults = source_root / "src" / "local_ai_hub" / "defaults.toml"
+    """Copy canonical repository defaults into the selected package tree."""
+    package_root = (root or SOURCE_ROOT).resolve()
+    repository_defaults = SOURCE_ROOT / "defaults.toml"
+    packaged_defaults = package_root / "src" / "local_ai_hub" / "defaults.toml"
     if repository_defaults.is_symlink() or packaged_defaults.is_symlink():
         raise RuntimeError("Refusing to synchronize defaults through a symbolic link")
     try:
@@ -2548,10 +2551,19 @@ def _remove_duplicate_antigravity_hooks(path: Path, backup_enabled: bool) -> boo
     ]
     # Recognize the previous exact Hub-owned hook shape so it can be safely
     # removed when the native plugin becomes active after this upgrade.
+<<<<<<< HEAD
     for runner in (f'"{current_runner}"', current_runner, legacy_runner):
         config = _antigravity_hook_config(runner)
         config["PostToolUse"][0]["matcher"] = "edit_file|write_file"
         generated_configs.append(config)
+=======
+    for config in list(generated_configs):
+        import copy
+
+        legacy = copy.deepcopy(config)
+        legacy["PostToolUse"][0]["matcher"] = "edit_file|write_file"
+        generated_configs.append(legacy)
+>>>>>>> origin/feat/git-change-intelligence
     # Earlier releases emitted only the narrow PreToolUse policy.
     generated_configs.append({
         "enabled": True,
@@ -4252,13 +4264,20 @@ def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> None:
+<<<<<<< HEAD
     if install_dir.resolve() == SOURCE_ROOT.resolve():
         sync_packaged_defaults()
     else:
+=======
+    source_install = install_dir.resolve() == SOURCE_ROOT.resolve()
+    if source_install:
+        sync_packaged_defaults(SOURCE_ROOT)
+    elif (install_dir / "src" / "local_ai_hub").is_dir():
+>>>>>>> origin/feat/git-change-intelligence
         sync_packaged_defaults(install_dir)
     write_all_generated(cfg, install_dir, hub_python, serena)
-    sync_generated_prompt_policies()
-    if install_dir.resolve() == SOURCE_ROOT.resolve():
+    if source_install:
+        sync_generated_prompt_policies(SOURCE_ROOT)
         generate_provider_plugin_skills()
     log(f"Dynamic skill, manifests, and schemas generated: {install_dir / 'generated'}")
 
@@ -5144,7 +5163,10 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
             write_all_generated(cfg, install_dir, hub_python)
-            sync_packaged_defaults(install_dir)
+            # Generate-only supports a fresh output directory, not just an installed checkout.
+            # Synchronize package defaults only when the actual package exists there.
+            if (install_dir / "src" / "local_ai_hub").is_dir():
+                sync_packaged_defaults(install_dir)
         if not args.skip_agent_config and bool(cfg.get("setup", {}).get("install_agent_configs", True)):
             for manual_action in configure_agents(
                 install_dir, hub_python, None, cfg,

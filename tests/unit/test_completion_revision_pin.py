@@ -57,9 +57,14 @@ def test_completion_revision_pin_http_contract(
     project_root.mkdir()
     config = tmp_path / "config.toml"
     config.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nstate_dir = "{state_dir.as_posix()}"\n'
         "[agent_state]\nenabled = true\n[prewarm]\nenabled = false\n",
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nstate_dir = "{state_dir.as_posix()}"\n'
+        "[agent_state]\nenabled = true\n[prewarm]\nenabled = false\n"),
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))

@@ -51,9 +51,9 @@ from .sqlite_support import (
 )
 from .worktrees import discover_worktree_roots  # noqa: F401
 from .preprocess_lexical import (
-    LEGACY_FTS, SHARED_FTS_ROWS, advance_fts_migration, delete_fts_rows, fts_layout, has_retired_fts,  # noqa: F401
+    SHARED_FTS_ROWS, advance_fts_migration, delete_fts_rows, fts_layout, has_retired_fts,  # noqa: F401
     has_canonical_shared_fts as has_canonical_shared_fts,
-    initialize_fts_rows, insert_fts_rows, writable_fts_layout,  # noqa: F401
+    initialize_fts_rows, insert_fts_rows, require_canonical_fts_layout, writable_fts_layout,  # noqa: F401
 )
 from .preprocess_write_actor import WriteQueueTimeout  # noqa: F401
 from .process_utils import (
@@ -435,6 +435,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._watch_extensions_cache: dict[str, tuple[tuple[Any, ...], set[str]]] = {}
         self._dirty_paths: dict[str, set[str]] = {}
         self._watch_revisions: dict[str, int] = {}
+        self._recent_watch_events: dict[tuple[str, str], tuple[float, str]] = {}
         # CPU hashing/lexical work reuses one bounded pool instead of creating and
         # destroying worker threads on every preprocessing micro-step.
         self._cpu_pool = ThreadPoolExecutor(
@@ -647,7 +648,6 @@ __all__ = [
     'Any',
     'CARD_SCHEMA',
     'FILE_CARD_PROMPT_VERSION',
-    'LEGACY_FTS',
     'MODULE_SCHEMA',
     'NamedTuple',
     'PREPROCESS_ANALYZER_VERSION',
@@ -703,6 +703,7 @@ __all__ = [
     'initialize_fts_rows',
     'initialize_wal',
     'insert_fts_rows',
+    'require_canonical_fts_layout',
     'is_busy_error',
     'is_rooted_path',
     'is_safe_path',

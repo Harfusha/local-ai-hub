@@ -250,7 +250,12 @@ def test_first_mcp_status_starts_and_reaps_real_hub_entrypoint(tmp_path: Path) -
 
     config_path = tmp_path / "isolated-hub.toml"
     config_path.write_text(
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind="127.0.0.1"\nport={port}\nstate_dir={json.dumps(state_dir.as_posix())}\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'[server]\nbind="127.0.0.1"\nport={port}\nstate_dir={json.dumps(state_dir.as_posix())}\n'
+>>>>>>> origin/feat/git-change-intelligence
         "max_concurrent_requests=8\n"
         "[client]\nstartup_wait_seconds=30\nstartup_poll_seconds=0.05\n"
         "health_timeout_seconds=0.25\nmax_request_timeout_seconds=38\n"

@@ -259,6 +259,8 @@ def test_post_failure_diagnostics_keep_stack_without_request_secrets(monkeypatch
         _claim_recovery=lambda *args: True,
         _finish_debug_trace=lambda *args, **kwargs: None,
         _close_trace_context=lambda: None,
+        _handle_telemetry_post=lambda *args, **kwargs: False,
+        _async_delivery=lambda *args, **kwargs: None,
         _send=lambda status, payload: responses.append((status, payload)),
         dispatch_failure=dispatch_failure,
     )

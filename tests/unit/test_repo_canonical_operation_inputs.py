@@ -120,3 +120,35 @@ def test_repo_canonical_operation_dispatch_payloads(
         assert calls[0][1]["root"] == str(tmp_path)
         assert calls[0][1][payload_key].endswith("profile.prof")
 
+
+@pytest.mark.parametrize(("mode", "continuation_fields", "response_field", "response_value"), [
+    ("summary", {"continuation_token": "c" * 32}, "continuation_token", "g" * 32),
+    ("delta", {
+        "expected_revision": "f" * 64,
+        "current_observed_change_set_id": "d" * 64,
+        "continuation_revision": "e" * 64,
+    }, "continuation_revision", "h" * 64),
+])
+def test_split_changes_mcp_forwards_continuation_identity(
+    mode, continuation_fields, response_field, response_value, monkeypatch, tmp_path,
+):
+    _make_repo_active(monkeypatch)
+    calls = []
+
+    class DummyClient:
+        def post(self, path, payload, **kwargs):
+            calls.append((path, payload))
+            return {"success": True, response_field: response_value}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    result = mcp_server._local_ai_repo_impl(
+        action="split_changes", root=str(tmp_path), mode=mode, **continuation_fields,
+    )
+
+    assert result["success"] is True
+    assert calls == [("/api/repo/split_changes", {
+        "root": str(tmp_path), "changed_paths": None, "mode": mode, "limit": 8,
+        "offset": 0, **continuation_fields,
+    })]
+    assert result[response_field] == response_value
+

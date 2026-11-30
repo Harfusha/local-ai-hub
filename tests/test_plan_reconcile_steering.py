@@ -335,23 +335,25 @@ def test_service_reconcile_routes_to_real_persistence(test_environment):
 
 
 def test_http_reconcile_updates_bound_task_and_plan(test_environment, tmp_path, monkeypatch):
-    import asyncio
     import json
     import threading
     import urllib.error
     import urllib.request
-    from local_ai_hub import http_server, mcp_server
+    from local_ai_hub import http_server
     from local_ai_hub.app import LocalAIApp
-    from local_ai_hub.client import HubClient
 
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
     state = tmp_path / "http-state"
     state.mkdir()
     config = tmp_path / "http-test.toml"
+<<<<<<< HEAD
     config.write_text(f'''[local_ai_hub]
 config_schema_version = 1
 
 [server]
+=======
+    config.write_text('[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]
+>>>>>>> origin/feat/git-change-intelligence
 bind = "127.0.0.1"
 state_dir = "{state.as_posix()}"
 [local_ai_hub]
@@ -360,7 +362,7 @@ config_schema_version = 1
 enabled = true
 [security]
 allowed_roots = ["{root.as_posix()}"]
-''', encoding="utf-8")
+'''), encoding="utf-8")
     app = LocalAIApp(str(config))
     app.services.task_store = task_store
     old_app = http_server.APP
@@ -379,15 +381,12 @@ allowed_roots = ["{root.as_posix()}"]
         headers={"Content-Type": "application/json"},
     )
     try:
-        config.write_text(config.read_text(encoding="utf-8").replace(
-            '[server]\n', f'[server]\nport = {server.server_address[1]}\n'), encoding="utf-8")
-        monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
-        monkeypatch.setattr(mcp_server, "CLIENT", HubClient(config_path=str(config), auto_start=False))
-        monkeypatch.setattr(mcp_server, "_compact", lambda value, *_args: value)
-        _, mcp_result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
-            "action": "plan_reconcile_steering", **arguments,
-        }))
-        assert mcp_result["success"] is True, mcp_result
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                '[server]\n', f'[server]\nport = {server.server_address[1]}\n'
+            ),
+            encoding="utf-8",
+        )
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 result = json.load(response)

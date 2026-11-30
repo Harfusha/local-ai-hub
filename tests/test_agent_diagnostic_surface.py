@@ -30,10 +30,52 @@ def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics()
     projected = project_agent_response(result, enabled=False)
     assert projected == {
         key: value for key, value in result.items()
+<<<<<<< HEAD
         if key not in {"request_id", "_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
+=======
+        if key not in {"response_budget", "_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
+>>>>>>> origin/feat/git-change-intelligence
     } | {"results": [{"path": "a.py", "line": 7}]}
     assert projected["duration_ms"] == 12.5
     assert result["results"][0]["model_debug"] == "hidden"
+
+
+def test_checkpoint_projection_keeps_safe_empty_fields_and_hides_heartbeat():
+    result = {
+        "success": True,
+        "task": {
+            "heartbeat_expires_at": 123.0,
+            "checkpoint": {"blockers": [], "state_data_omitted": ["private"]},
+        },
+    }
+    assert project_agent_response(result, enabled=False) == {
+        "success": True,
+        "task": {"checkpoint": {"blockers": [], "state_data_omitted": ["private"]}},
+    }
+
+
+def test_budget_rejection_keeps_only_safe_required_token_counts():
+    result = {
+        "success": False,
+        "error_code": "response_budget_too_small",
+        "response_budget": {
+            "requested_tokens": 1,
+            "required_tokens": 24,
+            "unit": "estimated_tokens",
+            "baseline_evidence_id": "private-baseline",
+            "returned_tokens": 0,
+        },
+    }
+
+    assert project_agent_response(result, enabled=False) == {
+        "success": False,
+        "error_code": "response_budget_too_small",
+        "response_budget": {
+            "requested_tokens": 1,
+            "required_tokens": 24,
+            "unit": "estimated_tokens",
+        },
+    }
 
 
 def test_request_history_keeps_latency_when_detailed_diagnostics_are_disabled():
@@ -150,7 +192,7 @@ def test_runtime_reset_does_not_restore_a_stale_startup_true(tmp_path):
 
 
 @pytest.mark.parametrize("enabled", [False, None, "true", 1])
-def test_dashboard_gate_requires_explicit_boolean_true(enabled):
+def test_diagnostics_gate_requires_explicit_boolean_true(enabled):
     assert detailed_diagnostics_enabled({}, store=SimpleNamespace(enabled=enabled)) is False
 
 
@@ -164,7 +206,7 @@ def test_live_store_is_authoritative_over_startup_config():
     {}, {"response_profile": "debug"}, {"extra_fields": ["telemetry", "raw_model_output"]},
     {"action": "diagnostics"},
 ])
-def test_mcp_callers_cannot_override_disabled_dashboard_diagnostics(monkeypatch, arguments):
+def test_mcp_callers_cannot_override_disabled_diagnostics(monkeypatch, arguments):
     from local_ai_hub import mcp_server
 
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
@@ -269,7 +311,10 @@ def test_http_filters_wire_only_and_keeps_full_local_trace(monkeypatch, enabled)
     assert ("phase_timings_ms" in wire) is enabled
     assert wire["text"] == "answer"
     from local_ai_hub.token_accounting import json_tokens
-    assert wire["response_budget"]["returned_tokens"] == json_tokens(wire)
+    if enabled:
+        assert wire["response_budget"]["returned_tokens"] == json_tokens(wire)
+    else:
+        assert "response_budget" not in wire
     assert recorded == [original]
 
 

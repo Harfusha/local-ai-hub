@@ -44,8 +44,13 @@ def prep(tmp_path):
         con.executescript("""
             CREATE TABLE file_refs (
                 root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER,
+<<<<<<< HEAD
                 rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL
                 , centrality_score REAL NOT NULL DEFAULT 0
+=======
+                rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL,
+                centrality_score REAL DEFAULT 0
+>>>>>>> origin/feat/git-change-intelligence
             );
             CREATE TABLE file_refs_revision (root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE source_index (root TEXT, path TEXT, content_hash TEXT, text TEXT);
@@ -77,11 +82,11 @@ def add_completed_project(prep, root, workspace="repo-workspace"):
                 root TEXT PRIMARY KEY, workspace TEXT, status TEXT, phase TEXT,
                 paused INTEGER, retry_after REAL, next_check_at REAL,
                 updated_at REAL, generation INTEGER, force_refresh INTEGER,
-                last_requested_at REAL
+                last_requested_at REAL, last_error TEXT
             )"""
         )
         con.execute(
-            "INSERT INTO projects VALUES(?, ?, 'complete', 'complete', 0, 0, 0, 0, 7, 0, 0)",
+            "INSERT INTO projects(root,workspace,status,phase,paused,retry_after,next_check_at,updated_at,generation,force_refresh,last_requested_at) VALUES(?, ?, 'complete', 'complete', 0, 0, 0, 0, 7, 0, 0)",
             (root, workspace),
         )
         con.execute(

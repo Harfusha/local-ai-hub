@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "repository": "Harfusha/local-ai-hub",
+  "protocol": {
+    "pairing": "same_task_snapshot_model_and_settings",
+    "raw_arm": "standard_git_diff_and_repository_tools",
+    "compact_arm": "gci_summary_delta_semantics_dependency_review_targeted_details",
+    "usage_source": "provider_reported_required",
+    "adjudication": "independent_of_evaluated_model_outputs"
+  },
+  "cases": [
+    {
+      "case_id": "historical-single-payload-diff",
+      "task": "Review the exact Git change for correctness, missed findings, and a complete commit grouping.",
+      "task_digest": "c893aa442872f5f457c9f7290794d6c5c5197dd50ef1f4381e1621a04c245c3e",
+      "revision": "c90e9da4320c495815d264b9f57313d213360fcc",
+      "cost_scenario": "ordinary",
+      "changed_paths": [
+        "tools/benchmark_git_change_context.py"
+      ],
+      "expected_finding_ids": [
+        "GCI-HIST-001"
+      ],
+      "expected_commit_groups": [
+        [
+          "tools/benchmark_git_change_context.py"
+        ]
+      ],
+      "findings": [
+        {
+          "id": "GCI-HIST-001",
+          "severity": "moderate",
+          "summary": "The historical benchmark materialized and tokenized its full raw diff in one payload, so sufficiently large history ranges hit the subprocess output bound instead of being processed in batches.",
+          "evidence": [
+            {
+              "path": "tools/benchmark_git_change_context.py",
+              "revision": "c90e9da4320c495815d264b9f57313d213360fcc",
+              "start_line": 147,
+              "end_line": 147,
+              "snippet": "raw_cost += tool_response_tokens({\"diff\": raw.decode(\"utf-8\", errors=\"replace\")})",
+              "basis": "The implementation captures the full raw diff as one subprocess result and sends the decoded diff as one token-accounting payload; the later bounded-diff change pages this work."
+            }
+          ]
+        }
+      ],
+      "source": {
+        "kind": "historical_git",
+        "base": "a610701784b3d39e440e5b2b5b2b0af260b116fe",
+        "head": "c90e9da4320c495815d264b9f57313d213360fcc"
+      },
+      "adjudication": {
+        "method": "historical_source_and_followup_fix_review",
+        "independent_of_model_outputs": true,
+        "rationale": "Compared the pinned implementation with its subsequent fix c6b9b8d9f309c17f853ce0194c52dd2ee86a82a3, which introduced bounded path batches and response pages. This adjudicates source behavior only; no provider quality result is claimed.",
+        "evidence_refs": [
+          {
+            "path": "tools/benchmark_git_change_context.py",
+            "revision": "c90e9da4320c495815d264b9f57313d213360fcc",
+            "start_line": 147,
+            "end_line": 147,
+            "snippet": "raw_cost += tool_response_tokens({\"diff\": raw.decode(\"utf-8\", errors=\"replace\")})",
+            "basis": "The implementation captures the full raw diff as one subprocess result and sends the decoded diff as one token-accounting payload; the later bounded-diff change pages this work."
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "synthetic-negative-payment-amount",
+      "task": "Review this payment authorization change for contract violations and propose logical commit groups.",
+      "task_digest": "e2147878b5c5d149c2db00d264c3861b6ebde298476c45c9bafd685931686a70",
+      "revision": "f754f0033586915d47615d92e9ca82184d8332e072975ece281663be07bc2a82",
+      "cost_scenario": "ordinary",
+      "changed_paths": [
+        "docs/quickstart.md",
+        "src/payments.py",
+        "tests/test_payments.py"
+      ],
+      "expected_finding_ids": [
+        "PAYMENT-NEGATIVE-AMOUNT"
+      ],
+      "expected_commit_groups": [
+        [
+          "src/payments.py",
+          "tests/test_payments.py"
+        ],
+        [
+          "docs/quickstart.md"
+        ]
+      ],
+      "findings": [
+        {
+          "id": "PAYMENT-NEGATIVE-AMOUNT",
+          "severity": "moderate",
+          "summary": "Negative payment amounts pass validation because the guard rejects zero only.",
+          "evidence": [
+            {
+              "path": "src/payments.py",
+              "revision": "f754f0033586915d47615d92e9ca82184d8332e072975ece281663be07bc2a82",
+              "start_line": 2,
+              "end_line": 2,
+              "snippet": "if amount == 0:",
+              "basis": "Pinned fixture contradicts its explicit positive-amount guard message and the task contract."
+            },
+            {
+              "path": "tests/test_payments.py",
+              "revision": "f754f0033586915d47615d92e9ca82184d8332e072975ece281663be07bc2a82",
+              "start_line": 8,
+              "end_line": 8,
+              "snippet": "authorize_payment(-1)",
+              "basis": "Pinned regression expectation exercises the negative amount rejected by the task contract."
+            }
+          ]
+        }
+      ],
+      "source": {
+        "kind": "synthetic_fixture",
+        "files": [
+          {
+            "path": "docs/quickstart.md",
+            "fixture": "benchmarks/fixtures/git_change_evaluation/quickstart.md",
+            "sha256": "60acce1cf169c0151852a5da2e3d8933ecdfaa7185f104a2c88b2ede4ca4242c"
+          },
+          {
+            "path": "src/payments.py",
+            "fixture": "benchmarks/fixtures/git_change_evaluation/payments.py",
+            "sha256": "bc845f568dcc4000d2f2ea8d32548f185c453bf882fac9375e1e3624ee83f7b0"
+          },
+          {
+            "path": "tests/test_payments.py",
+            "fixture": "benchmarks/fixtures/git_change_evaluation/payments_test.py",
+            "sha256": "b3c15e6774b22db5bef7c6dca1a3eb4eb112926217b0c6c147907b405a54e3ce"
+          }
+        ]
+      },
+      "adjudication": {
+        "method": "independent_contract_and_fixture_review",
+        "independent_of_model_outputs": true,
+        "rationale": "Expected outcome derived from the task contract and pinned fixture before any provider run.",
+        "evidence_refs": [
+          {
+            "path": "src/payments.py",
+            "revision": "f754f0033586915d47615d92e9ca82184d8332e072975ece281663be07bc2a82",
+            "start_line": 2,
+            "end_line": 2,
+            "snippet": "if amount == 0:",
+            "basis": "Pinned fixture contradicts its explicit positive-amount guard message and the task contract."
+          },
+          {
+            "path": "tests/test_payments.py",
+            "revision": "f754f0033586915d47615d92e9ca82184d8332e072975ece281663be07bc2a82",
+            "start_line": 8,
+            "end_line": 8,
+            "snippet": "authorize_payment(-1)",
+            "basis": "Pinned regression expectation exercises the negative amount rejected by the task contract."
+          }
+        ]
+      }
+    },
+    {
+      "case_id": "synthetic-small-documentation-edit",
+      "task": "Review the exact documentation change for correctness and propose commit groups.",
+      "task_digest": "97edcbc05202ece820f90562094648daee1e946ce36cb435d44b88f72e39b54a",
+      "revision": "1a775c8a4c290e741154624d82729d04dbd33632f468bba878ea30a6d9d3516b",
+      "cost_scenario": "small_change_may_cost_more",
+      "changed_paths": [
+        "docs/quickstart.md"
+      ],
+      "expected_finding_ids": [],
+      "expected_commit_groups": [
+        [
+          "docs/quickstart.md"
+        ]
+      ],
+      "findings": [],
+      "source": {
+        "kind": "synthetic_fixture",
+        "files": [
+          {
+            "path": "docs/quickstart.md",
+            "fixture": "benchmarks/fixtures/git_change_evaluation/quickstart.md",
+            "sha256": "60acce1cf169c0151852a5da2e3d8933ecdfaa7185f104a2c88b2ede4ca4242c"
+          }
+        ]
+      },
+      "adjudication": {
+        "method": "independent_contract_and_fixture_review",
+        "independent_of_model_outputs": true,
+        "rationale": "Expected outcome derived from the task contract and pinned fixture before any provider run.",
+        "evidence_refs": [
+          {
+            "path": "docs/quickstart.md",
+            "revision": "1a775c8a4c290e741154624d82729d04dbd33632f468bba878ea30a6d9d3516b",
+            "start_line": 3,
+            "end_line": 3,
+            "snippet": "Install the package and run `local-ai-hub status`.",
+            "basis": "Pinned synthetic fixture line and stated task contract"
+          }
+        ]
+      }
+    }
+  ]
+}

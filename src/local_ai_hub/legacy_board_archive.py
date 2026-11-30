@@ -121,7 +121,7 @@ def migrate_legacy_board_database(state_dir: Path | str) -> None:
         "milestones": milestones,
     }
     temporary = root / f".{ARCHIVE_NAME}.tmp"
-    temporary.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True) + os.linesep, encoding="utf-8")
+    temporary.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + os.linesep, encoding="utf-8")
     try:
         read_legacy_board_archive(root) if archive.exists() else _validate_archive_document(document)
         os.replace(temporary, archive)

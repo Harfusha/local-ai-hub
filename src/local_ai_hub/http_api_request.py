@@ -76,9 +76,7 @@ class HttpRequestMixin:
                 return
             raise
 
-    def _common_headers(
-        self, *, html: bool = False, nonce: str | None = None,
-    ) -> None:
+    def _common_headers(self) -> None:
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -92,11 +90,6 @@ class HttpRequestMixin:
         bridge_path = str(getattr(self, "path", "")).startswith("/api/browser/") or str(getattr(self, "path", "")) == "/api/vision/review"
         if request_origin and bridge_path and services_module.APP is not None and services_module.origin_allowed(services_module.APP.config, request_origin):
             services_module.apply_cors_headers(self, request_origin, methods="POST, OPTIONS")
-        if html:
-            script_source = f"'nonce-{nonce}'" if nonce else "'none'"
-            policy = f"default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src {script_source}; script-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-            self.send_header("Content-Security-Policy", policy)
-
     def _handle_db_query(self, db_name: str, sql_q: str) -> dict[str, Any]:
         sql_clean = sql_q.strip()
         if not sql_clean.upper().startswith("SELECT"):

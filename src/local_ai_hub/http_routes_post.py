@@ -270,13 +270,13 @@ class HTTPPostRoutesMixin:
             "/api/repo/state", "/api/repo/hotspots",
             "/api/hotspots", "/api/repo/generate_tests_for_diff",
             "/api/generate_tests_for_diff", "/api/repo/affected_tests",
-            "/api/repo/topology", "/api/git/synthesize_commit", "/api/test_matrix",
+            "/api/repo/topology", "/api/test_matrix",
             "/api/security_audit", "/api/code-intelligence/query",
             "/api/code-intelligence/reset", "/api/repo/dead_code",
             "/api/symbol_callgraph",
             "/api/repo/call_graph_diff", "/api/bundle/export",
             "/api/reachability_dead_code", "/api/mutation_test",
-            "/api/type_stubs", "/api/split_changes", "/api/synthesize_rules",
+            "/api/type_stubs", "/api/synthesize_rules",
             "/api/code_invariants", "/api/generate_dataset", "/api/callers",
             "/api/secret_scan", "/api/schema_inspect", "/api/explain_query",
             "/api/env_compat", "/api/worktree_lease", "/api/worktree_release",
@@ -531,15 +531,6 @@ class HTTPPostRoutesMixin:
                 f_root = str(payload.get("frontend_root", payload.get("client_root", ".")))
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.cross_repo_contract(b_root, f_root))
-                else:
-                    self._send(200, {"success": False, "error": "deterministic engine disabled"})
-                return
-            if 'post_git_synthesize_commit_1' in post_route_ids:
-                root = str(payload.get("root", "."))
-                hint = str(payload.get("hint", payload.get("message", "")))
-                task_id = str(payload.get("task_id", ""))
-                if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.services.synthesize_commit(root, hint, task_id=task_id))
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
@@ -812,6 +803,7 @@ class HTTPPostRoutesMixin:
             if 'post_repo_knowledge_manage_1' in post_route_ids:
                 from .repo_knowledge_management import manage_repository_knowledge
                 def knowledge_operator_write() -> bool:
+<<<<<<< HEAD
                     # Native-owner trust requires loopback and the desktop client marker.
                     return (
                         getattr(self, "_authorization_actor", "") == "local"
@@ -819,6 +811,14 @@ class HTTPPostRoutesMixin:
                         and not self.headers.get("Origin")
                         and not any(self.headers.get(name) for name in (
                             "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
+=======
+                    # Native desktop mutations must not arrive with browser-origin headers.
+                    return (
+                        getattr(self, "_authorization_actor", "") == "local"
+                        and self.headers.get("X-LocalAI-Client", "") == "desktop"
+                        and not any(self.headers.get(name, "") for name in (
+                            "Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
+>>>>>>> origin/feat/git-change-intelligence
                         ))
                     )
                 result = manage_repository_knowledge(
@@ -1093,10 +1093,6 @@ class HTTPPostRoutesMixin:
                 self._send(200, result); return
             if 'post_task_automation_1' in post_route_ids:
                 self._handle_task_automation(payload); return
-            if 'post_repo_split_changes_1' in post_route_ids:
-                root = str(payload.get("root", "."))
-                paths = payload.get("paths", payload.get("changed_files"))
-                self._send(200, services_module.APP.services.split_changes(root, paths)); return
             if 'post_repo_synthesize_rules_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 limit = int(payload.get("limit", 10))
@@ -1171,7 +1167,14 @@ class HTTPPostRoutesMixin:
             if 'post_repo_git_status_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 res = services_module.APP.repo_tools.git_status(root)
-                self._send(200 if res.get("success") else 400, res); return
+                status_code = res.get("status_code")
+                status = (
+                    status_code
+                    if isinstance(status_code, int) and not isinstance(status_code, bool)
+                    and 400 <= status_code <= 599
+                    else 200 if res.get("success") else 400
+                )
+                self._send(status, res); return
             if 'post_repo_revert_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 path_val = str(payload.get("path", ""))

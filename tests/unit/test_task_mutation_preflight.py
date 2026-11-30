@@ -531,10 +531,14 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
     )
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     with pytest.raises(ValueError, match="task contract requires a non-empty contract.goal"):
 =======
     with pytest.raises(ValueError, match="task contract requires goal"):
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    with pytest.raises(ValueError, match="task contract requires goal"):
+>>>>>>> origin/feat/git-change-intelligence
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -938,7 +942,11 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
+<<<<<<< HEAD
             "contract": {"goal": "wire task"},
+=======
+                "contract": {"goal": "wire task"},
+>>>>>>> origin/feat/git-change-intelligence
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -947,7 +955,12 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         structured = result[1] if isinstance(result, tuple) else visible
         return visible, structured
 
+<<<<<<< HEAD
     soft_limited, soft_limited_structured = invoke(128)
+=======
+    rejected, rejected_structured = invoke(128)
+    assert client.requests, rejected
+>>>>>>> origin/feat/git-change-intelligence
     assert client.requests[-1]["response_budget_tokens"] == 128
     assert soft_limited_structured["success"] is False
     assert soft_limited_structured["request_id"] == "request-wire"

@@ -41,7 +41,7 @@ class NamedPipeMessage:
     correlation_id: str = ""
 
     def encode(self) -> bytes:
-        data = json.dumps(self.payload, ensure_ascii=False).encode("utf-8")
+        data = json.dumps(self.payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         header = struct.pack(">I", len(data))
         return header + data
 

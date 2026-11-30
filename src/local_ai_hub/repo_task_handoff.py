@@ -137,7 +137,7 @@ def validate_handoff_payload(record: Mapping[str, Any]) -> None:
             seen.add(summary["criterion_digest"])
     # Recognized secret patterns are rejected; operator privacy review remains
     # essential because a regex cannot establish that arbitrary text is public.
-    text = json.dumps(record, ensure_ascii=False)
+    text = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
     if any(pattern.search(text) for _, _, pattern, _ in _SECRET_SCAN_PATTERNS):
         raise _reject("Handoff contains a recognized secret pattern")
 

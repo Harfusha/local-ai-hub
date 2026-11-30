@@ -86,7 +86,7 @@ class TelemetryQueryMixin:
             "net_cloud_token_delta": int(row[8] or 0),
         }
     def recent_http(self, limit: int = 50, *, _flush: bool = True) -> list[dict[str, Any]]:
-        """Return recent persisted API requests for the dashboard request history."""
+        """Return recent persisted API requests for the operator request history."""
         if not self.enabled:
             return []
         if _flush:

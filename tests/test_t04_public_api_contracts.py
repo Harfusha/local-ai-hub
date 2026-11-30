@@ -102,10 +102,14 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
     seen = []
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
 =======
     def proxy(endpoint, payload, *, source, **_kwargs):
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
+>>>>>>> origin/feat/git-change-intelligence
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "hello"},
                 "prompt_eval_count": 3, "eval_count": 1}
@@ -124,6 +128,7 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
     assert seen[0][2] == "proxy:opencode"
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live_api, monkeypatch):
 =======
@@ -155,6 +160,8 @@ def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeyp
     assert scheduled == [(model, "proxy:opencode")]
 
 
+=======
+>>>>>>> origin/feat/git-change-intelligence
 @pytest.mark.parametrize("model", ["gemma4:12b-128k", "qwen3.5:9b-nvfp4", "qwen2.5-coder:7b"])
 def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeypatch, model):
     app, client = live_api
@@ -162,10 +169,14 @@ def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeyp
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
     seen = []
 <<<<<<< HEAD
+<<<<<<< HEAD
     monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, repository_root=None, model_route_requested=False: (
 =======
     monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, **_kwargs: (
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, repository_root=None, model_route_requested=False: (
+>>>>>>> origin/feat/git-change-intelligence
         seen.append((endpoint, payload, source)) or {
             "done": True, "model": model, "message": {"role": "assistant", "content": "ok"},
             "prompt_eval_count": 1, "eval_count": 1,
@@ -228,10 +239,14 @@ def test_chat_completions_sse_is_openai_shaped_and_still_uses_hub_queue(live_api
     seen = []
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
 =======
     def proxy(endpoint, payload, *, source, **_kwargs):
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
+>>>>>>> origin/feat/git-change-intelligence
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "streamed"},
                 "prompt_eval_count": 2, "eval_count": 1}

@@ -42,11 +42,26 @@ def test_http_lease_blocks_command_broker_across_linked_worktrees(tmp_path: Path
     state_dir = tmp_path / "state"
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n',
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'),
+        encoding="utf-8",
+    )
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8") + "\n[agent_state]\nenabled = true\n",
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
+    from local_ai_hub.agent_tasks import GoalContract, ScopeContext
+    app.agent_tasks.create(
+        GoalContract(goal="Protect a leased destination"),
+        ScopeContext(task_id="t06-namespace-task", session_id="t06-session"),
+        task_id="t06-namespace-task",
+        repo_root=str(linked),
+    )
     previous_app = http_server.APP
     http_server.APP = app
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)

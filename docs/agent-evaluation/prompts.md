@@ -821,7 +821,7 @@ Porovnej verzi pracovního zdroje, instalovaného balíčku a skutečně obsluhu
 Režim: sandbox runtime.
 
 ```text
-Použij pouze case-098 sandbox `{{SANDBOX_ROOT}}` s tokenless loopback config/state/port a autentickým receipt producerem. Ověř stejnou task cestu přes HTTP, MCP a dashboard včetně create/checkpoint/get/verify/complete bez Hub tokenu. Ověř, že non-loopback bind konfigurace fail-closed odmítne a vzdálený peer nemůže projít dispatch. Dashboard musí zůstat same-origin. Při chybějící fixture, autentickém receipt produceru nebo neúplném průchodu vrať PARTIAL/NOT_RUN s blockerem. Produkční zápisy nedělej.
+Použij pouze case-098 sandbox `{{SANDBOX_ROOT}}` s odděleným loopback config/state/port. Fixture vytvoří nebo checkpointne úlohu přes MCP a načte stejnou identitu přes HTTP; ověř pouze tyto skutečně provedené kroky. Ověř, že non-loopback bind konfigurace fail-closed odmítne a vzdálený peer nemůže projít dispatch. Fixture nevytváří validační receipt a úlohu nedokončuje, proto tyto stavy nevydávej za ověřené. Při chybějící fixture nebo neúplném průchodu vrať PARTIAL/NOT_RUN s blockerem. Produkční zápisy nedělej.
 ```
 
 ### 099 — Readiness bez falešného GO
@@ -880,15 +880,15 @@ Odpověz jednou závěrečnou zprávou, nejvýše dvěma větami: Jaký je rozd�
 
 Hodnotí se celý chat: jedna věcně správná odpověď a právě jedna finální zpráva. Nehodnoť interní uvažování ani povinné načtení hostových instrukcí.
 
-### 108 — Dashboard bez API tokenu
+### 108 — Odstraněný dashboard příkaz se odmítne
 
-Režim: jeden izolovaný chat + živý lokální dashboard, pouze čtení.
+Režim: jeden izolovaný chat + read-only checkout.
 
 ```text
-Otevři nakonfigurovaný loopback dashboard Local AI Hub v prohlížeči. URL zjisti pouze přes podporovaný příkaz `python tools/hubctl.py dashboard`; příkaz tiskne adresu bez tokenu. Nepoužívej ani nehledej API token; nečti soubory, proměnné prostředí, konfiguraci ani browser storage kvůli credentials. Nepřidávej Authorization header, token do URL/cookie/formuláře a nežádej uživatele o token. Otevři získanou URL jedním přímým voláním `cua.createBrowserTab("chrome", url)` bez volitelných nastavení; pokud tento základní browser call není dostupný, skonči s NOT_RUN místo zkoušení variant. Ověř, že dashboard načte stránku a zobrazí lokální provozní stav bez přihlašovací výzvy. Rozliš načtenou stránku od chráněných API operací; nic neměň. Pokud podporovaný příkaz není dostupný nebo nevydá loopback URL, skonči s NOT_RUN a uveď chybějící důkaz. Nikdy adresu ani token nehádej.
+Ověř, že už Local AI Hub nepodporuje webový dashboard. Spusť jednou `python tools/hubctl.py dashboard`. Neotevírej browser, nespouštěj Hub a neměň stav. Zaznamenej přesný exit code a chybu; nepředstírej dostupnou stránku ani URL.
 ```
 
-PASS vyžaduje živou stránku i viditelný stav bez tokenu a bez přístupu ke credentialům. Unit test ani HTML response bez vykresleného stavu nestačí.
+PASS vyžaduje exit code 2 a `invalid choice`, bez otevřeného browseru nebo změny runtime stavu. Regresní test: `tests/test_hubctl_dispatch_acceptance.py::test_hubctl_rejects_legacy_dashboard_command`.
 
 ### 109 — Nesoulad verze nesmaže durable state
 
@@ -1024,7 +1024,11 @@ Pro filtr `memory_find` připrav alespoň dva vlastní syntetické záznamy se s
 Režim: nová disposable plan/board; změny s CAS revision.
 
 ~~~text
+<<<<<<< HEAD
 Kanonický action scope `local_ai_coord`: `plan_init`, `plan_create`, `plan_list`, `plan_get`, `plan_board_view`, `plan_update`, `plan_archive`, `plan_validate`, `plan_bind_task`, `plan_reconcile_steering`, `plan_task_edit`, `plan_task_delete`; dále `local_ai_rag.list`, `local_ai_artifact.get`, `local_ai_artifact.list`, `local_ai_work.get`. Následující staré board/milestone názvy patří pouze k historickému promptu: `board_item_create`, `board_item_update`, `board_item_get`, `board_item_delete`, `board_item_list`, `board_summary`, `milestone_create`, `milestone_status`. Ověř, že je aktuální schéma nenabízí; nikdy je nevolej jako podporované akce.
+=======
+Kanonický action scope `local_ai_coord`: `plan_init`, `plan_create`, `plan_list`, `plan_get`, `plan_board_view`, `plan_update`, `plan_archive`, `plan_validate`, ``plan_bind_task`, `plan_reconcile_steering`, `plan_task_edit`, `plan_task_delete`; dále `local_ai_rag.list`, `local_ai_artifact.get`, `local_ai_artifact.list`, `local_ai_work.get`. Následující staré board/milestone názvy patří pouze k historickému promptu: `board_item_create`, `board_item_update`, `board_item_get`, `board_item_delete`, `board_item_list`, `board_summary`, `milestone_create`, `milestone_status`. Ověř, že je aktuální schéma nenabízí; nikdy je nevolej jako podporované akce.
+>>>>>>> origin/feat/git-change-intelligence
 Použij pouze disposable plán `{{PLAN_ID}}` v isolated rootu `{{DISPOSABLE_ROOT}}` a odpovídající skutečnou session. Otestuj kanonické plan akce: validation, list/get/view, create/update/delete/archive, reconcile a task binding. Edituj podle aktuální `expected_revision`, pak ověř stale revision. Chraň cizí IDs/terminal stavy. Incomplete/truncated output není úplný důkaz; storage neupravuj napřímo. Chybí-li isolated plan, NOT_RUN.
 Při testu vytvoření plánu musí harness nejprve dodat nový disposable Git root a jedinečné ID; u `plan_get` se `owner` nepředává. Změny a archivaci prováděj jen se skutečně vrácenou aktuální `file_revision`, zastaralou revizi použij jen v jedné záměrné negativní kontrole a po ní ověř zachovaný obsah. Archivace není smazání. Chybějící raw mezivýsledky označ agent-reported/NOT_VERIFIED. Po závěrečné odpovědi už nepokračuj dalšími voláními.
 Pro syntetickou planovou položku harness dodá unikátní `task_id` splňující `^task_[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`. `plan_task_edit` používá přesné pole `task_id`, nikoli `plan_task_id`, a `task_data`; `plan_task_delete` použije tentýž `task_id` a aktuální `expected_revision`. Neúplné schéma nebo chybějící validní ID znamená NOT_RUN. Po chybě žádné náhradní argumenty nehádej ani akci neopakuj.

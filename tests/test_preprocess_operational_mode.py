@@ -232,10 +232,14 @@ def _config(tmp_path: Path):
     config_path = tmp_path / "config.toml"
     state_dir = tmp_path / "state"
     config_path.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version=1\n\n'
         f'[server]\nstate_dir="{state_dir.as_posix()}"\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nstate_dir="{state_dir.as_posix()}"\n'
+>>>>>>> origin/feat/git-change-intelligence
         '[hardware]\nprofile="cpu"\n'
-        '[preprocessing]\nenabled=false\nfs_watcher_enabled=false\n',
+        '[preprocessing]\nenabled=false\nfs_watcher_enabled=false\n'),
         encoding="utf-8",
     )
     from local_ai_hub.config import load_config

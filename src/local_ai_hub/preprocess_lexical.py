@@ -58,10 +58,22 @@ def fts_layout(con: sqlite3.Connection) -> str:
         ELSE 'source_fts' END""").fetchone()[0])
 
 
+def require_canonical_fts_layout(con: sqlite3.Connection) -> str:
+    if fts_layout(con) != SHARED_FTS_ROWS or not has_canonical_shared_fts(con):
+        raise sqlite3.DatabaseError("preprocess state requires the update-time lexical-index migration")
+    return SHARED_FTS_ROWS
+
+
 def writable_fts_layout(con: sqlite3.Connection) -> str:
-    if not con.in_transaction:
+    started = not con.in_transaction
+    if started:
         con.execute("BEGIN IMMEDIATE")
-    return fts_layout(con)
+    try:
+        return require_canonical_fts_layout(con)
+    except Exception:
+        if started:
+            con.rollback()
+        raise
 
 
 def has_retired_fts(con: sqlite3.Connection) -> bool:
@@ -155,21 +167,16 @@ def _insert_shared_rows(con: sqlite3.Connection, index: str, rows: Iterable[_Leg
 
 
 def insert_fts_rows(con: sqlite3.Connection, layout: str, rows: Iterable[tuple[str, str, str]]) -> None:
-    insert_legacy = "INSERT INTO source_fts(root,path,content) VALUES(?,?,?)"
-    if layout == LEGACY_FTS:
-        con.executemany(insert_legacy, rows)
-    elif layout == SHARED_FTS_ROWS:
-        _insert_shared_rows(con, LEGACY_FTS, ((None, *row) for row in rows))
-    else:
-        _insert_shared_rows(con, _COPY_FTS, ((con.execute(insert_legacy, row).lastrowid, *row) for row in rows))
+    if layout != require_canonical_fts_layout(con):
+        raise sqlite3.DatabaseError("preprocess state requires the update-time lexical-index migration")
+    _insert_shared_rows(con, LEGACY_FTS, ((None, *row) for row in rows))
 
 
 def delete_fts_rows(con: sqlite3.Connection, where: str, params: tuple) -> None:
-    layout = writable_fts_layout(con)
-    active_rows = SHARED_FTS_ROWS if layout == SHARED_FTS_ROWS else LEGACY_FTS
-    con.execute(f"DELETE FROM {active_rows} AS published WHERE {where}", params)
-    if layout == _COPY_FTS:
-        con.execute(f"DELETE FROM {SHARED_FTS_ROWS} AS published WHERE {where}", params)
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='source_fts'").fetchone() is None:
+        return
+    writable_fts_layout(con)
+    con.execute(f"DELETE FROM {SHARED_FTS_ROWS} AS published WHERE {where}", params)
 
 
 def _verify_next_range(con: sqlite3.Connection, last_id: int | None, end_id: int | None) -> int | None:

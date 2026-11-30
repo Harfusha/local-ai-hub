@@ -26,9 +26,14 @@ def _live_api_resources(tmp_path, monkeypatch):
     try:
         config = tmp_path / "config.toml"
         config.write_text(
+<<<<<<< HEAD
             '[local_ai_hub]\nconfig_schema_version = 1\n\n'
             f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
             f'state_dir = "{(tmp_path / "state").as_posix()}"\n',
+=======
+            '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+            f'state_dir = "{(tmp_path / "state").as_posix()}"\n'),
+>>>>>>> origin/feat/git-change-intelligence
             encoding="utf-8",
         )
         app = LocalAIApp(str(config))
@@ -75,6 +80,7 @@ def test_resolve_imports_get_and_post_share_auto_default(live_api):
     assert calls == [(root, ["Thing"], "auto"), (root, ["Thing"], "auto")]
 
 
+<<<<<<< HEAD
 def test_chat_completions_rejects_unconfigured_model(live_api):
     _app, client = live_api
     result = client.post("/api/chat/completions", {
@@ -101,6 +107,11 @@ def test_chat_completions_rejects_invalid_messages(live_api, messages):
 
 def test_chat_completions_rejects_oversized_declared_body_before_reading(live_api):
     _app, client = live_api
+=======
+def test_chat_completions_rejects_oversized_declared_body_before_reading(live_api):
+    app, client = live_api
+    app.config.setdefault("server", {})["max_request_body_bytes"] = 1024
+>>>>>>> origin/feat/git-change-intelligence
     target = urlsplit(client.base_url)
     assert target.hostname is not None
     assert target.port is not None
@@ -109,7 +120,11 @@ def test_chat_completions_rejects_oversized_declared_body_before_reading(live_ap
     try:
         connection.putrequest("POST", "/api/chat/completions")
         connection.putheader("Content-Type", "application/json")
+<<<<<<< HEAD
         connection.putheader("Content-Length", str(16 * 1024 * 1024 + 1))
+=======
+        connection.putheader("Content-Length", "1025")
+>>>>>>> origin/feat/git-change-intelligence
         connection.endheaders()
         response = connection.getresponse()
         assert response.status == 413
@@ -123,8 +138,12 @@ def test_client_list_tasks_serializes_query_and_preserves_positional_args(tmp_pa
 
     config = tmp_path / "config.toml"
     config.write_text(
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
         f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n",
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"),
+>>>>>>> origin/feat/git-change-intelligence
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config), auto_start=False)

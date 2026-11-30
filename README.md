@@ -8,7 +8,11 @@ Local AI Hub **8.2.1** is a local, deterministic-first tool and inference layer 
 
 The public interface is intentionally small: **7 MCP tools** (`local_ai_status`, `local_ai_task`, `local_ai_repo`, `local_ai_rag`, `local_ai_coord`, `local_ai_work`, `local_ai_artifact`). Serena is managed behind that surface by default, so agents gain language-aware symbols without paying for additional MCP schemas on every turn.
 
+<<<<<<< HEAD
 Local AI Hub 8.2.1 uses one current runtime contract across packaging, HTTP, MCP, telemetry, caches and native desktop state. Token efficiency is accounted end-to-end at the MCP boundary: gross repository/context/output avoidance is measured separately from tool-call and tool-response protocol cost, producing a signed net cloud-token delta. Deterministic/indexed retrieval, context/diff/outline compaction and artifact-backed projection contribute to cloud savings only when an explicit measured baseline exists; diagnostic candidate sizes are not proof that a cloud agent would have read the same payload. Local cache/single-flight reuse is reported separately as local-compute avoidance, and tool-catalog schema exposure is shown as a separate conservative scenario.
+=======
+Local AI Hub 8.2.1 uses one current runtime contract across packaging, HTTP, MCP, telemetry, caches and operator state. Token efficiency is accounted end-to-end at the MCP boundary: gross repository/context/output avoidance is measured separately from tool-call and tool-response protocol cost, producing a signed net cloud-token delta. Deterministic/indexed retrieval, context/diff/outline compaction and artifact-backed projection contribute to cloud savings only when an explicit measured baseline exists; diagnostic candidate sizes are not proof that a cloud agent would have read the same payload. Local cache/single-flight reuse is reported separately as local-compute avoidance, and tool-catalog schema exposure is shown as a separate conservative scenario.
+>>>>>>> origin/feat/git-change-intelligence
 
 ## What it does
 
@@ -18,6 +22,7 @@ Local AI Hub 8.2.1 uses one current runtime contract across packaging, HTTP, MCP
 - checkpointed background preprocessing that warms built-in indexes, Serena, RAG and compact project cards;
 - read-only local-model explorer/worker/critic tools that can use the same Serena/index/RAG layers;
 - durable whole-task orchestration with dependency planning, transactional edits, validation, whole-task verification and compact/lazy handoff;
+- Git Change Intelligence for Git-visible worktree snapshots with explicit incomplete states, bounded server-side continuation, uncertainty-aware change/dependency context and exact-tree commit planning; incomplete observations and missing verification receipts keep publication blocked. Operator flow and CLI: [docs/GIT_CHANGE_INTELLIGENCE.md](docs/GIT_CHANGE_INTELLIGENCE.md).
 - local semantic retrieval and reranking with persistent caches plus optional Intel NPU/iGPU OpenVINO acceleration;
 - host-native command execution for bounded tests/lint/builds with Agent OS receipt minting;
 - exact evidence IDs and artifact-backed large responses;
@@ -311,7 +316,11 @@ Savings sources are intentionally deduplicated: overlapping input-side transform
 
 ## Native desktop and diagnostics
 
+<<<<<<< HEAD
 The desktop is a native Rust/egui application. From a trusted Hub checkout, build it with `cargo build --manifest-path desktop/Cargo.toml --release --locked`, then run `python tools/hubctl.py desktop`. The HTTP and MCP APIs remain available. See [desktop installation and operation](docs/DESKTOP.md) and the [parity register](docs/DESKTOP_PARITY.md) for verification and migration status.
+=======
+The desktop is a native Rust/egui application. From a trusted Hub checkout, build it with `cargo build --manifest-path desktop/Cargo.toml --release`, then run `python tools/hubctl.py desktop`. The HTTP and MCP APIs remain available. See [desktop installation and operation](docs/DESKTOP.md) and the [acceptance register](docs/DESKTOP_PARITY.md) for current evidence and open gates.
+>>>>>>> origin/feat/git-change-intelligence
 
 ```bash
 python tools/doctor.py
@@ -345,7 +354,7 @@ See `SECURITY.md` for reporting and deployment guidance.
 - `docs/CONFIGURATION.md` — configuration/hardware/code-intelligence settings
 - `docs/MCP_AND_AGENTS.md` — tool-first agent routing
 - `docs/HTTP_API.md` — HTTP contracts
-- `docs/DESKTOP_PARITY.md` — desktop operator UI and migration register
+- `docs/DESKTOP_PARITY.md` — native desktop acceptance evidence and open gates
 - `docs/OPERATIONS.md` — service operations and recovery
 - `docs/SECURITY_MODEL.md` — trust boundaries
 - `docs/TESTING.md` — test/release gate

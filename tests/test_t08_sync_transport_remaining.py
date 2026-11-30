@@ -22,10 +22,14 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
     session_id = "session-t08-route"
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11502\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11502\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/git-change-intelligence
         "\n[agent_state]\nenabled = true\n"
-        f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n',
+        f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n'),
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))
@@ -98,10 +102,14 @@ def test_http_memory_delete_requires_verified_worktree_scope(tmp_path: Path):
     root = str(tmp_path.resolve())
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/git-change-intelligence
         "\n[agent_state]\nenabled = true\n"
-        f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n',
+        f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n'),
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))

@@ -255,6 +255,7 @@ socket.on('error', error => {{ if (ackSent) return; clearTimeout(timer); process
 """
 
 
+<<<<<<< HEAD
 def _managed_mcp_client_js(
     pipe_basename: str, secret: bytes, status: dict[str, object],
     repo_status: dict[str, object], repository_root: str, goal_task_result: dict[str, object],
@@ -265,13 +266,23 @@ def _managed_mcp_client_js(
     expected_status = json.dumps(json.dumps(status, separators=(",", ":")))
     expected_repo_status = json.dumps(json.dumps(repo_status, separators=(",", ":")))
     expected_goal_task = json.dumps(json.dumps(goal_task_result, separators=(",", ":")))
+=======
+def _managed_mcp_client_js(pipe_basename: str, secret: bytes, status: dict[str, object]) -> str:
+    """Exercise the full bounded MCP handshake and status call over one secured pipe session."""
+    pipe_path = json.dumps(r"\\.\pipe" + "\\" + pipe_basename)
+    encoded_secret = json.dumps(secret.hex())
+    expected_status = json.dumps(json.dumps(status, separators=(",", ":")))
+>>>>>>> origin/feat/git-change-intelligence
     return f"""
 const net = require('node:net');
 const pipe = {pipe_path};
 const secret = {encoded_secret};
 const expectedStatus = {expected_status};
+<<<<<<< HEAD
 const expectedRepoStatus = {expected_repo_status};
 const expectedGoalTask = {expected_goal_task};
+=======
+>>>>>>> origin/feat/git-change-intelligence
 const timer = setTimeout(() => process.exit(250), 15000);
 function transact(message) {{
   return new Promise((resolve, reject) => {{
@@ -331,6 +342,7 @@ function transact(message) {{
   const ready = await transact({{jsonrpc:'2.0',method:'notifications/initialized',params:{{}}}}).catch(() => process.exit(241));
   if (ready !== undefined) process.exit(232);
   const catalog = await transact({{jsonrpc:'2.0',id:2,method:'tools/list',params:{{}}}}).catch(() => process.exit(242));
+<<<<<<< HEAD
   if (catalog.id !== 2 || catalog.result.tools.length !== 3 || catalog.result.tools[0].name !== 'local_ai_status' || catalog.result.tools[1].name !== 'local_ai_repo' || catalog.result.tools[2].name !== 'local_ai_goal_task') process.exit(233);
   const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}},_meta:{{'ai.opencode/sessionID':'ses_appcontainer_test'}}}}}}).catch(() => process.exit(243));
   if (called.id !== 3 || called.result.isError !== false || called.result.content[0].text !== expectedStatus) process.exit(234);
@@ -353,6 +365,11 @@ function transact(message) {{
   if (completed.id !== 10 || completed.result.isError !== false || completionResult.success !== false || completionResult.outcome_unknown !== true) process.exit(257);
   const cancelled = await callGoalTask(11, {{action:'cancel',task_id:'task-safe'}}).catch(() => process.exit(258));
   if (cancelled.id !== 11 || cancelled.result.isError !== false || JSON.parse(cancelled.result.content[0].text).task?.status !== 'cancelled') process.exit(259);
+=======
+  if (catalog.id !== 2 || catalog.result.tools.length !== 1 || catalog.result.tools[0].name !== 'local_ai_status') process.exit(233);
+  const called = await transact({{jsonrpc:'2.0',id:3,method:'tools/call',params:{{name:'local_ai_status',arguments:{{detail:'brief'}}}}}}).catch(() => process.exit(243));
+  if (called.id !== 3 || called.result.isError !== false || called.result.content[0].text !== expectedStatus) process.exit(234);
+>>>>>>> origin/feat/git-change-intelligence
   process.exit(0);
 }})().catch(() => process.exit(235));
 """
@@ -552,6 +569,7 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
     mcp_calls: list[dict[str, object]] = []
     mcp_requests: list[dict[str, object]] = []
     mcp_status = {"success": True, "hub_online": True, "active_model": "test-safe-status"}
+<<<<<<< HEAD
     mcp_repo_status = {"success": True, "branch": "master", "modified_count": 0}
     repository_root = r"C:\\opencode-test"
     mcp_repo_calls: list[str] = []
@@ -632,6 +650,16 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         mcp_goal_calls.append((arguments, session, root))
         return broker._call_local_ai_goal_task(arguments, session, root)
 
+=======
+    if client_kind == "node-mcp":
+        dispatch_original = broker.dispatch_managed_mcp_request
+
+        def record_mcp_request(payload, status_handler, *, session_state=None):
+            mcp_requests.append(payload)
+            return dispatch_original(payload, status_handler, session_state=session_state)
+
+        monkeypatch.setattr(broker, "dispatch_managed_mcp_request", record_mcp_request)
+>>>>>>> origin/feat/git-change-intelligence
     listener = broker.WindowsOpenCodePipeListener(
         session_id=session_id,
         appcontainer_sid=sid_text.value,
@@ -640,11 +668,14 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         hub_port=hub.server_port,
         io_timeout=15,
         mcp_status_handler=(lambda args: mcp_calls.append(args) or mcp_status) if client_kind == "node-mcp" else None,
+<<<<<<< HEAD
         repository_root=repository_root if client_kind == "node-mcp" else None,
         mcp_repo_status_handler=(lambda root: mcp_repo_calls.append(root) or mcp_repo_status)
         if client_kind == "node-mcp" else None,
         mcp_goal_task_handler=call_goal_task
         if client_kind == "node-mcp" else None,
+=======
+>>>>>>> origin/feat/git-change-intelligence
     )
     if client_kind == "powershell-createfile":
         listener.pipe_name = rf"\\.\pipe\LOCAL\lah-opencode-{session_id}"
@@ -678,9 +709,13 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         request_target="/api/chat/completions", ack=6, host_port=hub.server_port,
     )
     if client_kind == "node-mcp":
+<<<<<<< HEAD
         client_script = _managed_mcp_client_js(
             f"lah-opencode-{session_id}", secret, mcp_status, mcp_repo_status, repository_root, goal_task_result
         )
+=======
+        client_script = _managed_mcp_client_js(f"lah-opencode-{session_id}", secret, mcp_status)
+>>>>>>> origin/feat/git-change-intelligence
     try:
         if client_kind in dotnet_cases:
             assert dotnet_server is not None and dotnet_server.stdout is not None
@@ -781,6 +816,7 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
         if client_kind == "node-mcp":
             assert observed == {}
             assert [request["method"] for request in mcp_requests] == [
+<<<<<<< HEAD
                 "initialize", "notifications/initialized", "tools/list", *(["tools/call"] * 9),
             ]
             assert mcp_calls == [{"detail": "brief", "response_profile": "minimal"}]
@@ -820,6 +856,11 @@ def test_named_pipe_transport_behavior_under_host_and_appcontainer(client_kind: 
             }
             assert verify_timeout == 30.0
             assert len(verify_request_id) == 32 and all(char in "0123456789abcdef" for char in verify_request_id)
+=======
+                "initialize", "notifications/initialized", "tools/list", "tools/call",
+            ]
+            assert mcp_calls == [{"detail": "brief", "response_profile": "minimal"}]
+>>>>>>> origin/feat/git-change-intelligence
         else:
             assert observed == {"path": "/api/chat/completions", "body": b"{}"}
     finally:
@@ -1290,12 +1331,121 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
             project_root = Path(temp_root) / "authorized-project"
             project_root.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
             if managed_tool == "repo":
                 subprocess.run(
                     ["git", "init", "--initial-branch=mcp-e2e", str(project_root)],
                     check=True,
                     capture_output=True,
                     text=True,
+=======
+            session = ManagedAppContainerProcessSession.create()
+            stage = session.stage
+            session.start_pipe_listener(
+                hub_port=hub.server_port, repository_root=str(project_root.resolve()), io_timeout=10,
+            )
+            node = shutil.which("node")
+            assert node
+            bridge_source = Path(__file__).resolve().parents[1] / "tools" / "opencode_pipe_client.cjs"
+            bridge_copy = stage / "opencode_pipe_client.cjs"
+            shutil.copy2(bridge_source, bridge_copy)
+            environment = {
+                "SystemRoot": os.environ["SystemRoot"],
+                "WINDIR": os.environ["WINDIR"],
+                "LOCALAPPDATA": os.path.join(os.environ["LOCALAPPDATA"], "Packages", session.profile.name, "AC", "Temp"),
+                "APPDATA": str(stage), "TEMP": str(stage), "TMP": str(stage),
+                "HOME": str(stage), "USERPROFILE": str(stage),
+                "PATH": os.path.dirname(node),
+            }
+            os.makedirs(environment["LOCALAPPDATA"], exist_ok=True)
+            appcontainer_entry = (
+                "const fs=require('node:fs'),Module=require('node:module');"
+                "const file=process.argv[1],bridge=new Module(file);"
+                "bridge.filename=file;bridge.paths=module.paths;"
+                "bridge._compile(fs.readFileSync(file,'utf8'),file);bridge.exports.runCli();"
+            )
+            bridge_pid = session.launch_bridge(node, ["-e", appcontainer_entry, str(bridge_copy)], environment)
+            bridge_port = session.wait_bridge_port()
+            client_script = f"""
+const net=require('node:net');
+const client=net.connect({bridge_port},'127.0.0.1');
+const chunks=[];
+const timer=setTimeout(()=>process.exit(90),8000);
+client.on('data',data=>chunks.push(data));
+client.on('end',()=>{{
+  const response=Buffer.concat(chunks).toString('ascii');
+  if(!response.startsWith('HTTP/1.1 200 OK\\r\\n') || !response.includes('managed ok')) process.exit(91);
+  clearTimeout(timer); process.exit(0);
+}});
+client.on('error',()=>process.exit(92));
+client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\\nContent-Type: application/json\\r\\nContent-Length: 2\\r\\n\\r\\n{{}}');
+"""
+            client_pid = session.launch(node, ["-e", client_script], environment)
+            assert session.wait_child(client_pid, 15_000) == 0, (
+                f"request child failed; listener={session.pipe_error}; Hub={observed}"
+            )
+            assert bridge_pid in [child.pid for child in session.processes]
+            assert observed["path"] == "/api/chat/completions"
+            assert json.loads(observed["body"]) == {"root": str(project_root.resolve())}
+            assert observed["response_sent"] is True
+
+            opencode = shutil.which("opencode") or str(
+                Path(os.environ["LOCALAPPDATA"])
+                / "Programs"
+                / "OpenCode-LocalAIHub"
+                / "2.2.5"
+                / "opencode.exe"
+            )
+            assert opencode and os.path.isfile(opencode), "OpenCode 2.2.5 executable is unavailable"
+            staged_opencode = stage / "opencode.exe"
+            shutil.copy2(opencode, staged_opencode)
+            config_path = stage / "opencode.json"
+            config_path.write_text(json.dumps({
+                "providers": {
+                    "local-ai-hub": {
+                        "name": "Local AI Hub",
+                        "package": "@opencode/ai/providers/openai-compatible",
+                        "settings": {"baseURL": f"http://127.0.0.1:{bridge_port}/api"},
+                        "headers": {"X-LocalAI-Agent": "opencode"},
+                        "models": {"auto": {
+                            "name": "Local AI Hub Auto",
+                            "modelID": "auto",
+                            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                            "limit": {"context": 32768, "output": 1024},
+                        }},
+                    },
+                },
+                "model": "local-ai-hub/auto",
+            }), encoding="utf-8")
+            opencode_environment = {
+                **environment,
+                "OPENCODE_CONFIG": str(config_path),
+                "OPENCODE_DISABLE_AUTOUPDATE": "1",
+                "OPENCODE_DISABLE_TELEMETRY": "1",
+                "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+                "OPENCODE_DISABLE_MODELS_FETCH": "1",
+                "XDG_CONFIG_HOME": str(stage / "xdg-config"),
+                "XDG_DATA_HOME": str(stage / "xdg-data"),
+                "XDG_CACHE_HOME": str(stage / "xdg-cache"),
+                "XDG_STATE_HOME": str(stage / "xdg-state"),
+                "TMPDIR": str(stage / "tmpdir"),
+            }
+            debug_paths_pid = session.launch(str(staged_opencode), ["debug", "paths"], opencode_environment)
+            assert session.wait_child(debug_paths_pid, 10_000) == 0
+            observed.clear()
+            opencode_pid = session.launch(str(staged_opencode), [
+                "--print-logs", "--log-level", "error", "run", "--standalone",
+                "--model", "local-ai-hub/auto", "--format", "json",
+                "respond with exactly managed ok",
+            ], opencode_environment)
+            try:
+                opencode_exit = session.wait_child(opencode_pid, 15_000)
+            except TimeoutError:
+                request = json.loads(observed["body"])
+                prompt_present = any(
+                    "respond with exactly managed ok" in str(message.get("content"))
+                    for message in request["messages"]
+>>>>>>> origin/feat/git-change-intelligence
                 )
 =======
 >>>>>>> origin/feat/native-desktop-hub

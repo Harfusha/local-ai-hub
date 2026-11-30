@@ -11,9 +11,18 @@ from mcp.client.stdio import stdio_client
 
 
 def test_invalid_compress_input_returns_actionable_compact_error_over_mcp(tmp_path):
+    from tools.state_migrations import run_state_migrations
+
+    state_dir = tmp_path / "state"
+    run_state_migrations(state_dir)
     config = tmp_path / "config.toml"
     config.write_text(
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = 1\nauto_start_ollama = false\n', encoding="utf-8"
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = 1\nauto_start_ollama = false\nstate_dir = "'
+        + state_dir.as_posix() + '"\n', encoding="utf-8"
+>>>>>>> origin/feat/git-change-intelligence
     )
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith("GIT_") and key not in {"LOCAL_AI_TENANT", "LOCAL_AI_HUB_TOKEN"}}

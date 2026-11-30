@@ -23,6 +23,7 @@ def public_planner(tmp_path):
     return services, str(root)
 
 
+<<<<<<< HEAD
 def test_legacy_board_import_is_not_a_runtime_operation(public_planner):
     services, _root = public_planner
     assert not hasattr(services, "plan_adopt_legacy_board")
@@ -40,6 +41,8 @@ def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
     with pytest.raises(SystemExit) as error:
         hubctl.main()
     assert error.value.code == 2
+=======
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def test_real_public_plan_lifecycle(public_planner):

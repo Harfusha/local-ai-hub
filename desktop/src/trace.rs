@@ -172,7 +172,10 @@ pub fn trace(value: &Value) -> Option<Trace<'_>> {
         events,
         input,
         output,
+<<<<<<< HEAD
         thinking: recorded(session.get("thinking")),
+=======
+>>>>>>> origin/feat/git-change-intelligence
     })
 }
 
@@ -235,6 +238,7 @@ mod tests {
         assert!(!sanitize(&json!("Authorization: Bearer example-secret"))
             .to_string()
             .contains("example-secret"));
+<<<<<<< HEAD
     }
 
     #[test]
@@ -255,5 +259,7 @@ mod tests {
     fn ordinary_trace_text_is_preserved() {
         let raw = json!("Ordinary trace output stays readable.");
         assert_eq!(sanitize(&raw), raw);
+=======
+>>>>>>> origin/feat/git-change-intelligence
     }
 }

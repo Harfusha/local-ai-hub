@@ -90,10 +90,6 @@ def get_git_worktree_ownership(
     if admin is None:
         return None
     marker = admin / _WORKTREE_OWNERSHIP_FILE
-    if not marker.exists():
-        fallback = admin / "local_ai_hub_worktree.json"
-        if fallback.exists():
-            marker = fallback
     try:
         import json
 

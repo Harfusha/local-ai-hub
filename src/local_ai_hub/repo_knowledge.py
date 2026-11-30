@@ -231,7 +231,7 @@ def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
         _path_for(relation["target_kind"], relation["target_id"])
     # Reuse recognized secret patterns. This is not a guarantee that text is
     # shareable; the caller still owns privacy approval before publication.
-    text = json.dumps(record, ensure_ascii=False)
+    text = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
     if any(pattern.search(text) for _, _, pattern, _ in _SECRET_SCAN_PATTERNS):
         raise RepoPlanValidationError("Repository knowledge contains a recognized secret pattern")
     return record

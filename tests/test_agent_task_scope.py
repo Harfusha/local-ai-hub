@@ -297,6 +297,24 @@ def test_laya_candidate_lifecycle_uses_existing_canonical_coord_field():
     ) is not None
 
 
+def test_atomic_dataset_write_preserves_previous_file_when_publish_fails(tmp_path, monkeypatch):
+    import os
+    from local_ai_hub.agent_task_training import _write_atomic_text
+
+    output = tmp_path / "dataset.jsonl"
+    output.write_text("previous\n", encoding="utf-8")
+
+    def fail_replace(*args):
+        raise OSError("publish failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="publish failed"):
+        _write_atomic_text(output, "replacement\n")
+
+    assert output.read_text(encoding="utf-8") == "previous\n"
+    assert list(tmp_path.glob(".dataset.jsonl.*.tmp")) == []
+
+
 def test_laya_candidate_export_rejects_input_escape_and_same_file_output(
     store: TaskStore, tmp_path: Path
 ):

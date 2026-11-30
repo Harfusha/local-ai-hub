@@ -2049,7 +2049,11 @@ def test_config_update_reset_exposes_file_label_without_host_path(monkeypatch, t
     app = SimpleNamespace(
         config={
             "security": {},
+<<<<<<< HEAD
             "features": {"status": True},
+=======
+            "features": {"rag": True},
+>>>>>>> origin/feat/git-change-intelligence
             "_config_path": str(tmp_path / "hub.toml"),
         },
         recovery=None,
@@ -2081,7 +2085,11 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     responses = _dispatch_post(
         monkeypatch,
         "/api/config/update",
+<<<<<<< HEAD
         {"settings": {"features.status": False}, "expected_revision": hashlib.sha256(b"").hexdigest()},
+=======
+        {"settings": {"features.rag": False}},
+>>>>>>> origin/feat/git-change-intelligence
         app,
     )
 

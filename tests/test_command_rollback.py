@@ -61,6 +61,7 @@ class _FakeTaskStore:
         if task_id != "task-owned":
             return None
         return SimpleNamespace(
+            context=SimpleNamespace(session_id="session-owned"),
             checkpoint=SimpleNamespace(
                 state_data={"worktree": {
                     "success": True, "worktree_path": self.worktree_path,

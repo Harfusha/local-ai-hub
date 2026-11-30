@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 from .agent_task_models import (
@@ -14,6 +16,24 @@ from .json_utils import dumps as json_dumps
 
 
 TaskStore = None
+
+
+def _write_atomic_text(path: Path, content: str) -> None:
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 class TaskTrainingMixin:
@@ -137,7 +157,7 @@ class TaskTrainingMixin:
             out_file = out_file.resolve(strict=False)
             if not out_file.is_relative_to(scoped_root) or out_file == source_file:
                 raise ValueError("output_path must remain inside repo_root and differ from candidate input")
-            out_file.write_text(payload, encoding="utf-8")
+            _write_atomic_text(out_file, payload)
             return {
                 "success": True,
                 "count": len(candidate_rows),
@@ -203,7 +223,7 @@ class TaskTrainingMixin:
             payload = "".join(json_dumps(item, ensure_ascii=False) + "\n" for item in samples)
         if len(payload.encode("utf-8")) > MAX_TRAINING_DATASET_BYTES:
             raise ValueError(f"training dataset exceeds {MAX_TRAINING_DATASET_BYTES} byte limit")
-        out_file.write_text(payload, encoding="utf-8")
+        _write_atomic_text(out_file, payload)
 
         return {
             "success": True,

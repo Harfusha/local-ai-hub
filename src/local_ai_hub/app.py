@@ -215,7 +215,11 @@ _STATUS_METADATA_KEYS = frozenset(
     for name in ("telemetry.summary", "preprocessing.status")
 ) | frozenset({
     # These read-only counters are diagnostic and can be reused across the
+<<<<<<< HEAD
     # short UI refresh window when their probe outlives its deadline.
+=======
+    # short operator refresh window when their probe outlives its deadline.
+>>>>>>> origin/feat/git-change-intelligence
     "debug_traces",
     "runtime_stats.generation_cache",
     "runtime_stats.repo_cache",
@@ -263,7 +267,11 @@ def _schedule_status_dependency(callback, fallback, *, key, lock, inflight, slot
                         diagnostic.update(dependency_cached=True, dependency_age_ms=int(age * 1000))
                     return {"entry": cached, "fallback": fallback}
                 # Refresh inside the validity window. A report slower than the
+<<<<<<< HEAD
                 # per-probe deadline must not make every UI poll fail.
+=======
+                # per-probe deadline must not make every operator poll fail.
+>>>>>>> origin/feat/git-change-intelligence
                 refresh_entry, refresh_age = cached, age
             else:
                 del completed_cache[key]

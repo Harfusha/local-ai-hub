@@ -31,6 +31,7 @@ def test_init_workspace(tmp_path):
     assert (tmp_path / ".local-ai-hub" / "plans").is_dir()
 
 
+<<<<<<< HEAD
 def test_concurrent_workspace_initialization_publishes_one_project_identity(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     import json
@@ -59,6 +60,10 @@ def test_independent_processes_initialize_one_project_identity(tmp_path):
     import subprocess
     import sys
     from pathlib import Path
+=======
+
+
+>>>>>>> origin/feat/git-change-intelligence
 
     root = tmp_path / "repo"
     root.mkdir()
@@ -95,9 +100,20 @@ def test_independent_processes_initialize_one_project_identity(tmp_path):
                 process.kill()
                 process.wait()
 
+<<<<<<< HEAD
     manifest = json.loads((root / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))
     assert all(process.returncode == 0 for process in processes), [stderr for _stdout, stderr in results]
     assert {stdout.strip().splitlines()[-1] for stdout, _stderr in results} == {manifest["project_id"]}
+=======
+
+
+
+
+
+
+
+
+>>>>>>> origin/feat/git-change-intelligence
 
 
 @pytest.mark.parametrize("selected_plan", ["", "plan_bad"])

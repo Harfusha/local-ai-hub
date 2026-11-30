@@ -130,18 +130,26 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
     }
     let (paths, columns): (&[&str], &[&str]) = match view {
         "Requests" => (
+<<<<<<< HEAD
             &["/timeline"],
+=======
+            &["/observability/recent_http"],
+>>>>>>> origin/feat/git-change-intelligence
             &[
                 "request_id",
                 "project",
                 "agent",
                 "action",
+<<<<<<< HEAD
                 "outcome",
+=======
+>>>>>>> origin/feat/git-change-intelligence
                 "status_code",
                 "duration_ms",
                 "error_type",
             ],
         ),
+<<<<<<< HEAD
         "Telemetry history" => (
             &["/timeline"],
             &[
@@ -158,6 +166,8 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             ],
         ),
         "Diagnostics" => (&["/checks"], &["component", "status", "detail"]),
+=======
+>>>>>>> origin/feat/git-change-intelligence
         "Active requests" => (
             &["/observability/active_requests"],
             &[
@@ -169,6 +179,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "state",
             ],
         ),
+<<<<<<< HEAD
         "Scheduler queue" => (
             &["/scheduler/pending_jobs"],
             &[
@@ -205,6 +216,8 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "detail",
             ],
         ),
+=======
+>>>>>>> origin/feat/git-change-intelligence
         "Async jobs" => (
             &[
                 "/async_jobs/recent",
@@ -237,6 +250,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "agent",
                 "kind",
                 "status",
+<<<<<<< HEAD
                 "duration_ms",
                 "updated_at",
             ],
@@ -286,15 +300,29 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         "Tasks" => (
             &["/tasks", "/items"],
             &["goal", "status", "owner", "updated_at", "task_id"],
+=======
+                "updated_at",
+            ],
+        ),
+        "Tasks" => (
+            &["/tasks", "/items"],
+            &["task_id", "goal", "status", "updated_at", "root"],
+>>>>>>> origin/feat/git-change-intelligence
         ),
         "Memory" => (
             &["/records", "/memory", "/items"],
             &[
+<<<<<<< HEAD
                 "record_id",
                 "key",
                 "scope",
                 "kind",
                 "status",
+=======
+                "key",
+                "scope",
+                "kind",
+>>>>>>> origin/feat/git-change-intelligence
                 "confidence",
                 "provenance",
                 "created_at",
@@ -303,6 +331,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         ),
         "Search workspaces" => (
             &["/workspaces"],
+<<<<<<< HEAD
             &[
                 "root",
                 "repository_root",
@@ -319,6 +348,9 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "embedding_model",
                 "model",
             ],
+=======
+            &["root", "path", "workspace", "status", "documents", "chunks"],
+>>>>>>> origin/feat/git-change-intelligence
         ),
         "Endpoint analytics" => (
             &["/items"],
@@ -327,7 +359,10 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "type",
                 "calls",
                 "success_rate",
+<<<<<<< HEAD
                 "p50_ms",
+=======
+>>>>>>> origin/feat/git-change-intelligence
                 "p95_ms",
                 "p99_ms",
                 "status",
@@ -338,6 +373,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             &[
                 "incident_id",
                 "operation_class",
+<<<<<<< HEAD
                 "error_class",
                 "redacted_message",
                 "status",
@@ -345,6 +381,11 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "attempts",
                 "confidence",
                 "updated_at",
+=======
+                "redacted_message",
+                "status",
+                "created_at",
+>>>>>>> origin/feat/git-change-intelligence
             ],
         ),
         "Projects" => (
@@ -352,6 +393,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             &[
                 "root",
                 "project",
+<<<<<<< HEAD
                 "git_common_dir",
                 "canonical_root",
                 "is_worktree",
@@ -377,6 +419,12 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
                 "rag_indexed_files",
                 "rag_chunked_files",
                 "rag_chunks",
+=======
+                "phase",
+                "phase_progress_pct",
+                "active_detail",
+                "waiting_reason",
+>>>>>>> origin/feat/git-change-intelligence
             ],
         ),
         "Plans" => (
@@ -387,6 +435,7 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             &["/worktrees", "/items"],
             &["path", "branch", "head", "status"],
         ),
+<<<<<<< HEAD
         "File leases" => (
             &["/leases"],
             &["lease_id", "owner", "root", "path", "purpose", "expires_at"],
@@ -462,12 +511,16 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             ],
             &["stage", "reason", "error_type", "calls", "failures"],
         ),
+=======
+        "Model inventory" => (&["/data"], &["id", "owned_by", "object"]),
+>>>>>>> origin/feat/git-change-intelligence
         "Activity" | "Agent event stream" => (
             &["/events", "/items"],
             &["seq", "kind", "agent", "action", "success", "duration_ms"],
         ),
         _ => return None,
     };
+<<<<<<< HEAD
     if view == "Resident inventory" && crate::summary::resident_inventory(response) != "Loaded" {
         return None;
     }
@@ -1055,6 +1108,14 @@ pub fn relative_time(field: &str, value: &Value, now: Option<f64>) -> Option<Str
         format!("In {amount} {unit}")
     } else {
         format!("{amount} {unit} ago")
+=======
+    let values = paths
+        .iter()
+        .find_map(|p| response.pointer(p).and_then(Value::as_array))?;
+    Some(Records {
+        columns,
+        values: values.iter().take(12_000).collect(),
+>>>>>>> origin/feat/git-change-intelligence
     })
 }
 
@@ -1175,6 +1236,7 @@ mod tests {
     }
     #[test]
     fn missing_is_not_empty() {
+<<<<<<< HEAD
         assert!(!records("Requests", &json!({})).unwrap().present);
         assert!(
             !records("Requests", &json!({"observability":{"recent_http":[]}}))
@@ -1262,6 +1324,15 @@ mod tests {
         assert!(!can_retry_async_job(
             &json!({"action":"review","state":"failed","error_code":"other","safe_to_retry":true})
         ));
+=======
+        assert!(records("Requests", &json!({})).is_none());
+        assert!(
+            records("Requests", &json!({"observability":{"recent_http":[]}}))
+                .unwrap()
+                .values
+                .is_empty()
+        );
+>>>>>>> origin/feat/git-change-intelligence
     }
     #[test]
     fn verified_completion_is_not_declared_completion() {
@@ -1281,6 +1352,7 @@ mod tests {
             buffer,
             vec![json!({"seq": 2}), json!({"seq": 3}), json!({"seq": 4})]
         );
+<<<<<<< HEAD
     }
     #[test]
     fn event_kind_filter_matches_exact_kind_and_keeps_all_when_unset() {
@@ -1346,6 +1418,8 @@ mod tests {
             "failure",
             ""
         ));
+=======
+>>>>>>> origin/feat/git-change-intelligence
     }
     #[test]
     fn memory_provenance_is_not_discarded() {

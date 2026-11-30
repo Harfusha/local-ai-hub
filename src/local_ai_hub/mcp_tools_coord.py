@@ -10,7 +10,6 @@ def local_ai_coord(
     action: CoordAction,
     root: str = ".",
     paths: list[str] | None = None,
-    changed_paths: list[str] | None = None,
     id: str = "",
     lease_id: str = "",
     owner: str = "",
@@ -189,9 +188,6 @@ def local_ai_coord(
                         if name in signature.parameters and value != signature.parameters[name].default}
         else:
             supplied = dict(supplied)
-        # Host-injected path hints are shared transport metadata, not part of
-        # the file-backed plan operation contract.
-        supplied.pop("changed_paths", None)
         error = services_module.validate_operation_arguments("local_ai_coord", action, supplied)
         if error:
             return services_module.contract_error(error, status_code=400)

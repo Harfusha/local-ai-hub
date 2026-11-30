@@ -39,7 +39,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
     max_tokens = max(512, min(raw_max_tokens or int(configured_tokens or 8000), 20_000))
     mode = self._context_retrieval_mode(payload)
     if mode is None:
-        self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "context mode must be adaptive, full or fast"}); return
+        self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "context mode must be adaptive or fast"}); return
     if "project_config_digest" in payload:
         self._send(400, {
             "success": False, "terminal": True, "retryable": False,

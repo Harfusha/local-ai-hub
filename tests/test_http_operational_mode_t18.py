@@ -102,10 +102,23 @@ def test_mode_get_and_admin_post_are_tokenless_for_loopback(monkeypatch) -> None
     assert admin_post._authorized() is True
 
 
+<<<<<<< HEAD
 def test_legacy_dashboard_shell_route_is_not_served() -> None:
     handler = _handler("/dashboard")
     handler.do_GET()
     assert handler.responses[0][0] == 404
+=======
+def test_retired_web_path_does_not_serve_a_shell(monkeypatch) -> None:
+    app = SimpleNamespace(config={})
+    monkeypatch.setattr(http_server, "APP", app)
+    handler = _handler("/dashboard")
+    handler._require_authorized = lambda: True
+    handler._send_html = lambda *_args: pytest.fail("retired web path must not serve HTML")
+
+    handler.do_GET()
+
+    assert handler.responses == [(404, {"success": False, "error": "Route not found."})]
+>>>>>>> origin/feat/git-change-intelligence
 
 
 def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp_path) -> None:
@@ -115,7 +128,11 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
         def list_tasks(self, **_kwargs):
             return http_server.TaskPage(total_count=0, active_count=0)
 
+<<<<<<< HEAD
         def count(self, *_args, **_kwargs):
+=======
+        def count(self, status=None, **_kwargs):
+>>>>>>> origin/feat/git-change-intelligence
             return 0
 
     _install_mode_api(monkeypatch, "gaming")
@@ -137,8 +154,13 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
         "success": True, "tasks": [], "total_count": 0, "active_count": 0,
         "global_total_count": 0, "global_active_count": 0,
         "count_scope": "repository", "root": str(tmp_path),
+<<<<<<< HEAD
         "offset": 0, "limit": 20, "next_offset": 0, "has_more": False,
         "query_truncated": False,
+=======
+        "offset": 0, "limit": 20, "next_offset": 0,
+        "has_more": False, "query_truncated": False,
+>>>>>>> origin/feat/git-change-intelligence
     })]
 
 
@@ -804,10 +826,13 @@ def test_in_process_cuda_release_timeout_keeps_runtime_unload_incomplete(monkeyp
     assert "in_process_cuda:embeddings" in stored["remaining"]
 
 
+<<<<<<< HEAD
 def test_http_server_has_no_legacy_dashboard_html_asset() -> None:
     assert not hasattr(http_server, "DASHBOARD_HTML")
 
 
+=======
+>>>>>>> origin/feat/git-change-intelligence
 def test_admin_mode_post_defers_unload_if_inference_active(monkeypatch) -> None:
     unload_calls = []
     # The route drains process-wide request registries when switching modes.

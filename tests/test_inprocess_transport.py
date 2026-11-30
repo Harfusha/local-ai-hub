@@ -95,22 +95,26 @@ def inprocess_client(tmp_path, monkeypatch):
     from local_ai_hub.client import HubClient
     from local_ai_hub.inprocess_transport import InProcessTransport
     from local_ai_hub.operational_mode import set_operational_mode
-    from local_ai_hub.state_lifecycle import ensure_state_version
+    from tools.state_migrations import run_state_migrations
 
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    ensure_state_version(state_dir)
+    run_state_migrations(state_dir)
     config_path = tmp_path / "config.toml"
     config_path.write_text(
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version = 1\n\n"
         "[server]\n"
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\n"
+>>>>>>> origin/feat/git-change-intelligence
         'bind = "127.0.0.1"\n'
         "port = 11435\n"
         f'state_dir = "{state_dir.as_posix()}"\n'
         "[security]\n"
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n'
         "rate_limit_requests = 600\n"
-        "rate_limit_window_seconds = 60.0\n",
+        "rate_limit_window_seconds = 60.0\n"),
         encoding="utf-8",
     )
     set_operational_mode(state_dir, "active")
@@ -160,6 +164,117 @@ def test_inprocess_transport_routes_to_services_without_http_or_spawn(inprocess_
     assert "tenant" not in event
     assert event["agent"] == client.agent
     assert event["request_id"].startswith("req_")
+
+
+def test_registered_mcp_client_recovers_a_lost_snapshot_page(inprocess_client, tmp_path, monkeypatch):
+    import asyncio
+    import mcp.types as mcp_types
+
+    from local_ai_hub import mcp_server
+    from local_ai_hub.services import ServiceRepositoryMixin
+
+    client, _transport, app, _state_dir = inprocess_client
+    repo = tmp_path / "paged-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    names = [f"module_{number:03d}.txt" for number in range(300)]
+    name_indices = {path: index for index, path in enumerate(names)}
+    snapshot_id = "a" * 64
+    git_dir = str(repo / ".git")
+
+    class PagedEngine:
+        _change_summary_cache = None
+        _extract_source_facts = None
+
+        @staticmethod
+        def cluster(path: str, index: int) -> dict:
+            return {
+                "cluster_id": index + 1, "group_key": f"group:{path}", "name": path,
+                "category": "implementation", "files": [path], "risks": [],
+                "changes": [{"path": path, "status": "??", "atoms": []}],
+                "line_totals": {"untracked": {"added": 0, "deleted": 0, "non_text_files": 0}},
+            }
+
+        def split_changes(self, root: str, paths: list[str] | None, **kwargs) -> dict:
+            metadata = {"git_dir": git_dir}
+            if paths is None:
+                clusters = [self.cluster(path, index) for index, path in enumerate(names)]
+                result = {
+                    "success": True, "root": root, "total_files": len(names),
+                    "inventory_file_count": len(names), "snapshot_fingerprint": snapshot_id,
+                    "git_snapshot_metadata": metadata, "clusters": clusters[:8],
+                    "unavailable_patch_scopes": [],
+                }
+                start = kwargs.get("snapshot_session_start")
+                if start is not None:
+                    records = [
+                        {"path": path, "cluster": self.cluster(path, index),
+                         "unavailable_patch_scopes": [], "capture_pending": True,
+                         "revalidation_pending": False}
+                        for index, path in enumerate(names)
+                    ]
+                    return {**result, **start(result, records), "snapshot_session_started": True}
+                return result
+            return {
+                "success": True, "root": root, "total_files": len(paths),
+                "inventory_file_count": len(names), "snapshot_fingerprint": snapshot_id,
+                "git_snapshot_metadata": metadata,
+                "clusters": [self.cluster(path, name_indices[path]) for path in paths],
+                "unavailable_patch_scopes": [],
+            }
+
+    service = object.__new__(ServiceRepositoryMixin)
+    service.config = app.config
+    service.deterministic = PagedEngine()
+    service.artifacts = type("ArtifactStore", (), {
+        "put_json": staticmethod(lambda *_args, **_kwargs: "artifact_page"),
+    })()
+    app.services.split_changes = service.split_changes
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", True)
+    monkeypatch.setattr(mcp_server, "_ACCOUNTING_REPORTER", type("Reporter", (), {
+        "record": staticmethod(lambda _event: None),
+    })())
+    monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", __import__("collections").OrderedDict())
+    monkeypatch.setattr(mcp_server, "_REUSE_VALUES", __import__("collections").OrderedDict())
+
+    async def call(arguments: dict):
+        request = mcp_types.CallToolRequest(method="tools/call", params=mcp_types.CallToolRequestParams(
+            name="local_ai_repo", arguments=arguments,
+        ))
+        return (await mcp_server.mcp._mcp_server.request_handlers[mcp_types.CallToolRequest](request)).root
+
+    common = {"action": "split_changes", "root": str(repo), "mode": "summary", "limit": 8}
+    first = asyncio.run(call(common))
+    assert first.isError is False
+    first_page = first.structuredContent
+    cursor = first_page["continuation_token"]
+    assert first_page["continuation_sequence"] == 1
+
+    next_page = asyncio.run(call({**common, "continuation_token": cursor}))
+    replay = asyncio.run(call({**common, "continuation_token": cursor}))
+    assert next_page.isError is False and replay.isError is False
+    assert next_page.structuredContent["continuation_sequence"] == 2
+    assert replay.structuredContent["continuation_recovered"] is True
+    assert replay.structuredContent["continuation_sequence"] == 2
+    assert replay.structuredContent["continuation_token"] == next_page.structuredContent["continuation_token"]
+
+    cursor = replay.structuredContent["continuation_token"]
+    sequences = [2]
+    for _ in range(64):
+        page = asyncio.run(call({**common, "continuation_token": cursor}))
+        assert page.isError is False, page
+        value = page.structuredContent
+        assert value.get("success") is True, value
+        sequences.append(value["continuation_sequence"])
+        cursor = value.get("continuation_token")
+        if cursor is None:
+            assert value["continuation_state"] == "finalized"
+            assert value["git_visible_observation_complete"] is True
+            break
+    else:
+        raise AssertionError(f"MCP snapshot continuation did not finalize: {sequences[-4:]}; {value}")
+    assert sequences == sorted(set(sequences))
 
 
 def test_inprocess_transport_lazily_creates_app_without_http_or_process(inprocess_client, monkeypatch):

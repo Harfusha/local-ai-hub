@@ -12,7 +12,14 @@ from typing import Any
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
+<<<<<<< HEAD
 REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
+=======
+from .context_phases import CONTEXT_PHASES
+
+REPO_PHASES = ("", *CONTEXT_PHASES)
+SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
+>>>>>>> origin/feat/git-change-intelligence
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
@@ -57,6 +64,37 @@ def normalize_transport_error(status_code: int, payload: Any) -> dict[str, Any]:
 
 def contract_error(message: str, *, status_code: int = 400) -> dict[str, Any]:
     return normalize_transport_error(status_code, {"error": message[:500]})
+
+
+def split_changes_argument_error(arguments: dict[str, Any]) -> str | None:
+    mode = arguments.get("mode", "summary")
+    if not isinstance(mode, str) or mode not in SPLIT_CHANGE_MODES:
+        return f"mode must be one of {', '.join(SPLIT_CHANGE_MODES)} for action='split_changes'"
+    limit = arguments.get("limit", 8)
+    offset = arguments.get("offset", 0)
+    if type(limit) is not int or not 1 <= limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
+        return "split_changes limit must be 1 through 8 and offset 0 through 100000"
+    if mode == "delta":
+        if not isinstance(arguments.get("expected_revision"), str):
+            return "delta requires expected_revision from a prior summary"
+        if not isinstance(arguments.get("current_observed_change_set_id"), str):
+            return "delta requires current_observed_change_set_id from a completed summary"
+    if arguments.get("continuation_revision") is not None and mode != "delta":
+        return "continuation_revision requires delta mode"
+    current_id = arguments.get("current_observed_change_set_id")
+    if current_id is not None and (
+        mode != "delta" or not isinstance(current_id, str) or len(current_id) != 64
+        or any(char not in "0123456789abcdef" for char in current_id)
+    ):
+        return "current_observed_change_set_id requires a 64-character delta observation ID"
+    token = arguments.get("continuation_token")
+    if token is not None and (not isinstance(token, str) or not 32 <= len(token) <= 128):
+        return "continuation_token must be between 32 and 128 characters for action='split_changes'"
+    if token is not None and (
+        mode != "summary" or bool(arguments.get("changed_paths"))
+    ):
+        return "continuation_token requires an unscoped summary request"
+    return None
 
 
 def repo_pipeline_step_schema(repo_properties: dict[str, Any], repo_actions: Any) -> dict[str, Any]:
@@ -235,7 +273,7 @@ _REPO_ACTIONS = (
     "profile", "search", "map", "code_index", "deterministic", "context", "route", "delegate",
     "solve", "review_diff", "impact", "refactor_impact", "resolve_imports", "generate_tests",
     "validate_patch", "audit_dependencies", "ast_outline", "test_matrix", "security_audit",
-    "git_status", "repo_state", "synthesize_commit", "verify", "affected_tests", "topology",
+    "git_status", "repo_state", "verify", "affected_tests", "topology",
     "ast_refactor", "generate_mocks", "split_changes", "synthesize_rules", "code_invariants",
     "generate_dataset", "profile_digest", "callers", "callees", "implementations", "declaration", "dead_code", "secret_scan", "schema_inspect",
     "explain_query", "env_compat", "circular_dependencies", "generate_types", "complexity", "api_spec",
@@ -405,11 +443,14 @@ _ACTION_SCOPED_FIELDS = {
         "parent_root": frozenset({"preprocess"}),
         "path_hints": frozenset({"search", "context"}),
         "search_mode": frozenset({"search"}),
-        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query"}),
-        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search"}),
+        "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query", "split_changes"}),
+        "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes"}),
         "match_offset": frozenset({"structural_search"}),
         "file_offset": frozenset({"structural_search"}),
-        "expected_revision": frozenset({"structural_search"}),
+        "expected_revision": frozenset({"structural_search", "split_changes"}),
+        "current_observed_change_set_id": frozenset({"split_changes"}),
+        "continuation_revision": frozenset({"split_changes"}),
+        "continuation_token": frozenset({"split_changes"}),
         "directory_hints": frozenset({"context"}),
         "exclude_paths": frozenset({"context"}),
         "force_include_paths": frozenset({"context"}),
@@ -420,15 +461,15 @@ _ACTION_SCOPED_FIELDS = {
         "depth": frozenset({"call_graph"}),
         "rev1": frozenset({"git_diff"}),
         "rev2": frozenset({"git_diff"}),
-        "base": frozenset({"git_diff", "context", "solve"}),
-        "head": frozenset({"git_diff"}),
+        "base": frozenset({"git_diff", "context", "solve", "split_changes"}),
+        "head": frozenset({"git_diff", "split_changes"}),
         "start_line": frozenset({"source"}),
         "end_line": frozenset({"source"}),
         "line_start": frozenset({"source"}),
         "line_end": frozenset({"source"}),
         "max_chars": frozenset({"source"}),
         "language": frozenset({"circular_dependencies", "resolve_imports"}),
-        "changed_paths": frozenset({"context"}),
+        "changed_paths": frozenset({"context", "split_changes"}),
     },
     "local_ai_coord": {
         "expected_binding": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
@@ -536,7 +577,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "generate_types": ("path",),
             "declaration": ("query",),
             "ast_refactor": ("old_symbol", "new_symbol"),
-            "synthesize_commit": ("task_id",),
             "context": ("query",),
             "knowledge_query": ("root", "query"),
             "solve": ("task",),
@@ -591,7 +631,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "generate_tests": ("root", "query", "path"),
             "validate_patch": ("root", "query"),
             "generate_mocks": ("root", "query", "path"),
-            "synthesize_commit": ("root", "query", "task_id"),
             "cross_project_symbols": ("root", "query"),
             "cross_project_impact": ("root", "query"),
             "generate_dataset": ("root", "query", "max_tokens", "relation"),
@@ -610,7 +649,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "git_log": ("root", "query", "max_commits", "author", "since", "until", "path", "limit"),
             "mutation_test": ("root", "path", "diff"),
             "type_stubs": ("root", "path"),
-            "split_changes": ("root", "path"),
+            "split_changes": ("root", "mode", "limit", "offset", "base", "head", "task_id", "expected_revision", "current_observed_change_set_id", "continuation_revision", "continuation_token", "changed_paths"),
             "generate_tests_for_diff": ("root", "diff", "path"),
             "cross_repo_contract": ("root", "path"),
             "circular_dependencies": ("root", "language"),
@@ -662,6 +701,12 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "file_offset": {"type": ["integer", "null"], "minimum": 0, "maximum": 100_000, "default": None},
             "expected_revision": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
                                   "pattern": "^[0-9a-f]{64}$", "default": None},
+            "current_observed_change_set_id": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
+                                                "pattern": "^[0-9a-f]{64}$", "default": None},
+            "continuation_revision": {"type": ["string", "null"], "minLength": 64, "maxLength": 64,
+                                       "pattern": "^[0-9a-f]{64}$", "default": None},
+            "continuation_token": {"type": ["string", "null"], "minLength": 32, "maxLength": 128,
+                                   "default": None},
             "include_diagnostics": {"type": "boolean", "default": False},
             **{name: {"type": "string", "default": ""} for name in (
                 "clone_id", "worktree_id", "branch", "repository_id", "session_id", "repository_revision",
@@ -706,7 +751,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "approval": {"type": ["boolean", "string"], "default": ""},
             "override_reason": {"type": "string", "default": ""},
             "staged": {"type": "boolean", "default": False},
-            "mode": {"type": "string", "default": "adaptive"},
+            "mode": {"type": "string", "enum": ["adaptive", "fast", *SPLIT_CHANGE_MODES]},
             "language": {"type": "string", "default": "auto"},
             "relation": {"type": "string", "default": ""},
             "profile": {"type": "string", "default": ""},
@@ -1138,7 +1183,11 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "output_path": {"type": "string", "default": "training_dataset.jsonl"},
             "min_receipts": {"type": "integer", "default": 1},
             "laya_operation": {"type": ["object", "null"], "default": None,
+<<<<<<< HEAD
                 "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset uses the state_dir candidate lifecycle: candidate creation requires canonical task/session identity and authorized evidence provenance from an actual runtime callback; per-example consent receipts are not required. Candidate capture uses a bounded atomic write. task_id is required for candidate creation and other workflows needing a real Agent OS task. Repo-root Laya JSONL import is retired."},
+=======
+                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. Capture binds canonical task/session identity and authorized evidence provenance; per-example consent receipts are not required. Candidate dataset output uses an atomic write. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task."},
+>>>>>>> origin/feat/git-change-intelligence
             "session_id": {"type": "string", "default": "", "maxLength": 256},
             "question_id": {"type": "string", "default": "", "maxLength": 80},
             "question": {"type": "string", "default": "", "maxLength": 16_384},
@@ -1464,6 +1513,14 @@ def operation_input_schema(tool: str, action: str, features: Any = None) -> dict
     if tool == "local_ai_repo" and action == "reachability_dead_code":
         schema["properties"]["limit"] = {
             "type": "integer", "minimum": 1, "maximum": 200, "default": 100,
+        }
+    if tool == "local_ai_repo" and action == "context":
+        schema["properties"]["mode"] = {
+            "type": "string", "enum": ["adaptive", "fast"], "default": "adaptive",
+        }
+    if tool == "local_ai_repo" and action == "split_changes":
+        schema["properties"]["mode"] = {
+            "type": "string", "enum": list(SPLIT_CHANGE_MODES), "default": "summary",
         }
     action_contract = contract["actions"][action]
     required = [
@@ -2234,9 +2291,24 @@ def _cached_operation_parameters_schema(
                 },
             },
         })
+<<<<<<< HEAD
     if tool == "local_ai_repo" and "context" in available_actions:
 <<<<<<< HEAD
 =======
+=======
+    if tool == "local_ai_repo":
+        parameters.setdefault("allOf", []).extend((
+            {
+                "if": {"properties": {selector_field: {"const": "context"}}, "required": [selector_field]},
+                "then": {"properties": {"mode": {"enum": ["adaptive", "fast"], "default": "adaptive"}}},
+            },
+            {
+                "if": {"properties": {selector_field: {"const": "split_changes"}}, "required": [selector_field]},
+                "then": {"properties": {"mode": {"enum": list(SPLIT_CHANGE_MODES), "default": "summary"}}},
+            },
+        ))
+    if tool == "local_ai_artifact":
+>>>>>>> origin/feat/git-change-intelligence
         parameters.setdefault("allOf", []).append({
             "if": {
                 "properties": {
@@ -2480,29 +2552,14 @@ def validate_operation_arguments(
         return "local_ai_work submit requires mode='bounded'"
 
     scoped_fields = _ACTION_SCOPED_FIELDS.get(tool, {})
-    properties = _cached_operation_parameters_schema(
+    properties = deepcopy(_cached_operation_parameters_schema(
         tool, available_actions, enabled_requirements,
-    ).get("properties", {})
-
-    def is_empty_noncanonical_scoped_default(field: str) -> bool:
-        scoped_actions = scoped_fields.get(field, ())
-        if action in scoped_actions or field not in arguments:
-            return False
-        value = arguments[field]
-        if field in scoped_fields and value in (None, ""):
-            return True
-        if tool == "local_ai_task" and action == "benchmark" and isinstance(properties, dict):
-            schema = properties.get(field)
-            if isinstance(schema, dict) and "default" in schema:
-                default = schema["default"]
-                return type(value) is type(default) and value == default
-        return False
+    ).get("properties", {}))
+    if tool == "local_ai_repo" and action == "split_changes":
+        properties["mode"] = {"type": "string", "enum": list(SPLIT_CHANGE_MODES), "default": "summary"}
 
     if isinstance(properties, dict):
-        unknown = sorted(
-            field for field in set(arguments) - set(properties)
-            if not is_empty_noncanonical_scoped_default(field)
-        )
+        unknown = sorted(set(arguments) - set(properties))
         if unknown:
             if tool == "local_ai_coord" and action == "task_create" and "objective" in unknown:
                 return "task_create does not accept objective; use contract.goal"
@@ -2514,14 +2571,11 @@ def validate_operation_arguments(
     allowed = action_contract.get("allowed")
     if allowed is not None:
         common = set(_RESPONSE_BUDGET_PROPERTIES) | {"extra_fields", contract["selector_field"]}
-        unexpected = sorted(
-            field for field in set(arguments) - set(allowed) - common
-            if not is_empty_noncanonical_scoped_default(field)
-        )
+        unexpected = sorted(set(arguments) - set(allowed) - common)
         if unexpected:
             return f"{unexpected[0]} is not valid for action='{action}'"
     for field, scoped_actions in scoped_fields.items():
-        if field in arguments and action not in scoped_actions and not is_empty_noncanonical_scoped_default(field):
+        if field in arguments and action not in scoped_actions:
             scoped_names = sorted(scoped_actions)
             if len(scoped_names) == 1:
                 return f"{field} is only valid for action='{scoped_names[0]}'"
@@ -2564,6 +2618,10 @@ def validate_operation_arguments(
             return "knowledge_query requires nonempty query of at most 2000 characters"
         if type(limit) is not int or not 1 <= limit <= 8:
             return "knowledge_query limit must be between 1 and 8"
+    if tool == "local_ai_repo" and action == "split_changes":
+        error = split_changes_argument_error(arguments)
+        if error:
+            return error
     if tool == "local_ai_repo" and action == "structural_search":
         revision = arguments.get("expected_revision")
         if revision is not None and (
@@ -2573,6 +2631,8 @@ def validate_operation_arguments(
             return "expected_revision must be a lowercase 64-character SHA-256 digest"
     if tool == "local_ai_repo" and action == "context":
         mode = arguments.get("mode", properties.get("mode", {}).get("default", "adaptive"))
+        if mode not in ("adaptive", "fast"):
+            return "context mode must be adaptive or fast"
         if mode != "adaptive":
             for field in ("path_hints", "directory_hints", "exclude_paths", "force_include_paths"):
                 if field in arguments:

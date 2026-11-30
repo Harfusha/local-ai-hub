@@ -227,6 +227,7 @@ pub fn count(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64)
 }
 
+<<<<<<< HEAD
 fn workload_count(snapshot: &Value, total_key: &str, rows_key: &str) -> Option<(u64, bool)> {
     let scheduler = snapshot.get("scheduler")?;
     if let Some(total) = count(scheduler.get(total_key)) {
@@ -779,6 +780,50 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
                 });
         },
     );
+=======
+fn one_line(value: &Value, maximum: usize) -> Option<String> {
+    let text = value.as_str()?;
+    let text = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(maximum)
+        .collect::<String>();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+pub fn change_draft_text(snapshot: &Value) -> Option<String> {
+    let (label, kind) = match snapshot["summary_kind"].as_str()? {
+        "pr_draft" => ("Pull request", "PR"),
+        "release_draft" => ("Release notes", "release"),
+        _ => return None,
+    };
+    let draft = snapshot.get("draft_summary")?;
+    if draft["advisory_only"].as_bool() != Some(true) {
+        return None;
+    }
+    let title = one_line(&draft["title"], 200)?;
+    let items = draft["items"].as_array()?;
+    let mut text = format!("# {label} draft\n\n{title}\n");
+    for item in items.iter().take(8) {
+        let group = one_line(&item["group"], 120)?;
+        let description = one_line(&item["description"], 500)?;
+        text.push_str(&format!("\n- {group}: {description}"));
+        if let Some(heading) = one_line(&item["suggested_heading"], 120) {
+            text.push_str(&format!("\n  Suggested commit: {heading}"));
+        }
+    }
+    if let Some(remaining) = draft["remaining_groups"].as_u64().filter(|n| *n > 0) {
+        text.push_str(&format!(
+            "\n\n{remaining} more groups are not shown on this page."
+        ));
+    }
+    if let Some(verification) = one_line(&draft["verification"], 240) {
+        text.push_str(&format!("\n\nVerification: {verification}"));
+    }
+    text.push_str(&format!("\n\nAdvisory {kind} draft; review before use."));
+    Some(text)
+>>>>>>> origin/feat/git-change-intelligence
 }
 
 pub fn project_progress(project: &Value) -> Option<f32> {
@@ -822,6 +867,7 @@ pub fn resident_inventory(snapshot: &Value) -> &'static str {
     }
 }
 
+<<<<<<< HEAD
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveTelemetrySample {
     pub scope: String,
@@ -1032,6 +1078,85 @@ pub fn render_live_telemetry(ui: &mut egui::Ui, samples: &[LiveTelemetrySample],
             crate::theme::badge(ui, if sampling { "Sampling enabled" } else { "Paused" }, if sampling { accent } else { muted });
             if let Some(latest) = samples.last() {
                 ui.small(format!("{} samples · {} scope", samples.len(), latest.scope));
+=======
+fn recent_durations(snapshot: &Value) -> Vec<f64> {
+    snapshot
+        .pointer("/observability/recent_http")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .take(200)
+                .filter_map(|row| row["duration_ms"].as_f64())
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
+    if view == "Changes & commits" {
+        if let Some(text) = change_draft_text(snapshot) {
+            ui.group(|ui| {
+                ui.heading(if snapshot["summary_kind"] == "pr_draft" {
+                    "Pull request draft"
+                } else {
+                    "Release notes draft"
+                });
+                ui.label(&text);
+                if ui.button("Copy displayed draft page").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+            });
+        }
+    }
+    if matches!(view, "Overview" | "Runtime health") {
+        let (label, notes) = health(snapshot);
+        ui.group(|ui| {
+            ui.heading(format!("Hub health: {label}"));
+            for note in notes {
+                ui.label(note);
+            }
+            let active = snapshot
+                .pointer("/observability/active_requests")
+                .and_then(Value::as_array)
+                .map(Vec::len);
+            ui.label(format!(
+                "Active API requests: {}",
+                active
+                    .map(|n| n.to_string())
+                    .unwrap_or("Unavailable".into())
+            ));
+        });
+        ui.collapsing("Recent request durations (ms)", |ui| {
+            let samples = recent_durations(snapshot);
+            if samples.is_empty() {
+                ui.label("No recorded duration samples in this response");
+                return;
+            }
+            let max = samples.iter().copied().fold(0.0, f64::max).max(1.0);
+            ui.label(format!(
+                "{} recorded samples · max {:.2} ms · server response window",
+                samples.len(),
+                max
+            ));
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width().max(100.0), 85.0),
+                egui::Sense::hover(),
+            );
+            let width = rect.width() / samples.len() as f32;
+            let color = ui.visuals().selection.bg_fill;
+            for (index, duration) in samples.iter().enumerate() {
+                let height = (duration / max) as f32 * rect.height();
+                let x = rect.left() + index as f32 * width;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x, rect.bottom() - height),
+                        egui::pos2(x + width * 0.8, rect.bottom()),
+                    ),
+                    0.0,
+                    color,
+                );
+>>>>>>> origin/feat/git-change-intelligence
             }
         });
         if !sampling {
@@ -1199,12 +1324,20 @@ fn gpu_reservation_lines(status: &Value) -> Vec<String> {
     if status["success"] != true {
         return vec!["GPU reservation status unavailable".into()];
     }
+<<<<<<< HEAD
     let mut lines = vec![format!(
         "State: {}",
         status["state"].as_str().unwrap_or("unknown")
     )];
     if let Some(owner) = status["owner"].as_str() {
         lines.push(format!("Owner: {owner}"));
+=======
+    if view == "Resident inventory" {
+        ui.heading(format!(
+            "Resident model inventory: {}",
+            resident_inventory(snapshot)
+        ));
+>>>>>>> origin/feat/git-change-intelligence
     }
     if let Some(generation) = status["generation"].as_str() {
         lines.push(format!("Generation: {generation}"));
@@ -1700,6 +1833,7 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value) {
                     } else {
                         count(project.get("files"))
                     };
+<<<<<<< HEAD
                     ui.horizontal_wrapped(|ui| {
                         for (label, key) in [
                             ("Hashed", "hashed_files"),
@@ -2094,6 +2228,26 @@ pub fn render(
         let obs = &snapshot["observability"];
         if aggregate_stale(snapshot) || obs["data_available"] != true {
             ui.colored_label(ui.visuals().warn_fg_color, "Aggregate freshness or availability is not established. Retained rows are not current runtime evidence.");
+=======
+                    for (label, key) in [
+                        ("Hashed", "hashed_files"),
+                        ("Code index", "code_index_files"),
+                        ("RAG", "rag_files"),
+                    ] {
+                        let done = count(project.get(key));
+                        let text = match (done, total) {
+                            (Some(done), Some(total)) => format!("{done} / {total} files"),
+                            (Some(done), None) => format!("{done} files · total pending"),
+                            _ => "Unavailable".into(),
+                        };
+                        ui.small(format!("{label}: {text}"));
+                    }
+                }
+                if projects.len() > 100 {
+                    ui.label("Progress preview limited to 100 projects");
+                }
+            });
+>>>>>>> origin/feat/git-change-intelligence
         }
         ui.small(format!(
             "Server metric scope: {}",
@@ -2625,13 +2779,18 @@ mod tests {
     fn chart_excludes_missing_and_invalid_samples() {
         assert_eq!(
             recent_durations(
+<<<<<<< HEAD
                 &json!({"observability":{"recent_http":[{"duration_ms":0.25},{},{"duration_ms":-1},{"duration_ms":"unknown"}]}}),
                 "",
                 0.0
+=======
+                &json!({"observability":{"recent_http":[{"duration_ms":0.25},{},{"duration_ms":-1},{"duration_ms":"unknown"}]}})
+>>>>>>> origin/feat/git-change-intelligence
             ),
             vec![0.25]
         );
     }
+<<<<<<< HEAD
 
     #[test]
     fn duration_chart_filters_loaded_samples_by_selected_time_window() {
@@ -2907,5 +3066,31 @@ mod tests {
             open_requests,
             "button click requests filtered Requests view"
         );
+=======
+    #[test]
+    fn change_draft_text_labels_scope_and_omitted_groups() {
+        let snapshot = json!({
+            "summary_kind": "pr_draft",
+            "draft_summary": {
+                "title": "Changes in committed revision range",
+                "items": [{
+                    "group": "Billing",
+                    "description": "Updates invoice handling",
+                    "suggested_heading": "feat: update invoices"
+                }],
+                "remaining_groups": 2,
+                "verification": "Not assessed for the compared commit range.",
+                "advisory_only": true
+            }
+        });
+
+        let text = change_draft_text(&snapshot).unwrap();
+
+        assert!(text.contains("Pull request draft"));
+        assert!(text.contains("Billing: Updates invoice handling"));
+        assert!(text.contains("2 more groups are not shown on this page"));
+        assert!(text.contains("Not assessed for the compared commit range."));
+        assert!(text.contains("Advisory PR draft; review before use."));
+>>>>>>> origin/feat/git-change-intelligence
     }
 }
