@@ -2004,3 +2004,38 @@ Práce je pozastavena. Launcher ponechat fail-closed až do skutečné akceptace
 - Cílené testy pipe, OpenCode goal transportu a CAS prošly v pracovním checkoutu;
   neprokazují kompatibilitu s odlišným běžícím masterem. Úplná sada ani živá
   model/GPU akceptace dosud neproběhly.
+
+## Doplňující konkrétní kroky podle implementačního plánu
+
+- Zmapovat každou V2 integrační plochu k setupu, diagnostice, rollbacku a testu;
+  ověřit konfliktní či vadný config, zachování cizích položek a odstranění jen
+  vlastních položek. Stavy generated/configured/installed/trusted/connected/
+  visible/runtime-verified hlásit samostatně. Pluginy automaticky nedůvěřovat.
+- Ověřit aktivní model a vlastníka Ollamy, alias `gemma4:12b-128k`, přednost
+  výslovné volby, odmítnutí nepodporovaného aliasu, lokální režim a deterministický
+  fallback. Na stejné přijaté cestě ověřit context, typ cache, rezidentní model
+  a VRAM; u živého běhu zaznamenat i rychlost tokenů a identitu procesu.
+- Ověřit fence pro každý modelový požadavek při souběhu, odpojení, zkrácené
+  odpovědi a neznámém výsledku. Rezervaci uvolnit až po ověření bezpečného stavu.
+- Lifecycle otestovat mezi samostatnými procesy včetně opakovaných událostí,
+  obnovy po neznámém výsledku a neshody task/session. Průzkum bez úkolu musí
+  zůstat možný. Příkazy omezit na nakonfigurované aliasy, uložit request ID před
+  spuštěním a přijímat pouze autentické receipts navázané na projekt a session.
+- V reálném modelovém úkolu provést nejprve záměrně neúspěšné ověření, které
+  nesmí úkol dokončit, a pak úspěšné ověření umožňující receipt-gated completion.
+- U produkčního sandboxu ověřit také impersonaci named pipe, libovolné lokální
+  TCP, DNS a HTTPS, přerušení procesu, Windows Job a odstranění testovacího
+  workaroundu `taskkill`. Zajistit provoz vlastního interního IPC OpenCode.
+- Zaznamenat zvlášť skutečnou instalaci, stav viditelnosti MCP v UI/CLI, model,
+  task, GPU a sandbox s aktuálními identitami důkazů. Existující plán úkolu
+  používat jako autoritativní seznam; historické části tohoto dokumentu jsou
+  časové záznamy, nikoli aktuální stav služby.
+- Související plánový úkol `task_endpoint_routing` má vlastní širší rozsah:
+  živé handshake jednotlivých providerů a skutečnou spotřebu doporučení Laya.
+  Jeho statické testy samy neprokazují živé chování; nedokončení ostatních
+  providerů nelze zaměňovat za stav samotného OpenCode.
+
+Poznámka k předchozím důkazům: dne 2026-11-26 proběhl izolovaný běh skutečné
+Gemmy s Code Mode a výsledkem Hub repository search (`req_e988cc7121ac`). Tento
+historický běh neprokazuje aktuální instalaci, 128k/Q4 KV, GPU fencing ani
+kompletní modelový lifecycle. Od té doby finální živá akceptace neproběhla.
