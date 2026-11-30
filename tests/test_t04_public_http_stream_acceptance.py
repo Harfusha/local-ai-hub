@@ -22,6 +22,7 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         config.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             '[local_ai_hub]\nconfig_schema_version=1\n'
 =======
             '[local_ai_hub]\nconfig_schema_version = 1\n\n'
@@ -33,6 +34,12 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
             f'state_dir="{(tmp_path / "state").as_posix()}"\nmax_stream_duration_seconds=5\n'
             '[hardware]\nprofile="balanced"\n[features]\nlocal_semantic_analysis=true\n'
             f'[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n'),
+=======
+            ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind="127.0.0.1"\nport={server.server_address[1]}\n'
+            f'state_dir="{(tmp_path / "state").as_posix()}"\nmax_stream_duration_seconds=5\n'
+            '[hardware]\nprofile="balanced"\n[features]\nlocal_semantic_analysis=true\n'
+            f'[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n')),
+>>>>>>> origin/feat/verified-execution-engine
             encoding="utf-8",
         )
         app = LocalAIApp(str(config))
@@ -65,7 +72,13 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         task_id = "t04-public-auth-cancel"
         session_id = "session:t04-public-auth-cancel"
         app.agent_tasks.create(
-            GoalContract(goal="verify scoped event streaming"),
+            GoalContract(
+                goal="verify scoped event streaming",
+                acceptance_criteria=("event streaming",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "event streaming": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=str(root), session_id=session_id, task_id=task_id),
             task_id=task_id,
             actor="agent",
@@ -73,7 +86,13 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         )
         deadline_task_id = "t04-public-deadline"
         app.agent_tasks.create(
-            GoalContract(goal="verify scoped event deadline"),
+            GoalContract(
+                goal="verify scoped event deadline",
+                acceptance_criteria=("event deadline",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "event deadline": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=str(root), session_id=session_id, task_id=deadline_task_id),
             task_id=deadline_task_id,
             actor="agent",

@@ -116,7 +116,11 @@ source = ["local_ai_hub"]
 show_missing = true
 
 [tool.mypy]
+<<<<<<< HEAD
 python_version = "3.11"
+=======
+python_version = "3.12"
+>>>>>>> origin/feat/verified-execution-engine
 mypy_path = "src"
 strict = true
 warn_unused_configs = true
@@ -134,9 +138,12 @@ files = [
   "src/local_ai_hub/search_fusion.py",
   "src/local_ai_hub/repository_scope.py",
 <<<<<<< HEAD
+<<<<<<< HEAD
   "src/local_ai_hub/operator_settings_contracts.py",
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
   "src/local_ai_hub/operation_contracts.py",
   "src/local_ai_hub/http_scoped_tasks.py",
   "src/local_ai_hub/telemetry_contracts.py",

@@ -389,11 +389,11 @@ def backup_durable_database(path: Path | str, *, purpose: str = "schema-mismatch
 
 
 class UnsupportedLegacyStateDatabase(sqlite3.DatabaseError):
-    """Raised when only an unsupported standalone durable state file exists."""
+    """Raised when an unmigrated legacy durable state file remains."""
 
 
 def require_canonical_agent_state_database(state_dir: Path | str) -> Path:
-    """Return canonical state path; reject legacy histories hidden by an invalid target."""
+    """Return canonical state path only when no unmigrated legacy state remains."""
     root = Path(state_dir)
     canonical = root / "agent_state.sqlite"
     legacy_paths = [
@@ -401,14 +401,15 @@ def require_canonical_agent_state_database(state_dir: Path | str) -> Path:
         for name in ("agent_state.sqlite3", "leases.sqlite3", "agent_blackboard.sqlite3")
         if (root / name).exists()
     ]
-    if canonical.exists() and (not legacy_paths or _is_readable_sqlite_database(canonical)):
-        return canonical
     if legacy_paths:
         legacy = legacy_paths[0]
         raise UnsupportedLegacyStateDatabase(
             f"unsupported legacy durable state database: {legacy}; "
-            f"canonical database is missing or not a readable SQLite file: {canonical}"
+            f"recover or convert its contents offline before removing it; startup does not import legacy files; "
+            f"canonical database: {canonical}"
         )
+    if canonical.exists() and _is_readable_sqlite_database(canonical):
+        return canonical
     return canonical
 
 

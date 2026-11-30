@@ -32,15 +32,23 @@ def test_mcp_timeout_defaults_are_in_the_consumed_section_and_user_override_wins
 
     (tmp_path / "defaults.toml").write_bytes(raw)
     config = tmp_path / "config.toml"
+<<<<<<< HEAD
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n\n[mcp]\nlong_timeout_seconds = 77\n", encoding="utf-8")
+=======
+    config.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[mcp]\nlong_timeout_seconds = 77\n")), encoding="utf-8")
+>>>>>>> origin/feat/verified-execution-engine
     loaded = load_config(str(config), probe_hardware=False)
     assert loaded["mcp"]["long_timeout_seconds"] == 77
     assert loaded["mcp"]["quick_timeout_seconds"] == 180
     assert loaded["mcp"]["host_tool_timeout_seconds"] == 900
+<<<<<<< HEAD
     config.write_text(
         "[local_ai_hub]\nconfig_schema_version = 1\n\n[mcp]\nlong_timeout_seconds = 0\n",
         encoding="utf-8",
     )
+=======
+    config.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[mcp]\nlong_timeout_seconds = 0\n")), encoding="utf-8")
+>>>>>>> origin/feat/verified-execution-engine
     with pytest.raises(ConfigError):
         load_config(str(config), probe_hardware=False)
 
@@ -134,10 +142,14 @@ def test_review_transport_timeout_reports_unknown_without_duplicate_dispatch(tmp
     thread.start()
     config = tmp_path / "client.toml"
 <<<<<<< HEAD
+<<<<<<< HEAD
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = {server.server_port}\n', encoding="utf-8")
 =======
     config.write_text('[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nport = {server.server_port}\n'), encoding="utf-8")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    config.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nport = {server.server_port}\n')), encoding="utf-8")
+>>>>>>> origin/feat/verified-execution-engine
     client = HubClient(config_path=str(config), auto_start=False)
     try:
         result = client.post("/api/review/diff", {"root": str(root), "task": "test"}, timeout=0.25)
@@ -207,9 +219,13 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
     thread.start()
     config = tmp_path / "client.toml"
     config.write_text(
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nport = {server.server_port}\nauto_start_ollama = false\n'
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nport = {server.server_port}\nstate_dir = "{(tmp_path / "state").as_posix()}"\nauto_start_ollama = false\n'
+>>>>>>> origin/feat/verified-execution-engine
         '[hardware]\nprofile = "balanced"\n[features]\nlocal_semantic_analysis = true\n'
-        '[mcp]\nlong_timeout_seconds = 1\n', encoding="utf-8"
+        '[mcp]\nlong_timeout_seconds = 1\n')), encoding="utf-8"
     )
     env.update(LOCAL_AI_CONFIG=str(config), PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
                PYTHONDONTWRITEBYTECODE="1")

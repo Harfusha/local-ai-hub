@@ -20,14 +20,29 @@ from .sqlite_support import connect_sqlite, initialize_wal, retry_busy, validate
 LOGGER = logging.getLogger(__name__)
 
 
-def _safe_json_loads(raw: Any, default: Any = None, raw_string_fallback: bool = False) -> Any:
-    """Safely decode JSON from database rows, falling back to default or raw string."""
-    if raw is None:
-        return default
+def _blackboard_json(raw: Any, field_name: str) -> Any:
+    """Decode a current blackboard JSON column without guessing an older format."""
+    if type(raw) is not str:
+        raise ValueError(
+            f"blackboard {field_name} must be stored as JSON text; restore the verified updater backup or repair the row offline"
+        )
     try:
-        return json.loads(str(raw))
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return str(raw) if raw_string_fallback else default
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"blackboard {field_name} contains invalid JSON; restore the verified updater backup or repair the row offline"
+        ) from exc
+
+
+def _blackboard_clock(raw: Any) -> dict[str, int]:
+    clock = _blackboard_json(raw, "vector_clock")
+    if (not isinstance(clock, dict)
+            or any(type(key) is not str or type(value) is not int or value < 0
+                   for key, value in clock.items())):
+        raise ValueError(
+            "blackboard vector_clock has an unsupported shape; restore the verified updater backup or repair the row offline"
+        )
+    return clock
 
 
 def _validate_blackboard_identifier(value: object, field_name: str = "identifier") -> str | None:
@@ -294,8 +309,7 @@ class BlackboardStore:
             (board_id, section),
         ).fetchone()
         if row:
-            raw_clk = _safe_json_loads(row[2], default={})
-            existing_clock = raw_clk if isinstance(raw_clk, dict) else {}
+            existing_clock = _blackboard_clock(row[2])
             existing_version = int(row[4] or 1)
         else:
             existing_clock = {}
@@ -485,9 +499,8 @@ class BlackboardStore:
                     ).fetchone()
                     if not row:
                         return {"success": False, "error": f"section '{clean_sec}' not found on board '{clean_board}'"}
-                    content = _safe_json_loads(row[0], default=None, raw_string_fallback=True) if row[0] is not None else None
-                    raw_clk = _safe_json_loads(row[2], default={})
-                    clock = raw_clk if isinstance(raw_clk, dict) else {}
+                    content = _blackboard_json(row[0], "content")
+                    clock = _blackboard_clock(row[2])
                     sec = BlackboardSection(
                         section=clean_sec, content=content, author=str(row[1]),
                         clock=clock, timestamp=float(row[3]), version=int(row[4]),
@@ -502,9 +515,8 @@ class BlackboardStore:
                 sections: dict[str, Any] = {}
                 for r in rows:
                     s_name = str(r[0])
-                    cnt = _safe_json_loads(r[1], default=None, raw_string_fallback=True) if r[1] is not None else None
-                    raw_clk = _safe_json_loads(r[3], default={})
-                    clk = raw_clk if isinstance(raw_clk, dict) else {}
+                    cnt = _blackboard_json(r[1], "content")
+                    clk = _blackboard_clock(r[3])
                     sections[s_name] = BlackboardSection(
                         section=s_name, content=cnt, author=str(r[2]),
                         clock=clk, timestamp=float(r[4]), version=int(r[5]),
@@ -561,9 +573,8 @@ class BlackboardStore:
                     ).fetchone()
 
                     if row:
-                        cnt = _safe_json_loads(row[0], default=None, raw_string_fallback=True) if row[0] is not None else None
-                        raw_clk = _safe_json_loads(row[2], default={})
-                        clk = raw_clk if isinstance(raw_clk, dict) else {}
+                        cnt = _blackboard_json(row[0], "content")
+                        clk = _blackboard_clock(row[2])
                         local_sec = BlackboardSection(
                             section=sec_name, content=cnt, author=str(row[1]),
                             clock=clk, timestamp=float(row[3]), version=int(row[4]),
@@ -671,8 +682,7 @@ class BlackboardStore:
                     deleted_count = max(0, cur.rowcount)
                     if self.state_store is not None and self.state_store.enabled:
                         for deleted_sec_name, version, vector_clock in rows:
-                            raw_clk = _safe_json_loads(vector_clock, default={})
-                            clk = raw_clk if isinstance(raw_clk, dict) else {}
+                            clk = _blackboard_clock(vector_clock)
                             event = AgentEvent.create(
                                 stream_id=f"blackboard:{clean_board}:{deleted_sec_name}",
                                 kind="blackboard.deleted",

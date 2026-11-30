@@ -28,6 +28,7 @@ def _session_bound_fields_missing(
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
+    from .agent_task_models import ConcurrentTaskUpdateError
     if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
     action = payload.get("action", "")
@@ -230,8 +231,30 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 "terminal": True, "retryable": False,
             }); return
         try:
+            from subprocess import SubprocessError
+
+            from .execution_inventory import compile_repository_contract, repository_scope
+            from .verified_execution import EXECUTION_KEY
+
+            raw_contract = payload.get("contract")
+            if isinstance(raw_contract, dict):
+                profile = raw_contract.get("slo_profile")
+                config = profile.get(EXECUTION_KEY) if isinstance(profile, dict) else None
+                if repository_scope(config):
+                    from .agent_task_models import _canonical_repository_root
+
+                    requested = _canonical_repository_root(payload.get("repo_root", ""))
+                    if not repo_root or requested != _canonical_repository_root(repo_root):
+                        raise ValueError("repository inventory requires the authorized task repository root")
+                    if auto_worktree or "handoff_resume" in payload:
+                        raise ValueError("repository inventory must be created in the actual review checkout")
+                    payload = {**payload, "contract": compile_repository_contract(
+                        raw_contract, requested, code_index=getattr(services_module.APP, "code_index", None),
+                        reviewer_public_keys=getattr(services_module.APP.agent_tasks, "problem_reviewer_public_keys", {}),
+                        requester_id=actor,
+                    )}
             contract = services_module._task_create_contract(payload)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OSError, RuntimeError, SubprocessError) as exc:
             self._send(400, {
                 "success": False, "error": str(exc),
                 "terminal": True, "retryable": False,
@@ -362,9 +385,56 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return
         checkpoint = services_module.TaskCheckpoint.from_dict(checkpoint_data) if checkpoint_data is not None else None
+        task_id = str(payload.get("task_id", ""))
+        current_task = services_module.APP.agent_tasks.get(task_id)
+        contract_profile = getattr(getattr(current_task, "contract", None), "slo_profile", {})
+        if (
+            target_status is services_module.TaskStatus.COMPLETED
+            and isinstance(contract_profile, dict)
+            and "verified_execution" in contract_profile
+        ):
+            try:
+                from .verification_rules import _task_execution_root
+
+                trusted_root = _task_execution_root(services_module.APP.agent_tasks, current_task)
+                revision, revision_stop = services_module._completion_revision_or_stop(
+                    trusted_root,
+                    getattr(services_module.APP, "repo_tools", None),
+                    getattr(services_module.APP, "repo_state", None),
+                )
+                if revision_stop:
+                    self._send(409, revision_stop); return
+                checkpoint = checkpoint or current_task.checkpoint
+                state_data = dict(checkpoint.state_data)
+                requested_revision = state_data.get("repository_revision", "")
+                if requested_revision not in ("", revision):
+                    self._send(409, {
+                        "success": False,
+                        "error": "requested repository revision does not match the current repository revision",
+                        "stop_code": "completion_repository_revision_mismatch",
+                        "terminal": True,
+                        "retryable": False,
+                    }); return
+                state_data["repository_revision"] = revision
+                checkpoint = services_module.TaskCheckpoint(
+                    phase=checkpoint.phase,
+                    next_action=checkpoint.next_action,
+                    affected_paths=checkpoint.affected_paths,
+                    evidence_ids=checkpoint.evidence_ids,
+                    blockers=checkpoint.blockers,
+                    state_data=state_data,
+                )
+            except (KeyError, ValueError, TypeError):
+                self._send(409, {
+                    "success": False,
+                    "error": "trusted task repository revision could not be resolved",
+                    "stop_code": "completion_repository_revision_unavailable",
+                    "terminal": True,
+                    "retryable": False,
+                }); return
         try:
             task = services_module.APP.agent_tasks.transition(
-                str(payload.get("task_id", "")),
+                task_id,
                 target_status,
                 reason=str(payload.get("reason", "")),
                 actor=actor,
@@ -457,6 +527,27 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 getattr(services_module.APP, "repo_tools", None),
                 getattr(services_module.APP, "repo_state", None),
             )
+            contract_profile = getattr(getattr(task_state, "contract", None), "slo_profile", {})
+            if "verified_execution" in contract_profile:
+                from .execution_progress import record_completion_attempt
+                try:
+                    audit = record_completion_attempt(
+                        verification_store.task_store.state_store, task_state,
+                        repository_revision=current_revision, actor=str(actor or task_owner),
+                        idempotency_key=idempotency_key,
+                    )
+                except ValueError as exc:
+                    self._send(409, {
+                        "success": False, "error": str(exc),
+                        "error_code": "completion_attempt_idempotency_conflict",
+                        "terminal": True, "retryable": False,
+                    }); return
+                if not audit.succeeded():
+                    self._send(503 if audit.retryable else 500, {
+                        "success": False, "error": "completion attempt audit could not be persisted",
+                        "error_code": "completion_attempt_audit_unavailable",
+                        "terminal": not audit.retryable, "retryable": audit.retryable,
+                    }); return
             if revision_stop:
                 self._send(409, revision_stop); return
             from .verification_rules import complete_task_with_project_rules
@@ -555,6 +646,11 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                     "unit": "estimated_tokens",
                 },
             }); return
+<<<<<<< HEAD
+=======
+        except PermissionError as exc:
+            self._send(403, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+>>>>>>> origin/feat/verified-execution-engine
         except ConcurrentTaskUpdateError as exc:
             self._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except ValueError as exc:

@@ -23,6 +23,11 @@ from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
 from local_ai_hub.repo_plan.workspace import RepoPlanWorkspace
 
 
+def test_agent_status_projection_accepts_only_canonical_completion_status():
+    assert agent_bridge.map_agent_status_to_plan_status("completed") == "done"
+    assert agent_bridge.map_agent_status_to_plan_status("done") == "planned"
+
+
 def _bind_from_process(root, state_path, task_id, revision, start, outcomes):
     store = TaskStore(AgentStateStore(state_path))
     outcomes.put(("ready", task_id))
@@ -70,11 +75,29 @@ def _checkpoint_from_process(state_path, ready, entered, committed, outcomes):
     if not entered.wait(60):
         outcomes.put("error: first projection did not start")
         return
+
+
     try:
         store.checkpoint("execution_a", TaskCheckpoint(phase="implementation", next_action="process update"), actor="agent_a")
         outcomes.put("success")
     except Exception as exc:
         outcomes.put(f"error: {exc}")
+
+
+def _verified_contract(goal: str, acceptance_criteria: list[str]) -> GoalContract:
+    from local_ai_hub.verified_execution import normalize_execution
+
+    graph = normalize_execution(acceptance_criteria, {
+        "version": 1,
+        "units": {
+            criterion: {"dimension": "verification", "evidence_type": "test"}
+            for criterion in acceptance_criteria
+        },
+    })
+    return GoalContract(
+        goal=goal, acceptance_criteria=acceptance_criteria,
+        slo_profile={"verified_execution": graph},
+    )
 
 
 def _crash_during_checkpoint(state_path, point):
@@ -115,9 +138,16 @@ def environment(tmp_path: Path):
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verifier = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
     tasks.verification_store = verifier
+    criteria = ["tests pass"]
+    contract = _verified_contract("Verify real work", criteria)
     task = tasks.create(
+<<<<<<< HEAD
         GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
         context=ScopeContext(repository_id=project_id, session_id="session_a"),
+=======
+        contract,
+        context=ScopeContext(repository_id=str(root), session_id="session_a"),
+>>>>>>> origin/feat/verified-execution-engine
         actor="agent_a", repo_root=str(root), task_id="execution_a",
     )
     storage = RepoPlanStorage(root)
@@ -129,7 +159,8 @@ def environment(tmp_path: Path):
         "tasks": {"task_work": {
             "title": "Work", "description": "", "kind": "code",
             "work_status": "planned", "depends_on": [], "clarifications": [],
-            "acceptance_criteria": ["tests pass"], "next_action": "", "blocker": None,
+            "acceptance_criteria": criteria, "next_action": "", "blocker": None,
+            "verified_execution": contract.slo_profile["verified_execution"],
         }},
     }
     result = storage.save_plan_file(rel, data)
@@ -151,7 +182,7 @@ def test_caller_success_cannot_mint_native_receipt(environment):
 def test_plan_binding_reports_missing_persisted_session(environment):
     root, tasks, *_ = environment
     task = tasks.create(
-        GoalContract(goal="Bind a plan", acceptance_criteria=["session is persisted"]),
+        _verified_contract("Bind a plan", ["session is persisted"]),
         context=ScopeContext(repository_id=str(root), session_id=""),
         actor="agent_a", repo_root=str(root), task_id="execution_without_session",
     )
@@ -328,7 +359,13 @@ def test_binding_sync_failure_is_explicit_and_rebinding_recovers(environment, mo
     root, tasks, _, _, storage, _, binding, _ = environment
     ws = RepoPlanWorkspace(root)
     ws.edit_task("plan_work", "task_other", title="Other", acceptance_criteria=["tests pass"])
-    tasks.create(GoalContract(goal="Other", acceptance_criteria=["tests pass"]),
+    other_contract = _verified_contract("Other", ["tests pass"])
+    plan, revision = storage.read_plan_file(binding.plan_rel_path)
+    plan["tasks"]["task_other"]["verified_execution"] = (
+        other_contract.slo_profile["verified_execution"]
+    )
+    storage.save_plan_file(binding.plan_rel_path, plan, expected_revision=revision)
+    tasks.create(other_contract,
                  context=ScopeContext(repository_id=str(root), session_id="session_b"),
                  actor="agent_b", repo_root=str(root), task_id="execution_b")
     real_sync = agent_bridge.sync_checkpoint_to_plan
@@ -473,6 +510,10 @@ def test_actual_contract_changes_with_adopted_requirements(environment):
     result, revision = agent_bridge.reconcile_contract_revision(
         storage, binding, ["tests pass", "new requirement"], "Operator changed scope",
         owner="agent_a", task_store=tasks,
+        execution_patch={
+            "add_criteria": ["new requirement"],
+            "units": {"new requirement": {"dimension": "verification", "evidence_type": "test"}},
+        },
     )
     assert result["success"] is True
     assert revision == 2
@@ -517,15 +558,19 @@ def test_session_binding_is_persisted_and_unambiguous(environment):
     assert binding_path.read_bytes() == before
 
 
-def test_revised_contract_cannot_reuse_old_receipt_mapping(environment):
+def test_added_contract_obligation_starts_without_a_receipt(environment):
     _, tasks, _, _, storage, _, binding, _ = environment
     agent_bridge.reconcile_contract_revision(
-        storage, binding, ["new requirement"], "New acceptance",
+        storage, binding, ["tests pass", "new requirement"], "New acceptance",
         owner="agent_a", task_store=tasks,
+        execution_patch={
+            "add_criteria": ["new requirement"],
+            "units": {"new requirement": {"dimension": "verification", "evidence_type": "test"}},
+        },
     )
     current = tasks.get("execution_a")
-    assert current.contract.acceptance_criteria == ("new requirement",)
-    assert "tests pass" not in current.verification_receipts
+    assert current.contract.acceptance_criteria == ("tests pass", "new requirement")
+    assert current.verification_receipts == {}
     history = current.checkpoint.state_data["contract_history"]
     assert history[-1]["contract"]["acceptance_criteria"] == ["tests pass"]
 
@@ -562,7 +607,7 @@ def test_terminal_history_does_not_hide_an_active_plan_binding(environment):
     tasks.transition("execution_a", TaskStatus.CANCELLED, reason="superseded", actor="agent_a", idempotency_key="dispose-a")
     for name in ("b", "c"):
         tasks.create(
-            GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
+            _verified_contract("Verify real work", ["tests pass"]),
             context=ScopeContext(repository_id=str(root), session_id=f"session_{name}"),
             actor=f"agent_{name}", repo_root=str(root), task_id=f"execution_{name}",
         )
@@ -582,7 +627,7 @@ def test_terminal_history_does_not_hide_an_active_plan_binding(environment):
 def test_unknown_prior_binding_requires_reconciliation(environment, monkeypatch):
     root, tasks, _, _, _, _, _, revision = environment
     tasks.create(
-        GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
+        _verified_contract("Verify real work", ["tests pass"]),
         context=ScopeContext(repository_id=str(root), session_id="session_b"),
         actor="agent_b", repo_root=str(root), task_id="execution_b",
     )
@@ -599,7 +644,7 @@ def test_failed_attempt_remains_reserved_because_it_can_resume(environment):
     root, tasks, _, _, _, _, _, _ = environment
     tasks.fail("execution_a", reason="retry possible", actor="agent_a")
     tasks.create(
-        GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
+        _verified_contract("Verify real work", ["tests pass"]),
         context=ScopeContext(repository_id=str(root), session_id="session_b"),
         actor="agent_b", repo_root=str(root), task_id="execution_b",
     )
@@ -631,7 +676,7 @@ def test_concurrent_plan_bindings_only_allow_one_active_execution(environment):
     tasks.transition("execution_a", TaskStatus.CANCELLED, reason="superseded", actor="agent_a", idempotency_key="dispose-a")
     for name in ("b", "c"):
         tasks.create(
-            GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
+            _verified_contract("Verify real work", ["tests pass"]),
             context=ScopeContext(repository_id=str(root), session_id=f"session_{name}"),
             actor=f"agent_{name}", repo_root=str(root), task_id=f"execution_{name}",
         )
@@ -687,7 +732,7 @@ def test_separate_processes_cannot_bind_two_active_attempts(environment):
     tasks.transition("execution_a", TaskStatus.CANCELLED, reason="superseded", actor="agent_a", idempotency_key="dispose-a")
     for name in ("b", "c"):
         tasks.create(
-            GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
+            _verified_contract("Verify real work", ["tests pass"]),
             context=ScopeContext(repository_id=str(root), session_id=f"session_{name}"),
             actor=f"agent_{name}", repo_root=str(root), task_id=f"execution_{name}",
         )

@@ -1455,6 +1455,40 @@ def test_record_idempotency_reuses_existing_record(store: MemoryStore):
     )].count("memory.recorded") == 1
 
 
+def test_record_idempotency_rebuilds_missing_projection_from_canonical_event(store: MemoryStore):
+    record = MemoryRecord.create(
+        kind=MemoryKind.FINDING,
+        scope=AgentScope.TASK,
+        key="projection-rebuild",
+        value={"finding": "preserve event"},
+        scope_id="task-projection-rebuild",
+    )
+    first = store.record(record, actor="agent", idempotency_key="memory-projection-rebuild")
+    stream_id = memory_event_stream_id(AgentScope.TASK, "task-projection-rebuild", "projection-rebuild")
+    event = next(event for event in store.state_store.events(stream_id=stream_id) if event.kind == "memory.recorded")
+
+    with closing(connect_sqlite(store.state_store.db_path)) as con:
+        assert con.execute(
+            "DELETE FROM agent_memory_records WHERE record_id = ?", (first.record_id,)
+        ).rowcount == 1
+        con.commit()
+
+    replayed = store.record(
+        MemoryRecord.create(
+            kind=MemoryKind.FINDING,
+            scope=AgentScope.TASK,
+            key="projection-rebuild",
+            value={"finding": "different retry payload"},
+            scope_id="task-projection-rebuild",
+        ),
+        actor="agent",
+        idempotency_key="memory-projection-rebuild",
+    )
+
+    assert replayed.record_id == first.record_id
+    assert replayed.to_dict() == event.payload
+
+
 def test_evidence_memory_persists_revision_metadata_and_is_idempotent(store: MemoryStore, tmp_path: Path):
     record = MemoryRecord.create(
         kind=MemoryKind.FINDING,

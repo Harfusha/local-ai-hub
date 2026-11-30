@@ -608,6 +608,7 @@ class SwarmCoordinator:
                         criterion=f"Swarm completed goal: {goal}",
                         evidence_id=evidence_id,
                         command_id=test_command[:100],
+                        evidence_type="test",
                         observed_at=now,
                         passed=True,
                         details={

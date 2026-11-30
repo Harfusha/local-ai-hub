@@ -36,10 +36,14 @@ def _config(tmp_path: Path, *, cpu_during_foreground: bool = False):
     path = tmp_path / "config.toml"
     path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'''[local_ai_hub]\nconfig_schema_version=1\n\n[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[search]\nprefer_git_files=true\ngit_files_timeout_seconds=0.1\ngit_files_cache_ttl_seconds=30\ngit_files_slow_cooldown_seconds=30\ngit_grep_timeout_seconds=0.1\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\ncpu_runs_during_foreground={str(cpu_during_foreground).lower()}\n''',
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[search]\nprefer_git_files=true\ngit_files_timeout_seconds=0.1\ngit_files_cache_ttl_seconds=30\ngit_files_slow_cooldown_seconds=30\ngit_grep_timeout_seconds=0.1\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\ncpu_runs_during_foreground={str(cpu_during_foreground).lower()}\n'''),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[search]\nprefer_git_files=true\ngit_files_timeout_seconds=0.1\ngit_files_cache_ttl_seconds=30\ngit_files_slow_cooldown_seconds=30\ngit_grep_timeout_seconds=0.1\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\ncpu_runs_during_foreground={str(cpu_during_foreground).lower()}\n''')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     return load_config(str(path))

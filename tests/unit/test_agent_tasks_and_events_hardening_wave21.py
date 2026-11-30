@@ -117,18 +117,18 @@ def test_task_checkpoint_hardening_and_from_dict():
     assert cp.affected_paths == ("src/main.py",)
     assert cp.state_data == {}
 
-    # from_dict with invalid input
-    fallback = TaskCheckpoint.from_dict(None)  # type: ignore[arg-type]
-    assert isinstance(fallback, TaskCheckpoint)
-    assert fallback.phase == ""
+    # Non-mapping checkpoint payloads fail closed.
+    with pytest.raises(ValueError, match="checkpoint must be a mapping"):
+        TaskCheckpoint.from_dict(None)  # type: ignore[arg-type]
 
-    # from_dict with non-mapping state_data
-    recovered = TaskCheckpoint.from_dict({
-        "phase": "plan",
-        "state_data": 12345,
-    })
-    assert recovered.phase == "plan"
-    assert recovered.state_data == {}
+    with pytest.raises(ValueError, match="checkpoint state_data must be a mapping"):
+        TaskCheckpoint.from_dict({"phase": "plan", "state_data": 12345})
+
+
+@pytest.mark.parametrize("field", ["next_step", "legacy_state", "task"])
+def test_task_checkpoint_from_dict_rejects_noncanonical_fields(field):
+    with pytest.raises(ValueError, match="checkpoint fields are not canonical"):
+        TaskCheckpoint.from_dict({field: "legacy"})
 
 
 def test_task_state_from_dict_and_roundtrip():

@@ -401,7 +401,11 @@ class PreprocessPhaseMixin:
             result = {"success": False, "skipped": True, "error": "project root is missing"}
         else:
             # Publish the active state before the potentially long subprocess so
+<<<<<<< HEAD
             # the desktop cannot display a stale prior failure as RUNNING.
+=======
+            # clients cannot display a stale prior failure as RUNNING.
+>>>>>>> origin/feat/verified-execution-engine
             with self._db_lock, services_module.closing(self._connect()) as con:
                 con.execute(
                     "INSERT OR REPLACE INTO external_index_state(root,backend,revision_hash,status,updated_at,error,retry_count) VALUES(?,?,?,?,?,?,?)",

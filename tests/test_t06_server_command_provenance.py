@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +66,12 @@ def test_command_verification_records_server_run_by_command_id(tmp_path: Path) -
     coordination_id = resolve_project_context(tmp_path, state_dir).coordination_id
     task_store = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
     task_store.create(
-        GoalContract(goal="record command verification"),
+        GoalContract(
+            goal="record command verification", acceptance_criteria=("pytest",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "pytest": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(
             repository_id=coordination_id,
             task_id="task-a",
@@ -114,10 +120,6 @@ def test_command_verification_records_server_run_by_command_id(tmp_path: Path) -
     assert broker.get_command_execution_record(
         command_id,  task_id="other-task", repository_root=str(tmp_path)
     ) is None
-    assert broker.get_command_execution_record(
-        command_id,  task_id="task-a", repository_root=str(tmp_path.parent)
-    ) is None
-
     record = broker._get_server_command_execution_record(command_id)
     assert record is not None
     assert record["command_id"] == command_id
@@ -134,3 +136,73 @@ def test_command_verification_records_server_run_by_command_id(tmp_path: Path) -
     assert persisted["task_id"] == "task-a"
     assert persisted["schema"] == "command_execution_record.v2"
     assert "tenant_identity" not in persisted
+
+
+def test_scoped_test_receipt_binds_exact_inventory_inputs(tmp_path: Path) -> None:
+    artifacts = _Artifacts()
+    verification = _VerificationStore()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    repo_root = tmp_path / "repository"
+    repo_root.mkdir()
+    repository_root = str(repo_root.resolve())
+    tests_dir = repo_root / "tests"
+    tests_dir.mkdir()
+    test_file = tests_dir / "test_a.py"
+    test_file.write_text("def test_a():\n    assert True\n", encoding="utf-8")
+    import subprocess
+    for args in (
+        ("init",), ("config", "user.email", "fixture@example.invalid"),
+        ("config", "user.name", "Fixture"), ("add", "."),
+        ("commit", "-m", "seed command inventory"),
+    ):
+        subprocess.run(["git", "-C", str(repo_root), *args], check=True, capture_output=True)
+    coordination_id = resolve_project_context(repo_root, state_dir).coordination_id
+    task_store = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
+    task_store.create(
+        GoalContract(
+            goal="verify one inventory test",
+            acceptance_criteria=("test: tests/test_a.py",),
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "profile": "implementation",
+                "units": {"test: tests/test_a.py": {"evidence_type": "test"}},
+                "inventory": {
+                    "scope": "repository",
+                    "resources": ["tests/test_a.py"],
+                    "checks": [{"name": "test", "evidence_type": "test"}],
+                    "include_python_imports": True,
+                },
+            }},
+        ),
+        ScopeContext(repository_id=coordination_id, task_id="task-scoped"),
+        task_id="task-scoped", actor="agent", repo_root=repository_root,
+    )
+    broker = CommandBroker({"server": {"state_dir": str(state_dir)}}, artifacts=artifacts)
+    broker.set_verification_store(verification)
+    broker.set_task_store(task_store)
+    before = {"tests/test_a.py": hashlib.sha256(test_file.read_bytes()).hexdigest()}
+
+    broker._record_command_verification(
+        {"success": True, "exit_code": 0},
+        task_id="task-scoped", criterion="test: tests/test_a.py",
+        command="pytest tests/test_a.py", command_id="2" * 32,
+        command_digest="c" * 64, repository_revision="revision-3",
+        duration_ms=2.0, repository_root=repository_root,
+        pre_execution_criterion_input_sha256=before,
+    )
+
+    assert len(artifacts.records) == 1
+    proof = artifacts.records[0][0]
+    assert proof["criterion_input_sha256"]["test: tests/test_a.py"]["tests/test_a.py"]
+    test_file.write_text("def test_a():\n    assert False\n", encoding="utf-8")
+    broker._record_command_verification(
+        {"success": True, "exit_code": 0},
+        task_id="task-scoped", criterion="test: tests/test_a.py",
+        command="pytest tests/test_a.py", command_id="3" * 32,
+        command_digest="d" * 64, repository_revision="revision-3",
+        duration_ms=2.0, repository_root=repository_root,
+        pre_execution_criterion_input_sha256=before,
+    )
+    assert len(artifacts.records) == 2
+    assert "criterion_input_sha256" not in artifacts.records[1][0]

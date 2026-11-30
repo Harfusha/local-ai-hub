@@ -59,7 +59,12 @@ def test_process_exit_after_task_commit_before_publish_recovers_projection_and_c
     task_id = f"task-hard-crash-{operation}"
     if operation == "transition":
         TaskStore(AgentStateStore(db_path)).create(
-            GoalContract(goal="recover committed task transition"),
+            GoalContract(
+                goal="recover committed task transition", acceptance_criteria=("event is durable",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "event is durable": {"evidence_type": "source_review"},
+                }}},
+            ),
             ScopeContext(task_id=task_id),
             task_id=task_id,
         )
@@ -77,7 +82,12 @@ tasks = TaskStore(store)
 task_id = sys.argv[3]
 if sys.argv[2] == "create":
     tasks.create(
-        GoalContract(goal="recover committed task creation"),
+        GoalContract(
+            goal="recover committed task creation", acceptance_criteria=("event is durable",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "event is durable": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )
@@ -154,6 +164,12 @@ def test_process_exit_during_receipt_write_recovers_atomically(tmp_path, phase):
         GoalContract(
             goal="recover receipt write after process exit",
             acceptance_criteria=("tests",),
+            slo_profile={
+                "verified_execution": {
+                    "version": 1,
+                    "units": {"tests": {"evidence_type": "test"}}
+                }
+            },
         ),
         ScopeContext(task_id=task_id),
         task_id=task_id,

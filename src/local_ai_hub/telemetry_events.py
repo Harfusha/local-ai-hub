@@ -153,12 +153,19 @@ class TelemetryEventMixin:
             event["seq"] = self._live_seq
             self._live_events.append(event)
 
-    def live(self, after: int = 0, limit: int = 200, compact: bool = True) -> dict[str, Any]:
+    def live(self, after: int = 0, limit: int = 200, compact: bool = True,
+             before: int | None = None) -> dict[str, Any]:
         limit = max(1, min(int(limit), 1000))
+        if type(after) is not int or not 0 <= after < (1 << 63):
+            raise ValueError("live event cursor must be non-negative")
+        if before is not None and (type(before) is not int or not 1 <= before < (1 << 63) or after != 0):
+            raise ValueError("live event before cursor is invalid")
         with self._live_lock:
-            raw_events = [e for e in self._live_events if int(e.get("seq", 0)) > int(after)]
+            raw_events = [e for e in self._live_events if int(e.get("seq", 0)) < before] if before is not None else [
+                e for e in self._live_events if int(e.get("seq", 0)) > after
+            ]
             if len(raw_events) > limit:
-                raw_events = raw_events[-limit:]
+                raw_events = raw_events[-limit:] if before is not None or after == 0 else raw_events[:limit]
             cursor = self._live_seq
             oldest = int(self._live_events[0].get("seq", 0)) if self._live_events else cursor
         if compact:
@@ -207,8 +214,13 @@ class TelemetryEventMixin:
                 event[key] = ctx[key]
         self._publish_live(kind, self._clean_event(event))
 
+<<<<<<< HEAD
     def _refresh_telemetry_report_writer(self, report: dict[str, Any]) -> dict[str, Any]:
         """Refresh cached status-view writer evidence without querying SQLite."""
+=======
+    def _refresh_cached_event_report_writer(self, report: dict[str, Any]) -> dict[str, Any]:
+        """Refresh cached event-report writer evidence without querying SQLite."""
+>>>>>>> origin/feat/verified-execution-engine
         refreshed = dict(report)
         summary = refreshed.get("summary")
         if isinstance(summary, dict):
@@ -254,7 +266,11 @@ class TelemetryEventMixin:
 
         Signed net deltas are stored independently from inference context reduction.
         Gross savings, protocol cost and schema exposure remain separate so the
+<<<<<<< HEAD
         the operator view can explain the accounting without double counting.
+=======
+        operator reports can explain the accounting without double counting.
+>>>>>>> origin/feat/verified-execution-engine
         """
         if not isinstance(event, dict):
             raise TypeError("tool accounting event must be an object")

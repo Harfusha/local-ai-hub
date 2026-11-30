@@ -310,21 +310,26 @@ def test_run_affected_compares_selected_tests_with_complete_dependency_graph(
             "confidence": 0.95,
         }
     )
+    code_index_result = {
+        "success": True,
+        "confidence": 0.98,
+        "indexed_changed_files": 1,
+        "changed_files_count": 1,
+        "dependency_graph_complete": False,
+        "coverage": {"complete": True},
+        "truncated": False,
+        "freshness": {"status": "not_checked"},
+        "likely_dependents": [
+            {"path": "tests/test_first.py"},
+            {"path": "tests/test_second.py"},
+        ],
+        "suggested_tests": [
+            {"path": "tests/test_first.py"},
+            {"path": "tests/test_second.py"},
+        ],
+    }
     services.code_index = SimpleNamespace(
-        impact=lambda *_args, **_kwargs: {
-            "success": True,
-            "confidence": 0.98,
-            "indexed_changed_files": 1,
-            "changed_files_count": 1,
-            "likely_dependents": [
-                {"path": "tests/test_first.py"},
-                {"path": "tests/test_second.py"},
-            ],
-            "suggested_tests": [
-                {"path": "tests/test_first.py"},
-                {"path": "tests/test_second.py"},
-            ],
-        },
+        impact=lambda *_args, **_kwargs: code_index_result,
         _is_test_path=lambda path: path.startswith("tests/test_"),
     )
     services.deterministic_operation = lambda _op, _root, _params, compute: {
@@ -338,9 +343,18 @@ def test_run_affected_compares_selected_tests_with_complete_dependency_graph(
     result = services.affected_tests(str(tmp_path), changed_paths=["src/changed.py"])
 
     assert result["test_files"] == ["tests/test_first.py", "tests/test_second.py"]
-    assert result["dependency_graph_complete"] is True
-    assert result["dependency_graph_test_count"] == 2
-    assert result["dependency_graph_missing_candidates"] == 1
+    assert result["selection_uncertain"] is True
+    assert result["selection_fallback"] == "complete_test_matrix"
+    assert result.get("dependency_graph_complete") is not True
+
+    code_index_result["dependency_graph_complete"] = True
+    code_index_result["freshness"] = {
+        "status": "verified_current_candidates", "stale_paths": [], "unknown_paths": [],
+    }
+    verified = services.affected_tests(str(tmp_path), changed_paths=["src/changed.py"])
+    assert verified.get("selection_uncertain") is not True
+    assert verified["dependency_graph_complete"] is True
+    assert verified["dependency_graph_test_count"] == 2
 
 
 def test_repo_search_fails_closed_when_exact_page_includes_unsearchable_extension(

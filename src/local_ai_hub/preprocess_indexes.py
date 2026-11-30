@@ -79,7 +79,7 @@ class PreprocessIndexesMixin:
 
     def _insert_fts_rows(self, con: sqlite3.Connection, rows: Sequence[tuple[str, str, str]]) -> None:
         from . import preprocess as services_module
-        services_module.insert_fts_rows(con, services_module.writable_fts_layout(con), rows)
+        services_module.insert_fts_rows(con, rows)
 
     def _link_missing_fts_rows(
         self, con: sqlite3.Connection, root: str, paths: Sequence[str] | None = None,
@@ -95,7 +95,11 @@ class PreprocessIndexesMixin:
             source_scope = f" AND s.path IN ({placeholders})"
             fts_scope = f" AND f.path IN ({placeholders})"
             params = (root, *paths)
+<<<<<<< HEAD
         layout = services_module.writable_fts_layout(con)
+=======
+        services_module.writable_fts_layout(con)
+>>>>>>> origin/feat/verified-execution-engine
         published = services_module.SHARED_FTS_ROWS
         select_missing = f"""SELECT s.root, s.path, s.path || char(10) || s.text
             FROM source_index s
@@ -103,7 +107,11 @@ class PreprocessIndexesMixin:
             WHERE s.root=?{source_scope} AND r.needs_hash=0 AND r.content_hash<>'' AND s.path NOT IN (
                 SELECT f.path FROM {published} f WHERE f.root=?{fts_scope} AND f.path IS NOT NULL
             )"""
+<<<<<<< HEAD
         services_module.insert_fts_rows(con, layout, con.execute(select_missing, (*params, *params)))
+=======
+        services_module.insert_fts_rows(con, con.execute(select_missing, (*params, *params)))
+>>>>>>> origin/feat/verified-execution-engine
 
     def _link_cached_source_text(
         self, con: sqlite3.Connection, root: str, now: float, paths: Sequence[str] | None = None,
@@ -350,10 +358,16 @@ class PreprocessIndexesMixin:
 
     def _ranked_lexical_paths(self, con: sqlite3.Connection, root: str, expression: str, limit: int) -> list[str]:
         from . import preprocess as services_module
+<<<<<<< HEAD
         published = services_module.require_canonical_fts_layout(con)
         bindings = f"CROSS JOIN {published} ON {published}.id=source_fts.rowid"
+=======
+        if not services_module.has_canonical_shared_fts(con):
+            raise sqlite3.DatabaseError("preprocess state requires the update-time lexical-index migration")
+        published = services_module.SHARED_FTS_ROWS
+>>>>>>> origin/feat/verified-execution-engine
         rows = con.execute(
-            f"""SELECT {published}.path FROM source_fts {bindings}
+            f"""SELECT {published}.path FROM source_fts CROSS JOIN {published} ON {published}.id=source_fts.rowid
                JOIN file_refs f ON f.root={published}.root AND f.path={published}.path
                JOIN source_index s ON s.root=f.root AND s.path=f.path AND s.content_hash=f.content_hash
                WHERE {published}.root=? AND source_fts MATCH ? AND f.needs_hash=0 AND f.content_hash<>''

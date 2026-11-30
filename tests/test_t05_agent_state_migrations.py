@@ -59,7 +59,13 @@ def _seed_state(db_path):
     state = AgentStateStore(db_path)
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="preserve durable records", acceptance_criteria=("migration",)),
+        GoalContract(
+            goal="preserve durable records",
+            acceptance_criteria=("migration",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "migration": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="migration-task"),
         task_id="migration-task",
     )
@@ -98,6 +104,7 @@ def _seed_state(db_path):
         criterion="migration",
         passed=True,
         evidence_id=artifact_store.evidence_id,
+        evidence_type="source_review",
     )
     verifications.record(receipt)
     BlackboardStore(db_path)

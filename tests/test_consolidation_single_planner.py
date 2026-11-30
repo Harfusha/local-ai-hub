@@ -8,10 +8,14 @@ Confirms that:
    - Session briefing (session_briefing)
    - Context compilation (ContextCompiler / context_compile)
 <<<<<<< HEAD
+<<<<<<< HEAD
 3. Legacy SQLite board state is read only by the update-time archive migration.
 =======
 3. Update migration preserves legacy board data without leaving a runtime importer.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+3. One-time updater migration preserves ambiguous legacy board state for manual recovery without exposing a runtime import path.
+>>>>>>> origin/feat/verified-execution-engine
 4. Agent OS task checkpoints immediately synchronize to the bound plan task.
 """
 
@@ -94,6 +98,9 @@ def test_single_source_of_truth_propagation(repo_env):
             "task_1": {
                 "title": "Implement core parser",
                 "acceptance_criteria": ["All tests pass"],
+                "verified_execution": {"version": 1, "profile": "custom", "required_dimensions": [], "units": {
+                    "All tests pass": {"dimension": "general", "depends_on": [], "priority": 0, "evidence_type": "test"},
+                }},
                 "work_status": "planned",
                 "work_phase": "discovery",
             }
@@ -123,12 +130,18 @@ def test_single_source_of_truth_propagation(repo_env):
     contract = GoalContract(
         goal="Implement core parser",
         acceptance_criteria=["All tests pass"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "All tests pass": {"evidence_type": "test"},
+        }}},
     )
     context = ScopeContext(
         repository_id=str(root),
         task_id=actual_tid,
     )
     created_task = task_store.create(contract=contract, context=context, actor="agent", repo_root=str(root), task_id="agent_task_100")
+    assert create_res["plan"]["tasks"]["task_1"]["verified_execution"] == task_store.get(
+        created_task.task_id
+    ).contract.slo_profile["verified_execution"]
 
     actual_tid = created_task.task_id
     binding_mgr = TaskBindingManager(str(root))
@@ -138,6 +151,9 @@ def test_single_source_of_truth_propagation(repo_env):
         plan_task_id="task_1",
         plan_rel_path=".local-ai-hub/plans/plan_alpha.plan.json",
     )
+    assert ws.get_plan("plan_alpha")["plan"]["tasks"]["task_1"]["verified_execution"] == task_store.get(
+        actual_tid
+    ).contract.slo_profile["verified_execution"]
     assert binding.task_id == actual_tid
 
     # 4. Checkpoint the Agent OS task -> progress to in_progress
@@ -204,6 +220,9 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
             "task_b1": {
                 "title": "Build storage layer",
                 "acceptance_criteria": ["Supports save and read"],
+                "verified_execution": {"version": 1, "profile": "custom", "required_dimensions": [], "units": {
+                    "Supports save and read": {"dimension": "general", "depends_on": [], "priority": 0, "evidence_type": "test"},
+                }},
                 "work_status": "in_progress",
             }
         },
@@ -213,7 +232,13 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
     state_store = AgentStateStore(state_dir / "agent_tasks.db")
     task_store = TaskStore(state_store)
     task = task_store.create(
-        GoalContract(goal="Build storage", acceptance_criteria=("Supports save and read",)),
+        GoalContract(
+            goal="Build storage",
+            acceptance_criteria=("Supports save and read",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "Supports save and read": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=str(root)),
         actor="agent",
         repo_root=str(root), task_id="agent_task_200",
@@ -238,6 +263,10 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
         owner="agent",
         spec_rel_path=".local-ai-hub/specs/storage_spec.md",
         spec_content="# Storage Spec\n\nMust support atomic write and crash recovery.",
+        execution_patch={
+            "add_criteria": ["Supports crash recovery"],
+            "units": {"Supports crash recovery": {"evidence_type": "test"}},
+        },
     )
 
     assert save_res["success"] is True
@@ -259,11 +288,16 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_update_migrates_legacy_board_without_runtime_adoption(repo_env):
 =======
 def test_legacy_board_migration_has_no_runtime_importer(repo_env):
     """The update archives old rows; normal runtime exposes no legacy import path."""
 >>>>>>> origin/feat/git-change-intelligence
+=======
+def test_update_migration_archives_legacy_board_without_runtime_import(repo_env):
+    """Verify update archives legacy rows once and runtime exposes no adoption route."""
+>>>>>>> origin/feat/verified-execution-engine
     root, state_dir, db_path, task_db_path = repo_env
     db_path = state_dir / "agent_board.sqlite"
     now = time.time()
@@ -293,6 +327,7 @@ def test_legacy_board_migration_has_no_runtime_importer(repo_env):
         )
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     # Legacy data is read only by the update migration and remains archived.
     migrate_legacy_board_database(state_dir)
     from local_ai_hub.legacy_board_archive import read_legacy_board_archive
@@ -314,6 +349,17 @@ def test_legacy_board_migration_has_no_runtime_importer(repo_env):
     assert (state_dir / ARCHIVE_NAME).is_file()
     assert not (root / ".local-ai-hub" / "plans" / "plan_migrated.plan.json").exists()
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    # Update migration archives old rows; ambiguous global rows are never imported into a project at runtime.
+    migrate_legacy_board_database(state_dir)
+    services = make_services(state_dir)
+    from local_ai_hub.legacy_board_archive import read_legacy_board_archive
+    assert len(read_legacy_board_archive(state_dir)) == 2
+    assert not db_path.exists()
+    assert not (Path(root) / ".local-ai-hub" / "plans" / "plan_migrated.plan.json").exists()
+    from local_ai_hub.http_route_registry import select_http_routes
+    assert select_http_routes("POST", "/api/coord/plan_adopt_legacy_board") == ()
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_all_public_plan_http_paths_are_registered():
@@ -327,4 +373,8 @@ def test_all_public_plan_http_paths_are_registered():
     )
     for action in actions:
         assert select_http_routes("POST", f"/api/coord/{action}")
+<<<<<<< HEAD
     assert not select_http_routes("POST", "/api/coord/plan_adopt_legacy_board")
+=======
+    assert select_http_routes("POST", "/api/coord/plan_adopt_legacy_board") == ()
+>>>>>>> origin/feat/verified-execution-engine

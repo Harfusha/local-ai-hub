@@ -52,6 +52,9 @@ def test_newer_failed_receipt_supersedes_older_pass(tmp_path):
             goal="Verify latest receipt wins",
             acceptance_criteria=("tests",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests": {"evidence_type": "test"},
+            }}},
         ),
         ScopeContext(repository_id="repo-receipt-order", task_id="task-receipt-order"),
         task_id="task-receipt-order",
@@ -78,6 +81,9 @@ def test_newer_failed_receipt_stays_authoritative_after_verifier_recreation(tmp_
             goal="Preserve latest receipt across store reopen",
             acceptance_criteria=("tests",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests": {"evidence_type": "test"},
+            }}},
         ),
         ScopeContext(repository_id="repo-receipt-reopen", task_id="task-receipt-reopen"),
         task_id="task-receipt-reopen",

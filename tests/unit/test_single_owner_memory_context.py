@@ -56,10 +56,19 @@ def test_repository_context_has_no_physical_root_identity_fallback(tmp_path):
     assert not _memory_record_matches_context(missing, request)
 
 
+@pytest.mark.parametrize("key", ["tenant", "tenant_id", "tenant_key", "tenant_scope"])
 @pytest.mark.parametrize("value", [None, "", False, "former-owner"])
-def test_memory_record_rejects_retired_provenance_by_presence(value):
+def test_memory_record_rejects_retired_provenance_by_presence(key, value):
     with pytest.raises(ValueError, match="retired memory provenance"):
-        MemoryRecord.create(MemoryKind.FACT, AgentScope.GLOBAL, "example", provenance={"tenant": value})
+        MemoryRecord.create(MemoryKind.FACT, AgentScope.GLOBAL, "example", provenance={key: value})
+
+
+@pytest.mark.parametrize("key", ["tenant", "tenant_id", "tenant_key", "tenant_scope"])
+def test_memory_record_rejects_retired_top_level_identity_by_presence(key):
+    data = MemoryRecord.create(MemoryKind.FACT, AgentScope.GLOBAL, "example").to_dict()
+    data[key] = None
+    with pytest.raises(ValueError, match="retired memory field"):
+        MemoryRecord.from_dict(data)
 
 
 def test_context_request_no_longer_accepts_tenant():
@@ -67,18 +76,36 @@ def test_context_request_no_longer_accepts_tenant():
         ContextRequest(task_id="task-one", tenant=None)
 
 
-def test_existing_tenant_data_blocks_runtime_without_changing_record(tmp_path):
+@pytest.mark.parametrize("key", ["tenant", "tenant_id", "tenant_key", "tenant_scope"])
+def test_existing_tenant_data_blocks_runtime_without_changing_record(tmp_path, key):
     db_path = tmp_path / "state.sqlite3"
     store = MemoryStore(AgentStateStore(db_path))
     record = store.record(MemoryRecord.create(
         MemoryKind.FACT, AgentScope.GLOBAL, "preserve-this", "durable-value", source="user",
     ), actor="user")
-    provenance = '{"tenant":null,"evidence":"preserve-exactly"}'
+    provenance = f'{{"{key}":null,"evidence":"preserve-exactly"}}'
     with closing(sqlite3.connect(db_path)) as con:
         con.execute("UPDATE agent_memory_records SET provenance = ? WHERE record_id = ?", (provenance, record.record_id))
         con.commit()
         before = con.execute("SELECT * FROM agent_memory_records WHERE record_id = ?", (record.record_id,)).fetchone()
     with pytest.raises(RuntimeError, match="explicit offline data conversion"):
+        MemoryStore(AgentStateStore(db_path))
+    with closing(sqlite3.connect(db_path)) as con:
+        after = con.execute("SELECT * FROM agent_memory_records WHERE record_id = ?", (record.record_id,)).fetchone()
+    assert after == before
+
+
+def test_malformed_provenance_blocks_runtime_without_changing_record(tmp_path):
+    db_path = tmp_path / "state.sqlite3"
+    store = MemoryStore(AgentStateStore(db_path))
+    record = store.record(MemoryRecord.create(
+        MemoryKind.FACT, AgentScope.GLOBAL, "preserve-this", "durable-value", source="user",
+    ), actor="user")
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute("UPDATE agent_memory_records SET provenance = '{broken' WHERE record_id = ?", (record.record_id,))
+        con.commit()
+        before = con.execute("SELECT * FROM agent_memory_records WHERE record_id = ?", (record.record_id,)).fetchone()
+    with pytest.raises(RuntimeError, match="invalid memory provenance"):
         MemoryStore(AgentStateStore(db_path))
     with closing(sqlite3.connect(db_path)) as con:
         after = con.execute("SELECT * FROM agent_memory_records WHERE record_id = ?", (record.record_id,)).fetchone()

@@ -18,6 +18,7 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     app_config = tmp_path / "hub.toml"
     app_config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nstate_dir = "{state_dir.as_posix()}"\n'
         "[agent_state]\nenabled = true\n",
@@ -25,6 +26,10 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nstate_dir = "{state_dir.as_posix()}"\n'
         "[agent_state]\nenabled = true\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nstate_dir = "{state_dir.as_posix()}"\n'
+        "[agent_state]\nenabled = true\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(app_config))
@@ -48,6 +53,7 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     client_config = tmp_path / "client.toml"
     client_config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = {server.server_port}\n'
         f'state_dir = "{state_dir.as_posix()}"\n',
@@ -55,6 +61,10 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_port}\n'
         f'state_dir = "{state_dir.as_posix()}"\n'),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_port}\n'
+        f'state_dir = "{state_dir.as_posix()}"\n')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     monkeypatch.setattr(

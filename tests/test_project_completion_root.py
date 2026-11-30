@@ -44,7 +44,6 @@ def test_auto_worktree_path_is_task_project_root_over_source_and_context(
         git_worktrees,
         "_worktree_ownership_path",
         lambda _path: ownership_path,
-        raising=False,
     )
     task = TaskState(
         task_id="task-worktree-root",
@@ -117,12 +116,17 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
 
@@ -133,6 +137,9 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
             GoalContract(
                 goal="keep completion bound to trusted task root",
                 acceptance_criteria=("required_commands",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "required_commands": {"evidence_type": "source_review"},
+                }}},
             ),
             ScopeContext(task_id=task_id, repository_id=str(trusted_root)),
             task_id=task_id,
@@ -209,12 +216,17 @@ def test_direct_task_complete_cannot_use_checkpoint_root_to_drop_lint_rule(
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
 
@@ -225,6 +237,9 @@ def test_direct_task_complete_cannot_use_checkpoint_root_to_drop_lint_rule(
             GoalContract(
                 goal="retain trusted lint requirement",
                 acceptance_criteria=("test",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "test": {"evidence_type": "test"},
+                }}},
             ),
             ScopeContext(task_id=task_id, repository_id=str(trusted_root)),
             task_id=task_id,

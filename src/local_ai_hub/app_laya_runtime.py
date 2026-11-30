@@ -376,7 +376,7 @@ class AppLayaRuntimeMixin:
             ))
 
         self._record_laya_decision_eligibility(request)
-        outcome = adapter.evaluate_context_source(
+        outcome = adapter.evaluate_decision(
             request,
             evidence,
             session_lifecycle=self.laya_lifecycle,

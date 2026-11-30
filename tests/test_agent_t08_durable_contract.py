@@ -41,6 +41,16 @@ def test_event_insert_failure_does_not_advance_cursor_or_survive_restart(tmp_pat
             "WHEN NEW.kind = 'test.fault' BEGIN SELECT RAISE(ABORT, 'event fault'); END"
         )
 
+
+def _contract(goal: str) -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=("tests",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "tests": {"evidence_type": "test"},
+        }}},
+    )
+
     failed = store.append(AgentEvent.create("task:fault", "test.fault", {"x": 1}))
     assert failed.error == "event fault"
     assert store.event_page("task:fault")["last_seq"] == 0
@@ -178,7 +188,7 @@ def test_task_receipt_projection_rejects_connection_without_caller_transaction(t
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="receipt transaction", acceptance_criteria=("tests",)),
+        _contract("receipt transaction"),
         ScopeContext(task_id="task-receipt-transaction"),
         task_id="task-receipt-transaction",
     )
@@ -267,7 +277,7 @@ def test_task_transition_append_result_error_rolls_back_projection(tmp_path, mon
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="atomic transition"),
+        _contract("atomic transition"),
         ScopeContext(task_id="task-append-error"),
         task_id="task-append-error",
     )
@@ -291,7 +301,7 @@ def test_task_transition_cas_has_one_winner_and_one_conflict(tmp_path, monkeypat
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="concurrent transition"),
+        _contract("concurrent transition"),
         ScopeContext(task_id="task-transition-cas"),
         task_id="task-transition-cas",
     )
@@ -346,14 +356,14 @@ def test_verification_append_result_error_rolls_back_receipt_projection(tmp_path
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     tasks.create(
-        GoalContract(goal="atomic receipt", acceptance_criteria=("tests",)),
+        _contract("atomic receipt"),
         ScopeContext(task_id="task-append-error"),
         task_id="task-append-error",
     )
     verifications = VerificationStore(state_store, task_store=tasks)
     receipt = VerificationReceipt.create(
         "task-append-error", "tests", passed=True, evidence_id="evidence-tests",
-        command_id="cmd-append-error",
+        command_id="cmd-append-error", evidence_type="test",
     )
     monkeypatch.setattr(
         state_store,
@@ -377,13 +387,13 @@ def test_verification_receipt_task_projection_and_events_rollback_together(tmp_p
     tasks = TaskStore(state_store)
     verifications = VerificationStore(state_store, task_store=tasks)
     tasks.create(
-        GoalContract(goal="atomic receipt", acceptance_criteria=("tests",)),
+        _contract("atomic receipt"),
         ScopeContext(task_id="task-atomic-receipt"),
         task_id="task-atomic-receipt",
     )
     receipt = VerificationReceipt.create(
         "task-atomic-receipt", "tests", passed=True, evidence_id="evidence-tests",
-        command_id="cmd-atomic-receipt",
+        command_id="cmd-atomic-receipt", evidence_type="test",
     )
     with closing(sqlite3.connect(db_path)) as con, con:
         con.execute(
@@ -428,7 +438,7 @@ def test_passed_receipt_for_unknown_task_persists_without_task_projection(tmp_pa
     verifications = VerificationStore(state_store, task_store=tasks)
     receipt = VerificationReceipt.create(
         "missing-task", "tests", passed=True, evidence_id="evidence-tests",
-        command_id="cmd-unknown-task",
+        command_id="cmd-unknown-task", evidence_type="test",
     )
 
     assert verifications.record(receipt) is receipt
@@ -451,7 +461,7 @@ def test_add_verification_receipt_wrapper_rolls_back_when_event_append_fails(tmp
     db_path = tmp_path / "agent_state.sqlite3"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
-    task = tasks.create(GoalContract(goal="atomic receipt wrapper"), ScopeContext())
+    task = tasks.create(_contract("atomic receipt wrapper"), ScopeContext())
     stream_id = f"task:{task.task_id}"
     before = state_store.event_page(stream_id)["events"]
     subscriber = state_store.subscribe()
@@ -1024,7 +1034,7 @@ def test_missing_task_projection_with_durable_events_requires_recovery(tmp_path)
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     tasks.create(
-        GoalContract(goal="preserve durable task", acceptance_criteria=("tests",)),
+        _contract("preserve durable task"),
         ScopeContext(task_id="task-projection-preserve"),
         task_id="task-projection-preserve",
     )
@@ -1450,17 +1460,24 @@ def test_legacy_only_durable_state_is_rejected_without_writes(tmp_path, filename
     assert not (tmp_path / "agent_state.sqlite").exists()
 
 
-def test_archived_legacy_database_does_not_block_canonical_state(tmp_path):
-    from local_ai_hub.sqlite_support import require_canonical_agent_state_database
+@pytest.mark.parametrize("filename", ["agent_state.sqlite3", "leases.sqlite3", "agent_blackboard.sqlite3"])
+def test_unmigrated_legacy_database_blocks_canonical_state_without_writes(tmp_path, filename):
+    from local_ai_hub.sqlite_support import (
+        UnsupportedLegacyStateDatabase,
+        require_canonical_agent_state_database,
+    )
 
     canonical = tmp_path / "agent_state.sqlite"
     with closing(sqlite3.connect(canonical)) as con, con:
         con.execute("CREATE TABLE canonical_marker (value TEXT)")
-    archived = tmp_path / "leases.sqlite3"
-    archived.write_bytes(b"preserve archived state")
+    legacy = tmp_path / filename
+    legacy.write_bytes(b"preserve archived state")
 
-    assert require_canonical_agent_state_database(tmp_path) == canonical
-    assert archived.read_bytes() == b"preserve archived state"
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
+        require_canonical_agent_state_database(tmp_path)
+
+    assert canonical.exists()
+    assert legacy.read_bytes() == b"preserve archived state"
 
 
 @pytest.mark.parametrize("canonical_kind", ["zero", "corrupt", "directory"])
@@ -1485,7 +1502,7 @@ def test_invalid_canonical_path_does_not_hide_legacy_state(tmp_path, canonical_k
     legacy_before = legacy.read_bytes()
     canonical_before = None if canonical.is_dir() else canonical.read_bytes()
 
-    with pytest.raises(UnsupportedLegacyStateDatabase, match="canonical database is missing or not a readable SQLite file"):
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
         require_canonical_agent_state_database(tmp_path)
 
     assert legacy.read_bytes() == legacy_before
@@ -1495,8 +1512,11 @@ def test_invalid_canonical_path_does_not_hide_legacy_state(tmp_path, canonical_k
         assert canonical.read_bytes() == canonical_before
 
 
-def test_wal_canonical_probe_uses_immutable_mode_without_sidecars(tmp_path):
-    from local_ai_hub.sqlite_support import require_canonical_agent_state_database
+def test_wal_canonical_and_legacy_state_are_rejected_without_sidecars(tmp_path):
+    from local_ai_hub.sqlite_support import (
+        UnsupportedLegacyStateDatabase,
+        require_canonical_agent_state_database,
+    )
 
     canonical = tmp_path / "agent_state.sqlite"
     with closing(sqlite3.connect(canonical)) as con, con:
@@ -1509,7 +1529,8 @@ def test_wal_canonical_probe_uses_immutable_mode_without_sidecars(tmp_path):
     shm_path = Path(f"{canonical}-shm")
     assert not wal_path.exists() and not shm_path.exists()
 
-    assert require_canonical_agent_state_database(tmp_path) == canonical
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
+        require_canonical_agent_state_database(tmp_path)
 
     assert not wal_path.exists() and not shm_path.exists()
     assert legacy.read_bytes() == b"archived legacy state"
@@ -1536,7 +1557,7 @@ def test_wal_canonical_probe_rejects_incomplete_sidecars_without_creating_files(
         "agent_state.sqlite-shm" if sidecar_name.endswith("-wal") else "agent_state.sqlite-wal"
     )
 
-    with pytest.raises(UnsupportedLegacyStateDatabase, match="canonical database is missing or not a readable SQLite file"):
+    with pytest.raises(UnsupportedLegacyStateDatabase, match="startup does not import legacy files"):
         require_canonical_agent_state_database(tmp_path)
 
     assert sidecar.read_bytes() == b"existing sidecar"

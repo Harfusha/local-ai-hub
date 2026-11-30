@@ -83,10 +83,27 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path):
         assert con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_project_projection_records'"
         ).fetchone() is None
-        t_row = con.execute("SELECT status, contract FROM agent_tasks_projection WHERE task_id='task-rebuild-1'").fetchone()
+        t_row = con.execute(
+            "SELECT status, contract, checkpoint FROM agent_tasks_projection WHERE task_id='task-rebuild-1'"
+        ).fetchone()
         assert t_row is not None
         assert t_row[0] == "active"
-        assert json.loads(t_row[1])["goal"] == "Test rebuild"
+        assert set(t_rec["payload"]["contract"]) == {
+            "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
+        }
+        runtime_contract = json.loads(t_row[1])
+        assert set(runtime_contract) == {
+            "goal", "description", "acceptance_criteria", "scope", "non_goals",
+            "constraints", "risk_profile", "slo_profile",
+        }
+        assert runtime_contract["goal"] == "Test rebuild"
+        assert runtime_contract["scope"] == "task"
+        assert runtime_contract["slo_profile"] == {}
+        assert json.loads(t_row[2]) == {
+            "phase": "testing", "next_action": "verify", "affected_paths": [],
+            "evidence_ids": [], "blockers": [],
+            "state_data": {"_agent_task_scope": {"version": 2, "repo_root": str(root)}},
+        }
 
         m_row = con.execute("SELECT key, value FROM agent_memory_records WHERE record_id='mem-rebuild-1'").fetchone()
         assert m_row is not None

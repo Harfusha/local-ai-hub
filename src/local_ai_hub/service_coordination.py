@@ -224,8 +224,26 @@ class ServiceCoordinationMixin:
                          idempotency_key=idempotency_key, owner=owner)
         return self._plan_workspace(root, "plan_task_delete", arguments).delete_task(**arguments)
 
-    def plan_validate(self, root: str = "", plan_id: str = "") -> dict[str, Any]:
-        return self._plan_workspace(root, "plan_validate", {"plan_id": plan_id}).validate_plan(plan_id)
+    def plan_validate(self, root: str = "", plan_id: str = "",
+                      include: list[str] | None = None, task_offset: int = 0,
+                      task_limit: int = 64) -> dict[str, Any]:
+        arguments: dict[str, Any] = {"plan_id": plan_id}
+        if include is not None:
+            arguments["include"] = include
+        arguments.update(task_offset=task_offset, task_limit=task_limit)
+        ws = self._plan_workspace(root, "plan_validate", arguments)
+        result = ws.validate_plan(plan_id)
+        if result.get("valid") and include and "execution" in include:
+            from .plan_execution import plan_execution_preview
+
+            try:
+                result["execution"] = plan_execution_preview(
+                    ws, plan_id, self.task_store, self.verification_store, self.repo_state,
+                    task_offset=task_offset, task_limit=task_limit,
+                )
+            except (OSError, RuntimeError, ValueError, KeyError):
+                result["execution"] = {"complete": False, "status": "verification_unavailable"}
+        return result
 
     def plan_archive(self, root: str = "", plan_id: str = "", expected_revision: str = "",
                      idempotency_key: str = "", owner: str = "agent") -> dict[str, Any]:
@@ -252,12 +270,13 @@ class ServiceCoordinationMixin:
                                 spec_rel_path: str = "", spec_content: str = "",
                                 acceptance_criteria: list[str] | None = None,
                                 expected_revision: str = "", expected_spec_revision: str = "",
-                                summary: str = "") -> dict[str, Any]:
+                                summary: str = "",
+                                execution_patch: dict[str, Any] | None = None) -> dict[str, Any]:
         from .repo_plan.agent_bridge import reconcile_task_steering
         arguments = dict(task_id=task_id, steering_id=steering_id, spec_rel_path=spec_rel_path,
                          spec_content=spec_content, acceptance_criteria=acceptance_criteria,
                          expected_revision=expected_revision, expected_spec_revision=expected_spec_revision,
-                         summary=summary)
+                         summary=summary, execution_patch=execution_patch)
         ws = self._plan_workspace(root, "plan_reconcile_steering", arguments)
         return reconcile_task_steering(self.task_store, root=str(ws.repo_root), **arguments)
 

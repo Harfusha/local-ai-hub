@@ -18,6 +18,7 @@ Accounting rules:
 """
 
 import hashlib
+import importlib
 import json
 import math
 import re
@@ -42,11 +43,15 @@ class _Orjson(Protocol):
 
 try:
 <<<<<<< HEAD
+<<<<<<< HEAD
     import importlib
     _orjson: _Orjson | None = cast(_Orjson, importlib.import_module("orjson"))
 =======
     _orjson: Any = import_module("orjson")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    _orjson: Any = importlib.import_module("orjson")
+>>>>>>> origin/feat/verified-execution-engine
 except ImportError:  # pragma: no cover
     _orjson = None
 
@@ -193,6 +198,8 @@ def _has_nonfinite_float(value: Any, *, max_depth: int = 128) -> bool:
 
 def _orjson_matches_canonical(value: Any, *, max_depth: int = 128) -> bool:
     """Admit only built-in JSON values whose float spelling matches stdlib."""
+    if _orjson is None:
+        return False
     seen: set[int] = set()
     serializer = _orjson
     if serializer is None:
@@ -207,10 +214,14 @@ def _orjson_matches_canonical(value: Any, *, max_depth: int = 128) -> bool:
         if kind is float:
             try:
 <<<<<<< HEAD
+<<<<<<< HEAD
                 return serializer.dumps(current) == repr(current).encode("ascii")
 =======
                 return bool(_orjson.dumps(current) == repr(current).encode("ascii"))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                return bool(_orjson.dumps(current) == repr(current).encode("ascii"))
+>>>>>>> origin/feat/verified-execution-engine
             except (TypeError, ValueError, OverflowError):
                 return False
         if kind not in (dict, list, tuple):

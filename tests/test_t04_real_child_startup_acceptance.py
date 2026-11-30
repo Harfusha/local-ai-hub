@@ -64,17 +64,25 @@ def test_autostart_launches_real_hub_child_and_returns_http_search_result(tmp_pa
         port = probe.getsockname()[1]
     config_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = {port}\nstate_dir = "{state_dir.as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {port}\nstate_dir = "{state_dir.as_posix()}"\n'
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = {port}\nstate_dir = "{state_dir.as_posix()}"\n'
+>>>>>>> origin/feat/verified-execution-engine
         "[client]\nstartup_wait_seconds = 60\nstartup_poll_seconds = 0.05\nhealth_timeout_seconds = 0.25\n"
         "[ollama]\nenabled = false\n"
         "[smart_ollama]\nenabled = false\n"
         "[llama_cpp]\nmode = \"off\"\n"
         "[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false\n"
+<<<<<<< HEAD
         "[preprocessing]\nenabled = false\n"),
+=======
+        "[preprocessing]\nenabled = false\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config_path), auto_start=True)

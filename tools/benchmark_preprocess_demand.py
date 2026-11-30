@@ -19,6 +19,7 @@ from contextlib import closing
 from pathlib import Path
 
 from local_ai_hub.preprocess import ProjectPreprocessor, _ensure_file_refs_revision_tracking
+from local_ai_hub import preprocess_lexical
 from local_ai_hub.repo_tools import RepositoryTools
 
 
@@ -149,8 +150,8 @@ def run(files: int = 4096, batch_size: int = 64, *, root: str | None = None,
                 raise ValueError("query contains no searchable terms")
             expression = " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
             with closing(sqlite3.connect(db)) as con:
-                con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
-                con.executemany("INSERT INTO source_fts VALUES(?,?,?)", fts_rows)
+                preprocess_lexical._create_shared_schema(con, "source_fts")
+                preprocess_lexical.insert_fts_rows(con, fts_rows)
                 hot_files = {str(row[0]) for row in con.execute(
                     "SELECT path FROM source_fts WHERE root=? AND source_fts MATCH ?", (repo_root, expression)
                 )}
@@ -164,23 +165,32 @@ def run(files: int = 4096, batch_size: int = 64, *, root: str | None = None,
         with closing(sqlite3.connect(db)) as con:
             con.execute("""CREATE TABLE file_refs(root TEXT,path TEXT,size INTEGER,card_key TEXT,last_accessed_at REAL,
 <<<<<<< HEAD
+<<<<<<< HEAD
                                                   content_hash TEXT,needs_hash INTEGER,
                                                   centrality_score REAL NOT NULL DEFAULT 0,
 =======
                                                   content_hash TEXT,needs_hash INTEGER,centrality_score REAL DEFAULT 0,
 >>>>>>> origin/feat/git-change-intelligence
                                                   PRIMARY KEY(root,path))""")
+=======
+                                                  content_hash TEXT,needs_hash INTEGER,centrality_score REAL DEFAULT 0,PRIMARY KEY(root,path))""")
+>>>>>>> origin/feat/verified-execution-engine
             con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,PRIMARY KEY(root,path))")
             if root is None:
-                con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
-                con.executemany("INSERT INTO source_fts VALUES(?,?,?)", fts_rows)
+                preprocess_lexical._create_shared_schema(con, "source_fts")
+                preprocess_lexical.insert_fts_rows(con, fts_rows)
             con.executemany("INSERT INTO source_index VALUES(?,?,?,?)", indexed_sources)
+<<<<<<< HEAD
             _ensure_file_refs_revision_tracking(con)
 <<<<<<< HEAD
             con.executemany("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,?,?,?,?,0)",
 =======
             con.executemany("INSERT INTO file_refs VALUES(?,?,?,?,?,?,0,0)",
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            _ensure_file_refs_revision_tracking(con, allow_create=True)
+            con.executemany("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,?,?,?,?,0)",
+>>>>>>> origin/feat/verified-execution-engine
                             ((*row, hashes[(row[0], row[1])]) for row in file_rows))
             con.commit()
 

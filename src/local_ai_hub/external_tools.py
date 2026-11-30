@@ -20,6 +20,8 @@ from typing import Any
 from . import __version__
 from .process_utils import hidden_run_kwargs, popen_managed, run_hidden, terminate_tree
 
+CODE_INTELLIGENCE_ACTIONS = frozenset({"search", "find_symbol", "overview", "references"})
+
 
 class MCPStdioError(RuntimeError):
     pass
@@ -364,20 +366,27 @@ class MCPStdioClient:
             proc.wait(timeout=1.0)
         except Exception:
             pass
-        # Popen does not guarantee pipe file objects are closed merely because
-        # the child exited. Closing them also unblocks line-reader threads.
-        for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
-            try:
-                if stream:
-                    stream.close()
-            except Exception:
-                pass
         for thread in reader_threads:
             try:
                 if thread is not threading.current_thread():
-                    thread.join(timeout=0.5)
+                    thread.join(timeout=1.0)
             except Exception:
                 pass
+        # Closing a buffered pipe while its reader thread is in readline can
+        # deadlock on the stream lock. Reap readers after the child exits first.
+        readers_stopped = True
+        for thread in reader_threads:
+            try:
+                readers_stopped = readers_stopped and not thread.is_alive()
+            except Exception:
+                readers_stopped = False
+        if readers_stopped:
+            for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                try:
+                    if stream:
+                        stream.close()
+                except Exception:
+                    pass
         while True:
             try:
                 responses.get_nowait()
@@ -1025,9 +1034,9 @@ class ExternalCodeIntelligence:
     def _fallback_code_index(self, root: str, action: str, query: str = "", path: str = "", limit: int = 20, reason: str = "serena_soft_timeout") -> dict[str, Any]:
         if not self.code_index:
             return {"success": False, "backend": "serena", "error": reason, "degraded_reason": reason, "fallback_used": False}
-        action = action.strip().lower().replace("-", "_")
+        action = action.strip().lower()
         try:
-            if action in {"find_symbol", "symbol", "overview", "symbols_overview"}:
+            if action in {"find_symbol", "overview"}:
                 res = self.code_index.find_symbol(root, query or "*", relative_path=path or None, limit=limit, substring_matching=True)
                 symbols = res.get("symbols", []) if isinstance(res, dict) else []
                 return {
@@ -1040,7 +1049,7 @@ class ExternalCodeIntelligence:
                     "symbols": symbols,
                     "returned_count": len(symbols),
                 }
-            elif action in {"references", "find_references", "referencing"}:
+            elif action == "references":
                 # The optional Serena path identifies the definition. The built-in
                 # path filter restricts reference locations, so it is not equivalent.
                 res = self.code_index.find_referencing_symbols(root, query or "*")
@@ -1087,6 +1096,9 @@ class ExternalCodeIntelligence:
             }
 
     def query_serena(self, root: str, action: str, query: str = "", path: str = "", limit: int = 20, timeout: float | None = None, soft_timeout: float | None = None) -> dict[str, Any]:
+        action = action.strip().lower()
+        if action not in CODE_INTELLIGENCE_ACTIONS:
+            return {"success": False, "error": "unsupported code-intelligence action"}
         request_started = time.monotonic()
         root = self._root(root)
         if not self._allowed("serena", root):
@@ -1103,7 +1115,7 @@ class ExternalCodeIntelligence:
         eff_soft_timeout = float(soft_timeout) if soft_timeout is not None else self.soft_timeout
         if timeout is not None and eff_soft_timeout is not None:
             eff_soft_timeout = min(eff_soft_timeout, float(timeout))
-        if action in {"search", "pattern"}:
+        if action == "search":
             # Serena is optional for indexed search; cap its wait before falling back.
             eff_soft_timeout = min(eff_soft_timeout, 1.0)
         soft_deadline = request_started + eff_soft_timeout if eff_soft_timeout > 0 else None
@@ -1140,8 +1152,8 @@ class ExternalCodeIntelligence:
             if self.code_index is not None:
                 return self._fallback_code_index(root, action, query, path, limit, reason="serena_circuit_cooldown")
             return {"success": False, "backend": "serena", "unavailable": True, "error": "Serena circuit cooldown"}
-        action = action.strip().lower().replace("-", "_")
-        if action in {"search", "pattern", "find_symbol", "symbol"} and not query.strip():
+        action = action.strip().lower()
+        if action in {"search", "find_symbol"} and not query.strip():
             return {"backend": "serena", "action": action, "matches": [], "symbols": []}
         try:
             client = self._serena_session(root)
@@ -1155,15 +1167,15 @@ class ExternalCodeIntelligence:
                         return client.call_tool(tool_name, tool_args, timeout=timeout)
                     raise
 
-            if action in {"overview", "symbols_overview"}:
+            if action == "overview":
                 if not path:
                     return {"success": False, "backend": "serena", "error": "path is required for overview"}
                 result = _invoke_client_tool("get_symbols_overview", {"relative_path": path, "depth": 1, "max_answer_chars": self.max_output_chars})
-            elif action in {"references", "find_references", "referencing"}:
+            elif action == "references":
                 if not path:
                     return {"success": False, "backend": "serena", "error": "path is required for precise Serena references"}
                 result = _invoke_client_tool("find_referencing_symbols", {"name_path": query, "relative_path": path, "max_answer_chars": self.max_output_chars})
-            elif action in {"search", "pattern"}:
+            elif action == "search":
                 if "search_for_pattern" in client.tool_names():
                     result = _invoke_client_tool("search_for_pattern", {"substring_pattern": query, "relative_path": path or None, "restrict_search_to_code_files": True, "max_answer_chars": self.max_output_chars})
                 else:

@@ -126,6 +126,7 @@ def test_verification_receipt_is_required_and_never_synthesized(monkeypatch, tmp
 @pytest.mark.parametrize(("action", "arguments", "expected"), [
     ("task_cleanup_worktree", {"task_id": "task-1"}, ("/api/agent-state/tasks", {"action": "cleanup_worktree", "task_id": "task-1", "response_budget_tokens": mcp_server._response_budget("task_cleanup_worktree", {"tool": "task_cleanup_worktree"})[0]})),
     ("verify_completion", {"task_id": "task-1", "repository_revision": "rev-1"}, ("/api/agent-state/verification", {"action": "completion", "task_id": "task-1", "root": ".", "repository_revision": "rev-1"})),
+    ("critic_review", {"task_id": "task-1"}, ("/api/agent-state/verification", {"action": "critic_review", "task_id": "task-1", "root": "."})),
     ("verify_export", {"task_id": "task-1"}, ("/api/agent-state/verification", {"action": "export", "task_id": "task-1", "root": ".", "format": "markdown"})),
 ])
 def test_registered_task_and_verification_payloads_are_canonical(monkeypatch, action, arguments, expected):

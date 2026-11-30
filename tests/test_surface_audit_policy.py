@@ -53,7 +53,11 @@ def test_alternate_http_entry_points_cannot_bypass_diagnostic_policy(method, pat
     assert diagnostic_http_operation(method, path, payload)
 
 
+<<<<<<< HEAD
 def test_code_diagnostics_and_aggregate_telemetry_metrics_remain_working_surfaces():
+=======
+def test_code_diagnostics_and_aggregate_metrics_remain_working_surfaces():
+>>>>>>> origin/feat/verified-execution-engine
     assert not diagnostic_http_operation("POST", "/api/code/diagnostics", {})
     assert not diagnostic_http_operation("GET", "/api/metrics", {})
     assert not diagnostic_http_operation("GET", "/api/telemetry/report", {})
@@ -116,7 +120,7 @@ def test_receipt_http_binding_cannot_manufacture_a_missing_repository_root(monke
 
 
 @pytest.mark.parametrize("payload", [
-    {"action": " SUBMIT ", "job_action": "Hardware-Benchmark"},
+    {"action": " SUBMIT ", "job_action": " Hardware_Benchmark "},
     {"action": "submit", "job_action": " ROUTE "},
 ])
 def test_http_async_diagnostic_gate_matches_existing_dispatch_normalization(payload):
@@ -322,14 +326,24 @@ def test_caller_pagination_fields_are_preserved_in_both_output_modes(enabled):
     assert project_agent_response(distinct, enabled=enabled)["observed_match_count"] == 20
 
 
+<<<<<<< HEAD
 def test_wire_budget_is_preserved_without_diagnostic_details():
+=======
+def test_internal_wire_budget_detail_is_hidden_when_diagnostics_are_disabled():
+>>>>>>> origin/feat/verified-execution-engine
     from local_ai_hub.agent_diagnostics import project_agent_response
 
     result = {"response_budget": {"requested_tokens": 500, "returned_tokens": 100,
                                   "original_tokens": 2000, "truncated": True}}
     normal = project_agent_response(result, enabled=False)
     assert normal["response_budget"] == {
+<<<<<<< HEAD
         "requested_tokens": 500, "returned_tokens": 100, "truncated": True,
+=======
+        "requested_tokens": 500,
+        "returned_tokens": 100,
+        "truncated": True,
+>>>>>>> origin/feat/verified-execution-engine
     }
     diagnostics = project_agent_response(result, enabled=True)
     assert diagnostics["response_budget"] == result["response_budget"]

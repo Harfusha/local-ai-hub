@@ -125,8 +125,18 @@ def affected_tests(
             likely_dependents = impact.get("likely_dependents", [])
             suggested_tests = impact.get("suggested_tests", [])
             confidence = impact.get("confidence")
+            coverage = impact.get("coverage")
+            freshness = impact.get("freshness")
             graph_complete = (
                 impact.get("success") is True
+                and impact.get("dependency_graph_complete") is True
+                and impact.get("truncated") is False
+                and isinstance(coverage, dict)
+                and coverage.get("complete") is True
+                and isinstance(freshness, dict)
+                and freshness.get("status") == "verified_current_candidates"
+                and freshness.get("stale_paths") == []
+                and freshness.get("unknown_paths") == []
                 and isinstance(confidence, (int, float))
                 and not isinstance(confidence, bool)
                 and math.isfinite(float(confidence))

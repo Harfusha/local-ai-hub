@@ -101,7 +101,13 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
     original = app.agent_tasks.get("isolated-task-0")
     large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(1100))
     task = app.agent_tasks.create(
-        GoalContract(goal=large_goal, acceptance_criteria=()),
+        GoalContract(
+            goal=large_goal,
+            acceptance_criteria=("context transport",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "context transport": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=original.context.repository_id, session_id="large-context-session"),
         repo_root=str(roots[0]),
     )
@@ -125,6 +131,7 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         wire.pop("structuredContent")
 <<<<<<< HEAD
                     assert json_tokens(wire) <= budget, value
+<<<<<<< HEAD
 <<<<<<< HEAD
                     assert not {"token_efficiency", "reused"}.intersection(value)
                     if "response_budget" in value:
@@ -152,6 +159,16 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         assert isinstance(value["request_id"], str) and value["request_id"], value
                     assert not {"token_efficiency", "reused"}.intersection(value)
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                    response_budget = value.get("response_budget")
+                    if response_budget is not None:
+                        assert isinstance(response_budget, dict)
+                        assert response_budget.get("requested_tokens") == budget
+                        assert response_budget.get("returned_tokens", budget + 1) <= budget
+                    if "request_id" in value:
+                        assert isinstance(value["request_id"], str) and value["request_id"]
+                    assert "token_efficiency" not in value and "reused" not in value
+>>>>>>> origin/feat/verified-execution-engine
                     artifact_id = value.get("task_context_artifact_id")
                     if not artifact_id:
                         artifact_id = (value.get("task_context") or {}).get("artifact_id")
@@ -198,7 +215,10 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert stored["root"] == str(roots[0].resolve())
                     assert stored["session_id"] == "large-context-session"
                     assert stored["success"] is True and stored["complete"] is True
-                    assert stored["omitted_task_goal"] == f"Task Goal: {large_goal}\nCriteria: "
+                    assert stored["omitted_task_goal"].startswith(
+                        f"Task Goal: {large_goal}\nMandatory obligations: 1 (full contract via task_get)."
+                    )
+                    assert "coverage 0/1" in stored["omitted_task_goal"]
                     assert stored["truncated"] is True
                     assert stored["context_id"] and stored["etag"]
 

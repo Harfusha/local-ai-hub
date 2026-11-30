@@ -24,8 +24,13 @@ def test_affected_graph_preserves_hidden_prefix(tmp_path, monkeypatch, changed_p
         "success": True, "framework": "pytest", "changed_files": [".hidden.py"],
         "test_files": [], "workspace_cache": {},
     })
-    impact = Mock(return_value={"success": True, "confidence": 1.0, "indexed_changed_files": 1,
-                                "changed_files_count": 1, "likely_dependents": [], "suggested_tests": []})
+    impact = Mock(return_value={
+        "success": True, "confidence": 1.0, "indexed_changed_files": 1,
+        "changed_files_count": 1, "dependency_graph_complete": True,
+        "coverage": {"complete": True}, "truncated": False,
+        "freshness": {"status": "verified_current_candidates", "stale_paths": [], "unknown_paths": []},
+        "likely_dependents": [], "suggested_tests": [],
+    })
     service.code_index = SimpleNamespace(impact=impact)
 
     result = service.affected_tests(str(tmp_path), changed_paths=[changed_path])

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from local_ai_hub.preprocess import ProjectPreprocessor
-from local_ai_hub.preprocess_lexical import LEGACY_FTS, SHARED_FTS_ROWS, advance_fts_migration, fts_layout
+from local_ai_hub.preprocess_lexical import SHARED_FTS_ROWS
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.sqlite_support import connect_sqlite
 
@@ -47,13 +47,9 @@ class ConnectionProxy:
 
 
 @pytest.fixture
-def isolated_preprocessor(tmp_path: Path, request) -> tuple[ProjectPreprocessor, str]:
+def isolated_preprocessor(tmp_path: Path) -> tuple[ProjectPreprocessor, str]:
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    backend = getattr(request, "param", "shared")
-    if backend != "shared":
-        with closing(sqlite3.connect(state_dir / "preprocess.sqlite3")) as con:
-            con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
     project_root = str(tmp_path / "test_repo")
     Path(project_root).mkdir(parents=True, exist_ok=True)
 
@@ -72,9 +68,6 @@ def isolated_preprocessor(tmp_path: Path, request) -> tuple[ProjectPreprocessor,
         repo_tools=repo_tools,
     )
     prep._init_db()
-    if backend == "copying":
-        with closing(prep._connect()) as con:
-            assert advance_fts_migration(con)
 
     # Pre-populate file_refs with 200 files
     # Columns: root, path, content_hash, size, mtime_ns, needs_hash, rag_hash, last_accessed_at, generation, card_key, updated_at
@@ -105,7 +98,6 @@ def isolated_preprocessor(tmp_path: Path, request) -> tuple[ProjectPreprocessor,
 
 
 @pytest.mark.parametrize("phase", ["hash", "reuse"])
-@pytest.mark.parametrize("isolated_preprocessor", ["shared"], indirect=True)
 def test_fts_repairs_missing_rows_without_rescanning_per_path(
     isolated_preprocessor: tuple[ProjectPreprocessor, str], phase: str,
 ) -> None:
@@ -137,8 +129,6 @@ def test_fts_repairs_missing_rows_without_rescanning_per_path(
             present = (root, files[0], "existing")
             foreign = (other_root, files[1], "other root")
             prep._insert_fts_rows(con, [present, foreign])
-            if fts_layout(con) == LEGACY_FTS:
-                con.execute("INSERT INTO source_fts VALUES(?,?,?)", (root, None, "legacy null path"))
             con.commit()
 
         prep._connect = traced_connect
@@ -152,7 +142,7 @@ def test_fts_repairs_missing_rows_without_rescanning_per_path(
                 "SELECT root,path,content FROM source_fts WHERE path IS NOT NULL ORDER BY root,path"
             )]
             plan = con.execute("EXPLAIN QUERY PLAN " + repair).fetchall()
-            published = SHARED_FTS_ROWS if fts_layout(con) == SHARED_FTS_ROWS else LEGACY_FTS
+            published = SHARED_FTS_ROWS
         assert rows == [
             present, (root, files[1], files[1] + "\n" + (Path(root) / files[1]).read_text(encoding="utf-8")),
             foreign,

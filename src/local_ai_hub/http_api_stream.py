@@ -496,7 +496,7 @@ class HttpStreamMixin:
             self._send(503, {"success": False, "error": "hub starting up; please retry", "retryable": True})
             return
         path = services_module.urlparse(self.path).path
-        bridge_route = path.startswith("/api/browser/") or path == "/api/vision/review"
+        bridge_route = path.startswith("/api/browser/") or path == "/api/task/vision"
         if not bridge_route or not self._validate_host_and_origin():
             self._send(404, {"success": False, "error": "unsupported browser bridge route", "terminal": True, "retryable": False})
             return

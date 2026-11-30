@@ -74,6 +74,22 @@ def test_runtime_baseline_registry_accepts_pipeline_delegation_method():
     )
 
 
+def test_candidate_hash_requires_current_task_and_session_binding():
+    candidate_json = json.dumps({"state": "captured", "targets": {}, "label_status": "pending",
+                                 "label_provenance": {"events": []}})
+    legacy_hash = candidates_module._captured_candidate_hash(candidate_json)
+    current_hash = candidates_module._candidate_content_hash(
+        "repo-scope", "task-1", "session-1", candidate_json,
+    )
+
+    assert not candidates_module._candidate_hash_matches(
+        legacy_hash, "repo-scope", "task-1", "session-1", candidate_json,
+    )
+    assert candidates_module._candidate_hash_matches(
+        current_hash, "repo-scope", "task-1", "session-1", candidate_json,
+    )
+
+
 def test_candidate_store_initializes_laya_schema_once_per_database(candidate_env, monkeypatch):
     _repo, _state, task_store, store = candidate_env
     original_connect = candidates_module.connect_sqlite
@@ -331,13 +347,13 @@ def test_redacted_raw_decision_content_survives_to_train_export(candidate_env, m
 
 
 def test_laya_reviewer_public_key_config_rejects_retired_ssh_reviewers():
-    validate_config({"laya": {"reviewers": {"public_keys": []}}})
+    validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": []}}})
     with pytest.raises(ConfigError, match="list of OpenSSH public-key strings"):
-        validate_config({"laya": {"reviewers": {"public_keys": "ssh-ed25519 key"}}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": "ssh-ed25519 key"}}})
     with pytest.raises(ConfigError, match="list of OpenSSH public-key strings"):
-        validate_config({"laya": {"reviewers": {"public_keys": [""]}}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": [""]}}})
     with pytest.raises(ConfigError, match="SSH reviewer keys are retired; Laya review is local-only"):
-        validate_config({"laya": {"reviewers": {"public_keys": ["ssh-ed25519 AAAA test"]}}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": ["ssh-ed25519 AAAA test"]}}})
 
 
 def test_local_operator_can_confirm_label_without_reviewer_keys(candidate_env):

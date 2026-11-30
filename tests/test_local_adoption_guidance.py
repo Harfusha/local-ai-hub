@@ -16,11 +16,20 @@ def test_generated_guidance_has_actionable_local_workflow():
     })
     text = _semantic_handoff_contract(features)
     assert "Required semantic second pass" in text
+<<<<<<< HEAD
     assert "Skip only for trivial or purely deterministic/exact work" in text
     assert "Semantic output is advisory and never replaces deterministic facts" in text
     assert "unavailable" in text
     assert 'local_ai_task(action="review", code=' in text
     assert 'local_ai_task(action="delegate", task=' in text
+=======
+    assert "call a matching exposed `local_ai_task` action" in text
+    assert "Semantic output is advisory" in text
+    assert "never replaces deterministic facts" in text
+    assert "unavailable" in text
+    assert 'local_ai_task(action="review",' in text
+    assert 'local_ai_task(action="delegate",' in text
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_install_and_update_prompts_match_local_workflow():

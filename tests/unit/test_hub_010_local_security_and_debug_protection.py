@@ -31,6 +31,7 @@ def test_default_bind_is_loopback_no_lan():
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_origin_and_host_validation_rejects_browser_metadata_on_desktop_requests():
     """DoD: Origin and host validation rejects browser metadata on native desktop requests."""
     handler = object.__new__(Handler)
@@ -45,6 +46,14 @@ def test_origin_and_host_validation_rejects_cross_origin():
         "Origin": "http://evil.example",
 >>>>>>> origin/feat/git-change-intelligence
         "Sec-Fetch-Site": "cross-site",
+=======
+def test_origin_and_host_validation_rejects_cross_origin():
+    """Origin and host validation blocks cross-origin requests."""
+    handler = object.__new__(Handler)
+    handler.headers = {
+        "Origin": "https://attacker.example",
+        "Host": "127.0.0.1:11435",
+>>>>>>> origin/feat/verified-execution-engine
     }
     sent_responses = []
     handler._send = lambda code, payload: sent_responses.append((code, payload))

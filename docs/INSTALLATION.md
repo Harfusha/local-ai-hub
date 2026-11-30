@@ -9,10 +9,14 @@
 ## Local API security
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 The Hub accepts loopback connections only and must bind to `127.0.0.1`. No Hub API token or bearer credential exists; loopback HTTP/MCP calls need no Hub credential. Non-loopback peers are rejected before routing. Origin checks protect browser-originated mutation requests. Configured `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations. Retired token fields reject by presence. See [Security model](SECURITY_MODEL.md).
 =======
 The Hub accepts loopback connections only and must bind to `127.0.0.1`. No Hub API token or bearer credential exists; loopback HTTP/MCP calls need no Hub credential. Non-loopback peers are rejected before routing. Host and origin checks protect local operator mutations. Configured `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations. Retired token fields reject by presence. See [Security model](SECURITY_MODEL.md).
 >>>>>>> origin/feat/git-change-intelligence
+=======
+The Hub accepts loopback connections only and must bind to `127.0.0.1`. No Hub API token or bearer credential exists; loopback HTTP/MCP calls need no Hub credential. Non-loopback peers are rejected before routing. Host and Origin checks reject cross-origin requests. Configured `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations. Retired token fields reject by presence. See [Security model](SECURITY_MODEL.md).
+>>>>>>> origin/feat/verified-execution-engine
 
 ## Bootstrap & One-Command Setup
 

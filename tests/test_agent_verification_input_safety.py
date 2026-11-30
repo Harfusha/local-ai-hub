@@ -27,8 +27,17 @@ def receipt_payload():
         "receipt_id": "rcpt-input",
         "task_id": "task-input",
         "criterion": "source review",
+        "owner": "",
+        "change_intent_id": "",
         "passed": True,
         "evidence_id": "ev-input",
+        "command_id": "",
+        "repository_revision": "",
+        "mutation_generation": 0,
+        "evidence_type": "source_review",
+        "observed_at": 0.0,
+        "expires_at": None,
+        "details": {},
     }
 
 
@@ -45,10 +54,11 @@ def test_receipt_from_dict_accepts_valid_json(passed, generation, details):
     assert receipt.details == details
 
 
-def test_receipt_from_dict_defaults_missing_optional_fields():
-    receipt = VerificationReceipt.from_dict(receipt_payload())
-    assert receipt.mutation_generation == 0
-    assert receipt.details == {}
+def test_receipt_from_dict_rejects_missing_canonical_fields():
+    payload = receipt_payload()
+    del payload["evidence_type"]
+    with pytest.raises(ValueError, match="non-canonical"):
+        VerificationReceipt.from_dict(payload)
 
 
 @pytest.mark.parametrize("value", [None, [], "receipt", 1])
@@ -89,7 +99,7 @@ def test_receipt_from_dict_rejects_non_boolean_json_passed(value):
 def test_receipt_from_dict_rejects_missing_passed():
     payload = receipt_payload()
     del payload["passed"]
-    with pytest.raises(ValueError, match="passed"):
+    with pytest.raises(ValueError, match="non-canonical"):
         VerificationReceipt.from_dict(payload)
 
 
@@ -126,7 +136,13 @@ def change_store(tmp_path):
     state = AgentStateStore(tmp_path / "state.sqlite3")
     tasks = TaskStore(state)
     tasks.create(
-        GoalContract(goal="checkpoint change", acceptance_criteria=("review",)),
+        GoalContract(
+            goal="checkpoint change",
+            acceptance_criteria=("review",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "review": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="change-task"),
         task_id="change-task",
     )
@@ -144,10 +160,10 @@ def test_record_change_propagates_unexpected_checkpoint_errors(change_store, mon
     change = ChangeIntent.create("change-task", ["src/example.py"])
     with pytest.raises(type(error), match=str(error)):
         verifier.record_change(change)
-    # Existing event/projection transaction commits before the task checkpoint.
-    assert len(state.events(stream_id="change:change-task")) == 1
+    # Freshness checkpoint is a precondition to publishing the change intent.
+    assert len(state.events(stream_id="change:change-task")) == 0
     with closing(connect_sqlite(state.db_path)) as con:
-        assert con.execute("SELECT COUNT(*) FROM agent_change_intents").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM agent_change_intents").fetchone()[0] == 0
 
 
 def test_record_change_tolerates_task_disappearing_before_checkpoint(change_store, monkeypatch):
@@ -169,6 +185,8 @@ def test_record_change_preserves_atomic_collision_and_checkpoint_generation(chan
     before = tasks.get("change-task").checkpoint
     assert before.state_data["mutation_generation"] == 1
     assert "src/example.py" in before.affected_paths
+    verifier.record_change(change)
+    assert tasks.get("change-task").checkpoint == before
     with pytest.raises((ValueError, RuntimeError), match="different|collision|conflict"):
         verifier.record_change(replace(change, affected_paths=("src/conflicting.py",)))
     assert tasks.get("change-task").checkpoint == before

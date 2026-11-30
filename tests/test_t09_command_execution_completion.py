@@ -49,7 +49,13 @@ def _actual_broker_task(tmp_path: Path):
     task_id = "broker-backed-completion"
     tenant = "agent"
     tasks.create(
-        GoalContract(goal="broker-backed completion", acceptance_criteria=("pytest",)),
+        GoalContract(
+            goal="broker-backed completion",
+            acceptance_criteria=("pytest",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "pytest": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=str(repo.resolve()), task_id=task_id),
         task_id=task_id,
         actor=tenant,

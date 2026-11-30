@@ -151,7 +151,7 @@ def collect_surface(root: Path) -> dict[str, dict]:
             raise ValueError("Dynamic dispatch changed; review inventory extractor: " + key)
         rows[key] = {"source": "src/local_ai_hub/http_server.py", "handler": "do_GET", **_response_facts([child for branch in branches for child in branch.body])}
     rows["OPTIONS /api/browser/*"] = {"source": "src/local_ai_hub/http_server.py", "handler": "do_OPTIONS"}
-    rows["OPTIONS /api/vision/review"] = {"source": "src/local_ai_hub/http_server.py", "handler": "do_OPTIONS"}
+    rows["OPTIONS /api/task/vision"] = {"source": "src/local_ai_hub/http_server.py", "handler": "do_OPTIONS"}
     return dict(sorted(rows.items()))
 
 

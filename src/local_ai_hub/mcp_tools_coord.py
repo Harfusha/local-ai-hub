@@ -83,7 +83,7 @@ def local_ai_coord(
     remote_sections: dict[str, Any] | None = None,
     topic: str = "default",
     message: Any = None,
-    publisher: str = "agent",
+    sender: str = "agent",
     goal: str = "",
     target_paths: list[str] | None = None,
     test_command: str = "",
@@ -104,7 +104,6 @@ def local_ai_coord(
     description: str = "",
     capacity: int = 1,
     timeout: float = 0.0,
-    filter: dict[str, Any] | None = None,
     filter_payload: dict[str, Any] | None = None,
     include: list[str] | None = None,
     confidence: float | None = None,
@@ -134,10 +133,14 @@ def local_ai_coord(
     expected_spec_revision: str = "",
 ) -> dict[str, Any]:
 <<<<<<< HEAD
+<<<<<<< HEAD
     """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root), reports reservation state, and includes up to eight blocking capacity-lease identities without token digests; count and truncation fields bound the list, while a null list means lease metadata is unreadable. It reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
 =======
     """MCP public tool entrypoint. Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool. For substantial work, use task_create contract.slo_profile.verified_execution to define evidence-backed obligations and declared inventory checks. verify_completion returns coverage, next obligation and open problem counts. critic_review runs the task-bound read-only reviewer, persists server-verified model identity and cited findings, and blocks completion when require_independent_critic is true but no current verified review exists. task_checkpoint state_data.execution_problem_report records an issue; share_repository=true explicitly publishes a historical lead for same-checkout execution_related context. execution_problem_disposition records a decision without waiving evidence. Standalone execution_graph_revision checkpoint commands use phase=graph_revision, next_action=reload_contract, expected_revision, reason and additive patch for non-plan-bound tasks. Do not claim completion without current evidence."""
+>>>>>>> origin/feat/verified-execution-engine
     from . import mcp_server as services_module
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
@@ -733,8 +736,13 @@ def local_ai_coord(
             "action": "import", "events": events,
         }, timeout=services_module._timeout("quick")), "status")
     incident_legacy_values: dict[str, dict[str, services_module.Any]] = {
+<<<<<<< HEAD
         "negative_knowledge_preview": {
             "key": key, "value": value, "query": query, "reason": reason, "status": status,
+=======
+        "negative_knowledge_record": {
+            "key": key, "value": value, "query": query, "reason": reason, "paths": paths, "status": status,
+>>>>>>> origin/feat/verified-execution-engine
             "record_id": record_id, "tool_outcome": tool_outcome, "fingerprint": fingerprint,
             "state_revision": state_revision, "limit": limit,
         },
@@ -830,12 +838,12 @@ def local_ai_coord(
                 return services_module.contract_error(f"task and blackboard fields are not valid for action='{action}'", status_code=400)
             canonical_inputs.update(topic=topic)
             if action == "pubsub_publish":
-                canonical_inputs.update(message=message, publisher=publisher)
+                canonical_inputs.update(message=message, sender=sender)
                 if after_seq is not None or limit is not None or after_ts is not None:
                     return services_module.contract_error("after_seq, limit, and after_ts are only valid for action='pubsub_poll'", status_code=400)
             else:
-                if message is not None or publisher != "agent":
-                    return services_module.contract_error("message and publisher are only valid for action='pubsub_publish'", status_code=400)
+                if message is not None or sender != "agent":
+                    return services_module.contract_error("message and sender are only valid for action='pubsub_publish'", status_code=400)
                 if after_seq is not None:
                     canonical_inputs["after_seq"] = after_seq
                 if limit is not None:
@@ -948,6 +956,7 @@ def local_ai_coord(
         },
         "verify_receipt": {"root": root, "receipt": receipt},
         "verify_completion": {"root": root, "task_id": task_id, "repository_revision": repository_revision},
+        "critic_review": {"root": root, "task_id": task_id},
         "verify_export": {"root": root, "task_id": task_id, "format": "markdown" if format is None else format},
         "swarm_dispatch": {
             "root": root, "goal": goal,
@@ -984,7 +993,7 @@ def local_ai_coord(
             "root": root, "fingerprint": fingerprint,
             "state_revision": state_revision,
         },
-        "wait_for_event": {k: v for k, v in {"root": root, "topic": topic, "timeout": timeout, "filter": filter or filter_payload}.items() if v is not None and v != ""},
+        "wait_for_event": {k: v for k, v in {"root": root, "topic": topic, "timeout": timeout, "filter_payload": filter_payload}.items() if v is not None and v != ""},
         "semaphore_acquire": {k: v for k, v in {"root": root, "name": name, "capacity": capacity, "timeout": timeout, "ttl_seconds": ttl_seconds, "purpose": purpose, "owner": owner}.items() if v is not None and v != ""},
         "semaphore_release": {k: v for k, v in {"root": root, "name": name, "lease_id": lease_id, "owner": owner}.items() if v is not None and v != ""},
         "semaphore_status": {k: v for k, v in {"root": root, "name": name}.items() if v is not None and v != ""},
@@ -1297,11 +1306,16 @@ def local_ai_coord(
             "action": "completion", "task_id": task_id, "root": root,
             "repository_revision": repository_revision,
         }, timeout=services_module._timeout("quick")), "verify")
+    if action == "critic_review":
+        return services_module._compact(services_module.CLIENT.post("/api/agent-state/verification", {
+            "action": "critic_review", "task_id": task_id, "root": root,
+        }, timeout=services_module._timeout("quick")), "verify")
     if action == "verify_export":
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/verification", {
             "action": "export", "task_id": task_id, "root": root,
             "format": "markdown" if format is None else format,
         }, timeout=services_module._timeout("quick")), "verify")
+<<<<<<< HEAD
     if action == "negative_knowledge_preview":
         try:
             from .repo_knowledge import RepoKnowledgeStore
@@ -1316,6 +1330,12 @@ def local_ai_coord(
         return services_module._compact(services_module.CLIENT.post("/api/repo/knowledge/manage", {
             "action": "preview_batch", "root": root,
             "records": [{"record": canonical, "expected_revision": ""}],
+=======
+    if action == "negative_knowledge_record":
+        rec = dict(record) if isinstance(record, dict) else {}
+        return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {
+            **rec, "action": "record", "root": root,
+>>>>>>> origin/feat/verified-execution-engine
         }, timeout=services_module._timeout("quick")), "task_memory")
     if action == "negative_knowledge_find":
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {
@@ -1414,7 +1434,7 @@ def local_ai_coord(
     if action == "pubsub_publish":
         return services_module._compact(services_module.CLIENT.coord(
             action="pubsub_publish", topic=topic, message=message,
-            publisher=publisher, root=root,
+            sender=sender, root=root,
         ), "status")
     if action == "pubsub_poll":
         return services_module._compact(services_module.CLIENT.coord(
@@ -1459,7 +1479,7 @@ def local_ai_coord(
             name=name,
             capacity=capacity, timeout=timeout, ttl_seconds=ttl_seconds, purpose=purpose,
             owner=owner, lease_id=lease_id, topic=topic,
-            filter=filter or filter_payload, limit=limit, include=include, session_id=session_id,
+            filter_payload=filter_payload, limit=limit, include=include, session_id=session_id,
             query=query,
         )
         return services_module._compact(services_module.CLIENT.coord(**coord_kwargs), "status")

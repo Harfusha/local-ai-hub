@@ -21,7 +21,11 @@ def test_release_metadata_and_documentation_are_current():
     assert f'placeholder: "{__version__}"' in (ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").read_text(encoding="utf-8")
     required = {
         "ARCHITECTURE.md", "INSTALLATION.md", "CONFIGURATION.md", "MCP_AND_AGENTS.md",
+<<<<<<< HEAD
         "HTTP_API.md", "DESKTOP_PARITY.md", "OPERATIONS.md", "SECURITY_MODEL.md",
+=======
+        "HTTP_API.md", "OPERATIONS.md", "SECURITY_MODEL.md",
+>>>>>>> origin/feat/verified-execution-engine
         "TESTING.md", "TROUBLESHOOTING.md",
     }
     assert required <= {p.name for p in (ROOT / "docs").glob("*.md")}
@@ -59,10 +63,16 @@ def test_release_uses_only_current_local_ai_hub_contracts():
         if path == ROOT / "tools" / "generate_audit_acceptance.py":
             # Python's interpreter selector is unrelated to Hub schema versions.
             text = text.replace("--python-" + "version ", "PYTHON_VERSION_ARGUMENT ")
+        if path == ROOT / "tools" / "benchmark_semantic_consistency.py":
+            # Seeded historical routes are benchmark inputs, not Hub runtime aliases.
+            text = re.sub(r"/v[1-3]/", "/benchmark-route/", text)
         if path in {ROOT / "tests" / "unit" / "test_search_endpoint_precision.py",
                     ROOT / "tests" / "test_mixed_scheduler_integration.py"}:
             # The OpenAI-compatible upstream protocol is not the retired Hub API.
             text = text.replace('/' + 'v1' + '/', 'EXTERNAL_API_ROUTE/')
+        if path == ROOT / "tests" / "test_t04_current_root_acceptance.py":
+            # This negative test asserts that a retired Hub route is rejected.
+            text = text.replace('/' + 'v1' + '/', 'RETIRED_ROUTE_REJECTION_FIXTURE/')
         if path == ROOT / "tests" / "test_antigravity_setup.py":
             # Google Antigravity schema URI uses external v1 path.
             text = text.replace('/' + 'v1' + '/', '/EXTERNAL_SCHEMA_VERSION/')
@@ -85,8 +95,8 @@ def test_release_uses_only_current_local_ai_hub_contracts():
             and re.match(r"(?:integration-|SYNC_|STASH_|T\d+.*(?:SYNC|HANDOFF|FILES)|WORKTREE_|PRIORITY_STASH)", path.name, re.IGNORECASE)
         ):
             continue  # internal integration ledgers are excluded from the source distribution
-        if relative.parent == Path("docs/agent-evaluation") and path.name.startswith("preprocessing-card-"):
-            continue  # audit evidence is not a release contract document
+        if relative.parent == Path("docs/agent-evaluation") and path.name.startswith(("preprocessing-card-", "vee-semantic-live-")):
+            continue  # benchmark run versions are evidence revisions, not product contracts
         if path.is_file() and not any(part in {
             ".git", "__pycache__", ".pytest_cache", ".venv", "tool-envs", "state", "data", ".handoff", "artifacts",
             "generated", "backups", "migration-backups", "dist", "build", "handoff", "T18-review-artifacts-20260928",
@@ -145,10 +155,15 @@ def test_canonical_prompts_share_profile_and_installation_docs_own_standalone_se
 
 def test_active_docs_do_not_claim_codegraph_as_hub_backend():
     architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+<<<<<<< HEAD
     desktop = (ROOT / "docs" / "DESKTOP_PARITY.md").read_text(encoding="utf-8")
     mcp = (ROOT / "docs" / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
     assert not (ROOT / "docs" / "DASHBOARD.md").exists()
     assert "CodeGraphContext/KuzuDB are not Hub backends" in architecture + desktop + mcp
+=======
+    mcp = (ROOT / "docs" / "MCP_AND_AGENTS.md").read_text(encoding="utf-8")
+    assert "CodeGraphContext/KuzuDB are not Hub backends" in architecture + mcp
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_python_sdk_documents_seven_common_workflows():
@@ -235,6 +250,7 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
         "max_payload_bytes": 65536,
         "snapshot_interval_events": 50,
         "cleanup_batch_size": 100,
+        "problem_reviewers": {},
     }
 
     configuration = (ROOT / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")
@@ -255,7 +271,7 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
     assert "Intel GPU is detected with the `integrated` profile" in readme
 
     testing = (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8")
-    for step in ("release_check.py", "release_check.py --post-test", "git clean -fdX", "check_dashboard.py"):
+    for step in ("release_check.py", "release_check.py --post-test", "git clean -fdX", "check_desktop_cutover.py"):
         assert step in testing
 
 

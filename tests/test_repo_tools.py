@@ -452,12 +452,14 @@ def test_git_diff_base_range_lists_paths_beyond_content_cap(tmp_path: Path):
     late.write_text("\n".join(f"late = {index}" for index in range(3000)) + "\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "changes"], check=True)
+    (repo / "untracked.py").write_text("untracked = True\n", encoding="utf-8")
 
     result = RepositoryTools(_cfg(tmp_path)).git_diff(str(repo), base=base, max_tokens=16)
 
     assert result["success"] is True
     assert result["truncated"] is True
-    assert result["changed_paths"] == ["a_early.py", "z_late.py"]
+    assert result["changed_files"] == ["a_early.py", "z_late.py"]
+    assert set(result["changed_paths"]) == {"a_early.py", "z_late.py", "untracked.py"}
 
 
 def test_git_diff_rejects_path_capture_failure(tmp_path: Path, monkeypatch):

@@ -53,7 +53,7 @@ def main():
         port = sock.getsockname()[1]
     config = root / ('config-' + str(port) + '.toml')
     with config.open('x', encoding='utf-8') as stream:
-        stream.write('[server]\nbind = "127.0.0.1"\nport = ' + str(port) + '\nstate_dir = ' + json.dumps(str(state)) + '\nauto_start_ollama = false\n[security]\nallowed_roots = [' + json.dumps(str(workspace)) + ']\n[ollama]\nenabled = false\n[llama_cpp]\nenabled = false\n[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false\n[headless]\nmanage_ollama = false\n[resilience]\nwatchdog_enabled = false\n[setup]\ninstall_dir = ' + json.dumps(str(root/'install')) + '\n')
+        stream.write('[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = ' + str(port) + '\nstate_dir = ' + json.dumps(str(state)) + '\nauto_start_ollama = false\n[security]\nallowed_roots = [' + json.dumps(str(workspace)) + ']\n[ollama]\nenabled = false\n[llama_cpp]\nenabled = false\n[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false\n[headless]\nmanage_ollama = false\n[resilience]\nwatchdog_enabled = false\n[setup]\ninstall_dir = ' + json.dumps(str(root/'install')) + '\n')
     env = dict(os.environ, LOCAL_AI_CONFIG=str(config))
     env.pop('PYTHONPATH', None)
     with (root/'supervisor.log').open('ab') as log:
@@ -76,7 +76,7 @@ def main():
             if args.task_id:
                 arguments = {'action':'task_checkpoint','root':str(workspace),'task_id':args.task_id,'checkpoint':{'phase':'sandbox-ready','next_action':'Inspect same task across interfaces','affected_paths':[],'evidence_ids':[],'blockers':['Authentic receipt producer not yet established'],'state_data':{}},'max_response_tokens':2400}
             else:
-                arguments = {'action':'task_create','root':str(workspace),'goal':'Verify isolated cross-interface workflow','acceptance_criteria':['An authentic validation receipt is present'],'max_response_tokens':2400}
+                arguments = {'action':'task_create','root':str(workspace),'goal':'Verify isolated cross-interface workflow','acceptance_criteria':['An authentic validation receipt is present'],'slo_profile':{'verified_execution':{'version':1,'units':{'An authentic validation receipt is present':{'evidence_type':'test'}}}},'max_response_tokens':2400}
             result = asyncio.run(asyncio.wait_for(mcp_call(sys.executable, root, env, arguments), timeout=30))
             data = result.structuredContent
             if not isinstance(data, dict) or data.get('success') is not True:

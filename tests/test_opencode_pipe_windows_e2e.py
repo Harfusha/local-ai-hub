@@ -1389,12 +1389,17 @@ client.write('POST /api/chat/completions HTTP/1.1\\r\\nHost: ignored.invalid\\r\
             assert json.loads(observed["body"]) == {"root": str(project_root.resolve())}
             assert observed["response_sent"] is True
 
+<<<<<<< HEAD
             opencode = shutil.which("opencode") or str(
                 Path(os.environ["LOCALAPPDATA"])
                 / "Programs"
                 / "OpenCode-LocalAIHub"
                 / "2.2.5"
                 / "opencode.exe"
+=======
+            opencode = shutil.which("opencode") or (
+                Path.home() / "AppData/Local/Programs/OpenCode-LocalAIHub/2.2.5/opencode.exe"
+>>>>>>> origin/feat/verified-execution-engine
             )
             assert opencode and os.path.isfile(opencode), "OpenCode 2.2.5 executable is unavailable"
             staged_opencode = stage / "opencode.exe"

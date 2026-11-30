@@ -86,7 +86,13 @@ def test_interrupted_task_resumes_with_fresh_evidence_and_no_duplicate_command(
 ):
     repo_root, revision = make_trusted_repository(tmp_path, 'test = ["test"]')
     app = app_with_agent_state(tmp_path)
-    contract = GoalContract(goal="Interrupted Goal", acceptance_criteria=("test",))
+    contract = GoalContract(
+        goal="Interrupted Goal",
+        acceptance_criteria=("test",),
+        slo_profile={"verified_execution": {
+            "version": 1, "units": {"test": {"evidence_type": "test"}},
+        }},
+    )
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(repo_root, configured_state_dir(app.config)).coordination_id
@@ -207,7 +213,17 @@ def test_e2e_completion_gate_enforcement(tmp_path: Path):
         'test = ["test"]\nlint = ["lint"]',
     )
     app = app_with_agent_state(tmp_path)
-    contract = GoalContract(goal="Gated Goal", acceptance_criteria=("test", "lint"))
+    contract = GoalContract(
+        goal="Gated Goal",
+        acceptance_criteria=("test", "lint"),
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "units": {
+                "test": {"evidence_type": "test"},
+                "lint": {"evidence_type": "source_review"},
+            },
+        }},
+    )
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(repo_root, configured_state_dir(app.config)).coordination_id
@@ -337,6 +353,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
     assert app.agent_tasks.state_store is app.agent_memory.state_store
     store = RepoKnowledgeStore(root)
 
+<<<<<<< HEAD
     def record_memory(key: str, record_id: str) -> dict:
         record = build_project_memory_record(store, {
             "record_id": record_id, "kind": "fact", "scope": "project",
@@ -350,6 +367,30 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
                         "user.email=fixture@example.invalid", "commit", "--quiet", "-m", record_id],
                        check=True)
         return record
+=======
+    def memory_contract(goal: str) -> GoalContract:
+        criterion = "memory context delivered"
+        return GoalContract(
+            goal=goal,
+            acceptance_criteria=(criterion,),
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {criterion: {"evidence_type": "source_review"}},
+            }},
+        )
+
+    def record_memory(key: str, idempotency_key: str) -> MemoryRecord:
+        record = MemoryRecord.create(
+            kind=MemoryKind.FACT,
+            scope=AgentScope.REPOSITORY,
+            scope_id=repository_id,
+            key=key,
+            value=key,
+            status=MemoryStatus.CONFIRMED,
+            source="user",
+            provenance={"root": str(root), "repository_id": repository_id},
+        )
+        return app.agent_memory.record(record, actor="user", idempotency_key=idempotency_key)
+>>>>>>> origin/feat/verified-execution-engine
 
     first = record_memory("matching parser fact", "mem-app-memory-first")
     from local_ai_hub.agent_context import ContextRequest, _canonical_project_memory_records
@@ -360,7 +401,11 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
     token = trace_context.set_context(agent="agent-a", request_id="req-a", trace_id="trace-a")
     try:
         task = app.agent_tasks.create(
+<<<<<<< HEAD
             GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
+=======
+            memory_contract("matching parser fact"),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-task"),
             task_id="app-memory-task",
             repo_root=str(root),
@@ -406,6 +451,21 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
             item["id"] for item in stored.checkpoint.state_data["memory_context"]["items"]
         } == resumed_ids
 
+<<<<<<< HEAD
+=======
+        completed = app.agent_tasks.complete(
+            task.task_id,
+            reason="task completed before confirming its learning",
+            actor="test",
+            idempotency_key="app-memory-complete",
+            operator_waiver={
+                "consent": True,
+                "reason": "Test task closure without a verification receipt",
+            },
+        )
+        assert completed.status is TaskStatus.COMPLETED
+
+>>>>>>> origin/feat/verified-execution-engine
         learned = record_memory(
             "confirmed post-task learning sentinel",
             "mem-app-memory-post-task-learning",
@@ -415,7 +475,11 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         )
         assert learned["id"] in {record.record_id for record in canonical_after}
         follow_up = app.agent_tasks.create(
+<<<<<<< HEAD
             GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
+=======
+            memory_contract("confirmed post-task learning sentinel"),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-follow-up"),
             task_id="app-memory-follow-up",
             repo_root=str(root),

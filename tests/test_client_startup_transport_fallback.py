@@ -13,6 +13,7 @@ def _client(tmp_path):
     config.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
 =======
         "[local_ai_hub]\nconfig_schema_version = 1\n"
@@ -21,6 +22,9 @@ def _client(tmp_path):
         "[local_ai_hub]\nconfig_schema_version = 1\n"
 >>>>>>> origin/feat/git-change-intelligence
         "[server]\nport=39123\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
+=======
+        "[local_ai_hub]\nconfig_schema_version=1\n[server]\nport=39123\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
+>>>>>>> origin/feat/verified-execution-engine
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
     )

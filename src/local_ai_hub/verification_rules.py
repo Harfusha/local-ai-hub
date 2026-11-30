@@ -78,6 +78,8 @@ def evaluate_project_completion(
     configured_environment_sha256: Mapping[str, str] | None = None,
     project_root: str | Path = "",
     now: float | None = None,
+    obligation_offset: int = 0,
+    obligation_limit: int = 12,
 ) -> CompletionResult:
     """Delegate project-aware completion to T09's persisted receipt gate."""
     if isinstance(settings_or_task_id, str):
@@ -94,7 +96,7 @@ def evaluate_project_completion(
             or not str(getattr(task, "owner", "") or "").strip()
         ):
             return CompletionResult(task_key, False, (), ("trusted_task_context",), (), ())
-        trusted_root = _task_project_root(task, _task_created_state_data(task_store, task_key))
+        trusted_root = _task_execution_root(task_store, task)
         if trusted_root is None:
             return CompletionResult(task_key, False, (), ("trusted_project_root",), (), ())
         requested_root = str(root or "").strip()
@@ -135,6 +137,8 @@ def evaluate_project_completion(
                 for name in settings.commands
             },
             project_root=trusted_root,
+            obligation_offset=obligation_offset,
+            obligation_limit=obligation_limit,
         )
 
     settings = settings_or_task_id
@@ -168,6 +172,8 @@ def evaluate_project_completion(
         project_config_digest=project_config_digest,
         configured_environment_sha256=configured_environment_sha256,
         project_root=project_root,
+        obligation_offset=obligation_offset,
+        obligation_limit=obligation_limit,
     )
 
 
@@ -296,6 +302,18 @@ def _task_project_root(
     return trusted_repo_root
 
 
+def _task_execution_root(task_store: TaskStore, task: TaskState) -> str | Path:
+    """Resolve only the initial task root or its verified, task-owned worktree."""
+    from .agent_tasks import _task_scope_root
+
+    scope_root = _task_scope_root(task)
+    initial_state = _task_created_state_data(task_store, task.task_id)
+    if initial_state is None:
+        return scope_root if scope_root and Path(scope_root).is_dir() else ""
+    execution_root = _task_project_root(task, initial_state)
+    return execution_root if execution_root is not None else ""
+
+
 def _canonical_project_root(root: str | Path | None) -> str:
     if root is None or root == "":
         return ""
@@ -394,8 +412,7 @@ def complete_task_with_project_rules(
     before_owner = str(getattr(before, "owner", "") or "").strip()
     if not before_owner:
         raise CompletionGateError("task owner is unavailable")
-    initial_state_data = _task_created_state_data(task_store, task_key)
-    task_root = _task_project_root(before, initial_state_data)
+    task_root = _task_execution_root(task_store, before)
     if task_root is None:
         raise CompletionGateError("trusted task project root is unavailable")
     if (expected_root is not None
@@ -424,33 +441,12 @@ def complete_task_with_project_rules(
     if project.resolution.error_codes:
         raise CompletionGateError("project configuration is invalid")
     contract = getattr(before, "contract", None) if before is not None else None
-    if contract is not None and not getattr(contract, "acceptance_criteria", ()):
-        checkpoint = getattr(before, "checkpoint", None)
-        state_data = dict(getattr(checkpoint, "state_data", {}))
-        state_data["repo_root"] = str(project.root)
-        state_data["repository_revision"] = revision
-        checkpoint_obj = TaskCheckpoint(
-            phase=getattr(checkpoint, "phase", ""),
-            next_action=getattr(checkpoint, "next_action", ""),
-            affected_paths=getattr(checkpoint, "affected_paths", ()),
-            evidence_ids=getattr(checkpoint, "evidence_ids", ()),
-            blockers=getattr(checkpoint, "blockers", ()),
-            state_data=state_data,
-        )
-        prepared_completion_updated_at = task_store.preflight_completion_response_budget(
-            task_key, response_budget_tokens, actor=actor,
-            checkpoint=checkpoint_obj if state_data != dict(getattr(checkpoint, "state_data", {})) else None,
-        )
-        return task_store.complete(
-            task_key,
-            reason=reason,
-            actor=actor,
-            idempotency_key=idempotency_key,
-            response_budget_tokens=response_budget_tokens,
-            checkpoint=checkpoint_obj if state_data != dict(getattr(checkpoint, "state_data", {})) else None,
-            _prepared_completion_updated_at=prepared_completion_updated_at,
-            _expected_completion_content=task_store._completion_content_snapshot(before),
-        )
+    slo_profile = getattr(contract, "slo_profile", None)
+    from .verified_execution import EXECUTION_KEY
+
+    if (contract is None or not getattr(contract, "acceptance_criteria", ())
+            or not isinstance(slo_profile, Mapping) or EXECUTION_KEY not in slo_profile):
+        raise CompletionGateError("task requires a canonical verified_execution contract before completion")
     before_generation = _completion_mutation_generation(before)
     preflight_current = task_store.get(task_key)
     if (

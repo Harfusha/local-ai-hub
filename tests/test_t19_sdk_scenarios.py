@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -30,15 +29,23 @@ def scenario_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     config = tmp_path / "config.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+>>>>>>> origin/feat/verified-execution-engine
         f'state_dir = "{state_dir.as_posix()}"\n'
         "\n[hardware]\nprofile = \"balanced\"\n"
         "\n[features]\nlocal_semantic_analysis = true\n"
         "\n[agent_state]\nenabled = true\n"
+<<<<<<< HEAD
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n'),
+=======
+        f'allowed_roots = ["{tmp_path.as_posix()}"]\n')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
@@ -109,6 +116,11 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
         "from sample import target\n\ndef test_target():\n    assert target() == 1\n",
         encoding="utf-8",
     )
+    (workspace / ".local-ai.toml").write_text(
+        f'[commands.test]\nargv = [{json.dumps(sys.executable)}, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"]\n'
+        '[verification_rules]\nrequired_commands = ["test"]\n',
+        encoding="utf-8",
+    )
     measurements: dict[str, dict[str, object]] = {}
 
     callers = client.callers(str(workspace), "target", limit=10)
@@ -147,9 +159,18 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     assert "def target()" in context_payload
 
     calls.clear()
-    criterion = "focused pytest check passes"
+    criterion = "test"
     created = client.create_task(
-        {"goal": "Verify sample change", "acceptance_criteria": [criterion]},
+        {
+            "goal": "Verify sample change",
+            "acceptance_criteria": [criterion],
+            "slo_profile": {
+                "verified_execution": {
+                    "version": 1,
+                    "units": {criterion: {"evidence_type": "test"}}
+                }
+            },
+        },
         task_id="t19-change-check",
         root=str(workspace),
     )
@@ -173,12 +194,9 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
         },
     )
     assert evidence_id
-    command = subprocess.list2cmdline(
-        [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_sample.py"]
-    )
-    execution = app.commands.run(
-        command, str(workspace), task_id="t19-change-check", criterion=criterion,
-        timeout=30, bypass_cache=True,
+    execution = app.commands.run_project_command(
+        "test", str(workspace), task_id="t19-change-check", criterion=criterion,
+        args=["test_sample.py"], timeout=30, force=True,
     )
     assert execution.get("success") is True, execution
     broker_receipt = execution.get("verification_receipt")
@@ -198,7 +216,16 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     assert calls[0]["path"] == "/api/agent-state/tasks"
     assert calls[0]["payload"] == {
         "action": "create",
-        "contract": {"goal": "Verify sample change", "acceptance_criteria": [criterion]},
+        "contract": {
+            "goal": "Verify sample change",
+            "acceptance_criteria": [criterion],
+            "slo_profile": {
+                "verified_execution": {
+                    "version": 1,
+                    "units": {criterion: {"evidence_type": "test"}},
+                }
+            },
+        },
         "task_id": "t19-change-check",
         "root": str(workspace),
     }
@@ -287,8 +314,18 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     }
 
     calls.clear()
+    resume_contract = {
+        "goal": "Resume task",
+        "acceptance_criteria": ["resume"],
+        "slo_profile": {
+            "verified_execution": {
+                "version": 1,
+                "units": {"resume": {"evidence_type": "test"}},
+            }
+        },
+    }
     resumable = client.create_task(
-        {"goal": "Resume task"}, task_id="t19-resume", root=str(workspace)
+        resume_contract, task_id="t19-resume", root=str(workspace)
     )
     resumed = client.coord(
         "task_resume", task_id="t19-resume", root=str(workspace)
@@ -303,7 +340,7 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     assert len(calls) == 2
     assert calls[0]["payload"] == {
         "action": "create",
-        "contract": {"goal": "Resume task"},
+        "contract": resume_contract,
         "task_id": "t19-resume",
         "root": str(workspace),
     }

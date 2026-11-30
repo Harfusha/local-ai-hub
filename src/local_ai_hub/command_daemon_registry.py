@@ -187,11 +187,7 @@ class CommandDaemonRegistryMixin:
         if not isinstance(payload, dict):
             return
         registry_version = payload.get("version")
-        if type(registry_version) is not int or registry_version not in (2, 3, 4):
-            return
-        if os.name == "nt" and registry_version != 4:
-            return  # Legacy Windows rows have no stable tree owner.
-        if os.name != "nt" and registry_version == 4:
+        if type(registry_version) is not int or registry_version != (4 if os.name == "nt" else 3):
             return
         rows = payload.get("daemons")
         if not isinstance(rows, list):
@@ -215,9 +211,6 @@ class CommandDaemonRegistryMixin:
                 or row.get("owner_id") != self._daemon_owner_id
             ):
                 continue
-            if registry_version == 2 and process_group_id is None:
-                # Version 2 was emitted only after start_new_session/new_group.
-                process_group_id = pid
             if (
                 isinstance(process_group_id, bool)
                 or not isinstance(process_group_id, int)
@@ -227,7 +220,7 @@ class CommandDaemonRegistryMixin:
             current_identity = process_identity(pid)
             leader_matches = current_identity == identity
             orphan_group_verified = (
-                registry_version in (2, 3)
+                registry_version == 3
                 and current_identity is None
                 and _process_leader_exited(pid)
                 and _process_group_liveness(process_group_id) is True

@@ -51,11 +51,19 @@ Use `tools/hubctl.py status|watch`, `tools/doctor.py`, `tools/monitor.py`, and `
 
 Offline clients return structured transport errors. `request_not_sent` means request body was not transmitted; `outcome_unknown` means delivery may have occurred and must not be replayed. T04 error classification remains pending integration in this candidate. Use supervisor status/restart for recovery; do not launch per-agent daemon processes.
 
+<<<<<<< HEAD
 Open the native operator UI with `python tools/hubctl.py desktop`. All loopback HTTP/MCP routes use the local service. After an update or reboot, check `python tools/hubctl.py service-status`, `python tools/hubctl.py status`, `/health`, and the desktop before reopening agent clients.
 
 The server accepts only `127.0.0.1`; non-loopback peers are rejected before routing. All loopback HTTP/MCP routes use the local service. Retired Hub token fields reject by presence. `/health` reports local liveness. Browser initiated requests require a valid Origin; the native desktop uses its dedicated bridge identity. Command authorization, capabilities, root confinement, approvals, leases, rate limits, and audit records remain enforced.
 
 If Serena misbehaves, use the native desktop or `/api/code-intelligence/control` to rediscover its executable or reset its session. If derived indexes are corrupt, stop the hub, back up any needed state and remove only derived cache/index databases; they are rebuildable.
+=======
+Use `python tools/hubctl.py desktop` for native operator controls. The local HTTP service remains at `127.0.0.1:11435`; root HTTP routes are not served. Loopback HTTP/MCP routes need no Hub credential. After an update or reboot, check `python tools/hubctl.py service-status`, `python tools/hubctl.py status`, `/health`, and desktop operation before reopening agent clients.
+
+The server accepts only `127.0.0.1`; non-loopback peers are rejected before routing. All loopback HTTP/MCP routes use canonical local authorization. Retired Hub token fields reject by presence. `/health` reports local liveness. Command authorization, capabilities, root confinement, approvals, leases, rate limits, and audit records remain enforced.
+
+If Serena misbehaves, use desktop controls or `/api/code-intelligence/control` to rediscover its executable or reset its session. If derived indexes are corrupt, stop the hub, back up any needed state and remove only derived cache/index databases; they are rebuildable.
+>>>>>>> origin/feat/verified-execution-engine
 
 ## Shared-daemon install, update, and acceptance matrix
 
@@ -131,7 +139,11 @@ T03/T04/T13 integration and all platform gates remain unverified in this candida
 Bundles move preprocessed project state between Local AI Hub 4.0 installations; they are not source-code backups. Derived cache/index databases are disposable and are rebuilt when their current schema contract does not match.
 ## Encrypted support archive
 
+<<<<<<< HEAD
 The installation-wide encrypted support ZIP includes retained Hub state across projects, Hub source, and redacted effective configuration. Operational databases, logs, and traces remain complete records and may contain private or credential-shaped content, including paths, tasks, memories, and captured request/response data. Treat the archive and its password as sensitive. Request/response bodies are included only when Detailed diagnostics was enabled when they were captured; export does not enable capture. The fresh password appears after a successful export and is not stored by the Hub. Default limits are 8 GiB compressed and 64 GiB source; temporary disk space is required.
+=======
+Desktop's installation-wide encrypted support ZIP includes retained Hub state across projects, Hub source, and redacted effective configuration. Operational databases, logs, and traces remain complete records and may contain private or credential-shaped content, including paths, tasks, memories, and captured request/response data. Treat the archive and its password as sensitive. Request/response bodies are included only when Detailed diagnostics was enabled when they were captured; export does not enable capture. The fresh password appears after a successful download and is not stored by the Hub. Default limits are 8 GiB compressed and 64 GiB source; temporary disk space is required.
+>>>>>>> origin/feat/verified-execution-engine
 
 ## Latency and restart diagnostics
 
@@ -158,7 +170,7 @@ Normal hub responses use HTTP/1.1 so clients may reuse loopback connections. Adm
  
 ## Agent Operating System operations
  
-- State file: stored under `server.state_dir / agent_state.sqlite3`.
+- State file: stored under `server.state_dir / agent_state.sqlite`.
 - Retention & cleanup: `agent_state_cleanup()` removes expired incidents, receipts, and unconfirmed memory candidates according to `retention_days` without removing active tasks.
 - Controlled promotion: Promotion of memory to global scope or learning candidates to promoted status strictly requires explicit operator approval (`approver="user"`).
 - Selective export: `export_bundle(agent_state_record_ids=[...])` validates that no unapproved global memory record or disallowed scope is exported, raising `BundleValidationError` on violation.

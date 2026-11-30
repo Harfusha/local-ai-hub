@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from local_ai_hub.agent_tasks import GoalContract
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore, build_finding_review, build_knowledge_context, detect_declared_claim_conflicts, query_declared_knowledge
 from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
 
@@ -304,7 +305,9 @@ def test_portable_task_handoff_uses_fresh_attempt_without_local_state(tmp_path):
     store = RepoKnowledgeStore(root)
     task = {
         "task_id": "task_123", "repo_root": str(root), "status": "completed",
-        "contract": {"goal": "Reschedule paid service", "acceptance_criteria": ["tests pass"]},
+        "contract": GoalContract(
+            goal="Reschedule paid service", acceptance_criteria=("tests pass",),
+        ).to_dict(),
         "checkpoint": {"phase": "verify", "next_action": "Run focused tests",
                        "affected_paths": ["order.py"], "blockers": [],
                        "state_data": {"secret": "private-state"}, "evidence_ids": ["local-id"]},
@@ -330,6 +333,10 @@ def test_portable_task_handoff_uses_fresh_attempt_without_local_state(tmp_path):
         build_task_handoff(store, {**task, "repo_root": str(clone)})
     with pytest.raises(RepoPlanValidationError):
         build_task_handoff(store, {**task, "checkpoint": {**task["checkpoint"], "affected_paths": ["../outside"]}})
+    partial_contract = dict(task["contract"])
+    del partial_contract["description"]
+    with pytest.raises(RepoPlanValidationError):
+        build_task_handoff(store, {**task, "contract": partial_contract})
 
 
 @pytest.mark.parametrize("existing_policy_copies", [0, 1, 2])

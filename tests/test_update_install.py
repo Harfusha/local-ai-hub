@@ -209,6 +209,32 @@ def test_same_schema_backup_does_not_change_live_state(tmp_path):
     assert (backup / "records.json").read_bytes() == (state / "records.json").read_bytes()
 
 
+def test_update_preflight_stops_on_retired_memory_identity_without_touching_install(tmp_path, monkeypatch):
+    install, source, state = tmp_path / "install", tmp_path / "source", tmp_path / "state"
+    layout(install, "6.1.1")
+    layout(source, "6.1.2")
+    (install / ".venv").mkdir()
+    state.mkdir()
+    write_state_version(state, version=13)
+    database = state / "agent_state.sqlite"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("CREATE TABLE agent_memory_records (record_id TEXT, provenance TEXT)")
+        con.execute("INSERT INTO agent_memory_records VALUES ('memory-1', '{\"tenant_key\":\"old\"}')")
+        con.commit()
+    before = database.read_bytes()
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: pytest.fail("preflight must run first"))
+    monkeypatch.setattr(update_install, "run_state_migrations", lambda *_args, **_kwargs: pytest.fail("preflight must stop update"))
+
+    with pytest.raises(RuntimeError, match="retired tenant identity"):
+        update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "6.1.2", "6.1.1")
+
+    assert database.read_bytes() == before
+    assert read_state_version(state) == 13
+    assert (install / "tools/version.txt").read_text(encoding="utf-8") == "6.1.1"
+    assert not list(tmp_path.glob("state.backup-v*"))
+
+
 def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_path, monkeypatch):
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "7.9.9")
@@ -235,10 +261,13 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     (state / "service.managed").touch()
     (state / "agent_state.sqlite").touch()
     write_state_version(state, version=1)
+    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
+    fingerprint = update_install.rag_index_fingerprint(config)
     database = state / "rag.sqlite3"
     with closing(sqlite3.connect(database)) as con:
         con.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         con.execute("INSERT INTO rag_meta VALUES('migration_value', 'before')")
+        con.execute("INSERT INTO rag_meta VALUES('index_fingerprint', ?)", (fingerprint,))
         con.commit()
 
     events = []
@@ -273,11 +302,13 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     )
     real_reset = update_install.apply_embedding_reset
 
-    def reset(path):
+    def reset(path, *, index_fingerprint):
         events.append("embedding-reset")
-        return real_reset(path)
+        assert index_fingerprint == fingerprint
+        return real_reset(path, index_fingerprint=index_fingerprint)
 
     monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "load_config", lambda *_args, **_kwargs: config)
     monkeypatch.setattr(update_install, "venv_python", lambda _venv: tmp_path / "python.exe")
     monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
     monkeypatch.setattr(agent_state_migration, "migrate_project_state_on_update", migrate_project_state)
@@ -295,6 +326,7 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         with closing(sqlite3.connect(database)) as con:
             assert con.execute("SELECT value FROM rag_meta WHERE key='migration_value'").fetchone() == ("after",)
             assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() == ("8.0",)
+            assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == (fingerprint,)
         raise RuntimeError("injected candidate health failure")
 
     def replace_payload(_source, _install, _config, _files, **kwargs):

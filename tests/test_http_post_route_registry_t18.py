@@ -143,6 +143,7 @@ _CROSSWALK = json.loads(_CROSSWALK_FIXTURE.read_text(encoding="utf-8"))
 _RETIRED_ROUTE_IDS = {"post_control_1", "post_command_1", "post_command_preflight_1", "post_command_speculative_lint_1", "post_command_daemon_1", "post_command_lint_fix_1", "post_command_http_probe_1", "post_command_mock_server_1", "post_command_diff_hunk_stage_1", "post_command_flaky_detect_1", "post_command_webhook_replay_1", "post_code_find_declaration_1", "post_git_synthesize_commit_1"}
 # Frozen, reviewed public-contract deltas from the immutable historical preimage.
 _CURRENT_ROUTE_PATHS = {
+ 'post_task_vision_1': ['/api/task/vision'],
  'post_browser_capture_abandon_1': ['/api/browser/capture/stage', '/api/browser/capture/commit', '/api/browser/capture/abandon', '/api/browser/capture/purge'],
  'post_leases_claim_1': ['/api/leases/claim_batch'],
  'post_repo_state_1': ['/api/repo/state'],
@@ -197,10 +198,15 @@ _CURRENT_ROUTE_PATHS = {
  'post_ingest_diagram_1': ['/api/rag/ingest_diagram'],
 }
 _CURRENT_ADDED_ROUTES = {
+<<<<<<< HEAD
     'post_updates_1': {'paths': ['/api/updates'], 'before': 'post_admin_mode_1'},
     'post_project_config_1': {'paths': ['/api/project/config'], 'before': 'post_browser_capability_1'},
     'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
     'post_recovery_journal_1': {'paths': ['/api/recovery-journal'], 'before': 'post_agent_state_tasks_1'},
+=======
+    'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
+    'post_managed_updates_1': {'paths': ['/api/managed-updates'], 'before': 'post_admin_mode_1'},
+>>>>>>> origin/feat/verified-execution-engine
  'post_laya_decision_1': {'paths': ['/api/laya/decision'], 'before': 'post_agent_state_memory_1'},
     'post_diagnostics_export_1': {'paths': ['/api/diagnostics/export'], 'before': 'post_benchmark_1'},
     'post_task_browser_1': {'paths': ['/api/task/browser'], 'before': 'post_repo_split_changes_1'},
@@ -236,8 +242,12 @@ _CURRENT_ADDED_ROUTES = {
  'post_repo_find_files_1': {'paths': ['/api/repo/find_files'], 'before': 'post_implementations_1'},
  'post_repo_file_info_1': {'paths': ['/api/repo/file_info'], 'before': 'post_implementations_1'},
  'post_telemetry_endpoint_stats_reset_1': {'paths': ['/api/telemetry/endpoint-stats/reset'], 'before': 'post_work_orders_1'},
+<<<<<<< HEAD
  'post_debug_trace_purge_1': {'paths': ['/api/debug-traces/purge'], 'before': 'post_maintenance_resolve_errors_1'},
 }
+=======
+ 'post_debug_trace_purge_1': {'paths': ['/api/debug-traces/purge'], 'before': 'post_maintenance_resolve_errors_1'}}
+>>>>>>> origin/feat/verified-execution-engine
 _ADDED_ROUTE_IDS = set(_CURRENT_ADDED_ROUTES)
 
 
@@ -583,6 +593,7 @@ def test_async_named_submit_preserves_explicit_request_id_and_conversation_rejec
 
     assert select_post_handler(select_http_routes("POST", "/api/async-jobs")) == "_handle_post_async_jobs"
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=SimpleNamespace(
+        ACTIONS=frozenset({"reason"}),
         submit=lambda action, payload: {"success": True, "action": action, "payload": payload},
     )))
     handler = http_server.Handler.__new__(http_server.Handler)

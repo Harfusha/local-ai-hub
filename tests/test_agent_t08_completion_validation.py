@@ -71,7 +71,11 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
         },
     )
     task = tasks.create(
-        GoalContract(goal="validate completion", acceptance_criteria=("tests",)),
+        GoalContract(
+            goal="validate completion",
+            acceptance_criteria=("tests",),
+            slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+        ),
         ScopeContext(repository_id=coordination_id, task_id=task_id),
         task_id=task_id,
         actor="test-agent",

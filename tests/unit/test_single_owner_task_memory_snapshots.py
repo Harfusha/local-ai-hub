@@ -203,7 +203,13 @@ def test_resume_refreshes_memory_before_agent_audit_then_keeps_gate(tmp_path):
     store._task_memory_context = lambda *_args, **_kwargs: _snapshot()
     task_id = "task-one"
     store.create(
-        GoalContract(goal="resume with current memory"),
+        GoalContract(
+            goal="resume with current memory",
+            acceptance_criteria=("memory snapshots",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "memory snapshots": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )

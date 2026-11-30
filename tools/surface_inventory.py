@@ -42,7 +42,7 @@ DYNAMIC_ROUTE_REGISTRY = (
         "registry_only": True,
     },
     {
-        "path": "/api/vision/review",
+        "path": "/api/task/vision",
         "method": "OPTIONS",
         "match": "exact",
         "classification": "registered_dynamic",
@@ -2941,7 +2941,7 @@ def _http_operation_owner_task(path: str) -> str:
         return "T15"
     if normalized.startswith(("/api/work", "/api/orchestrator")):
         return "T16"
-    if normalized.startswith(("/api/browser", "/api/vision", "/api/audio", "/api/transcri", "/api/generate")):
+    if normalized.startswith(("/api/browser", "/api/task/vision", "/api/audio", "/api/transcri", "/api/generate")):
         return "T17"
     if normalized.startswith(("/api/status", "/api/health", "/api/queue", "/api/telemetry", "/api/debug", "/api/live", "/api/adoption", "/api/mode", "/api/maintenance", "/api/capabilities", "/api/metrics", "/api/db")):
         return "T18"

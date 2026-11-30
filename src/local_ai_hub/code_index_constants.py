@@ -4,7 +4,7 @@ import re
 
 from . import __version__
 
-_PARSER_ANALYZER_VERSION = f"{__version__}:call-edges-v18-lexical-scope-doc-tool-postings"
+_PARSER_ANALYZER_VERSION = f"{__version__}:call-edges-v19-qualified-endpoints"
 
 MAX_IMPACT_DEPENDENTS = 100_000
 

@@ -85,10 +85,7 @@ def test_incompatible_non_tenant_schema_is_preserved(tmp_path) -> None:
     assert not (state_dir / "cache.sqlite").exists()
 
 
-@pytest.mark.parametrize("stored_fingerprint", [None, "obsolete-fingerprint"])
-def test_existing_content_with_missing_or_changed_fingerprint_is_preserved(
-    tmp_path, stored_fingerprint: str | None,
-) -> None:
+def test_missing_index_fingerprint_requires_offline_rebuild(tmp_path) -> None:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     database = state_dir / "rag.sqlite3"
@@ -104,6 +101,7 @@ def test_existing_content_with_missing_or_changed_fingerprint_is_preserved(
             "CREATE TABLE rag_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
             "INSERT INTO chunks VALUES ('repo:one', 'a.md', 0, 'hash', 'body', '[]', 'space-v1');"
         )
+<<<<<<< HEAD
         if stored_fingerprint is not None:
             connection.execute(
                 "INSERT INTO rag_meta VALUES ('index_fingerprint', ?)", (stored_fingerprint,)
@@ -118,6 +116,13 @@ def test_existing_content_with_missing_or_changed_fingerprint_is_preserved(
     assert row == ("repo:one", "a.md", "body", "space-v1")
     result = store.search("body", workspace="repo:one", lexical_only=True)
     assert result.get("retrieval_mode") == "lexical_fallback", result
+=======
+    before = hashlib.sha256(database.read_bytes()).digest()
+    with pytest.raises(RuntimeError, match="fingerprint|offline rebuild"):
+        RAGStore(_config(state_dir))
+    assert hashlib.sha256(database.read_bytes()).digest() == before
+    assert not (state_dir / "cache.sqlite").exists()
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_corrupt_database_and_sidecars_are_preserved(tmp_path) -> None:

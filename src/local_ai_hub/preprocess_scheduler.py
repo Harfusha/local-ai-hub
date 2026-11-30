@@ -22,11 +22,10 @@ class PreprocessSchedulerMixin:
                    WHEN 'inventory' THEN 0 WHEN 'hash' THEN 1
                    WHEN 'code_index' THEN 2 WHEN 'deterministic' THEN 3
                    WHEN 'lexical' THEN 4 WHEN 'rag' THEN 5
-                   WHEN 'files' THEN 6 WHEN 'serena' THEN 7
-                   WHEN 'serena_optional' THEN 8 WHEN 'modules' THEN 9
-                   WHEN 'project' THEN 10 WHEN 'hot_queries' THEN 11
-                   WHEN 'file_card_enrichment' THEN 12
-                   WHEN 'diagnostics' THEN 13 ELSE 14 END,
+                   WHEN 'files' THEN 6 WHEN 'serena_optional' THEN 7
+                   WHEN 'modules' THEN 8 WHEN 'project' THEN 9
+                   WHEN 'hot_queries' THEN 10 WHEN 'file_card_enrichment' THEN 11
+                   WHEN 'diagnostics' THEN 12 ELSE 13 END,
                force_refresh DESC,
                CASE WHEN last_requested_at>=? THEN 0 ELSE 1 END,
                updated_at-CASE WHEN last_requested_at>=? THEN 60 ELSE 0 END ASC,
@@ -53,6 +52,7 @@ class PreprocessSchedulerMixin:
                 # Slot bookkeeping is advisory; a busy writer must not stall selection.
                 pass
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         if rebalance:
             with self._db_lock, services_module.closing(self._connect()) as con:
@@ -68,12 +68,14 @@ class PreprocessSchedulerMixin:
                     )
 
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
         with self._db_lock, services_module.closing(self._connect()) as con:
             rows = con.execute(
                 """SELECT * FROM projects
                    WHERE paused=0 AND retry_after<=?
                      AND status IN ('queued','running','error')
-                     AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'serena', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
+                     AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
                    ORDER BY """ + order_sql + " LIMIT ?",
                 (now, *order_params, self._project_limit()),
             ).fetchall()
@@ -265,7 +267,7 @@ class PreprocessSchedulerMixin:
             rows = con.execute(
                 """SELECT * FROM projects
                    WHERE paused=0 AND retry_after<=? AND status IN ('queued','running','error')
-                     AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'serena', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
+                     AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
                    ORDER BY """ + order_sql + " LIMIT ?",
                 (now, *order_params, self._project_limit()),
             ).fetchall()
@@ -692,6 +694,9 @@ class PreprocessSchedulerMixin:
         # An in-flight step finishes as its existing durable checkpoint boundary.
         # The next step observes mode again; active resumes from saved phase/cursor.
         from . import preprocess as services_module
+        phase = row.get("phase")
+        if type(phase) is not str or not phase or phase not in self.PHASES:
+            raise ValueError(f"unsupported preprocessing phase: {phase}")
         if not self._background_work_allowed():
             if str(row.get("status")) == "running":
                 self._set_project(str(row["root"]), status="paused")
@@ -704,7 +709,6 @@ class PreprocessSchedulerMixin:
             if str(row.get("status")) == "running":
                 self._set_project(str(row["root"]), status="paused")
             return False
-        phase = str(row.get("phase") or "inventory")
         self._set_project(root, status="running")
         optional_phase = {
             "code_index": ("call_graph", "deterministic"),
@@ -732,12 +736,6 @@ class PreprocessSchedulerMixin:
             return self._step_code_index(row)
         if phase == "deterministic":
             return self._step_deterministic(row)
-        if phase == "serena":
-            # Older durable rows placed optional Serena before the built-in
-            # lexical phase. Preserve their external index state, but defer
-            # optional work until the new post-files checkpoint.
-            self._set_project(root, phase="lexical")
-            return True
         if phase == "serena_optional":
             return self._step_external_index(row, "serena", "modules")
         if phase == "files":
@@ -754,7 +752,9 @@ class PreprocessSchedulerMixin:
             return self._step_hot_query(row)
         if phase == "diagnostics":
             return self._step_diagnostics(row)
-        return self._step_complete(row)
+        if phase == "complete":
+            return self._step_complete(row)
+        raise ValueError(f"unsupported preprocessing phase: {phase}")
 
     def _step_complete(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module

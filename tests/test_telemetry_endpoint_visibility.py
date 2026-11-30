@@ -25,6 +25,22 @@ def test_request_start_live_projection_preserves_registered_endpoint_labels(tmp_
         store.close()
 
 
+def test_live_activity_can_page_backwards_from_a_sequence_cursor(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True)
+    try:
+        for index in range(1, 9):
+            store.record_live(kind="activity", event_type="activity", request_id=f"activity-{index}", action="test")
+
+        older = store.live(before=4, limit=2)
+        assert [event["seq"] for event in older["events"]] == [2, 3]
+        assert older["oldest"] == 1
+        assert older["cursor"] == 8
+        newer = store.live(after=3, limit=2)
+        assert [event["seq"] for event in newer["events"]] == [4, 5]
+    finally:
+        store.close()
+
+
 def test_persisted_http_views_preserve_registered_routes_and_hide_unknown_paths(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True)
     try:

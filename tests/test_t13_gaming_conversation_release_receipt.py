@@ -21,6 +21,7 @@ def production_hub(tmp_path, monkeypatch):
     config = tmp_path / "config.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
@@ -28,6 +29,12 @@ def production_hub(tmp_path, monkeypatch):
         f'state_dir = "{state_dir.as_posix()}"\n'
         '[hardware]\nprofile = "balanced"\n'
         '[features]\nlocal_semantic_analysis = true\n'),
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+        f'state_dir = "{state_dir.as_posix()}"\n'
+        '[hardware]\nprofile = "balanced"\n'
+        '[features]\nlocal_semantic_analysis = true\n')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))

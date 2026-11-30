@@ -6,10 +6,45 @@ import logging
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import time
 from typing import Any
 
 class CommandVerificationMixin:
+    def _command_criterion_input_sha256(
+        self, task_id: str, criterion: str, command: str, root: str,
+    ) -> dict[str, str] | None:
+        try:
+            task_store = self.task_store or getattr(self.verification_store, "task_store", None)
+            task = task_store.get(task_id) if task_store is not None else None
+            profile = getattr(getattr(task, "contract", None), "slo_profile", {})
+            execution_config = profile.get("verified_execution") if isinstance(profile, dict) else None
+            inventory = execution_config.get("inventory") if isinstance(execution_config, dict) else None
+            resources = inventory.get("resources") if isinstance(inventory, dict) else None
+            checks = inventory.get("checks") if isinstance(inventory, dict) else None
+            target_resource = next((
+                resource for check in checks or () if isinstance(check, dict)
+                for resource in resources or ()
+                if isinstance(resource, str) and criterion == f"{check.get('name')}: {resource}"
+            ), None)
+            if not isinstance(target_resource, str):
+                return None
+            root_path = Path(root)
+            selected_target = (root_path / target_resource).resolve(strict=False)
+            raw_tokens = shlex.split(command, posix=(os.name != "nt"))
+            for token in raw_tokens:
+                candidate = Path(token.split("::", 1)[0])
+                if not candidate.is_absolute():
+                    candidate = root_path / candidate
+                if candidate.resolve(strict=False) == selected_target:
+                    from .execution_source_context import criterion_input_sha256, criterion_review_paths
+
+                    paths = criterion_review_paths(execution_config, criterion, str(root_path))
+                    return criterion_input_sha256(str(root_path), paths) if paths is not None else None
+        except (OSError, RuntimeError, sqlite3.Error, TypeError, ValueError):
+            return None
+        return None
+
     def _command_execution_record_path(self, command_id: str, *, create: bool = False) -> Path:
         if not isinstance(command_id, str) or len(command_id) != 32 or any(
             character not in "0123456789abcdef" for character in command_id
@@ -86,6 +121,7 @@ class CommandVerificationMixin:
         caller_arguments_sha256: str = "",
         project_alias_required: bool = False,
         repository_root: str = "",
+        pre_execution_criterion_input_sha256: dict[str, str] | None = None,
     ) -> None:
         if (
             result.get("success") is not True or not task_id or self.verification_store is None
@@ -104,7 +140,6 @@ class CommandVerificationMixin:
             from .agent_verification import (
                 VerificationReceipt,
                 classify_verification_command,
-                criterion_evidence_type,
             )
 
             evidence_type = classify_verification_command(command)
@@ -124,8 +159,6 @@ class CommandVerificationMixin:
             ):
                 return
             if not project_bound and (project_alias_required or evidence_type == "source_review"):
-                return
-            if criterion_evidence_type(criterion) != evidence_type:
                 return
             raw_tokens = shlex.split(command, posix=(os.name != "nt"))
             tokens = [token.lower() for token in raw_tokens]
@@ -177,19 +210,32 @@ class CommandVerificationMixin:
                     return
             task_store = self.task_store or getattr(self.verification_store, "task_store", None)
             task = task_store.get(task_id) if task_store is not None else None
+            from .verified_execution import contract_evidence_types
+
+            expected_kind = contract_evidence_types(getattr(task, "contract", None)).get(criterion) if task else None
+            if expected_kind != evidence_type:
+                return
             verified_owner = str(getattr(task, "owner", "") or "").strip()
             state_data = getattr(getattr(task, "checkpoint", None), "state_data", {}) or {}
             mutation_generation = int(state_data.get("mutation_generation", 0) or 0)
             exit_code = result.get("exit_code")
             if type(exit_code) is not int or exit_code != 0 or not verified_owner:
                 return
-            from .agent_tasks import _task_scope_root
+            from .verification_rules import _task_execution_root
             from .repository_scope import canonical_repository_root
 
-            scope_root = _task_scope_root(task)
+            scope_root = str(canonical_repository_root(str(_task_execution_root(task_store, task))))
             canonical_root = str(canonical_repository_root(repository_root))
             if not scope_root or Path(canonical_root) != Path(scope_root):
                 raise ValueError("verification root differs from the server-managed task scope")
+            current_inputs = (
+                self._command_criterion_input_sha256(task_id, criterion, command, canonical_root)
+                if evidence_type in {"test", "benchmark"} else None
+            )
+            criterion_inputs = (
+                {criterion: current_inputs}
+                if current_inputs and pre_execution_criterion_input_sha256 == current_inputs else None
+            )
             proof = {
                 "kind": "work_command_verification",
                 "task_id": task_id,
@@ -206,6 +252,8 @@ class CommandVerificationMixin:
                 "duration_ms": max(0.0, float(duration_ms or 0)),
                 "cached": cached,
             }
+            if criterion_inputs is not None:
+                proof["criterion_input_sha256"] = criterion_inputs
             if project_bound:
                 binding = {
                     "project_alias": project_alias,

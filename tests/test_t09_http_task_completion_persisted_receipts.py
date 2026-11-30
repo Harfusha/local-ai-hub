@@ -36,6 +36,9 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     config_path = tmp_path / "config.toml"
     config_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> origin/feat/verified-execution-engine
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
 =======
@@ -54,8 +57,14 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     session_id = "session-t09-http-receipts"
     app.agent_tasks.create(
         GoalContract(
+<<<<<<< HEAD
             goal=goal,
             acceptance_criteria=criteria,
+=======
+            goal="complete task through production HTTP route",
+            acceptance_criteria=("test",),
+            slo_profile={"verified_execution": {"version": 1, "units": {"test": {"evidence_type": "test"}}}},
+>>>>>>> origin/feat/verified-execution-engine
         ),
         ScopeContext(
             repository_id=coordination_id,
@@ -212,6 +221,11 @@ def test_http_task_complete_uses_persisted_repository_scoped_receipts(
     assert stored.context.repository_id == coordination_id
     assert stored.checkpoint.state_data["repo_root"] == str(project_root.resolve())
     assert stored.checkpoint.state_data["repository_revision"] == repository_revision
+    completion_attempts = [
+        event for event in app.agent_tasks.state_store.events(stream_id=f"task:{task_id}")
+        if event.kind == "task.completion_attempted"
+    ]
+    assert len(completion_attempts) == 2
 
     completion = app.agent_verification.completion(
         task_id, current_revision=repository_revision, current_mutation_generation=0

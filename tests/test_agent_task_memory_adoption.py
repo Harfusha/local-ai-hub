@@ -35,9 +35,68 @@ from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, Me
 from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
 import local_ai_hub.project_config as project_config_module
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskCheckpoint, TaskStatus, TaskStore
+from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub import trace_context
 import local_ai_hub.agent_tasks as agent_tasks_module
+
+
+def _memory_task_contract(goal: str) -> GoalContract:
+    criterion = "memory context"
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=(criterion,),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": "source_review"},
+        }}},
+    )
+
+
+def _record_memory_receipt(tasks: TaskStore, task) -> None:
+    artifacts = ArtifactStore(Path(tasks.state_store.db_path).parent / "artifacts")
+    verifier = VerificationStore(tasks.state_store, task_store=tasks, artifact_store=artifacts)
+    revision = task.checkpoint.state_data["repository_revision"]
+    generation = task.checkpoint.state_data.get("mutation_generation", 0)
+    evidence_id = artifacts.put_json(
+        {
+            "kind": "work_source_review",
+            "passed": True,
+            "task_id": task.task_id,
+            "owner": task.owner,
+            "criteria": ["memory context"],
+            "repository_revision": revision,
+            "mutation_generation": generation,
+        },
+        kind="source_review",
+    )
+    verifier.record(VerificationReceipt.create(
+        task.task_id,
+        "memory context",
+        passed=True,
+        evidence_id=evidence_id,
+        evidence_type="source_review",
+        repository_revision=revision,
+        owner=task.owner,
+        mutation_generation=generation,
+    ))
+    result = verifier.completion(task.task_id, current_revision=revision)
+    assert result.complete, result
+
+
+def _initialize_memory_test_repo(root: Path) -> str:
+    (root / "README.md").write_text("memory test repository\n", encoding="utf-8")
+    for command in (
+        ["git", "init", "--quiet"],
+        ["git", "config", "user.name", "Memory tests"],
+        ["git", "config", "user.email", "memory-tests@example.invalid"],
+        ["git", "add", "README.md"],
+        ["git", "commit", "--quiet", "-m", "initialize memory test repository"],
+    ):
+        subprocess.run(command, cwd=root, check=True)
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
+    ).stdout.strip()
 
 
 def build_task_store(tmp_path: Path) -> tuple[TaskStore, MemoryStore, IncidentStore]:
@@ -257,7 +316,11 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Private task prompt: use matching fact and shared global and without-session global facts"),
+=======
+            _memory_task_contract("Private task prompt: use matching fact and shared global and without-session global facts"),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(branch="main", task_id="task-local"),
             task_id="create-scope",
             repo_root=str(root_a),
@@ -281,7 +344,11 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
     token = with_agent("agent-b")
     try:
         agent_b_task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="second agent task: use other agent fact and without-session global fact"),
+=======
+            _memory_task_contract("second agent task: use other agent fact and without-session global fact"),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(branch="main", task_id="task-local-b"),
             task_id="create-scope-b",
             repo_root=str(root_a),
@@ -295,7 +362,11 @@ def test_create_uses_matching_root_and_owner_global_memory_without_saving_prompt
     }, agent_b_task.checkpoint.state_data["memory_context"].get("warnings", [])
 
     no_session = tasks.create(
+<<<<<<< HEAD
         _task_contract(goal="task without a session uses owner-global and matching repository memory"),
+=======
+        _memory_task_contract("task without a session uses owner-global and matching repository memory"),
+>>>>>>> origin/feat/verified-execution-engine
         ScopeContext(branch="main", task_id="task-no-session"),
         task_id="create-scope-no-session",
         repo_root=str(root_a),
@@ -362,7 +433,11 @@ def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="failure"),
+=======
+            _memory_task_contract("failure"),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(branch="main", task_id="incident-task"),
             task_id="incident-context",
             repo_root=str(root_a),
@@ -415,7 +490,11 @@ def test_task_memory_consumer_filters_foreign_root_from_leaky_store_results(
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Use current fact while filtering foreign repository memory"),
+=======
+            _memory_task_contract("Use current fact while filtering foreign repository memory"),
+>>>>>>> origin/feat/verified-execution-engine
             context,
             task_id=task_id,
             repo_root=str(root),
@@ -508,7 +587,11 @@ def test_task_memory_consumer_requires_matching_coordination_id(
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Use shared namespace facts"),
+=======
+            _memory_task_contract("Use shared namespace facts"),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(repository_id=repository_id(memory, root_a), branch="main", task_id="namespace-task"),
             task_id="namespace-memory-scope",
             repo_root=str(root_a),
@@ -527,11 +610,16 @@ def test_resume_refreshes_memory_and_checkpoint_keeps_audit_bundle(tmp_path: Pat
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
+    revision = _initialize_memory_test_repo(root)
     initial = add_memory(memory, root=root, text="first fact")
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Resume task using first fact and second fact"),
+=======
+            _memory_task_contract("Resume task using first fact and second fact"),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(branch="main", task_id="resume-local"),
             task_id="resume-memory",
             repo_root=str(root),
@@ -565,7 +653,11 @@ def test_empty_lookup_is_silent_and_unavailable_lookup_fails_open(tmp_path: Path
     root = tmp_path / "repo"
     root.mkdir()
     empty = tasks.create(
+<<<<<<< HEAD
         _task_contract(goal="no memory"), task_context(root), task_id="memory-empty", repo_root=str(root)
+=======
+        _memory_task_contract("no memory"), task_context(root), task_id="memory-empty", repo_root=str(root)
+>>>>>>> origin/feat/verified-execution-engine
     )
     assert "memory_context" not in empty.checkpoint.state_data
 
@@ -575,7 +667,11 @@ def test_empty_lookup_is_silent_and_unavailable_lookup_fails_open(tmp_path: Path
 
     tasks.set_memory_adoption(memory_store=object(), context_compiler=UnavailableCompiler())
     failed_open = tasks.create(
+<<<<<<< HEAD
         _task_contract(goal="still runs"), task_context(root), task_id="memory-unavailable", repo_root=str(root)
+=======
+        _memory_task_contract("still runs"), task_context(root), task_id="memory-unavailable", repo_root=str(root)
+>>>>>>> origin/feat/verified-execution-engine
     )
     bundle = failed_open.checkpoint.state_data["memory_context"]
     assert bundle["items"] == []
@@ -591,7 +687,11 @@ def test_lookup_bundle_respects_item_and_token_caps(tmp_path: Path):
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="bounded facts"), task_context(root), task_id="memory-bounded",
+=======
+            _memory_task_contract("bounded facts"), task_context(root), task_id="memory-bounded",
+>>>>>>> origin/feat/verified-execution-engine
             repo_root=str(root),
     )
     finally:
@@ -630,7 +730,11 @@ def test_corrupt_record_and_deadline_fail_open_with_warning(tmp_path: Path, monk
 
     tasks.set_memory_adoption(memory_store=CorruptMemoryStore(), context_compiler=OneRecordCompiler())
     corrupt = tasks._task_memory_context(
+<<<<<<< HEAD
         "corrupt-task", _task_contract(goal="corrupt lookup"), task_context(tmp_path, memory=memory),
+=======
+        "corrupt-task", _memory_task_contract("corrupt lookup"), task_context(tmp_path, memory=memory),
+>>>>>>> origin/feat/verified-execution-engine
         root_override=str(tmp_path),
     )
     assert corrupt is not None and corrupt["items"] == []
@@ -644,7 +748,11 @@ def test_corrupt_record_and_deadline_fail_open_with_warning(tmp_path: Path, monk
     ticks = iter((10.0, 12.0))
     monkeypatch.setattr(agent_tasks_module.time, "monotonic", lambda: next(ticks, 100.0))
     overdue = tasks._task_memory_context(
+<<<<<<< HEAD
         "deadline-task", _task_contract(goal="deadline lookup"), task_context(tmp_path, memory=memory),
+=======
+        "deadline-task", _memory_task_contract("deadline lookup"), task_context(tmp_path, memory=memory),
+>>>>>>> origin/feat/verified-execution-engine
         root_override=str(tmp_path),
     )
     assert overdue is not None and overdue["items"] == []
@@ -660,7 +768,11 @@ def test_stale_and_expired_memory_are_skipped_with_bounded_warnings(tmp_path: Pa
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="skip stale context"), task_context(root), task_id="memory-stale",
+=======
+            _memory_task_contract("skip stale context"), task_context(root), task_id="memory-stale",
+>>>>>>> origin/feat/verified-execution-engine
             repo_root=str(root),
     )
     finally:
@@ -733,13 +845,21 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
+    revision = _initialize_memory_test_repo(root)
     volatile = add_memory(memory, root=root, text="volatile fact", volatile=True)
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Audit volatile fact"), task_context(root), task_id="memory-audit",
             repo_root=str(root),
+=======
+            _memory_task_contract("Audit volatile fact"), task_context(root),
+            task_id="memory-audit",
+            repo_root=str(root), repository_revision=revision,
+>>>>>>> origin/feat/verified-execution-engine
     )
+        _record_memory_receipt(tasks, task)
     finally:
         trace_context.reset_context(token)
     record_task_receipt(tasks, task.task_id)
@@ -788,6 +908,8 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
     tasks.checkpoint(
         task.task_id,
         TaskCheckpoint(state_data={
+            "repository_revision": revision,
+            "mutation_generation": 0,
             "memory_audit": {
                 "used_ids": [volatile.record_id],
                 "source_checks": {volatile.record_id: {"source": "src/current.py", "evidence_ids": ["fresh-check"]}},
@@ -796,6 +918,7 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
         actor="test",
         idempotency_key="audit-with-source",
     )
+<<<<<<< HEAD
     with pytest.raises(CompletionGateError, match="receipt.*missing, failed, spoofed"):
         tasks.transition(
             task.task_id,
@@ -804,6 +927,17 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
             actor="test",
             idempotency_key="complete-with-source",
         )
+=======
+    _record_memory_receipt(tasks, tasks.get(task.task_id))
+    completed = tasks.transition(
+        task.task_id,
+        TaskStatus.COMPLETED,
+        reason="complete",
+        actor="test",
+        idempotency_key="complete-with-source",
+    )
+    assert completed.status is TaskStatus.COMPLETED
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
@@ -812,17 +946,27 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
     tasks, memory, _ = build_task_store(tmp_path)
     root = tmp_path / "repo"
     root.mkdir()
+    revision = _initialize_memory_test_repo(root)
     record = add_memory(memory, root=root, text="authoritative fact")
     token = with_agent("agent-a")
     task_id = "transition-memory-invariant"
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Preserve authoritative fact through transition checkpoints"),
             task_context(root),
+=======
+            _memory_task_contract("Preserve authoritative fact through transition checkpoints"),
+                task_context(root),
+>>>>>>> origin/feat/verified-execution-engine
             task_id=task_id,
-            repo_root=str(root),
+                repo_root=str(root), repository_revision=revision,
     )
+<<<<<<< HEAD
         record_task_receipt(tasks, task_id)
+=======
+        _record_memory_receipt(tasks, task)
+>>>>>>> origin/feat/verified-execution-engine
         authoritative = task.checkpoint.state_data["memory_context"]
         tasks.transition(
             task_id,
@@ -833,7 +977,11 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
         )
         tasks.checkpoint(
             task_id,
-            TaskCheckpoint(state_data={"memory_audit": {"used_ids": [record.record_id]}}),
+            TaskCheckpoint(state_data={
+                "repository_revision": revision,
+                "mutation_generation": 0,
+                "memory_audit": {"used_ids": [record.record_id]},
+            }),
             actor="test",
             idempotency_key="transition-memory-audit",
         )
@@ -877,11 +1025,16 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
             reason="legitimate transition checkpoint omits server memory",
             actor="test",
             idempotency_key="transition-memory-omitted",
-            checkpoint=TaskCheckpoint(phase="verify", state_data={"verification_note": "ready"}),
+            checkpoint=TaskCheckpoint(phase="verify", state_data={
+                "repository_revision": revision,
+                "mutation_generation": 0,
+                "verification_note": "ready",
+            }),
         )
         assert verifying.checkpoint.state_data["memory_context"] == authoritative
         assert verifying.checkpoint.state_data["memory_audit"] == {"used_ids": [record.record_id]}
 
+        _record_memory_receipt(tasks, verifying)
         before_completion = tasks.get(task_id)
         assert before_completion is not None
         before_completion_events = tasks.state_store.events(f"task:{task_id}")
@@ -923,6 +1076,7 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
         assert unchanged.checkpoint.to_dict() == before_completion.checkpoint.to_dict()
         assert tasks.state_store.events(f"task:{task_id}") == before_completion_events
 
+<<<<<<< HEAD
         with pytest.raises(CompletionGateError, match="receipt.*missing, failed, spoofed"):
             tasks.transition(
                 task_id,
@@ -941,6 +1095,29 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
                 ),
             )
         assert tasks.get(task_id).status is TaskStatus.VERIFYING
+=======
+        completed = tasks.transition(
+            task_id,
+            TaskStatus.COMPLETED,
+            reason="terminal gate accepts supplied valid checkpoint",
+            actor="test",
+            idempotency_key="transition-memory-valid-terminal-audit",
+            checkpoint=TaskCheckpoint(
+                phase="verify",
+                state_data={
+                    "repository_revision": revision,
+                    "mutation_generation": 0,
+                    "memory_audit": {
+                        "used_ids": [],
+                        "not_used_reason": "The task did not rely on advisory memory.",
+                    }
+                },
+            ),
+        )
+        assert completed.status is TaskStatus.COMPLETED
+        assert completed.checkpoint.state_data["memory_context"] == authoritative
+        assert completed.checkpoint.state_data["memory_audit"]["used_ids"] == []
+>>>>>>> origin/feat/verified-execution-engine
     finally:
         trace_context.reset_context(token)
 
@@ -954,7 +1131,11 @@ def test_shared_task_update_preserves_and_rejects_memory_context_changes(tmp_pat
     task_id = "shared-update-memory-invariant"
     try:
         current = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Shared task updates preserve authoritative fact"),
+=======
+            _memory_task_contract("Shared task updates preserve authoritative fact"),
+>>>>>>> origin/feat/verified-execution-engine
             task_context(root),
             task_id=task_id,
             repo_root=str(root),
@@ -1036,7 +1217,11 @@ def test_unscoped_blackboard_is_unverified_and_cannot_bypass_task_memory_scope(t
     token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Use current repository fact in scoped context"), context, task_id=task_id, repo_root=str(root_a)
+=======
+            _memory_task_contract("Use current repository fact in scoped context"), context, task_id=task_id, repo_root=str(root_a)
+>>>>>>> origin/feat/verified-execution-engine
         )
         compiled = compiler.compile(
             ContextRequest(
@@ -1135,7 +1320,11 @@ def test_create_and_resume_lookup_scoped_memory_without_unscoped_get(
     trace_token = with_agent("agent-a")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             _task_contract(goal="Use matching repository fact in scoped memory task"),
+=======
+            _memory_task_contract("Use matching repository fact in scoped memory task"),
+>>>>>>> origin/feat/verified-execution-engine
             task_context(root),
             task_id="scoped-memory-create-resume",
             repo_root=str(root),

@@ -348,6 +348,7 @@ def test_hubctl_watch_dispatch_calls_monitor_and_returns_status(monkeypatch):
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_hubctl_rejects_retired_dashboard_action(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         _invoke(monkeypatch, "dashboard")
@@ -360,6 +361,40 @@ def test_hubctl_rejects_legacy_dashboard_command(monkeypatch, capsys):
     assert error.value.code == 2
     assert "invalid choice" in capsys.readouterr().err
 >>>>>>> origin/feat/git-change-intelligence
+=======
+def test_hubctl_rejects_retired_dashboard_alias(monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        _invoke(monkeypatch, "dashboard")
+
+    assert exc_info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+def test_hubctl_execution_can_run_server_critic(monkeypatch, tmp_path, capsys):
+    calls = []
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def coord(self, action, **kwargs):
+            calls.append((action, kwargs))
+            return {"success": True, "critic_review": {"status": "unavailable", "reason": "no route"}}
+
+        def verify_completion(self, task_id, *, root):
+            calls.append(("verify_completion", {"task_id": task_id, "root": root}))
+            return {"success": True, "completion": {"complete": False, "execution": {
+                "critic_review_required": True, "critic_review_blocker": "no route",
+                "ready_for_completion_attempt": False, "coverage": {"verified": 0, "total": 1},
+            }}}
+
+    monkeypatch.setattr(hubctl, "HubClient", Client)
+    assert _invoke(monkeypatch, "execution", "--task-id", "task-1", "--root", str(tmp_path), "--critic-review") == 2
+    assert calls[0] == ("critic_review", {"root": str(tmp_path), "task_id": "task-1"})
+    assert calls[1][0] == "verify_completion"
+    output = capsys.readouterr().out
+    assert "Critic review: unavailable" in output
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_hubctl_service_status_dispatch_reads_status_file(monkeypatch, tmp_path, capsys):
@@ -438,3 +473,22 @@ def test_hubctl_generate_dispatch_calls_generator_and_install(monkeypatch, capsy
     assert generated[0][2] == Path(sys.executable)
     assert len(configured) == 1
     assert '"success": true' in capsys.readouterr().out
+
+
+def test_execution_cli_uses_authoritative_read_only_status(monkeypatch, capsys, tmp_path):
+    calls = []
+
+    class Client:
+        def verify_completion(self, task_id, *, root):
+            calls.append((task_id, root))
+            return {"success": True, "completion": {"complete": False, "execution": {
+                "coverage": {"verified": 1, "total": 2},
+                "dimensions": {"review": {"verified": 1, "total": 2}},
+                "next_obligation": {"criterion": "review b"},
+                "ready_for_completion_attempt": False,
+            }}}
+
+    monkeypatch.setattr(hubctl, "HubClient", lambda **kwargs: Client())
+    assert _invoke(monkeypatch, "execution", "--task-id", "task-1", "--root", str(tmp_path)) == 2
+    assert calls == [("task-1", str(tmp_path.resolve()))]
+    assert "Next obligation: review b" in capsys.readouterr().out

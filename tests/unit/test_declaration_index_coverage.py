@@ -42,12 +42,18 @@ def test_unindexed_declaration_through_loopback_mcp(tmp_path, monkeypatch):
     config = tmp_path / "hub-test.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
 >>>>>>> origin/feat/git-change-intelligence
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
         f'[security]\nallowed_roots = ["{project.as_posix()}"]\n'), encoding="utf-8",
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+        f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
+        f'[security]\nallowed_roots = ["{project.as_posix()}"]\n')), encoding="utf-8",
+>>>>>>> origin/feat/verified-execution-engine
     )
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)

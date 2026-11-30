@@ -79,7 +79,11 @@ def test_project_completion_rejects_skipped_memory_without_not_used_reason(
         app.agent_tasks.create(
             GoalContract(
                 goal="complete with configured receipts",
-                acceptance_criteria=("required_commands",),
+                acceptance_criteria=("required_commands", "test"),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "required_commands": {"evidence_type": "source_review"},
+                    "test": {"evidence_type": "test"},
+                }}},
             ),
             ScopeContext(task_id=task_id, repository_id=str(project_root)),
             task_id=task_id,
@@ -118,7 +122,7 @@ def test_project_completion_rejects_skipped_memory_without_not_used_reason(
         )
         assert result.get("success") is True, result
         receipt = result.get("verification_receipt")
-        assert isinstance(receipt, dict), result
+        assert isinstance(receipt, dict), result.get("verification_receipt_warning", result)
         receipts.append(receipt)
     repository_revision = receipts[0]["repository_revision"]
     assert receipts[1]["repository_revision"] == repository_revision

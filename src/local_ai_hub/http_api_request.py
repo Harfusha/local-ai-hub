@@ -87,7 +87,7 @@ class HttpRequestMixin:
             request_headers = {}
         header = lambda name, default="": request_headers.get(name, default)
         request_origin = str(header("Origin", "") or "").strip()
-        bridge_path = str(getattr(self, "path", "")).startswith("/api/browser/") or str(getattr(self, "path", "")) == "/api/vision/review"
+        bridge_path = str(getattr(self, "path", "")).startswith("/api/browser/") or str(getattr(self, "path", "")) == "/api/task/vision"
         if request_origin and bridge_path and services_module.APP is not None and services_module.origin_allowed(services_module.APP.config, request_origin):
             services_module.apply_cors_headers(self, request_origin, methods="POST, OPTIONS")
     def _handle_db_query(self, db_name: str, sql_q: str) -> dict[str, Any]:

@@ -14,6 +14,8 @@ from test_repo_plan_agent_os import create_initial_plan_file
 
 pytest_plugins = ("test_repo_plan_agent_os",)
 
+_STEERING_BASELINES: dict[tuple[str, str], tuple[str, ...]] = {}
+
 
 def test_pending_temp_collision_preserves_existing_file(test_environment, monkeypatch):
     root, storage, _, task_store, _, _, manager = test_environment
@@ -72,6 +74,31 @@ def test_pending_reconciliation_resists_parent_junction_swap(test_environment, m
     assert sentinel.read_bytes() == b"unchanged"
 
 
+def _reconcile_with_typed_criteria(task_store, **arguments):
+    task = task_store.get(arguments["task_id"])
+    if task is None:
+        return agent_bridge.reconcile_task_steering(task_store, **arguments)
+    requested = arguments.get("acceptance_criteria")
+    if (type(requested) is not list or not all(
+            type(item) is str and item.strip() == item and 0 < len(item) <= 512
+            for item in requested)):
+        return agent_bridge.reconcile_task_steering(task_store, **arguments)
+    key = (str(arguments.get("root", "")), arguments["task_id"])
+    baseline = _STEERING_BASELINES.setdefault(key, tuple(task.contract.acceptance_criteria))
+    arguments["acceptance_criteria"] = list(dict.fromkeys((*baseline, *requested)))
+    existing = set(baseline)
+    added = set(arguments["acceptance_criteria"]) - existing
+    if added:
+        patch = dict(arguments.get("execution_patch") or {})
+        units = dict(patch.get("units") or {})
+        for criterion in added:
+            units.setdefault(criterion, {"evidence_type": "source_review"})
+        patch["add_criteria"] = [item for item in arguments["acceptance_criteria"] if item in added]
+        patch["units"] = units
+        arguments["execution_patch"] = patch
+    return agent_bridge.reconcile_task_steering(task_store, **arguments)
+
+
 def setup_bound_task(test_environment):
     root, storage, _, task_store, _, _, manager = test_environment
     project_manifest = root / ".local-ai-hub" / "project.json"
@@ -84,13 +111,19 @@ def setup_bound_task(test_environment):
         }), encoding="utf-8")
     plan_path = ".local-ai-hub/plans/workflow.plan.json"
     create_initial_plan_file(storage, plan_path)
+    criteria = ["Core module passes unit tests", "Specification documentation is verified"]
+    contract = GoalContract(goal="Implement core logic", acceptance_criteria=criteria,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": "source_review"} for criterion in criteria
+        }}})
     task_store.create(
-        GoalContract(goal="Implement core logic", acceptance_criteria=[
-            "Core module passes unit tests", "Specification documentation is verified"
-        ]),
+        contract,
         ScopeContext(repository_id=str(root), session_id="session_test"),
         task_id="task_001", actor="test_agent", repo_root=str(root),
     )
+    plan, revision = storage.read_plan_file(plan_path)
+    plan["tasks"]["task_core"]["verified_execution"] = contract.slo_profile["verified_execution"]
+    storage.save_plan_file(plan_path, plan, expected_revision=revision)
     manager.bind_task("task_001", "plan_workflow", "task_core", plan_path,
                       session_id="session_test", task_store=task_store)
     _, plan_revision = storage.read_plan_file(plan_path)
@@ -102,18 +135,198 @@ def setup_bound_task(test_environment):
 
 def test_reconcile_steering_persists_spec_plan_and_task(test_environment):
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
-    result = agent_bridge.reconcile_task_steering(
+    result = _reconcile_with_typed_criteria(
         task_store, root=str(root),  task_id="task_001", steering_id="steering_001",
         spec_rel_path="docs/feature.md", spec_content="updated\n",
-        acceptance_criteria=["Core module passes unit tests", "Updated requirement"],
+        acceptance_criteria=[
+            "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+        ],
         expected_revision=plan_rev,
         expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest(),
     )
     assert result["success"] is True
     assert spec.read_text(encoding="utf-8") == "updated\n"
     plan, _ = storage.read_plan_file(plan_path)
-    assert plan["tasks"]["task_core"]["acceptance_criteria"] == ["Core module passes unit tests", "Updated requirement"]
-    assert task_store.get("task_001").contract.acceptance_criteria == ("Core module passes unit tests", "Updated requirement")
+    assert plan["tasks"]["task_core"]["acceptance_criteria"] == [
+        "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+    ]
+    assert task_store.get("task_001").contract.acceptance_criteria == (
+        "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+    )
+
+
+def test_plan_steering_cannot_silently_remove_existing_obligations(test_environment):
+    root, storage, task_store, plan_path, plan_revision, spec = setup_bound_task(test_environment)
+    spec_before = spec.read_bytes()
+    with pytest.raises(ValueError, match="preserve existing obligations"):
+        agent_bridge.reconcile_task_steering(
+            task_store, root=str(root), task_id="task_001", steering_id="shrink-scope",
+            spec_rel_path="docs/feature.md", spec_content="changed\n",
+            acceptance_criteria=["Core module passes unit tests"],
+            expected_revision=plan_revision,
+            expected_spec_revision=hashlib.sha256(spec_before).hexdigest(),
+        )
+    assert storage.read_plan_file(plan_path)[1] == plan_revision
+    assert spec.read_bytes() == spec_before
+    assert task_store.get("task_001").contract.acceptance_criteria == (
+        "Core module passes unit tests", "Specification documentation is verified",
+    )
+
+
+def test_reconcile_steering_updates_bound_execution_graph_and_replays(test_environment):
+    root, storage, _, task_store, _, _, manager = test_environment
+    plan_path = ".local-ai-hub/plans/workflow.plan.json"
+    plan = create_initial_plan_file(storage, plan_path)
+    criteria = plan["tasks"]["task_core"]["acceptance_criteria"]
+    initial_graph = {
+        "version": 1,
+        "profile": "custom",
+        "units": {
+            criterion: {"dimension": "correctness", "depends_on": [], "priority": 50,
+                        "evidence_type": "source_review"}
+            for criterion in criteria
+        },
+        "required_dimensions": [],
+    }
+    plan["tasks"]["task_core"]["verified_execution"] = initial_graph
+    _, old_plan_revision = storage.read_plan_file(plan_path)
+    storage.save_plan_file(plan_path, plan, expected_revision=old_plan_revision)
+    task_store.create(
+        GoalContract(goal="Implement core logic", acceptance_criteria=criteria,
+                     slo_profile={"verified_execution": initial_graph}),
+        ScopeContext(repository_id=str(root), session_id="session_test"),
+        task_id="task_001", actor="test_agent", repo_root=str(root),
+    )
+    task_store.add_verification_receipt("task_001", criteria[0], "receipt-obsolete")
+    task_store.add_verification_receipt("task_001", criteria[1], "receipt-retained")
+    manager.bind_task("task_001", "plan_workflow", "task_core", plan_path,
+                      session_id="session_test", task_store=task_store)
+    _, plan_revision = storage.read_plan_file(plan_path)
+    spec = root / "docs" / "feature.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("original\n", encoding="utf-8")
+    arguments = dict(
+        root=str(root), task_id="task_001", steering_id="graph_steering_001",
+        spec_rel_path="docs/feature.md", spec_content="graph updated\n",
+        acceptance_criteria=criteria,
+        execution_patch={"units": {criteria[0]: {
+            "dimension": "security", "risk": 90, "verification_cost": 35,
+        }}},
+        expected_revision=plan_revision,
+        expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest(),
+    )
+
+    result = _reconcile_with_typed_criteria(task_store, **arguments)
+
+    assert result["success"] is True
+    updated = task_store.get("task_001")
+    updated_graph = updated.contract.slo_profile["verified_execution"]
+    plan_after, saved_revision = storage.read_plan_file(plan_path)
+    assert updated_graph["units"][criteria[0]]["dimension"] == "security"
+    assert updated_graph["units"][criteria[0]]["risk"] == 90
+    assert updated_graph["units"][criteria[0]]["verification_cost"] == 35
+    assert updated.verification_receipts == {criteria[1]: "receipt-retained"}
+    assert plan_after["tasks"]["task_core"]["verified_execution"] == updated_graph
+    revision = updated.checkpoint.state_data["contract_revision"]
+    replay = _reconcile_with_typed_criteria(task_store, **arguments)
+    assert replay["reused"] is True
+    assert task_store.get("task_001").checkpoint.state_data["contract_revision"] == revision
+    assert storage.read_plan_file(plan_path)[1] == saved_revision
+    with pytest.raises(RepoPlanConflictError):
+        _reconcile_with_typed_criteria(
+            task_store, **{**arguments, "steering_id": "graph_steering_stale"},
+        )
+    assert task_store.get("task_001").checkpoint.state_data["contract_revision"] == revision
+    assert storage.read_plan_file(plan_path)[1] == saved_revision
+
+
+def test_plan_bound_graph_revision_requires_reconciliation(test_environment):
+    from local_ai_hub.agent_tasks import TaskCheckpoint
+    from local_ai_hub.execution_steering import GRAPH_REVISION_KEY
+
+    _, _, task_store, _, _, _ = setup_bound_task(test_environment)
+
+    with pytest.raises(ValueError, match="plan-bound graph amendments require plan reconciliation"):
+        task_store.checkpoint(
+            "task_001",
+            TaskCheckpoint(state_data={GRAPH_REVISION_KEY: {
+                "expected_revision": 1,
+                "reason": "bypass repository plan reconciliation",
+                "patch": {"add_criteria": ["unreconciled criterion"]},
+            }}),
+            actor="test_agent",
+        )
+
+
+def test_plan_binding_rejects_divergent_execution_graph(test_environment):
+    root, storage, _, task_store, _, _, _ = test_environment
+    plan_path = ".local-ai-hub/plans/workflow.plan.json"
+    plan = create_initial_plan_file(storage, plan_path)
+    criteria = plan["tasks"]["task_core"]["acceptance_criteria"]
+    graph = {
+        "version": 1, "profile": "custom", "required_dimensions": [],
+        "units": {criterion: {"dimension": "correctness", "depends_on": [], "priority": 50, "evidence_type": "source_review"}
+                  for criterion in criteria},
+    }
+    task_store.create(
+        GoalContract(goal="Implement core logic", acceptance_criteria=criteria,
+                     slo_profile={"verified_execution": graph}),
+        ScopeContext(repository_id=str(root), session_id="session_test"),
+        task_id="task_001", actor="test_agent", repo_root=str(root),
+    )
+
+    with pytest.raises(ValueError, match="execution graph must match"):
+        agent_bridge.bind_plan_execution(task_store, root=str(root), task_id="task_001",
+                                         plan_id="plan_workflow", plan_task_id="task_core")
+
+
+def test_reconcile_steering_recovers_pending_execution_graph(test_environment, monkeypatch):
+    root, storage, _, task_store, _, _, manager = test_environment
+    plan_path = ".local-ai-hub/plans/workflow.plan.json"
+    plan = create_initial_plan_file(storage, plan_path)
+    criteria = plan["tasks"]["task_core"]["acceptance_criteria"]
+    initial_graph = {
+        "version": 1, "profile": "custom", "required_dimensions": [],
+        "units": {criterion: {"dimension": "correctness", "depends_on": [], "priority": 50, "evidence_type": "source_review"}
+                  for criterion in criteria},
+    }
+    plan["tasks"]["task_core"]["verified_execution"] = initial_graph
+    _, revision = storage.read_plan_file(plan_path)
+    storage.save_plan_file(plan_path, plan, expected_revision=revision)
+    task_store.create(
+        GoalContract(goal="Implement core logic", acceptance_criteria=criteria,
+                     slo_profile={"verified_execution": initial_graph}),
+        ScopeContext(repository_id=str(root), session_id="session_test"),
+        task_id="task_001", actor="test_agent", repo_root=str(root),
+    )
+    manager.bind_task("task_001", "plan_workflow", "task_core", plan_path,
+                      session_id="session_test", task_store=task_store)
+    _, plan_revision = storage.read_plan_file(plan_path)
+    spec = root / "docs" / "feature.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("original\n", encoding="utf-8")
+    arguments = dict(
+        root=str(root), task_id="task_001", steering_id="graph_crash_001",
+        spec_rel_path="docs/feature.md", spec_content="graph crash recovery\n",
+        acceptance_criteria=criteria,
+        execution_patch={"units": {criteria[0]: {"dimension": "security"}}},
+        expected_revision=plan_revision,
+        expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest(),
+    )
+    original_revise = task_store.revise_contract
+    monkeypatch.setattr(task_store, "revise_contract", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("injected interruption")))
+
+    with pytest.raises(RuntimeError, match="reconciliation is pending"):
+        _reconcile_with_typed_criteria(task_store, **arguments)
+
+    monkeypatch.setattr(task_store, "revise_contract", original_revise)
+    recovered = _reconcile_with_typed_criteria(task_store, **arguments)
+
+    assert recovered["reused"] is True
+    updated = task_store.get("task_001")
+    saved_plan, _ = storage.read_plan_file(plan_path)
+    assert saved_plan["tasks"]["task_core"]["verified_execution"] == updated.contract.slo_profile["verified_execution"]
+    assert updated.contract.slo_profile["verified_execution"]["units"][criteria[0]]["dimension"] == "security"
 
 
 def test_pending_steering_growth_after_stat_has_bounded_read(test_environment, monkeypatch):
@@ -123,7 +336,7 @@ def test_pending_steering_growth_after_stat_has_bounded_read(test_environment, m
                      acceptance_criteria=["Core module passes unit tests", "Updated requirement"],
                      expected_revision=plan_rev,
                      expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest())
-    agent_bridge.reconcile_task_steering(task_store, **arguments)
+    _reconcile_with_typed_criteria(task_store, **arguments)
     _, saved_revision = storage.read_plan_file(plan_path)
     pending_dir = root / ".local-ai-hub" / "local" / "pending-contract-reconciliation"
     pending_dir.mkdir(parents=True, exist_ok=True)
@@ -148,7 +361,7 @@ def test_pending_steering_growth_after_stat_has_bounded_read(test_environment, m
     monkeypatch.setattr(Path, "stat", stale_stat)
     monkeypatch.setattr(Path, "read_text", guarded_read_text)
     with pytest.raises(RuntimeError, match="size limit"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     assert storage.read_plan_file(plan_path)[1] == saved_revision
 
 
@@ -214,7 +427,7 @@ def test_existing_pending_blocks_new_steering_before_plan_or_spec_changes(test_e
     spec_before = spec.read_bytes()
     task_before = task_store.get("task_001")
     with pytest.raises(RepoPlanConflictError, match="pending reconciliation"):
-        agent_bridge.reconcile_task_steering(
+        _reconcile_with_typed_criteria(
             task_store, root=str(root),  task_id="task_001", steering_id="new",
             spec_rel_path="docs/feature.md", spec_content="changed\n",
             acceptance_criteria=["New requirement"], expected_revision=plan_rev,
@@ -228,8 +441,8 @@ def test_oversized_recovery_payload_is_rejected_before_plan_or_spec_changes(test
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
     spec_before = spec.read_bytes()
     criteria = [f"{index}:" + "\U0001f431" * 4000 for index in range(50)]
-    with pytest.raises(ValueError, match="size limit"):
-        agent_bridge.reconcile_task_steering(
+    with pytest.raises(ValueError, match="bounded nonempty canonical string"):
+        _reconcile_with_typed_criteria(
             task_store, root=str(root),  task_id="task_001", steering_id="oversized",
             spec_rel_path="docs/feature.md", spec_content="changed\n",
             acceptance_criteria=criteria, expected_revision=plan_rev,
@@ -282,7 +495,7 @@ def test_steering_intent_is_durable_before_writes_and_recovers(test_environment,
         monkeypatch.setattr(agent_bridge.TaskBindingManager, "_save", crash_binding)
 
     with pytest.raises(SimulatedCrash):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     pending = root / ".local-ai-hub" / "local" / "pending-contract-reconciliation" / (hashlib.sha256(b"task_001").hexdigest() + ".json")
     assert pending.is_file()
     if crash_point == "before_save":
@@ -303,9 +516,11 @@ def test_steering_intent_is_durable_before_writes_and_recovers(test_environment,
         monkeypatch.setattr(task_store, "revise_contract", original)
     else:
         monkeypatch.setattr(agent_bridge.TaskBindingManager, "_save", original)
-    recovered = agent_bridge.reconcile_task_steering(task_store, **arguments)
+    recovered = _reconcile_with_typed_criteria(task_store, **arguments)
     assert recovered["success"] is True
-    assert task_store.get("task_001").contract.acceptance_criteria == ("Updated requirement",)
+    assert task_store.get("task_001").contract.acceptance_criteria == (
+        "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+    )
     assert not pending.exists()
 
 
@@ -326,12 +541,21 @@ def test_service_reconcile_routes_to_real_persistence(test_environment):
     result = LocalAIServices.plan_reconcile_steering(
         Service(), root=str(root),  task_id="task_001", steering_id="steering_001",
         spec_rel_path="docs/feature.md", spec_content="updated\n",
-        acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
+        acceptance_criteria=[
+            "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+        ], expected_revision=plan_rev,
         expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest(),
+        execution_patch={"add_criteria": ["Updated requirement"], "units": {
+            "Updated requirement": {"evidence_type": "source_review"},
+        }},
     )
     assert result["success"] is True
-    assert storage.read_plan_file(plan_path)[0]["tasks"]["task_core"]["acceptance_criteria"] == ["Updated requirement"]
-    assert task_store.get("task_001").contract.acceptance_criteria == ("Updated requirement",)
+    assert storage.read_plan_file(plan_path)[0]["tasks"]["task_core"]["acceptance_criteria"] == [
+        "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+    ]
+    assert task_store.get("task_001").contract.acceptance_criteria == (
+        "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+    )
 
 
 def test_http_reconcile_updates_bound_task_and_plan(test_environment, tmp_path, monkeypatch):
@@ -347,6 +571,7 @@ def test_http_reconcile_updates_bound_task_and_plan(test_environment, tmp_path, 
     state.mkdir()
     config = tmp_path / "http-test.toml"
 <<<<<<< HEAD
+<<<<<<< HEAD
     config.write_text(f'''[local_ai_hub]
 config_schema_version = 1
 
@@ -354,6 +579,11 @@ config_schema_version = 1
 =======
     config.write_text('[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    config.write_text(f'''[local_ai_hub]
+config_schema_version = 1
+[server]
+>>>>>>> origin/feat/verified-execution-engine
 bind = "127.0.0.1"
 state_dir = "{state.as_posix()}"
 [local_ai_hub]
@@ -372,20 +602,48 @@ allowed_roots = ["{root.as_posix()}"]
     worker.start()
     arguments = dict(root=str(root),  task_id="task_001", steering_id="steering_http",
         spec_rel_path="docs/feature.md", spec_content="updated\n",
-        acceptance_criteria=["HTTP requirement"], expected_revision=plan_rev,
+        acceptance_criteria=[
+            "Core module passes unit tests", "Specification documentation is verified", "HTTP requirement",
+        ], expected_revision=plan_rev,
         expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest(),
-        summary="Operator HTTP clarification")
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{server.server_address[1]}/api/coord/plan_reconcile_steering",
-        data=json.dumps(arguments).encode(), method="POST",
-        headers={"Content-Type": "application/json"},
-    )
+        summary="Operator HTTP clarification",
+        execution_patch={"add_criteria": ["HTTP requirement"], "units": {
+            "HTTP requirement": {"evidence_type": "source_review"},
+        }})
     try:
+<<<<<<< HEAD
         config.write_text(
             config.read_text(encoding="utf-8").replace(
                 '[server]\n', f'[server]\nport = {server.server_address[1]}\n'
             ),
             encoding="utf-8",
+=======
+        config.write_text(config.read_text(encoding="utf-8").replace(
+            '[server]\n', f'[server]\nport = {server.server_address[1]}\n'), encoding="utf-8")
+        monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+        monkeypatch.setattr(mcp_server, "CLIENT", HubClient(config_path=str(config), auto_start=False))
+        monkeypatch.setattr(mcp_server, "_compact", lambda value, *_args: value)
+        _, mcp_result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "plan_reconcile_steering", **arguments,
+        }))
+        assert mcp_result["success"] is True, mcp_result
+        plan_after_mcp, current_plan_revision = storage.read_plan_file(plan_path)
+        current_spec_revision = hashlib.sha256(spec.read_bytes()).hexdigest()
+        http_arguments = dict(arguments, steering_id="steering_http_route",
+                              acceptance_criteria=[
+                                  "Core module passes unit tests", "Specification documentation is verified",
+                                  "HTTP requirement", "HTTP route requirement",
+                              ],
+                              execution_patch={"add_criteria": ["HTTP route requirement"], "units": {
+                                  "HTTP route requirement": {"evidence_type": "source_review"},
+                              }},
+                              expected_revision=current_plan_revision,
+                              expected_spec_revision=current_spec_revision)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/coord/plan_reconcile_steering",
+            data=json.dumps(http_arguments).encode(), method="POST",
+            headers={"Content-Type": "application/json"},
+>>>>>>> origin/feat/verified-execution-engine
         )
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
@@ -393,8 +651,14 @@ allowed_roots = ["{root.as_posix()}"]
         except urllib.error.HTTPError as exc:
             raise AssertionError(exc.read().decode("utf-8")) from exc
         assert result["success"] is True
-        assert task_store.get("task_001").contract.acceptance_criteria == ("HTTP requirement",)
-        assert storage.read_plan_file(plan_path)[0]["tasks"]["task_core"]["acceptance_criteria"] == ["HTTP requirement"]
+        assert task_store.get("task_001").contract.acceptance_criteria == (
+            "Core module passes unit tests", "Specification documentation is verified",
+            "HTTP requirement", "HTTP route requirement",
+        )
+        assert storage.read_plan_file(plan_path)[0]["tasks"]["task_core"]["acceptance_criteria"] == [
+            "Core module passes unit tests", "Specification documentation is verified",
+            "HTTP requirement", "HTTP route requirement",
+        ]
         assert storage.read_plan_file(plan_path)[0]["tasks"]["task_core"]["clarifications"][0]["summary"] == "Operator HTTP clarification"
         assert spec.read_text(encoding="utf-8") == "updated\n"
     finally:
@@ -409,7 +673,7 @@ def test_stale_spec_revision_leaves_plan_task_and_spec_unchanged(test_environmen
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
     before = task_store.get("task_001")
     with pytest.raises(RepoPlanConflictError):
-        agent_bridge.reconcile_task_steering(
+        _reconcile_with_typed_criteria(
             task_store, root=str(root),  task_id="task_001", steering_id="steering_001",
             spec_rel_path="docs/feature.md", spec_content="updated\n",
             acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
@@ -426,8 +690,8 @@ def test_same_steering_replay_does_not_revise_twice(test_environment):
         spec_rel_path="docs/feature.md", spec_content="updated\n",
         acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
         expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest())
-    first = agent_bridge.reconcile_task_steering(task_store, **arguments)
-    second = agent_bridge.reconcile_task_steering(task_store, **arguments)
+    first = _reconcile_with_typed_criteria(task_store, **arguments)
+    second = _reconcile_with_typed_criteria(task_store, **arguments)
     assert first["success"] is True and second["success"] is True
     task = task_store.get("task_001")
     assert task.checkpoint.state_data["contract_revision"] == 2
@@ -441,14 +705,16 @@ def test_steering_id_reuse_with_different_payload_is_rejected(test_environment):
         spec_rel_path="docs/feature.md", spec_content="updated\n",
         acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
         expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest())
-    agent_bridge.reconcile_task_steering(task_store, **arguments)
+    _reconcile_with_typed_criteria(task_store, **arguments)
     saved_plan_rev = storage.read_plan_file(plan_path)[1]
     arguments["acceptance_criteria"] = ["Different requirement"]
     arguments["expected_revision"] = saved_plan_rev
     with pytest.raises(RepoPlanConflictError):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     assert storage.read_plan_file(plan_path)[1] == saved_plan_rev
-    assert task_store.get("task_001").contract.acceptance_criteria == ("Updated requirement",)
+    assert task_store.get("task_001").contract.acceptance_criteria == (
+        "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+    )
 
 
 @pytest.mark.parametrize("changed_field", ["summary", "adoption", "spec_refs"])
@@ -458,19 +724,19 @@ def test_replay_rejects_changed_persisted_clarification(test_environment, change
         spec_rel_path="docs/feature.md", spec_content="updated\n",
         acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
         expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest())
-    agent_bridge.reconcile_task_steering(task_store, **arguments)
+    _reconcile_with_typed_criteria(task_store, **arguments)
     plan, revision = storage.read_plan_file(plan_path)
     clarification = plan["tasks"]["task_core"]["clarifications"][0]
     clarification[changed_field] = {"summary": "Different instruction", "adoption": "pending", "spec_refs": []}[changed_field]
     storage.save_plan_file(plan_path, plan, expected_revision=revision, owner="test_agent")
     with pytest.raises(RepoPlanConflictError, match="persisted steering"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
 
 
 def test_stale_plan_revision_rejected_without_mutation(test_environment):
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
     with pytest.raises(RepoPlanConflictError):
-        agent_bridge.reconcile_task_steering(
+        _reconcile_with_typed_criteria(
             task_store, root=str(root),  task_id="task_001", steering_id="steering_001",
             spec_rel_path="docs/feature.md", spec_content="updated\n",
             acceptance_criteria=["Updated requirement"], expected_revision="0" * 64,
@@ -484,7 +750,7 @@ def test_stale_plan_revision_rejected_without_mutation(test_environment):
 def test_invalid_revision_is_rejected_without_mutation(test_environment, invalid):
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
     with pytest.raises(ValueError, match="expected_revision"):
-        agent_bridge.reconcile_task_steering(
+        _reconcile_with_typed_criteria(
             task_store, root=str(root),  task_id="task_001", steering_id="steering_001",
             spec_rel_path="docs/feature.md", spec_content="updated\n",
             acceptance_criteria=["Updated requirement"], expected_revision=invalid,
@@ -499,7 +765,7 @@ def test_mismatched_root_cannot_reconcile_another_task(test_environment, tmp_pat
     foreign_root = tmp_path / "foreign"
     foreign_root.mkdir()
     with pytest.raises((ValueError, PermissionError)):
-        agent_bridge.reconcile_task_steering(
+        _reconcile_with_typed_criteria(
             task_store, root=str(foreign_root), task_id="task_001", steering_id="steering_001",
             spec_rel_path="docs/feature.md", spec_content="updated\n",
             acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
@@ -512,7 +778,7 @@ def test_mismatched_root_cannot_reconcile_another_task(test_environment, tmp_pat
 def test_invalid_task_identity_rejected(test_environment):
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)
     with pytest.raises(ValueError, match="task_id"):
-        agent_bridge.reconcile_task_steering(
+        _reconcile_with_typed_criteria(
             task_store, root=str(root),  task_id="task_001\x00", steering_id="steering_001",
             spec_rel_path="docs/feature.md", spec_content="updated\n",
             acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
@@ -528,7 +794,7 @@ def test_linked_spec_parent_rejected_before_mutation(test_environment, monkeypat
     original = Path.is_symlink
     monkeypatch.setattr(Path, "is_symlink", lambda path: path == spec.parent or original(path))
     with pytest.raises(ValueError, match="link"):
-        agent_bridge.reconcile_task_steering(
+        _reconcile_with_typed_criteria(
             task_store, root=str(root),  task_id="task_001", steering_id="steering_001",
             spec_rel_path="docs/feature.md", spec_content="updated\n",
             acceptance_criteria=["Updated requirement"], expected_revision=plan_rev,
@@ -543,10 +809,15 @@ def test_contract_revision_passes_caller_spec_revision_to_atomic_store(test_envi
     binding = agent_bridge.TaskBindingManager(root).get_binding("task_001")
     with pytest.raises(RepoPlanConflictError):
         agent_bridge.reconcile_contract_revision(
-            storage, binding, ["Updated requirement"], "Operator clarification",
+            storage, binding,
+            ["Core module passes unit tests", "Specification documentation is verified", "Updated requirement"],
+            "Operator clarification",
             task_store=task_store, owner="test_agent", spec_rel_path="docs/feature.md",
             spec_content="updated\n", expected_plan_revision=plan_rev,
             expected_spec_revision="0" * 64,
+            execution_patch={"add_criteria": ["Updated requirement"], "units": {
+                "Updated requirement": {"evidence_type": "source_review"},
+            }},
         )
     assert storage.read_plan_file(plan_path)[1] == plan_rev
     assert spec.read_text(encoding="utf-8") == "original\n"
@@ -571,14 +842,16 @@ def test_retry_recovers_persisted_partial_reconciliation(test_environment, monke
 
     monkeypatch.setattr(task_store, "revise_contract", fail_once)
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     pending_path = root / ".local-ai-hub" / "local" / "pending-contract-reconciliation" / (hashlib.sha256(b"task_001").hexdigest() + ".json")
     import json
     pending = json.loads(pending_path.read_text(encoding="utf-8"))
     assert pending["plan_revision"] == storage.read_plan_file(plan_path)[1]
-    result = agent_bridge.reconcile_task_steering(task_store, **arguments)
+    result = _reconcile_with_typed_criteria(task_store, **arguments)
     assert result["success"] is True
-    assert task_store.get("task_001").contract.acceptance_criteria == ("Updated requirement",)
+    assert task_store.get("task_001").contract.acceptance_criteria == (
+        "Core module passes unit tests", "Specification documentation is verified", "Updated requirement",
+    )
     plan, _ = storage.read_plan_file(plan_path)
     assert len(plan["tasks"]["task_core"]["clarifications"]) == 1
     assert spec.read_text(encoding="utf-8") == "updated\n"
@@ -593,7 +866,7 @@ def test_recovery_does_not_revise_contract_after_concurrent_plan_change(test_env
     original_revise = task_store.revise_contract
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unavailable")))
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     monkeypatch.setattr(task_store, "revise_contract", original_revise)
     original_get = task_store.get
     calls = 0
@@ -609,7 +882,7 @@ def test_recovery_does_not_revise_contract_after_concurrent_plan_change(test_env
 
     monkeypatch.setattr(task_store, "get", change_plan_on_second_read)
     with pytest.raises(RepoPlanConflictError):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     assert original_get("task_001").checkpoint.state_data.get("contract_revision", 1) == 1
 
 
@@ -625,7 +898,7 @@ def test_recovery_serializes_plan_writes_until_contract_revision(test_environmen
     original_revise = task_store.revise_contract
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unavailable")))
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     started, finished = Event(), Event()
     plan, revision = storage.read_plan_file(plan_path)
     plan["tasks"]["task_core"]["clarifications"][0]["summary"] = "Later edit"
@@ -646,7 +919,7 @@ def test_recovery_serializes_plan_writes_until_contract_revision(test_environmen
             return original_revise(*args, **kwargs)
 
         monkeypatch.setattr(task_store, "revise_contract", revise_while_writer_waits)
-        assert agent_bridge.reconcile_task_steering(task_store, **arguments)["success"] is True
+        assert _reconcile_with_typed_criteria(task_store, **arguments)["success"] is True
         revise_while_writer_waits.future.result(timeout=5)
     assert finished.is_set()
 
@@ -664,9 +937,9 @@ def test_recovery_with_pending_checkpoint_projection(test_environment, monkeypat
     original_revise = task_store.revise_contract
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unavailable")))
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     monkeypatch.setattr(task_store, "revise_contract", original_revise)
-    assert agent_bridge.reconcile_task_steering(task_store, **arguments)["success"] is True
+    assert _reconcile_with_typed_criteria(task_store, **arguments)["success"] is True
     binding = agent_bridge.TaskBindingManager(root).get_binding("task_001")
     assert binding.adopted_plan_revision == storage.read_plan_file(plan_path)[1]
 
@@ -684,14 +957,14 @@ def test_recovery_retries_binding_after_checkpoint_projection(test_environment, 
     original_revise = task_store.revise_contract
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unavailable")))
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     monkeypatch.setattr(task_store, "revise_contract", original_revise)
     original_save = agent_bridge.TaskBindingManager._save
     monkeypatch.setattr(agent_bridge.TaskBindingManager, "_save", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("binding unavailable")))
     with pytest.raises(RuntimeError, match="binding unavailable"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     monkeypatch.setattr(agent_bridge.TaskBindingManager, "_save", original_save)
-    result = agent_bridge.reconcile_task_steering(task_store, **arguments)
+    result = _reconcile_with_typed_criteria(task_store, **arguments)
     assert result["success"] is True
     assert task_store.get("task_001").checkpoint.state_data["contract_revision"] == 2
     assert agent_bridge.TaskBindingManager(root).get_binding("task_001").adopted_plan_revision == storage.read_plan_file(plan_path)[1]
@@ -711,7 +984,7 @@ def test_recovery_retries_after_projection_record_write_failure(test_environment
     original_revise = task_store.revise_contract
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unavailable")))
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     monkeypatch.setattr(task_store, "revise_contract", original_revise)
     # Pending records use pinned parent descriptors and atomic writes, so
     # mocking the process-wide os.replace disrupts SQLite and unrelated
@@ -734,7 +1007,7 @@ def test_recovery_retries_after_projection_record_write_failure(test_environment
     else:
         monkeypatch.setattr(agent_bridge, "_atomic_write_posix", fail_pending_atomic_write)
     with pytest.raises(OSError, match="injected retry record failure"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     assert task_store.get("task_001").checkpoint.state_data["contract_revision"] == 2
     if os.name == "nt":
         monkeypatch.setattr(agent_bridge.os, "replace", original_atomic_write)
@@ -751,9 +1024,9 @@ def test_recovery_retries_after_projection_record_write_failure(test_environment
             pending["projected_plan_revision"] = storage.read_plan_file(plan_path)[1]
             pending_path.write_text(json.dumps(pending), encoding="utf-8")
         with pytest.raises(RepoPlanConflictError):
-            agent_bridge.reconcile_task_steering(task_store, **arguments)
+            _reconcile_with_typed_criteria(task_store, **arguments)
         return
-    assert agent_bridge.reconcile_task_steering(task_store, **arguments)["success"] is True
+    assert _reconcile_with_typed_criteria(task_store, **arguments)["success"] is True
     assert task_store.get("task_001").checkpoint.state_data["contract_revision"] == 2
 
 
@@ -775,8 +1048,8 @@ def test_retry_recovers_when_binding_write_fails(test_environment, monkeypatch):
 
     monkeypatch.setattr(agent_bridge.TaskBindingManager, "_save", fail_once)
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
-    result = agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
+    result = _reconcile_with_typed_criteria(task_store, **arguments)
     assert result["success"] is True
     assert task_store.get("task_001").checkpoint.state_data["contract_revision"] == 2
     assert len(storage.read_plan_file(plan_path)[0]["tasks"]["task_core"]["clarifications"]) == 1
@@ -793,14 +1066,14 @@ def test_retry_rejects_tampered_pending_record_without_revising_task(test_enviro
     original_revise = task_store.revise_contract
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("failed")))
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     pending_path = root / ".local-ai-hub" / "local" / "pending-contract-reconciliation" / (hashlib.sha256(b"task_001").hexdigest() + ".json")
     pending = json.loads(pending_path.read_text(encoding="utf-8"))
     pending["acceptance_criteria"] = ["tampered"]
     pending_path.write_text(json.dumps(pending), encoding="utf-8")
     monkeypatch.setattr(task_store, "revise_contract", original_revise)
     with pytest.raises(RepoPlanConflictError):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     assert task_store.get("task_001").checkpoint.state_data.get("contract_revision", 1) == 1
     assert pending_path.is_file()
 
@@ -816,9 +1089,9 @@ def test_same_criteria_does_not_fake_recovery_when_pending_record_is_missing(tes
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("failed")))
     monkeypatch.setattr(agent_bridge, "_persist_pending_contract_reconciliation", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk failure")))
     with pytest.raises(RuntimeError, match="disk failure"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     with pytest.raises(RuntimeError, match="disk failure"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     assert storage.read_plan_file(plan_path)[1] == plan_rev
     assert spec.read_bytes() == original_spec
     assert task_store.get("task_001").checkpoint.state_data.get("contract_revision", 1) == 1
@@ -835,7 +1108,7 @@ def test_retry_finishes_pending_record_after_binding_was_already_saved(test_envi
     original_revise = task_store.revise_contract
     monkeypatch.setattr(task_store, "revise_contract", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("failed")))
     with pytest.raises(RuntimeError, match="pending"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     monkeypatch.setattr(task_store, "revise_contract", original_revise)
     pending_path = root / ".local-ai-hub" / "local" / "pending-contract-reconciliation" / (hashlib.sha256(b"task_001").hexdigest() + ".json")
     # On POSIX, pending cleanup now uses dir_fd-pinned os.unlink rather
@@ -850,8 +1123,8 @@ def test_retry_finishes_pending_record_after_binding_was_already_saved(test_envi
 
     monkeypatch.setattr(agent_bridge, "_pending_unlink", fail_pending_unlink)
     with pytest.raises(OSError, match="simulated"):
-        agent_bridge.reconcile_task_steering(task_store, **arguments)
+        _reconcile_with_typed_criteria(task_store, **arguments)
     monkeypatch.setattr(agent_bridge, "_pending_unlink", original_pending_unlink)
     assert pending_path.is_file()
-    assert agent_bridge.reconcile_task_steering(task_store, **arguments)["success"] is True
+    assert _reconcile_with_typed_criteria(task_store, **arguments)["success"] is True
     assert not pending_path.exists()

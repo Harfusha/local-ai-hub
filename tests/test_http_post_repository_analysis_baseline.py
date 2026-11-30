@@ -43,9 +43,12 @@ def public_http_hub(tmp_path):
             "[local_ai_hub]",
             "config_schema_version = 1",
             "",
+<<<<<<< HEAD
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + ("\n".join((
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
             "[server]",
             'bind = "127.0.0.1"',
             "port = 11435",

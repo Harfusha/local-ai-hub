@@ -116,8 +116,13 @@ class HTTPPostRoutesMixin:
             return
         if not self._require_authorized():
             return
+<<<<<<< HEAD
         if path == "/api/updates":
             self._handle_desktop_updates(mutate=True)
+=======
+        if path == "/api/managed-updates":
+            self._handle_managed_updates(mutate=True)
+>>>>>>> origin/feat/verified-execution-engine
             return
         early_mode_rejection = None
         if path != "/api/context/pack":
@@ -256,31 +261,38 @@ class HTTPPostRoutesMixin:
             return
         if path in {
             "/api/code/ast_rename",
-            "/api/ast_rename",
             "/api/code/batch_replace",
-            "/api/repo/batch_replace",
         } and not self._bind_repository_root_payload(payload):
             return
-        if path in {"/api/repo/cross_repo_contract", "/api/cross_repo_contract"} and not self._bind_multi_repository_payload(payload, cross_repo_contract=True):
+        if path == "/api/repo/cross_repo_contract" and not self._bind_multi_repository_payload(payload, cross_repo_contract=True):
             return
         if path in {"/api/cross_project_graph", "/api/cross_project_symbols", "/api/cross_project_impact"} and not self._bind_multi_repository_payload(payload):
             return
         root_scoped_repo_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search",
             "/api/repo/state", "/api/repo/hotspots",
+<<<<<<< HEAD
             "/api/hotspots", "/api/repo/generate_tests_for_diff",
             "/api/generate_tests_for_diff", "/api/repo/affected_tests",
             "/api/repo/topology", "/api/test_matrix",
+=======
+            "/api/repo/generate_tests_for_diff", "/api/repo/affected_tests",
+            "/api/repo/topology", "/api/git/synthesize_commit", "/api/test_matrix",
+>>>>>>> origin/feat/verified-execution-engine
             "/api/security_audit", "/api/code-intelligence/query",
             "/api/code-intelligence/reset", "/api/repo/dead_code",
             "/api/symbol_callgraph",
             "/api/repo/call_graph_diff", "/api/bundle/export",
+<<<<<<< HEAD
             "/api/reachability_dead_code", "/api/mutation_test",
             "/api/type_stubs", "/api/synthesize_rules",
             "/api/code_invariants", "/api/generate_dataset", "/api/callers",
             "/api/secret_scan", "/api/schema_inspect", "/api/explain_query",
             "/api/env_compat", "/api/worktree_lease", "/api/worktree_release",
             "/api/worktree_prune", "/api/lint_fix",
+=======
+            "/api/lint_fix",
+>>>>>>> origin/feat/verified-execution-engine
             "/api/rag/index", "/api/rag/search", "/api/rag/docset/index",
             "/api/rag/ingest_document", "/api/rag/ingest_diagram",
         }
@@ -294,7 +306,7 @@ class HTTPPostRoutesMixin:
             return
         if path == "/api/agent-state/verification":
             action = payload.get("action", "")
-            if action in {"receipt", "completion", "project_command"}:
+            if action in {"receipt", "completion", "project_command", "critic_review"}:
                 receipt = payload.get("receipt") if isinstance(payload.get("receipt"), dict) else {}
                 request_task_id = str(payload.get("task_id", "") or "").strip()
                 receipt_task_id = str(receipt.get("task_id", "") or "").strip()
@@ -457,8 +469,8 @@ class HTTPPostRoutesMixin:
                 if not getattr(services_module.APP, "benchmark_runner", None):
                     self._send(503, {"success": False, "error": "benchmark runner unavailable"}); return
                 model = str(payload.get("model", ""))
-                prompt = str(payload.get("prompt", payload.get("task", "")))
-                num_tokens = int(payload.get("num_tokens", payload.get("max_tokens", 40)))
+                prompt = str(payload.get("prompt", ""))
+                num_tokens = int(payload.get("num_tokens", 40))
                 res = services_module.APP.benchmark_runner.run(
                     model=model,
                     prompt=prompt or "def test(): pass\n",
@@ -501,7 +513,7 @@ class HTTPPostRoutesMixin:
                 return
             if 'post_refactor_impact_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                file_param = str(payload.get("file", payload.get("path", "")))
+                file_param = str(payload.get("file", ""))
                 symbol_param = payload.get("symbol")
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.refactor_impact(root, file_param, symbol_param))
@@ -511,7 +523,7 @@ class HTTPPostRoutesMixin:
             if 'post_resolve_imports_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 lang = str(payload.get("language", "auto"))
-                syms = payload.get("symbols", [payload.get("symbol")] if payload.get("symbol") else [])
+                syms = payload.get("symbols", [])
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.resolve_imports(root, syms, lang))
                 else:
@@ -527,16 +539,28 @@ class HTTPPostRoutesMixin:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
             if 'post_cross_repo_contract_1' in post_route_ids:
-                b_root = str(payload.get("backend_root", payload.get("root", ".")))
-                f_root = str(payload.get("frontend_root", payload.get("client_root", ".")))
+                b_root = str(payload.get("backend_root", "."))
+                f_root = str(payload.get("frontend_root", "."))
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.cross_repo_contract(b_root, f_root))
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
+<<<<<<< HEAD
+=======
+            if 'post_git_synthesize_commit_1' in post_route_ids:
+                root = str(payload.get("root", "."))
+                hint = str(payload.get("hint", ""))
+                task_id = str(payload.get("task_id", ""))
+                if services_module.APP.deterministic is not None:
+                    self._send(200, services_module.APP.services.synthesize_commit(root, hint, task_id=task_id))
+                else:
+                    self._send(200, {"success": False, "error": "deterministic engine disabled"})
+                return
+>>>>>>> origin/feat/verified-execution-engine
             if 'post_affected_tests_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                paths = payload["paths"] if "paths" in payload else payload.get("changed_paths")
+                paths = payload.get("paths")
                 if paths is not None and not isinstance(paths, list):
                     raise ValueError("paths must be a JSON array or null")
                 if services_module.APP.deterministic is not None:
@@ -553,9 +577,9 @@ class HTTPPostRoutesMixin:
                 return
             if 'post_ast_rename_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                target_file = str(payload.get("file", payload.get("path", "")))
-                old_sym = str(payload.get("old_symbol", payload.get("symbol", "")))
-                new_sym = str(payload.get("new_symbol", payload.get("replacement", "")))
+                target_file = str(payload.get("file", ""))
+                old_sym = str(payload.get("old_symbol", ""))
+                new_sym = str(payload.get("new_symbol", ""))
                 apply_changes = bool(payload.get("apply", False))
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.ast_rename(root, target_file, old_sym, new_sym, apply_changes=apply_changes))
@@ -564,7 +588,7 @@ class HTTPPostRoutesMixin:
                 return
             if 'post_code_generate_mocks_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                target_file = str(payload.get("file", payload.get("path", "")))
+                target_file = str(payload.get("file", ""))
                 symbol = str(payload.get("symbol", ""))
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.generate_mocks(root, target_file, symbol))
@@ -591,7 +615,7 @@ class HTTPPostRoutesMixin:
                 return
             if 'post_code_ast_outline_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                path_param = str(payload.get("path", payload.get("file", "")))
+                path_param = str(payload.get("path", ""))
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.services.ast_outline(root, path_param))
                 else:
@@ -599,7 +623,7 @@ class HTTPPostRoutesMixin:
                 return
             if 'post_code_batch_replace_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                edits = payload.get("edits") or payload.get("replacements") or []
+                edits = payload.get("edits") or []
                 dry_run = bool(payload.get("dry_run", False))
                 self._send(200, services_module.APP.services.batch_replace(
                     root,
@@ -640,26 +664,26 @@ class HTTPPostRoutesMixin:
                 return
             if 'post_code_find_symbol_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                pat = str(payload.get("pattern") or payload.get("name_path_pattern") or "")
+                pat = str(payload.get("pattern") or "")
                 depth = int(payload.get("depth", 0))
                 include_body = services_module._parse_include_body(payload.get("include_body", False))
                 if include_body is None:
                     self._send(400, {"success": False, "error": "include_body must be a boolean"})
                     return
                 include_info = bool(payload.get("include_info", True))
-                rel_path = payload.get("path") or payload.get("relative_path")
+                rel_path = payload.get("path")
                 limit = int(payload.get("limit", 30))
                 self._send(200, services_module.APP.services.code_find_symbol(root, pat, depth=depth, include_body=include_body, include_info=include_info, relative_path=str(rel_path) if rel_path else None, limit=limit))
                 return
             if 'post_code_find_implementations_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                sym = str(payload.get("symbol") or payload.get("name") or "")
+                sym = str(payload.get("symbol") or "")
                 rel_path = payload.get("path")
                 self._send(200, services_module.APP.services.code_find_implementations(root, sym, path=str(rel_path) if rel_path else None))
                 return
             if 'post_code_find_referencing_symbols_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                sym = str(payload.get("symbol") or payload.get("name") or "")
+                sym = str(payload.get("symbol") or "")
                 rel_path = payload.get("path")
                 self._send(200, services_module.APP.services.code_find_referencing_symbols(root, sym, path=str(rel_path) if rel_path else None))
                 return
@@ -675,12 +699,12 @@ class HTTPPostRoutesMixin:
                 self._send(200, services_module.APP.services.code_diagnostics(root, fpath))
                 return
             if 'post_code_intelligence_control_1' in post_route_ids:
-                action = str(payload.get("action", "status")).strip().lower().replace("-", "_")
+                action = str(payload.get("action", "status")).strip().lower()
                 if action == "status":
                     self._send(200, {"success": True, **services_module.APP.external_tools.status()}); return
-                if action in {"rediscover", "refresh"}:
+                if action == "rediscover":
                     self._send(200, services_module.APP.external_tools.rediscover()); return
-                if action in {"reset", "reset_sessions"}:
+                if action == "reset_sessions":
                     self._send(200, services_module.APP.external_tools.reset_sessions(str(payload.get("backend", "all")), str(payload.get("root")) if payload.get("root") else None)); return
                 self._send(400, {"success": False, "error": f"unknown code-intelligence action: {action}"}); return
             if 'post_complete_1' in post_route_ids:
@@ -727,7 +751,7 @@ class HTTPPostRoutesMixin:
                 roots = payload.get("roots")
                 if not isinstance(roots, list) or not roots:
                     roots = [str(p.get("root")) for p in services_module.APP.preprocessor.status().get("projects", []) if p.get("root")]
-                symbol = str(payload.get("symbol", payload.get("query", "")))
+                symbol = str(payload.get("symbol", ""))
                 origin_root = payload.get("origin_root")
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.deterministic.cross_project_impact(symbol, [str(r) for r in roots], str(origin_root) if origin_root else None))
@@ -804,6 +828,7 @@ class HTTPPostRoutesMixin:
                 from .repo_knowledge_management import manage_repository_knowledge
                 def knowledge_operator_write() -> bool:
 <<<<<<< HEAD
+<<<<<<< HEAD
                     # Native-owner trust requires loopback and the desktop client marker.
                     return (
                         getattr(self, "_authorization_actor", "") == "local"
@@ -821,8 +846,12 @@ class HTTPPostRoutesMixin:
 >>>>>>> origin/feat/git-change-intelligence
                         ))
                     )
+=======
+                    return getattr(self, "_authorization_actor", "") == "local"
+>>>>>>> origin/feat/verified-execution-engine
                 result = manage_repository_knowledge(
                     services_module.APP.config, payload, authorize_operator_write=knowledge_operator_write,
+                    task_store=getattr(services_module.APP, "agent_tasks", None),
                 )
                 self._send(int(result.pop("status_code", 200)), result)
                 return
@@ -899,7 +928,7 @@ class HTTPPostRoutesMixin:
             if path == "/api/memory/delete":
                 self._send(200, services_module.APP.memory.delete(str(payload.get("root", ".")), str(payload.get("key", "")))); return
             if path == "/api/embed":
-                texts = payload.get("texts", payload.get("input", []))
+                texts = payload.get("texts", [])
                 if isinstance(texts, str):
                     texts = [texts]
                 self._send(200, services_module.APP.services.embed([str(x) for x in texts], query=bool(payload.get("query", False)))); return
@@ -1048,7 +1077,7 @@ class HTTPPostRoutesMixin:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"}); return
             if 'post_mutation_test_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                tf = str(payload.get("file", payload.get("path", "")))
+                tf = str(payload.get("file", ""))
                 diff = payload.get("diff")
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.deterministic.ast_mutation_test(root, tf, diff=diff)); return
@@ -1056,14 +1085,14 @@ class HTTPPostRoutesMixin:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"}); return
             if 'post_repo_type_stubs_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                fp = str(payload.get("file", payload.get("path", "")))
+                fp = str(payload.get("file", ""))
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.deterministic.generate_type_stubs(root, fp)); return
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"}); return
             if 'post_repo_skeletonize_1' in post_route_ids:
                 code = str(payload.get("code", ""))
-                targets = payload.get("targets") or payload.get("target_symbols")
+                targets = payload.get("target_symbols")
                 if services_module.APP.deterministic is not None:
                     self._send(200, services_module.APP.deterministic.skeletonize_code(
                         code, target_symbols=targets, root=str(payload.get("root", "")),
@@ -1093,16 +1122,23 @@ class HTTPPostRoutesMixin:
                 self._send(200, result); return
             if 'post_task_automation_1' in post_route_ids:
                 self._handle_task_automation(payload); return
+<<<<<<< HEAD
+=======
+            if 'post_repo_split_changes_1' in post_route_ids:
+                root = str(payload.get("root", "."))
+                paths = payload.get("changed_files")
+                self._send(200, services_module.APP.services.split_changes(root, paths)); return
+>>>>>>> origin/feat/verified-execution-engine
             if 'post_repo_synthesize_rules_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 limit = int(payload.get("limit", 10))
                 self._send(200, services_module.APP.services.synthesize_rules(root, limit)); return
             if 'post_rag_docset_index_1' in post_route_ids:
-                name = str(payload.get("name", payload.get("docset", "")))
-                root = str(payload.get("root", payload.get("dir", ".")))
+                name = str(payload.get("name", ""))
+                root = str(payload.get("root", "."))
                 self._send(200, services_module.APP.rag.docset_index(name, root=root)); return
             if 'post_rag_docset_search_1' in post_route_ids:
-                name = str(payload.get("name", payload.get("docset", "")))
+                name = str(payload.get("name", ""))
                 query = str(payload.get("query", ""))
                 top_k = int(payload.get("top_k", 8))
                 self._send(200, services_module.APP.rag.docset_search(name, query=query, top_k=top_k)); return
@@ -1132,12 +1168,12 @@ class HTTPPostRoutesMixin:
                         monitor.join(timeout=0.2)
                     if not cleanup_deferred:
                         services_module._ACTIVE_TRANSCRIPTIONS.finish(token, result)
-            if path in {"/api/repo/code_invariants", "/api/code_invariants"}:
+            if path == "/api/repo/code_invariants":
                 self._send(200, services_module.APP.services.code_invariants(str(payload.get("root", ".")), payload.get("path"))); return
             if 'post_generate_dataset_1' in post_route_ids:
-                self._send(200, services_module.APP.services.generate_dataset(str(payload.get("root", ".")), payload.get("schema_or_model") or payload.get("schema"), count=int(payload.get("count", 10)), format=str(payload.get("format", "json")))); return
+                self._send(200, services_module.APP.services.generate_dataset(str(payload.get("root", ".")), payload.get("schema_or_model"), count=int(payload.get("count", 10)), format=str(payload.get("format", "json")))); return
             if 'post_profile_digest_1' in post_route_ids:
-                self._send(200, services_module.APP.services.profile_digest(str(payload.get("profile_path") or payload.get("path") or ""), top_n=int(payload.get("top_n", 15)))); return
+                self._send(200, services_module.APP.services.profile_digest(str(payload.get("profile_path", "")), top_n=int(payload.get("top_n", 15)))); return
             if 'post_coord_worktree_lease_1' in post_route_ids:
                 self._send(200, services_module.APP.services.worktree_lease(str(payload.get("root", ".")), branch_name=payload.get("branch"))); return
             if path == "/api/coord/worktree_release":
@@ -1157,7 +1193,7 @@ class HTTPPostRoutesMixin:
                 self._send(status, res); return
             if 'post_repo_call_graph_1' in post_route_ids:
                 root = payload.get("root", ".")
-                symbol = payload.get("symbol") or payload.get("query", "")
+                symbol = payload.get("symbol", "")
                 path_val = payload.get("path")
                 depth = payload.get("depth", 1)
                 limit = payload.get("limit", 50)
@@ -1182,7 +1218,7 @@ class HTTPPostRoutesMixin:
                 self._send(200 if res.get("success") else 400, res); return
             if 'post_repo_find_files_1' in post_route_ids:
                 root = str(payload.get("root", "."))
-                pat = str(payload.get("pattern") or payload.get("query") or "*")
+                pat = str(payload.get("pattern") or "*")
                 limit_val = payload.get("limit", 100)
                 offset_val = payload.get("offset", 0)
                 res = services_module.APP.repo_tools.find_files(root, pattern=pat, limit=limit_val, offset=offset_val)
@@ -1240,7 +1276,7 @@ class HTTPPostRoutesMixin:
             if 'post_env_compat_1' in post_route_ids:
                 self._send(200, services_module.APP.services.env_compat(str(payload.get("root", ".")))); return
             if 'post_coord_pubsub_publish_1' in post_route_ids:
-                self._send(200, services_module.APP.services.pubsub_publish(str(payload.get("topic", "default")), payload.get("message", ""), sender=str(payload.get("publisher", payload.get("sender", "agent"))))); return
+                self._send(200, services_module.APP.services.pubsub_publish(str(payload.get("topic", "default")), payload.get("message", ""), sender=str(payload.get("sender", "agent")))); return
             if path == "/api/coord/pubsub_poll":
                 poll_kwargs: dict[str, Any] = {}
                 if "after_seq" in payload:
@@ -1260,7 +1296,7 @@ class HTTPPostRoutesMixin:
                 self._send(200, services_module.APP.services.wait_for_event(
                     str(payload.get("topic", "default")),
                     timeout=timeout_val,
-                    filter_payload=payload.get("filter") or payload.get("filter_payload"),
+                    filter_payload=payload.get("filter_payload"),
                 )); return
             if path == "/api/coord/semaphore_acquire":
                 self._send(200, services_module.APP.services.semaphore_acquire(

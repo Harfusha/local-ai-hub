@@ -116,7 +116,11 @@ def describe_task(
             "Command failure diagnosis remains disabled by default; never pass raw logs or open-ended coding. "
             "Codex retains ownership of native subagent orchestration; that does not replace direct Hub endpoint use by the main agent. "
             "Use when: after deterministic/indexed evidence, an independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask has a matching exposed action. Make the bounded call by default, once per independent semantic unit, not per mechanical command. "
+<<<<<<< HEAD
             "Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is unavailable, or a concrete authorization/backend/quality gate blocks it; name that gate. Semantic output stays advisory and cannot grant permission or execute changes. "
+=======
+            "Skip when: work is trivial/purely deterministic, sensitive input cannot be safely minimized, the matching action is unavailable, or a concrete authorization/backend/quality gate blocks the call; name that gate. Semantic output stays advisory and cannot grant permission or execute changes. "
+>>>>>>> origin/feat/verified-execution-engine
             f"{action_note}"
         )
     profile_note = ""
@@ -152,7 +156,11 @@ def describe_task(
         " Async wait is bounded to 90 seconds; never poll loops."
         " Start a short-lived conversation with `conversation=true` on delegate or reason, then use `continue` with its opaque `conversation_id`; conversations are sync-only and process-memory only."
         " Use when: after deterministic/indexed evidence, a matching exposed semantic action fits an independent non-trivial subtask; call by default and once per independent semantic unit."
+<<<<<<< HEAD
         " Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is unavailable, or a concrete authorization/backend/quality gate blocks it; state the gate."
+=======
+        " Skip when: work is trivial/purely deterministic, sensitive input cannot be safely minimized, the matching action is unavailable, or a concrete authorization/backend/quality gate blocks the call; state the gate."
+>>>>>>> origin/feat/verified-execution-engine
     )
 
 
@@ -343,7 +351,11 @@ def describe_repo(
         )
     if lean_schemas:
         return tier_repo_description(
+<<<<<<< HEAD
             "Primary repository worker for repository navigation, symbols, and impact with aggregate-bounded responses; optional max_response_tokens, response_profile, reuse_key. Reuse fresh sufficient evidence; use bounded indexed/source lookup directly for exact facts. When non-trivial work lacks sufficient fresh evidence, adaptive context fuses deterministic/indexed evidence, Serena, bounded lexical search and RAG, then returns grounded diverse context. Send the task/context rather than handmade grep terms. It accepts guarded task/phase/focus fields, requires evidence IDs and reuse candidates first, treats deterministic/indexed evidence as authoritative, limits local models to ranking/compression of structured evidence, and requires `override_reason` plus approval when requested. Raw model/debug fields require detailed diagnostics enabled by the operator; extra_fields cannot enable them. Omitted mode selects adaptive; explicit fast selects deterministic retrieval. Use deterministic/indexed actions for exact facts, symbols, diff and tests; use `local_ai_task` for semantic generation, reasoning, review, independent second opinions and compression. `solve` preserves one bounded local pass for explicit semantic requests even when exact evidence is strong. After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false. For `review_diff`, prefer Hub-computed root/base/path scope with `diff_tokens`; supplied raw `diff` bypasses that bound. If a fragment exceeds the 512-token review budget and cannot be split safely, narrow by path/diff or exclude generated/minified files; never replay unchanged input. If review exceeds 32 segments, narrow by path or split files. Use `code_index` for indexed symbol lookup. Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll)."
+=======
+            "Primary repository worker for repository navigation, symbols, and impact with aggregate-bounded responses; optional max_response_tokens, response_profile, reuse_key. Reuse fresh sufficient evidence; use bounded indexed/source lookup directly for exact facts. When non-trivial work lacks sufficient fresh evidence, adaptive context fuses deterministic/indexed evidence, Serena, bounded lexical search and RAG, then returns grounded diverse context. Send the task/context rather than handmade grep terms. It accepts guarded task/phase/focus fields, requires evidence IDs and reuse candidates first, treats deterministic/indexed evidence as authoritative, limits local models to ranking/compression of structured evidence, and requires `override_reason` plus approval when requested. Raw model/debug fields require detailed diagnostics; extra_fields cannot enable them. Omitted mode selects adaptive; explicit fast and full modes retain distinct retrieval paths. Use deterministic/indexed actions for exact facts, symbols, diff and tests; use `local_ai_task` for semantic generation, reasoning, review, independent second opinions and compression. `solve` preserves one bounded local pass for explicit semantic requests even when exact evidence is strong. After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false. For `review_diff`, prefer Hub-computed root/base/path scope with `diff_tokens`; supplied raw `diff` bypasses that bound. If a fragment exceeds the 512-token review budget and cannot be split safely, narrow by path/diff or exclude generated/minified files; never replay unchanged input. If review exceeds 32 segments, narrow by path or split files. Use `code_index` for indexed symbol lookup. Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll)."
+>>>>>>> origin/feat/verified-execution-engine
             " Serena-backed retrieval or indexing may create .serena metadata in the repository; do not use it when workspace writes are prohibited."
             " Use when: every non-trivial repository task needs indexed evidence or a bounded Hub operation."
             " Skip when: the task is not repository-scoped or fresh evidence already answers it and no independent Hub scope exists."

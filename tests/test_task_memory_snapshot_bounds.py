@@ -290,8 +290,21 @@ def test_task_creation_continues_when_real_backend_is_blocked(setup, monkeypatch
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
+<<<<<<< HEAD
             GoalContract(goal="use verified fact", acceptance_criteria=("verified memory context",)),
             context, task_id="snapshot-task", repo_root=str(root),
+=======
+            GoalContract(
+                goal="use verified fact",
+                acceptance_criteria=("memory snapshot",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "memory snapshot": {"evidence_type": "test"},
+                }}},
+            ),
+            context,
+            task_id="snapshot-task",
+            repo_root=str(root),
+>>>>>>> origin/feat/verified-execution-engine
         )
         # The lookup owns the one-second deadline. Durable SQLite commits run
         # afterwards and must not be mistaken for a blocked memory backend.
@@ -392,7 +405,14 @@ def test_real_create_and_resume_keep_older_goal_fact_ahead_of_general_convention
         task = tasks.create(
             GoalContract(
                 goal="Fix renderer theme cache invalidation",
+<<<<<<< HEAD
                 acceptance_criteria=("renderer theme invalidation is verified",),
+=======
+                acceptance_criteria=("memory snapshot",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "memory snapshot": {"evidence_type": "test"},
+                }}},
+>>>>>>> origin/feat/verified-execution-engine
             ),
             ScopeContext(repository_id=repository_id, task_id="ranked-snapshot"),
             task_id="ranked-snapshot", repo_root=str(root),

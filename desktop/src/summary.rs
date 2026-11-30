@@ -228,6 +228,7 @@ pub fn count(value: Option<&Value>) -> Option<u64> {
 }
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 fn workload_count(snapshot: &Value, total_key: &str, rows_key: &str) -> Option<(u64, bool)> {
     let scheduler = snapshot.get("scheduler")?;
     if let Some(total) = count(scheduler.get(total_key)) {
@@ -826,6 +827,36 @@ pub fn change_draft_text(snapshot: &Value) -> Option<String> {
 >>>>>>> origin/feat/git-change-intelligence
 }
 
+=======
+fn command_lines(snapshot: &Value) -> Vec<String> {
+    let Some(commands) = snapshot.get("commands").and_then(Value::as_object) else {
+        return vec!["Command broker details unavailable".into()];
+    };
+    let mut lines = vec![format!(
+        "Broker: {} · executed: {} · blocked: {}",
+        commands.get("enabled").and_then(Value::as_bool)
+            .map(|enabled| if enabled { "enabled" } else { "disabled" }).unwrap_or("unknown"),
+        commands.get("executed").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
+        commands.get("blocked").map(crate::records::display).unwrap_or_else(|| "Unavailable".into()),
+    )];
+    if let Some(active) = commands.get("active").and_then(Value::as_array) {
+        lines.push(format!("Active executions: {}", active.len()));
+        for item in active.iter().take(24) {
+            let id = item.get("execution_id").and_then(Value::as_str).unwrap_or("Unknown ID");
+            let class = item.get("class").and_then(Value::as_str).unwrap_or("Unknown class");
+            let age = item.get("age_ms").map(crate::records::display).unwrap_or_else(|| "Unknown age".into());
+            lines.push(format!("{id} · {class} · {age} ms"));
+        }
+    } else {
+        lines.push("Active executions: Unavailable".into());
+    }
+    if let Some(blocked) = commands.get("blocked_by_reason").and_then(Value::as_object) {
+        lines.extend(blocked.iter().take(12).map(|(reason, count)| format!("Blocked · {reason}: {count}")));
+    }
+    lines
+}
+
+>>>>>>> origin/feat/verified-execution-engine
 pub fn project_progress(project: &Value) -> Option<f32> {
     project["overall_progress_pct"]
         .as_f64()
@@ -1094,6 +1125,7 @@ fn recent_durations(snapshot: &Value) -> Vec<f64> {
 }
 
 pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
+<<<<<<< HEAD
     if view == "Changes & commits" {
         if let Some(text) = change_draft_text(snapshot) {
             ui.group(|ui| {
@@ -1108,6 +1140,11 @@ pub fn render(ui: &mut egui::Ui, view: &str, snapshot: &Value) {
                 }
             });
         }
+=======
+    if view == "Commands" {
+        ui.heading("Command broker · read-only status");
+        for line in command_lines(snapshot) { ui.label(line); }
+>>>>>>> origin/feat/verified-execution-engine
     }
     if matches!(view, "Overview" | "Runtime health") {
         let (label, notes) = health(snapshot);
@@ -3092,5 +3129,20 @@ mod tests {
         assert!(text.contains("Not assessed for the compared commit range."));
         assert!(text.contains("Advisory PR draft; review before use."));
 >>>>>>> origin/feat/git-change-intelligence
+    }
+    #[test]
+    fn command_summary_shows_bounded_metadata_and_hides_raw_command() {
+        let lines = command_lines(&json!({"commands":{
+            "enabled":true,"executed":4,"blocked":2,
+            "active":[{"execution_id":"e1","class":"test","age_ms":12,"command":"secret --token abc"}],
+            "blocked_by_reason":{"policy":2}
+        }}));
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].contains("executed: 4"));
+        assert!(lines[1].contains("Active executions: 1"));
+        assert!(lines[2].contains("e1 · test · 12 ms"));
+        assert!(lines[3].contains("policy: 2"));
+        assert!(!lines.iter().any(|line| line.contains("secret") || line.contains("abc")));
+        assert_eq!(command_lines(&json!({})), vec!["Command broker details unavailable"]);
     }
 }

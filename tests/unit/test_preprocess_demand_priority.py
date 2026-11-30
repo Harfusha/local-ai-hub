@@ -7,18 +7,40 @@ from local_ai_hub.preprocess import ProjectPreprocessor, _ensure_file_refs_revis
 from local_ai_hub.learning import UsageLearner
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.services import LocalAIServices
+from local_ai_hub import preprocess_lexical
 from tools.benchmark_preprocess_demand import _read_learned_query, run
 
 
 def _lexical_fixture_schema(con):
     con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT,updated_at REAL,PRIMARY KEY(root,path))")
-    con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
+    preprocess_lexical._create_shared_schema(con, "source_fts")
 
 
 def _lexical_fixture_row(con, root, path, digest, text):
     con.execute("INSERT INTO source_index(root,path,content_hash,text,updated_at) VALUES(?,?,?,?,0)",
                 (root, path, digest, text))
-    con.execute("INSERT INTO source_fts(root,path,content) VALUES(?,?,?)", (root, path, text))
+    preprocess_lexical.insert_fts_rows(con, [(root, path, text)])
+
+
+def test_learned_priority_requires_migrated_revision_tracking(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "hot.py").write_text("needle", encoding="utf-8")
+    root = str(repo)
+    db = tmp_path / "pre.sqlite"
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER)")
+        _lexical_fixture_schema(con)
+        con.execute("INSERT INTO file_refs VALUES(?,?,?,0)", (root, "hot.py", "hash"))
+        _lexical_fixture_row(con, root, "hot.py", "hash", "needle")
+        con.commit()
+
+    pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    pre._connect = lambda: sqlite3.connect(db)
+    pre._db_lock = threading.RLock()
+    pre.repo_tools, pre.learner = RepositoryTools({}), type("Learner", (), {"hot_queries": lambda *_: ["needle"]})()
+    pre._ranked_lexical_paths = lambda *_args: ["hot.py"]
+    assert pre._learned_priority_paths(root) == ()
 
 
 def test_file_cards_prioritize_learned_queries_but_keep_regular_work(tmp_path):
@@ -26,6 +48,7 @@ def test_file_cards_prioritize_learned_queries_but_keep_regular_work(tmp_path):
     db = tmp_path / "pre.sqlite"
     with closing(sqlite3.connect(db)) as con:
         con.execute("""CREATE TABLE file_refs(root TEXT,path TEXT,size INTEGER,card_key TEXT,last_accessed_at REAL,
+<<<<<<< HEAD
 <<<<<<< HEAD
                                               content_hash TEXT,needs_hash INTEGER,centrality_score REAL NOT NULL DEFAULT 0)""")
         _lexical_fixture_schema(con)
@@ -37,6 +60,13 @@ def test_file_cards_prioritize_learned_queries_but_keep_regular_work(tmp_path):
         for name in ["a.py", "b.py", "c.py", "z_hot.py"]:
             con.execute("INSERT INTO file_refs VALUES(?,?,10,NULL,0,'hash',0,0)", (root, name))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                                              content_hash TEXT,needs_hash INTEGER,centrality_score REAL DEFAULT 0)""")
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
+        _lexical_fixture_schema(con)
+        for name in ["a.py", "b.py", "c.py", "z_hot.py"]:
+            con.execute("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,10,NULL,0,'hash',0)", (root, name))
+>>>>>>> origin/feat/verified-execution-engine
             _lexical_fixture_row(con, root, name, "hash", "rare_demand" if name == "z_hot.py" else "other")
         con.commit()
 
@@ -63,12 +93,17 @@ def test_file_cards_prioritize_learned_queries_but_keep_regular_work(tmp_path):
     other = str(tmp_path / "other")
     with closing(connect()) as con:
 <<<<<<< HEAD
+<<<<<<< HEAD
         con.execute("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,10,NULL,0,'hash',0)", (other, "a.py"))
         con.execute("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,10,NULL,0,'hash',0)", (other, "z_hot.py"))
 =======
         con.execute("INSERT INTO file_refs VALUES(?,?,10,NULL,0,'hash',0,0)", (other, "a.py"))
         con.execute("INSERT INTO file_refs VALUES(?,?,10,NULL,0,'hash',0,0)", (other, "z_hot.py"))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        con.execute("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,10,NULL,0,'hash',0)", (other, "a.py"))
+        con.execute("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,10,NULL,0,'hash',0)", (other, "z_hot.py"))
+>>>>>>> origin/feat/verified-execution-engine
         _lexical_fixture_row(con, other, "z_hot.py", "hash", "unrelated")
         con.commit()
     assert [row["path"] for row in pre._find_next_files(other, 2)] == ["a.py", "z_hot.py"]
@@ -82,19 +117,28 @@ def test_rag_batches_reserve_regular_work_when_demand_is_hot(tmp_path):
     db = tmp_path / "pre.sqlite"
     with closing(sqlite3.connect(db)) as con:
 <<<<<<< HEAD
+<<<<<<< HEAD
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, size INTEGER, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, centrality_score REAL NOT NULL DEFAULT 0)")
 =======
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, size INTEGER, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, centrality_score REAL DEFAULT 0)")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, size INTEGER, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, centrality_score REAL DEFAULT 0)")
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
+>>>>>>> origin/feat/verified-execution-engine
         _lexical_fixture_schema(con)
         content_hash = hashlib.sha256(b"body").hexdigest()
         for name in ["a.py", "b.py", "z_hot.py"]:
             (root / name).write_text("body", encoding="utf-8")
 <<<<<<< HEAD
+<<<<<<< HEAD
             con.execute("INSERT INTO file_refs(root,path,size,content_hash,needs_hash,rag_hash,last_accessed_at) VALUES(?,?,10,?,0,NULL,0)", (str(root), name, content_hash))
 =======
             con.execute("INSERT INTO file_refs VALUES(?,?,10,?,0,NULL,0,0)", (str(root), name, content_hash))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            con.execute("INSERT INTO file_refs(root,path,size,content_hash,needs_hash,rag_hash,last_accessed_at) VALUES(?,?,10,?,0,NULL,0)", (str(root), name, content_hash))
+>>>>>>> origin/feat/verified-execution-engine
             _lexical_fixture_row(con, str(root), name, content_hash, "rare_demand" if name == "z_hot.py" else "other")
         con.commit()
 
@@ -252,7 +296,7 @@ def test_learned_priority_cache_invalidates_on_query_or_index_change(tmp_path, m
         _lexical_fixture_schema(con)
         con.execute("""CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,size INTEGER,
                                               generation INTEGER,updated_at REAL,needs_hash INTEGER)""")
-        _ensure_file_refs_revision_tracking(con)
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         _lexical_fixture_row(con, root, "old.py", "old", "old_demand")
         con.execute("INSERT INTO file_refs VALUES(?,?,?,?,?,?,0)", (root, "old.py", "old", 10, 1, 1.0))
         con.commit()
@@ -278,7 +322,7 @@ def test_learned_priority_cache_invalidates_on_query_or_index_change(tmp_path, m
     # Rename the indexed file while preserving every aggregate statistic from
     # the old signature. The cached mapping must follow the current FTS path.
     with closing(connect()) as con:
-        con.execute("DELETE FROM source_fts WHERE root=?", (root,))
+        con.execute("DELETE FROM source_fts_bindings WHERE root=?", (root,))
         con.execute("DELETE FROM source_index WHERE root=?", (root,))
         _lexical_fixture_row(con, root, "new.py", "old", "old_demand")
         con.execute("DELETE FROM file_refs WHERE root=?", (root,))
@@ -288,7 +332,7 @@ def test_learned_priority_cache_invalidates_on_query_or_index_change(tmp_path, m
 
     pre.learner.query = "new_demand"
     with closing(connect()) as con:
-        con.execute("DELETE FROM source_fts WHERE root=?", (root,))
+        con.execute("DELETE FROM source_fts_bindings WHERE root=?", (root,))
         con.execute("DELETE FROM source_index WHERE root=?", (root,))
         _lexical_fixture_row(con, root, "new.py", "new", "new_demand")
         con.execute("DELETE FROM file_refs WHERE root=?", (root,))
@@ -298,7 +342,7 @@ def test_learned_priority_cache_invalidates_on_query_or_index_change(tmp_path, m
     assert pre._learned_priority_paths(root) == ("new.py",)
 
     with closing(connect()) as con:
-        con.execute("DELETE FROM source_fts WHERE root=?", (root,))
+        con.execute("DELETE FROM source_fts_bindings WHERE root=?", (root,))
         con.execute("DELETE FROM source_index WHERE root=?", (root,))
         _lexical_fixture_row(con, root, "newer.py", "newer", "new_demand")
         con.execute("DELETE FROM file_refs WHERE root=?", (root,))
@@ -316,7 +360,7 @@ def test_file_ref_revision_tracks_source_identity_not_card_state(tmp_path):
         con.execute(
             "CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, card_key TEXT, size INTEGER, mtime_ns INTEGER, needs_hash INTEGER)"
         )
-        _ensure_file_refs_revision_tracking(con)
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         con.execute("DROP TRIGGER file_refs_revision_update")
         con.executescript(
             """
@@ -332,7 +376,7 @@ def test_file_ref_revision_tracks_source_identity_not_card_state(tmp_path):
             END;
             """
         )
-        _ensure_file_refs_revision_tracking(con)
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         con.execute("INSERT INTO file_refs VALUES('repo','a.py','hash-a',NULL,10,1,0)")
 
         def revision(root):
@@ -365,7 +409,12 @@ def test_sustained_hot_queries_do_not_starve_regular_file_cards(tmp_path):
     with closing(sqlite3.connect(db)) as con:
         con.execute("""CREATE TABLE file_refs(root TEXT,path TEXT,size INTEGER,card_key TEXT,last_accessed_at REAL,
 <<<<<<< HEAD
+<<<<<<< HEAD
                                               content_hash TEXT,needs_hash INTEGER,centrality_score REAL NOT NULL DEFAULT 0)""")
+=======
+                                              content_hash TEXT,needs_hash INTEGER,centrality_score REAL DEFAULT 0)""")
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
+>>>>>>> origin/feat/verified-execution-engine
         _lexical_fixture_schema(con)
         for i in range(8):
             name = f"hot_{i:02}.py"
@@ -374,6 +423,7 @@ def test_sustained_hot_queries_do_not_starve_regular_file_cards(tmp_path):
         for i in range(12):
             name = f"cold_{i:02}.py"
             con.execute("INSERT INTO file_refs(root,path,size,card_key,last_accessed_at,content_hash,needs_hash) VALUES(?,?,10,NULL,0,'hash',0)", (root, name))
+<<<<<<< HEAD
 =======
                                               content_hash TEXT,needs_hash INTEGER,centrality_score REAL DEFAULT 0)""")
         _lexical_fixture_schema(con)
@@ -385,6 +435,8 @@ def test_sustained_hot_queries_do_not_starve_regular_file_cards(tmp_path):
             name = f"cold_{i:02}.py"
             con.execute("INSERT INTO file_refs VALUES(?,?,10,NULL,0,'hash',0,0)", (root, name))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
             _lexical_fixture_row(con, root, name, "hash", "ordinary")
         con.commit()
 

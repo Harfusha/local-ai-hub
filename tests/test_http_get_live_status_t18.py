@@ -29,11 +29,39 @@ def test_live_status_handler_preserves_query_defaults_and_200_snapshot(monkeypat
     responses = []
     handler._send = lambda status, body: responses.append((status, body))
 
-    handler._handle_get_live_status({"light": ["YES"], "scope": ["1h"]})
+    handler._handle_get_live_status({"light": ["YES"], "scope": ["window"]})
     handler._handle_get_live_status({})
 
-    assert snapshots == [{"light": True, "scope": "1h"}, {"light": False, "scope": "process"}]
+    assert snapshots == [{"light": True, "scope": "window"}, {"light": False, "scope": "process"}]
     assert responses == [(200, result), (200, result)]
+
+
+@pytest.mark.parametrize("scope", [["1h"], ["process", "window"], ["PROCESS"], [" window"]])
+def test_live_status_handler_rejects_noncanonical_scope_before_read(monkeypatch, scope) -> None:
+    calls = []
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={}, realtime_status=lambda **kwargs: calls.append(kwargs) or {"success": True},
+    ))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.server = object()
+    responses = []
+    handler._send = lambda status, body: responses.append((status, body))
+
+    handler._handle_get_live_status({"scope": scope})
+
+    assert calls == []
+    assert responses == [(400, {
+        "success": False, "error": "scope must be 'process' or 'window'",
+        "terminal": True, "retryable": False,
+    })]
+
+
+@pytest.mark.parametrize("scope", ["  PROCESS ", None, ["process"]])
+def test_realtime_status_rejects_noncanonical_scope(scope):
+    from local_ai_hub.app_status import AppStatusMixin
+
+    with pytest.raises(ValueError, match="scope must be"):
+        AppStatusMixin.realtime_status(object.__new__(AppStatusMixin), scope=scope)
 
 
 def test_live_status_handler_propagates_errors_to_shared_boundary(monkeypatch) -> None:

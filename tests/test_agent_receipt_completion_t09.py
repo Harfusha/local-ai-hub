@@ -49,6 +49,12 @@ def task_ready_for_completion(
         goal="Verify durable receipt completion",
         acceptance_criteria=("tests",),
         scope=AgentScope.TASK,
+        slo_profile={
+            "verified_execution": {
+                "version": 1,
+                "units": {"tests": {"evidence_type": "test"}}
+            }
+        },
     )
     repo_root = Path(tasks.state_store.db_path).parent / "receipt-repositories" / task_id
     repo_root.mkdir(parents=True, exist_ok=True)
@@ -158,9 +164,15 @@ def test_description_round_trip_and_description_terms_are_indexed(stores):
     contract = GoalContract.from_dict(
         {
             "goal": "Harden receipt freshness",
-            "title": "Receipt freshness",
             "description": "quasar evidence provenance",
             "acceptance_criteria": ["tests"],
+            "scope": "task",
+            "non_goals": [],
+            "constraints": [],
+            "risk_profile": "normal",
+            "slo_profile": {"verified_execution": {
+                "version": 1, "units": {"tests": {"evidence_type": "test"}},
+            }},
         }
     )
     task = tasks.create(
@@ -187,6 +199,9 @@ def test_keyword_query_matches_across_indexed_task_fields(stores):
             description="Evidence from closed runs",
             acceptance_criteria=("generation",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"generation": {"evidence_type": "test"}},
+            }},
         ),
         ScopeContext(repository_id="repo-receipts", task_id="task-search-target"),
         task_id="task-search-target",
@@ -198,6 +213,9 @@ def test_keyword_query_matches_across_indexed_task_fields(stores):
             description="No matching evidence",
             acceptance_criteria=("other",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"other": {"evidence_type": "test"}},
+            }},
         ),
         ScopeContext(repository_id="repo-receipts", task_id="task-search-other"),
         task_id="task-search-other",
@@ -221,7 +239,12 @@ def test_task_listing_supports_offset_pages(stores):
     for index in range(3):
         task_id = f"task-page-{index}"
         created.append(tasks.create(
-            GoalContract(goal=f"Page task {index}", acceptance_criteria=["tests"]),
+            GoalContract(
+                goal=f"Page task {index}", acceptance_criteria=["tests"],
+                slo_profile={"verified_execution": {
+                    "version": 1, "units": {"tests": {"evidence_type": "test"}},
+                }},
+            ),
             ScopeContext(repository_id="repo-pages", task_id=task_id),
             task_id=task_id,
             actor="task-owner-pages",
@@ -243,6 +266,9 @@ def test_keyword_search_respects_requested_result_bound(stores):
                 goal="bounded quasar receipt search",
                 acceptance_criteria=("tests",),
                 scope=AgentScope.TASK,
+                slo_profile={"verified_execution": {
+                    "version": 1, "units": {"tests": {"evidence_type": "test"}},
+                }},
             ),
             ScopeContext(repository_id="repo-receipts", task_id=task_id),
             task_id=task_id,
@@ -682,6 +708,9 @@ def test_keyword_search_backfills_missing_index_after_reopen(stores):
             description="nebula retrieval after reopen",
             acceptance_criteria=("index repair",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"index repair": {"evidence_type": "test"}},
+            }},
         ),
         ScopeContext(repository_id="repo-index-recovery", task_id="task-index-recovery"),
         task_id="task-index-recovery",
@@ -706,6 +735,10 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
             goal="Document release evidence",
             acceptance_criteria=("documentation review",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"documentation review": {"evidence_type": "source_review"}},
+            }},
         ),
         ScopeContext(repository_id="repo-documentation", task_id=task_id),
         task_id=task_id,
@@ -749,6 +782,7 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
         "documentation review",
         passed=True,
         evidence_id=evidence_id,
+        evidence_type="source_review",
         repository_revision="rev-docs",
         owner=owner,
         mutation_generation=0,
@@ -812,4 +846,5 @@ def test_passed_benchmark_receipt_requires_command_id():
             "latency benchmark",
             passed=True,
             evidence_id="benchmark-evidence",
+            evidence_type="benchmark",
         )

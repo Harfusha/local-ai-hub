@@ -1,8 +1,12 @@
 <<<<<<< HEAD
+<<<<<<< HEAD
 """Shared agent response policy; detailed observations require the persistent diagnostics toggle."""
 =======
 """Shared response policy; detailed observations require diagnostics to be enabled."""
 >>>>>>> origin/feat/git-change-intelligence
+=======
+"""Shared agent response policy; detailed observations require full telemetry mode."""
+>>>>>>> origin/feat/verified-execution-engine
 from __future__ import annotations
 
 import tomllib
@@ -17,6 +21,7 @@ _DETAIL_FIELDS = frozenset({
     "phase_timings_ms", "token_efficiency", "retrieval", "routing",
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     "reused",
 =======
     "request_id", "reused", "original_tokens",
@@ -24,6 +29,9 @@ _DETAIL_FIELDS = frozenset({
 =======
     "response_budget", "reused",
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    "reused",
+>>>>>>> origin/feat/verified-execution-engine
     "model_trace", "trace", "prompt_budget", "net_cloud_token_delta_est", "cache_hits",
     "coalesced_waiters", "context_budget_factor", "path_hint_usage",
     "model_debug", "raw_model_output", "raw_output", "model_response", "full_trace",
@@ -206,6 +214,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
+<<<<<<< HEAD
         if not enabled and key == "response_budget":
             if value.get("error_code") == "response_budget_too_small" and isinstance(item, dict):
                 safe_budget = {
@@ -232,10 +241,21 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 }
                 if safe_budget:
                     projected[key] = safe_budget
+=======
+        if key == "request_id" and (
+            type(item) is not str or not item or len(item) > 256
+            or any(ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F for character in item)
+        ):
+>>>>>>> origin/feat/verified-execution-engine
             continue
         # Private accounting is consumed by telemetry, never part of the wire.
         if key == "_token_accounting":
             continue
+        if not enabled and key == "response_budget" and isinstance(item, dict):
+            if (item.get("rejected") is not True and not value.get("task_context_artifact_id")
+                    and value.get("success") is True and set(value) <= {"success", "response_budget"}):
+                continue
+            item = {name: detail for name, detail in item.items() if name != "original_tokens"}
         if not enabled and key == "routing":
             if "routing" not in requested_extra or not isinstance(item, dict):
                 continue
@@ -259,13 +279,24 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             "cache_hits", "coalesced_waiters", "net_cloud_token_delta_est", "token_efficiency",
             "p50_duration_ms", "p95_duration_ms", "p99_duration_ms",
         }
-        if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key != "routing")
+        if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key not in {"routing", "response_budget"})
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
+<<<<<<< HEAD
             if key == "request_id" and (value.get("outcome_unknown") is True or key in requested_extra):
                 pass
             elif key == "selection_complete" and item is False:
+=======
+            if key == "selection_complete" and item is False:
+>>>>>>> origin/feat/verified-execution-engine
                 pass
+            elif key in {"review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded"} and value.get("review_scope_complete") is False:
+                if key == "untracked_inventory_complete" and type(item) is not bool:
+                    continue
+                if key == "untracked_files_excluded" and (
+                    not isinstance(item, list) or any(not isinstance(path, str) for path in item)
+                ):
+                    continue
             elif key == "stop_reason" and bool(item):
                 pass
             elif key in {"review_consistency", "semantic_quality"} and isinstance(item, dict) and item.get("usable") is False:
@@ -364,8 +395,6 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 for entry in item
             ]
         if not enabled and key == "total_matches" and (item is None or item == 0) and ("has_more" in value or "returned_count" in value):
-            continue
-        if not enabled and key == "coverage_complete" and "has_more" in value:
             continue
         if not enabled and key == "context_pack" and "adaptive_context_pack" in value:
             continue
@@ -478,6 +507,7 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
             error = telemetry.get("error")
             projected["vram_telemetry"] = {
                 "available": telemetry.get("available") if type(telemetry.get("available")) is bool else None,
+<<<<<<< HEAD
                 "error": error if isinstance(error, str) and error in {
                     "sample_failed", "sample_wait_timeout", "sample_pending",
                     "sample_start_failed", "sample_invalid", "sample_unavailable",
@@ -486,6 +516,15 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
                     key: telemetry.get(key) if type(telemetry.get(key)) is bool else None
                     for key in ("sampling", "stale", "wait_timed_out")
                 },
+=======
+                "error": error if error in {
+                    "sample_failed", "sample_wait_timeout", "sample_pending",
+                    "sample_start_failed", "sample_invalid", "sample_unavailable",
+                } else None,
+                "sampling": telemetry.get("sampling") if type(telemetry.get("sampling")) is bool else None,
+                "stale": telemetry.get("stale") if type(telemetry.get("stale")) is bool else None,
+                "wait_timed_out": telemetry.get("wait_timed_out") if type(telemetry.get("wait_timed_out")) is bool else None,
+>>>>>>> origin/feat/verified-execution-engine
             }
     dependencies = projected.get("dependency_status")
     if isinstance(dependencies, dict):

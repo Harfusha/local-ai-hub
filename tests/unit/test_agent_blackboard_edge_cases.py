@@ -115,32 +115,24 @@ def test_blackboard_store_input_validation(tmp_path: Path) -> None:
     assert "board_id" in res["error"]
 
 
-def test_blackboard_store_corrupted_json_recovery(tmp_path: Path) -> None:
+def test_blackboard_store_rejects_invalid_persisted_json(tmp_path: Path) -> None:
     db_file = tmp_path / "corrupt_bb.sqlite3"
     store = BlackboardStore(db_file)
 
-    # First write a normal section
     store.update(board_id="b1", section="sec1", content={"k": "v"}, author="agent")
 
-    # Intentionally corrupt the vector_clock and content in SQLite
-    con = sqlite3.connect(db_file)
-    with con:
-        con.execute(
-            "UPDATE agent_blackboard SET vector_clock = '{corrupt json', content = 'not-json-raw' WHERE board_id='b1' AND section='sec1'"
-        )
-    con.close()
+    with closing(sqlite3.connect(db_file)) as con:
+        con.execute("UPDATE agent_blackboard SET content='not-json-raw' WHERE board_id='b1' AND section='sec1'")
+        con.commit()
+    with pytest.raises(ValueError, match="blackboard content contains invalid JSON"):
+        store.get(board_id="b1", section="sec1")
+    assert store.update(board_id="b1", section="sec1", content={"k": "v2"}, author="agent")["success"] is True
 
-    # Get should not crash with JSONDecodeError, but should safely recover
-    res = store.get(board_id="b1", section="sec1")
-    assert res["success"] is True
-    assert res["section"]["clock"] == {}
-    assert res["section"]["content"] == "not-json-raw"
-
-    # Updating the corrupted row should not crash and should reset clock cleanly
-    upd = store.update(board_id="b1", section="sec1", content={"k": "v2"}, author="agent")
-    assert upd["success"] is True
-    assert upd["version"] == 2
-    assert upd["section"]["clock"] == {"agent": 1}
+    with closing(sqlite3.connect(db_file)) as con:
+        con.execute("UPDATE agent_blackboard SET content='{}', vector_clock='{corrupt json' WHERE board_id='b1' AND section='sec1'")
+        con.commit()
+    with pytest.raises(ValueError, match="blackboard vector_clock contains invalid JSON"):
+        store.get(board_id="b1", section="sec1")
 
 
 def test_blackboard_store_inspection_helpers(tmp_path: Path) -> None:

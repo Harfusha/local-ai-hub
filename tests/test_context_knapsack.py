@@ -27,7 +27,14 @@ def test_context_knapsack_pins_goal_and_packs_by_value_density(tmp_path: Path):
     trace_tokens = set_context(agent="context-knapsack")
     try:
         task_store.create(
-            GoalContract(goal="Build Mars Rover navigation module", acceptance_criteria=("lidar_ok", "imu_ok")),
+            GoalContract(
+                goal="Build Mars Rover navigation module",
+                acceptance_criteria=("lidar_ok", "imu_ok"),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "lidar_ok": {"evidence_type": "test"},
+                    "imu_ok": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=repo_root, task_id="rover-1"),
             task_id="rover-1",
             repo_root=repo_root,
@@ -38,11 +45,11 @@ def test_context_knapsack_pins_goal_and_packs_by_value_density(tmp_path: Path):
     memory_provenance = {"root": repo_root, "task_id": "rover-1"}
 
     # 2. Add large low-density memory record
-    # ~ 100 chars -> ~25 tokens. prio=70, conf=0.5 -> score = 35/25 = 1.4
+    # Oversized low-density memory must be skipped after the mandatory VEE summary is pinned.
     mem_store.record(
         MemoryRecord.create(
             key="long_history",
-            value="X" * 100,
+            value="X" * 400,
             kind=MemoryKind.FACT,
             scope="task",
             scope_id="rover-1",
@@ -65,13 +72,13 @@ def test_context_knapsack_pins_goal_and_packs_by_value_density(tmp_path: Path):
         )
     )
 
-    # 4. Add verification receipt
+    # 4. Add a failed receipt: context packing must not imply passed verification evidence.
     verif_store.record(
         VerificationReceipt.create(
             task_id="rover-1",
             criterion="lidar_ok",
-            passed=True,
-            evidence_id="ev_lidar",
+            passed=False,
+            evidence_type="test",
             details={"samples": 100},
         )
     )
@@ -83,23 +90,20 @@ def test_context_knapsack_pins_goal_and_packs_by_value_density(tmp_path: Path):
         memory_store=mem_store,
     )
 
-    # Compile with tight budget that can fit goal and small high-density items, but NOT the large memory
-    # Goal takes ~18 tokens. Small memory takes ~7 tokens. Receipt takes ~16 tokens.
-    # Total for those ~ 41 tokens. Large memory takes ~27 tokens.
-    # Budget = 45.
+    # Fit the mandatory VEE summary and high-density context, but not the long memory record.
     ctx = comp.compile(ContextRequest(
         task_id="rover-1",
-        token_budget=45,
+        token_budget=128,
         root=repo_root,
     ))
 
     element_ids = [el.element_id for el in ctx.elements]
     assert "goal_rover-1" in element_ids, "Mandatory task goal must be pinned"
-    assert any(el.source_kind == "verification_receipt" for el in ctx.elements)
+    assert not any(el.source_kind == "verification_receipt" for el in ctx.elements)
     assert any("rover_ip" in el.content for el in ctx.elements), "Small high-density memory should be packed"
     assert not any("long_history" in el.content for el in ctx.elements), "Large low-density memory should be skipped"
     assert ctx.truncated is True
-    assert ctx.estimated_tokens <= 45
+    assert ctx.estimated_tokens <= 128
     assert ctx.value_density > 0.0
     assert 0.0 < ctx.packed_ratio <= 1.0
 

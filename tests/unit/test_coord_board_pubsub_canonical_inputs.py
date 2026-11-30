@@ -55,13 +55,13 @@ def test_pubsub_publish_preserves_falsey_message(monkeypatch, tmp_path, message)
 
     result = mcp_server.local_ai_coord(
         action="pubsub_publish", root=str(tmp_path), topic="events",
-        message=message, publisher="agent-x",
+        message=message, sender="agent-x",
     )
 
     assert result["success"] is True, result
     assert client.calls == [("coord", {
         "action": "pubsub_publish", "topic": "events", "message": message,
-        "publisher": "agent-x", "root": str(tmp_path),
+        "sender": "agent-x", "root": str(tmp_path),
     })]
 
 
@@ -107,6 +107,9 @@ def test_contract_requires_canonical_write_payloads_and_limits_action_fields():
         "local_ai_coord", "pubsub_publish", {"message": {}, "value": "old"}
     ) is not None
     assert validate_operation_arguments(
+        "local_ai_coord", "pubsub_publish", {"message": {}, "publisher": "old"}
+    ) is not None
+    assert validate_operation_arguments(
         "local_ai_coord", "blackboard_get", {"board_id": "b", "expected_version": 3}
     ) is not None
 
@@ -121,7 +124,7 @@ def test_client_pubsub_publish_preserves_present_falsey_message(monkeypatch, mes
 
     assert result["success"] is True
     assert calls == [("/api/coord/pubsub_publish", {
-        "root": ".", "topic": "events", "message": message, "publisher": "agent",
+        "root": ".", "topic": "events", "message": message, "sender": "agent",
     })]
 
 

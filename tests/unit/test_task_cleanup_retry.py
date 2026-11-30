@@ -47,7 +47,15 @@ def test_cleanup_reconciles_removed_worktree_after_completion_checkpoint_failure
         lambda _root, **kwargs: kwargs["prepared_plan"].response_metadata(),
     )
     task = store.create(
-        GoalContract(goal="cleanup retry", acceptance_criteria=(), scope=AgentScope.TASK),
+        GoalContract(
+            goal="cleanup retry",
+            acceptance_criteria=("verify task cleanup",),
+            scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"verify task cleanup": {"evidence_type": "test"}},
+            }},
+        ),
         ScopeContext(repository_id="cleanup-coordination"), task_id="cleanup-retry",
         repo_root=str(repo.resolve()), auto_worktree=True,
     )

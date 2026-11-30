@@ -24,6 +24,7 @@ def public_planner(tmp_path):
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_legacy_board_import_is_not_a_runtime_operation(public_planner):
     services, _root = public_planner
     assert not hasattr(services, "plan_adopt_legacy_board")
@@ -45,6 +46,8 @@ def test_legacy_task_handoff_preflight_is_not_a_runtime_operation(monkeypatch):
 >>>>>>> origin/feat/git-change-intelligence
 
 
+=======
+>>>>>>> origin/feat/verified-execution-engine
 def test_real_public_plan_lifecycle(public_planner):
     services, root = public_planner
     assert services.plan_init(root=root)["success"]

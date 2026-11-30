@@ -100,7 +100,7 @@ Convenience methods below call these Hub routes. `body` lists the wrapper's JSON
 | `record_memory`, `find_memory` | `POST /api/agent-state/memory`; action and memory fields come from the method arguments. |
 | `plan_init`, `list_plans`, `get_plan`, `create_plan`, `update_plan` | `POST /api/coord`; initialize and manage repository plans stored in `.local-ai-hub/plans/`. Mutations use `expected_revision` and support idempotency keys. |
 | `edit_plan_task`, `delete_plan_task`, `validate_plan`, `archive_plan` | `POST /api/coord`; edit, validate, or archive a plan and its tasks. |
-| `get_plan_board_view`, `adopt_legacy_board`, `bind_plan_task`, `reconcile_plan_steering` | `POST /api/coord`; view a plan-filtered board, adopt legacy items, bind an Agent OS task to a plan task, or reconcile persisted steering into the plan and specification. |
+| `get_plan_board_view`, `bind_plan_task`, `reconcile_plan_steering` | `POST /api/coord`; view a plan-filtered board, bind an Agent OS task to a plan task, or reconcile persisted steering into the plan and specification. |
 | `submit_async_job` | `POST /api/async-jobs`; body merges the supplied payload with `action=submit` and `job_action`; optional `request_id` is included when supplied. |
 | `async_job_status`, `async_job_result`, `cancel_async_job` | `POST /api/async-jobs`; body contains the corresponding action (`status`, `result`, or `cancel`) and `job_id`. |
 | `wait_async_job` | `POST /api/async-jobs`; body contains `action=wait`, `job_id`, and a bounded `timeout_seconds`. Defaults to a 90-second wait and derives a transport timeout with a 30-second margin, capped by the client's maximum request timeout. |
@@ -133,7 +133,7 @@ Convenience methods below call these Hub routes. `body` lists the wrapper's JSON
 | `blackboard_*` | `POST /api/agent-state/blackboard`; body: action plus action arguments. |
 | `release`, `renew`, `leases` | `POST /api/leases/release` with `owner` and `lease_id`; `/api/leases/renew` also accepts optional `ttl_seconds`; `GET /api/leases?root=…` for `leases`. |
 | `worktree_lease`, `worktree_claim`, `worktree_release` | `POST /api/coord/worktree_lease` or `/api/coord/worktree_release`; body uses root, branch, and worktree fields as applicable. |
-| `pubsub_publish`, `pubsub_poll` | `POST /api/coord/pubsub_publish` or `/api/coord/pubsub_poll`; body uses root, topic, message/publisher or cursor/limit fields. |
+| `pubsub_publish`, `pubsub_poll` | `POST /api/coord/pubsub_publish` or `/api/coord/pubsub_poll`; body uses root, topic, message/sender or cursor/limit fields. |
 | `simulate_merge` | `POST /api/coord/simulate_merge`; body: `root`, `source_branch`, `target_branch`. |
 
 Calls through `get()` default to 15 seconds and calls through `post()` default to 360 seconds; both are capped by `client.max_request_timeout_seconds`. Most convenience wrappers use those defaults. The asynchronous-job wrappers expose timeout overrides, and `wait_async_job()` separately bounds its server wait and transport timeout. `stream_events()` uses its own 30-second wait default. `ensure_server()` can start the configured local service; `close()` closes the client connection only. Other server-side effects and per-operation replay status are established only where the matching inventory row has evidence; `unverified` remains unknown.
@@ -146,7 +146,7 @@ Each convenience method maps one client call to one endpoint. Calls through `pos
 | --- | --- | --- |
 | Callers | `client.callers(root, symbol, limit=50)` | `POST /api/repo/callers` |
 | Context | `client.context_pack(root, query, max_tokens=4200, mode="adaptive")` | `POST /api/context/pack` |
-| Receipt | `client.verify_receipt(task_id, criterion, evidence_id=...)` | `POST /api/agent-state/verification` |
+| Receipt | `client.verify_receipt(task_id, criterion, evidence_type=..., evidence_id=...)` | `POST /api/agent-state/verification` |
 | Conversation | `client.continue_conversation(conversation_id, prompt)` | `POST /api/conversations/continue` |
 | Cancel job | `client.cancel_job(job_id)` | `POST /api/async-jobs` |
 | Poll messages | `client.coord("pubsub_poll", root=root, topic=..., after_seq=0, limit=50)` | `POST /api/coord/pubsub_poll` |
@@ -173,7 +173,7 @@ Each row shows the SDK call for the first operation; follow-up calls appear wher
 | --- | --- |
 | Find callers | `client.post("/api/repo/callers", {"root": root, "symbol": symbol, "limit": 50})` |
 | Build repository context | `client.post("/api/context/pack", {"root": root, "query": task, "task_id": task_id, "phase": "edit"})` |
-| Verify a change | `client.verify_receipt(task_id, criterion, passed=True, evidence_id=evidence_id, details=details)`; then `client.verify_completion(task_id)` only when checking task-level completion |
+| Verify a change | `client.verify_receipt(task_id, criterion, evidence_type=evidence_type, passed=True, evidence_id=evidence_id, details=details)`; then `client.verify_completion(task_id)` only when checking task-level completion |
 | Continue a conversation | `client.continue_conversation(conversation_id, prompt)` |
 | Cancel an asynchronous job | `client.post("/api/async-jobs", {"action": "cancel", "job_id": job_id})` |
 | Resume a task | `client.coord("task_resume", task_id=task_id)` |

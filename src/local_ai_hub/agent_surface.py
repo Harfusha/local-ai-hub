@@ -3,10 +3,14 @@
 This policy does not authorize requests. Existing mode, capability, owner and
 repository checks still run. Diagnostic requests must additionally pass the
 <<<<<<< HEAD
+<<<<<<< HEAD
 desktop's live detailed-diagnostics gate before starting any work.
 =======
 operator-controlled detailed-diagnostics gate before starting any work.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+live detailed-diagnostics gate before starting any work.
+>>>>>>> origin/feat/verified-execution-engine
 """
 from __future__ import annotations
 
@@ -42,10 +46,14 @@ def _is_laya_curation(payload: Mapping[str, Any]) -> bool:
 
 # These operations inspect or experiment with the Hub itself. Repository code
 <<<<<<< HEAD
+<<<<<<< HEAD
 # diagnostics, review/security findings, model inventory and aggregate UI
 =======
 # diagnostics, review/security findings, model inventory and aggregate operational
 >>>>>>> origin/feat/git-change-intelligence
+=======
+# diagnostics, review/security findings, model inventory and aggregate status
+>>>>>>> origin/feat/verified-execution-engine
 # metrics are useful work and deliberately remain outside this set.
 DIAGNOSTIC_HTTP_ROUTES = frozenset({
     ("GET", "/api/doctor"), ("POST", "/api/doctor"),
@@ -61,20 +69,6 @@ DIAGNOSTIC_HTTP_ROUTES = frozenset({
     ("POST", "/api/task/eval_drift"), ("POST", "/api/repo/generate_dataset"),
     ("POST", "/api/agent-state/learning"),
 })
-
-RETIRED_REPO_ACTIONS = frozenset({"context_compile", "verify_receipt", "verify_completion"})
-
-# Disposition history, not compatibility redirects or alternate dispatch paths.
-RETIRED_HTTP_ALIASES = {
-    ("GET", "/api/repo/config"): "/api/project/config",
-    ("GET", "/api/repo_state"): "/api/repo/state",
-    ("GET", "/api/worktrees"): "/api/coord/worktrees",
-    ("GET", "/api/affected_tests"): "/api/repo/affected_tests",
-    ("GET", "/api/topology"): "/api/repo/topology",
-    ("GET", "/api/dead_code"): "/api/repo/dead_code",
-    ("POST", "/api/leases/claim"): "/api/leases/claim_batch",
-}
-
 
 def diagnostic_mcp_operation(tool: str, arguments: Mapping[str, Any]) -> bool:
     action = arguments.get("action", arguments.get("detail", ""))
@@ -108,15 +102,14 @@ def diagnostic_http_operation(method: str, path: str, payload: Mapping[str, Any]
     if (method, path) in DIAGNOSTIC_HTTP_ROUTES:
         return True
     payload = payload or {}
-    # Match the existing HTTP/job dispatcher normalization. This classifies
-    # accepted spellings, without introducing a new alias or acceptance rule.
+    # Classify only the canonical action accepted by the HTTP dispatcher.
     selector = payload.get("action", "")
-    action = selector.strip().lower().replace("-", "_") if isinstance(selector, str) else ""
+    action = selector.strip().lower() if isinstance(selector, str) else ""
     if method == "POST" and path in {"/api/context/pack", "/api/agent-state/context"}:
         return payload.get("include_diagnostics") is True
     if method == "POST" and path == "/api/async-jobs" and action == "submit":
         job_action = payload.get("job_action", "")
-        job_action = job_action.strip().lower().replace("-", "_") if isinstance(job_action, str) else ""
+        job_action = job_action.strip().lower() if isinstance(job_action, str) else ""
         return job_action in DIAGNOSTIC_MCP_ACTIONS["local_ai_task"]
     if method == "POST" and path == "/api/agent-state/tasks":
         return action == "curate_dataset" and not (
@@ -129,9 +122,13 @@ def diagnostics_disabled_response() -> dict[str, Any]:
     return {
         "success": False, "status_code": 409, "error_code": "detailed_diagnostics_disabled",
 <<<<<<< HEAD
+<<<<<<< HEAD
         "error": "Enable detailed diagnostics in Local AI Hub Desktop settings to use this operator diagnostic.",
 =======
         "error": "Enable detailed diagnostics in the desktop app settings to use this operator diagnostic.",
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        "error": "Enable full telemetry mode to use this operator diagnostic.",
+>>>>>>> origin/feat/verified-execution-engine
         "terminal": True, "retryable": False,
     }

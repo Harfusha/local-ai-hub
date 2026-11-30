@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import ipaddress
@@ -112,12 +113,12 @@ def validate_config(data: dict[str, Any]) -> None:
     if not isinstance(data, dict):
         raise ConfigError("configuration root must be a TOML table")
 
-    local_hub = data.get("local_ai_hub", {})
+    local_hub = data.get("local_ai_hub")
     if not isinstance(local_hub, dict):
-        raise ConfigError("[local_ai_hub] must be a TOML table")
-    schema_version = local_hub.get("config_schema_version", 1)
+        raise ConfigError("[local_ai_hub] with config_schema_version = 1 is required; run the Local AI Hub updater")
+    schema_version = local_hub.get("config_schema_version")
     if type(schema_version) is not int or schema_version != 1:
-        raise ConfigError("unsupported config schema version; run the Local AI Hub updater")
+        raise ConfigError("config_schema_version = 1 is required; run the Local AI Hub updater")
 
     if "debug_traces" in data:
         raise ConfigError("[debug_traces] is retired; update Local AI Hub to migrate it into [telemetry]")
@@ -185,6 +186,21 @@ def validate_config(data: dict[str, Any]) -> None:
         _number(agent_state, "max_payload_bytes", minimum=1024, maximum=10 * 1024 * 1024)
         _number(agent_state, "snapshot_interval_events", minimum=1, maximum=10000)
         _number(agent_state, "cleanup_batch_size", minimum=1, maximum=10000)
+        problem_reviewers = agent_state.get("problem_reviewers", {})
+        if not isinstance(problem_reviewers, dict) or len(problem_reviewers) > 64:
+            raise ConfigError("agent_state.problem_reviewers must map at most 64 reviewer IDs to Ed25519 public keys")
+        seen_reviewer_keys: set[bytes] = set()
+        for reviewer_id, encoded_key in problem_reviewers.items():
+            if (not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reviewer_id)
+                    or not isinstance(encoded_key, str)):
+                raise ConfigError("agent_state.problem_reviewers requires canonical reviewer IDs and base64 Ed25519 keys")
+            try:
+                public_key = base64.b64decode(encoded_key, validate=True)
+            except (ValueError, TypeError) as exc:
+                raise ConfigError("agent_state.problem_reviewers contains invalid base64") from exc
+            if len(public_key) != 32 or public_key in seen_reviewer_keys:
+                raise ConfigError("agent_state.problem_reviewers keys must be unique 32-byte Ed25519 keys")
+            seen_reviewer_keys.add(public_key)
 
     from .automation import validate_config as validate_automation_config
     try:
@@ -508,7 +524,11 @@ def _toml_key(key: str) -> str:
 
 
 def _dump_toml_tables(data: dict[str, Any]) -> str:
+<<<<<<< HEAD
     """Serialize the small desktop runtime-override document.
+=======
+    """Serialize the small runtime-override document.
+>>>>>>> origin/feat/verified-execution-engine
 
     This intentionally supports only scalar/list values and nested tables. It is not a
     general TOML writer; the user's primary config file is never rewritten.
@@ -557,8 +577,12 @@ def save_runtime_overrides(
         raise ConfigError("runtime override revision is invalid")
 =======
 def save_runtime_overrides(config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False) -> Path:
+<<<<<<< HEAD
     """Atomically persist desktop-managed overrides without rewriting config.toml."""
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    """Atomically persist operator-managed overrides without rewriting config.toml."""
+>>>>>>> origin/feat/verified-execution-engine
     target = runtime_override_path(config_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_update(target):

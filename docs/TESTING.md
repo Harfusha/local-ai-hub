@@ -15,9 +15,13 @@ retains compiler, SDK, binary provenance and three fresh-process sample records.
 does not enable a production kernel, satisfy whole-indexing adoption, or prove local
 host speedup. See `docs/FINAL_COMPLETION_PLAN.md`.
 
+<<<<<<< HEAD
 Release gate order matches CI. Preserve a live working checkout; use a separate clean release checkout for packaging and run `python tools/release_check.py --strict-tree` there. Do not use `git clean` to prepare a developer checkout. In an installed development checkout, use `python tools/release_check.py --allow-installed`.
 
 During implementation, run only explicit test files or selected markers. Unconstrained pytest collection is blocked for this repository. Run `python -m compileall -q src tools tests` and the configured lint/type checks. After implementation and targeted validation are complete, the full suite is `python -m pytest --run-all --no-cache -q`; then run `python tools/selftest.py`. Do not run the full suite earlier. For post-test checks use `python tools/release_check.py --post-test` on the appropriate working checkout; `--strict-tree` cannot be combined with `--post-test` or `--allow-installed`. Install development dependencies only in the isolated release environment. Build the wheel and source distribution, then install the wheel into a fresh environment and smoke-test its version. The release check rejects local config, runtime databases, generated/cache payloads and internal workspaces. Pytest is configured to fail on resource leaks, unraisable exceptions and unhandled thread exceptions.
+=======
+Release gate order matches CI: start from a clean checkout, run `python tools/release_check.py`, install the development extra with `python -m pip install -e ".[dev]"`, then run `python -m compileall -q src tools tests`, `pyflakes src tools`, `pytest -q`, `python tools/selftest.py`, and `python tools/check_desktop_cutover.py`. Next run `python tools/release_check.py --post-test`; reject tracked mutations, remove expected ignored test/install caches with `git clean -fdX`, and run `python tools/release_check.py` again before packaging. Build the wheel and source distribution, then install the wheel into a fresh environment and smoke-test its version. The release check rejects local config, runtime databases, generated/cache payloads and internal workspaces. Pytest is configured to fail on resource leaks, unraisable exceptions and unhandled thread exceptions. Native desktop source and package inventory are checked by the desktop cutover gate.
+>>>>>>> origin/feat/verified-execution-engine
 
 For a live developer installation that intentionally contains managed runtime state, use `python tools/release_check.py --allow-installed`. This allows only the documented installation/runtime directories and generated payloads; the clean-checkout and CI commands above remain strict.
 
@@ -29,7 +33,11 @@ For every degraded response, assert both: (1) a bounded warning object with a st
 python -m pytest -q tests/test_release_contract.py tests/test_release_runtime.py tests/test_async_coordination_reliability.py tests/test_agent_state_reliability.py
 ```
 
+<<<<<<< HEAD
 Regression tests cover configuration/hardware profiles, setup behavior, repository filtering, external MCP transport/session lifecycle, preprocessing controls, deterministic/security/import analysis, code-index queries, cache recovery/LRU, semantic-cache vector decoding, command policy, bundles including binary embeddings/integrity/path limits, native desktop/bridge behavior, retired dashboard CLI rejection, GCI snapshot/commit flows and a real HTTP subprocess with authentication/body limits/security headers/binary bundle upload.
+=======
+Regression tests cover configuration/hardware profiles, setup behavior, repository filtering, external MCP transport/session lifecycle, preprocessing controls, deterministic/security/import analysis, code-index queries, cache recovery/LRU, semantic-cache vector decoding, command policy, bundles including binary embeddings/integrity/path limits, native desktop controls and a real HTTP subprocess with authentication/body limits/security headers/binary bundle upload.
+>>>>>>> origin/feat/verified-execution-engine
 
 ## Performance probes
 

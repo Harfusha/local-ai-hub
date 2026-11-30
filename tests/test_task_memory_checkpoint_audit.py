@@ -53,7 +53,13 @@ def make_task(tmp_path):
             }
             tasks._task_memory_context = lambda *_args, **_kwargs: memory_snapshot
         task = tasks.create(
-            GoalContract(goal="Fix parser identifier tokenization"),
+            GoalContract(
+                goal="Fix parser identifier tokenization",
+                acceptance_criteria=("checkpoint memory",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "checkpoint memory": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=repository_id, task_id=task_id),
             task_id=task_id, repo_root=str(root),
         )

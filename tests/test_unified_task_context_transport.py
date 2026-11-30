@@ -18,12 +18,17 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))
@@ -31,7 +36,13 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
     coordination_id = resolve_project_context(tmp_path, state_dir).coordination_id
     assert isinstance(coordination_id, str) and coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="compose task and repository context"),
+        GoalContract(
+            goal="compose task and repository context",
+            acceptance_criteria=("task context",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "task context": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=coordination_id, task_id="task-1", session_id="session-1"),
         task_id="task-1",
         actor="agent",

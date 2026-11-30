@@ -35,6 +35,7 @@ def _setup(tmp_path: Path, task_id: str) -> tuple[LocalAIApp, Path, str]:
     config = tmp_path / "hub.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
@@ -42,13 +43,23 @@ def _setup(tmp_path: Path, task_id: str) -> tuple[LocalAIApp, Path, str]:
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
     coordination_id = resolve_project_context(repo, state).coordination_id
     assert isinstance(coordination_id, str) and coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="validate configured lint", acceptance_criteria=("lint",)),
+        GoalContract(
+            goal="validate configured lint",
+            acceptance_criteria=("lint",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "lint": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id=task_id, repository_id=coordination_id),
         task_id=task_id,
         actor="agent",

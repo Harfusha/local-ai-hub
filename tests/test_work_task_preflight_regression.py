@@ -23,7 +23,12 @@ def test_bounded_submit_requires_active_task_but_preserves_idempotent_replay(tmp
         work = app.work_orchestrator
         monkeypatch.setattr(work, "_ensure_workers", lambda: None)
         store = work.verification_store.task_store
-        store.create(GoalContract(goal="change", acceptance_criteria=("tests pass",)),
+        store.create(GoalContract(
+            goal="change", acceptance_criteria=("tests pass",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests pass": {"evidence_type": "test"},
+            }}},
+        ),
                      ScopeContext(task_id="task"), task_id="task", actor="owner", repo_root=str(root))
         payload = {
             "root": str(root), "task": "Update the fixture", "task_id": "task", "work_id": "work-1",
@@ -42,7 +47,12 @@ def test_bounded_submit_requires_active_task_but_preserves_idempotent_replay(tmp
         assert work._row("missing-work") is None
         other_root = tmp_path / "other"
         other_root.mkdir()
-        store.create(GoalContract(goal="other", acceptance_criteria=("tests pass",)),
+        store.create(GoalContract(
+            goal="other", acceptance_criteria=("tests pass",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests pass": {"evidence_type": "test"},
+            }}},
+        ),
                      ScopeContext(task_id="foreign"), task_id="foreign", actor="owner", repo_root=str(other_root))
         store.transition("foreign", TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="foreign-start")
         foreign = work.submit({**payload, "task_id": "foreign", "work_id": "foreign-work"})
@@ -68,7 +78,12 @@ def test_bounded_submit_requires_active_task_but_preserves_idempotent_replay(tmp
         assert replay["success"] is True
         assert replay["work_id"] == "work-1"
 
-        store.create(GoalContract(goal="read", acceptance_criteria=("tests pass",)),
+        store.create(GoalContract(
+            goal="read", acceptance_criteria=("tests pass",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests pass": {"evidence_type": "test"},
+            }}},
+        ),
                      ScopeContext(task_id="read-task"), task_id="read-task", actor="owner", repo_root=str(root))
         read_only = work.submit({**payload, "task_id": "read-task", "work_id": "read-work",
                                  "permissions": {**payload["permissions"], "edit": False}})

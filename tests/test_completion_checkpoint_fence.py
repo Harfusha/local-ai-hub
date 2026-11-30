@@ -13,10 +13,19 @@ def test_completion_rejects_invalid_checkpoint_after_receipt_verification(tmp_pa
     root = tmp_path / "repo"
     root.mkdir()
     task_id = "checkpoint-fence"
-    state_data = {"repo_root": str(root), "repository_revision": "rev-1", "mutation_generation": 1}
+    state_data = {
+        "_agent_task_scope": {"version": 2, "repo_root": str(root)},
+        "repo_root": str(root), "repository_revision": "rev-1", "mutation_generation": 1,
+    }
     task = SimpleNamespace(
         task_id=task_id, owner="owner", context=SimpleNamespace(repository_id=str(root)),
-        contract=GoalContract(goal="checkpoint fence", acceptance_criteria=("tests",)),
+        contract=GoalContract(
+            goal="checkpoint fence",
+            acceptance_criteria=("tests",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests": {"evidence_type": "test"},
+            }}},
+        ),
         checkpoint=TaskCheckpoint(state_data=state_data),
     )
     current = SimpleNamespace(**vars(task))
@@ -59,7 +68,7 @@ def test_completion_rejects_invalid_checkpoint_after_receipt_verification(tmp_pa
                 receipt_id="checkpoint-tests", task_id=key, criterion="tests",
                 owner="owner", evidence_id="checkpoint-test-evidence",
                 repository_revision="rev-1", mutation_generation=1,
-                passed=True,
+                evidence_type="test", passed=True,
             )
             return CompletionResult(key, True, ("tests",), (), (), (receipt,))
 

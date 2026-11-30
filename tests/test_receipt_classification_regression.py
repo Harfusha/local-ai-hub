@@ -19,6 +19,7 @@ class ReceiptClassificationTests(unittest.TestCase):
             return module.evaluate_completion_receipts(
                 "task-1", ["test"], [receipt], owner="owner-1", repository_revision="revision-1",
                 mutation_generation=generation, mapped_receipt_ids={} if mapped is None else mapped, now=2,
+                required_evidence_types={"test": "test"},
             )
 
     def test_rollback_unmapped_generation_is_stale(self):
@@ -36,6 +37,7 @@ class ReceiptClassificationTests(unittest.TestCase):
             result = module.evaluate_completion_receipts(
                 "task-1", ["test"], [self.receipt], owner="owner-1", repository_revision="revision-1",
                 mutation_generation=1, mapped_receipt_ids={}, now=2,
+                required_evidence_types={"test": "test"},
             )
         self.assertFalse(result.complete)
         lookup.assert_not_called()
@@ -61,12 +63,30 @@ class ReceiptClassificationTests(unittest.TestCase):
         result = self.evaluate(self.receipt, mapped={"test": "receipt-1"})
         self.assertTrue(result.complete)
 
+    def test_completion_rejects_undeclared_or_mismatched_evidence_type(self):
+        with patch.object(module, "_receipt_evidence_matches", return_value=True):
+            undeclared = module.evaluate_completion_receipts(
+                "task-1", ["test"], [self.receipt], owner="owner-1",
+                mapped_receipt_ids={"test": "receipt-1"}, now=2,
+            )
+            mismatched = module.evaluate_completion_receipts(
+                "task-1", ["test"], [self.receipt], owner="owner-1",
+                mapped_receipt_ids={"test": "receipt-1"}, now=2,
+                required_evidence_types={"test": "source_review"},
+            )
+        self.assertFalse(undeclared.complete)
+        self.assertEqual(undeclared.unsatisfied_criteria, ("test",))
+        self.assertFalse(mismatched.complete)
+        self.assertEqual(mismatched.unsatisfied_criteria, ("test",))
+
     def test_project_rule_valid_evidence_at_old_revision_is_stale(self):
         with patch.object(module, "_receipt_evidence_matches", return_value=True):
             result = module.evaluate_completion_receipts(
                 "task-1", ["test"], [self.receipt], owner="owner-1", repository_revision="revision-2",
                 mutation_generation=1, mapped_receipt_ids={"test": "receipt-1"}, now=2,
+                configured_commands={"test": "python -m pytest"},
                 verification_rules={"test": ("test",)}, configured_criteria=("test",),
+                required_evidence_types={"test": "test"},
             )
         self.assertFalse(result.complete)
         self.assertEqual(result.stale_criteria, ("test",))
@@ -77,6 +97,7 @@ class ReceiptClassificationTests(unittest.TestCase):
                 "task-1", ["test"], [self.receipt], owner="owner-1", repository_revision="",
                 mutation_generation=1, mapped_receipt_ids={"test": "receipt-1"}, now=2,
                 verification_rules={"test": ("test",)}, configured_criteria=("test",),
+                required_evidence_types={"test": "test"},
             )
         self.assertFalse(result.complete)
         self.assertEqual(result.unsatisfied_criteria, ("test",))

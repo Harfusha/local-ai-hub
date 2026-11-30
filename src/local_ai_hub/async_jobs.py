@@ -340,7 +340,7 @@ class AsyncJobManager:
         return cls._request_id(decoded)
 
     def _can_replay_after_interruption(self, action: Any, payload: Any, attempts: int) -> bool:
-        normalized_action = str(action or "").strip().lower().replace("-", "_")
+        normalized_action = str(action or "").strip().lower()
         attempt_count = int(attempts or 0)
         if normalized_action == "rag_index":
             try:
@@ -633,6 +633,20 @@ class AsyncJobManager:
             )
         return active_jobs > 0
 
+    def active_task_operation_count(self, task_id: str) -> int | None:
+        """Count queued or running jobs explicitly bound to a task."""
+        if type(task_id) is not str or not task_id.strip():
+            return 0
+        try:
+            with closing(self._connect()) as con:
+                row = con.execute(
+                    "SELECT COUNT(*) FROM async_jobs WHERE task_id=? AND state IN ('queued','running')",
+                    (task_id,),
+                ).fetchone()
+        except sqlite3.Error:
+            return None
+        return max(0, int(row[0] or 0))
+
     def _reset_event_for_resume(self, job_id: str) -> None:
         event = self._event(str(job_id))
         event.clear()
@@ -661,7 +675,7 @@ class AsyncJobManager:
         self, action: str, *, job_id: str | None = None
     ) -> Iterator[dict[str, Any] | None]:
         """Admit work under the mode lock, then track it without holding that lock."""
-        action = str(action).strip().lower().replace("-", "_")
+        action = str(action).strip().lower()
         active_token: str | None = None
         context_token = None
         rejection: dict[str, Any] | None = None
@@ -1118,7 +1132,7 @@ class AsyncJobManager:
             return {"success": False, "error": "async job manager is closed", "terminal": True, "retryable": False}
         if not self.enabled:
             return {"success": False, "error": "async jobs disabled", "terminal": True, "retryable": False}
-        action = str(action).strip().lower().replace("-", "_")
+        action = str(action).strip().lower()
         if action not in self.ACTIONS:
             return {"success": False, "error": f"unsupported async task action: {action}", "terminal": True, "retryable": False}
         clean = self._safe_payload(payload)
@@ -1790,6 +1804,7 @@ class AsyncJobManager:
                         criterion=f"async_job:{action}",
                         passed=True,
                         evidence_id=artifact_id,
+                        evidence_type="source_review",
                         details={"job_id": job_id, "action": action},
                     )
                     self.verification_store.record(rcpt)

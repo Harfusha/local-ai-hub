@@ -14,6 +14,16 @@ from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub.swarm import SwarmCoordinator
 
 
+def _task_contract() -> GoalContract:
+    return GoalContract(
+        goal="preserve event order",
+        acceptance_criteria=("live-order",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "live-order": {"evidence_type": "test"},
+        }}},
+    )
+
+
 def _memory_stream_id(scope: AgentScope, scope_id: str, key: str) -> str:
     builder = getattr(agent_memory_module, "_memory_event_stream_id", None)
     if callable(builder):
@@ -105,7 +115,7 @@ def test_task_event_commits_share_append_publish_order_lock(tmp_path, monkeypatc
     stream_id = f"task:{task_id}"
     if task_writer in {"update", "receipt"}:
         tasks.create(
-            GoalContract(goal="preserve event order"),
+            _task_contract(),
             ScopeContext(task_id=task_id),
             task_id=task_id,
         )
@@ -167,7 +177,7 @@ def test_task_event_commits_share_append_publish_order_lock(tmp_path, monkeypatc
         try:
             if task_writer == "create":
                 tasks.create(
-                    GoalContract(goal="preserve event order"),
+                    _task_contract(),
                     ScopeContext(task_id=task_id),
                     task_id=task_id,
                 )

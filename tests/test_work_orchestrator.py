@@ -260,12 +260,35 @@ def init_repo(tmp_path: Path) -> Path:
     return root
 
 
-def owned_verification_context(tmp_path: Path, root: Path, artifacts: FakeArtifacts, task_id: str):
+def owned_verification_context(
+    tmp_path: Path, root: Path, artifacts: FakeArtifacts, task_id: str,
+    *, acceptance_criteria=("work order verified",), evidence_types=None,
+    verified_execution=None,
+):
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     coordination_id = resolve_project_context(str(root), tmp_path / "project-state").coordination_id
+    declared_types = evidence_types or {}
+    execution = {"version": 1, "units": {
+        criterion: {"evidence_type": declared_types.get(criterion, "source_review")}
+        for criterion in acceptance_criteria
+    }}
+    if verified_execution:
+        updates = dict(verified_execution)
+        execution["units"].update(updates.pop("units", {}))
+        execution.update(updates)
+    inventory = execution.get("inventory")
+    if isinstance(inventory, dict):
+        check_types = {item["evidence_type"] for item in execution["units"].values()}
+        if len(check_types) == 1:
+            for check in inventory.get("checks", []):
+                check.setdefault("evidence_type", next(iter(check_types)))
     tasks.create(
-        GoalContract(goal="verified work order", acceptance_criteria=["work order verified"]),
+        GoalContract(
+            goal="verified work order",
+            acceptance_criteria=list(acceptance_criteria),
+            slo_profile={"verified_execution": execution},
+        ),
         ScopeContext(repository_id=coordination_id),
         task_id=task_id,
         actor="work-order-owner",
@@ -274,6 +297,64 @@ def owned_verification_context(tmp_path: Path, root: Path, artifacts: FakeArtifa
     tasks.transition(task_id, TaskStatus.ACTIVE, reason="start bounded work",
                      actor="work-order-owner", idempotency_key="start-bounded-work")
     return VerificationStore(state_store, task_store=tasks, artifact_store=artifacts)
+
+
+def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Path):
+    root = init_repo(tmp_path)
+    patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    artifacts = FakeArtifacts()
+    criterion = "review: a.txt"
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, "scoped-source-review",
+        acceptance_criteria=(criterion,), evidence_types={criterion: "source_review"},
+        verified_execution={"inventory": {
+            "scope": "repository", "resources": ["a.txt"],
+            "checks": [{"name": "review"}],
+        }},
+    )
+
+    class ReviewServices(FakeServices):
+        def second_opinion(self, args):
+            self.verify_calls += 1
+            if "Review exactly one acceptance obligation" in args["question"]:
+                result = {"criterion": criterion, "passed": True, "summary": "scoped review"}
+            else:
+                result = {
+                    "passed": True, "summary": "whole task verified",
+                    "criteria": [{"criterion": criterion, "passed": True}], "risks": [],
+                }
+            return {"success": True, "text": json.dumps(result)}
+
+        def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
+            result = super().repo_diff(root, base, staged, max_tokens)
+            result.update(truncated=False, paths_complete=True)
+            return result
+
+    wo = WorkOrchestrator(
+        config(tmp_path), tmp_path / "state", ReviewServices(patch), None,
+        FakeLeases(), artifacts, verification_store=verification_store,
+    )
+    try:
+        submitted = wo.submit({
+            "root": str(root.resolve()), "task": "change old to new",
+            "task_id": "scoped-source-review", "acceptance_criteria": [criterion],
+            "response_profile": "debug",
+        })
+        result = wait_terminal(wo, submitted["work_id"])
+
+        assert result["status"] == "complete", result
+        source_receipts = [
+            receipt for receipt in result["verification_receipts"]
+            if receipt["evidence_type"] == "source_review"
+        ]
+        assert len(source_receipts) == 1
+        proof = json.loads(artifacts.data[source_receipts[0]["evidence_id"]]["text"])
+        assert proof["criteria"] == [criterion]
+        assert proof["criterion_input_sha256"] == {
+            criterion: {"a.txt": hashlib.sha256((root / "a.txt").read_bytes()).hexdigest()},
+        }
+    finally:
+        wo.close()
 
 
 def wait_terminal(wo: WorkOrchestrator, wid: str, timeout=60):
@@ -662,7 +743,9 @@ def test_work_order_executes_patch_validates_and_handoffs(tmp_path):
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
     artifacts = FakeArtifacts(); services = FakeServices(patch)
     task_id = "work-order-success"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains new",),
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "compact"})
@@ -708,7 +791,10 @@ def test_execute_missing_receipt_preserves_patch_for_primary_review(tmp_path):
 
     artifacts = FakeArtifacts()
     task_id = "work-order-needs-broker-receipt"
-    store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=("pytest suite",), evidence_types={"pytest suite": "test"},
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", Services(), None,
                           FakeLeases(), artifacts, verification_store=store)
     try:
@@ -748,7 +834,9 @@ def test_execute_rejects_ambiguous_validation_without_repair(tmp_path, response)
     services = Services("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
     artifacts = FakeArtifacts()
     task_id = "execute-uncertain-validation"
-    store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    store = owned_verification_context(
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains new",),
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None,
                           FakeLeases(), artifacts, verification_store=store)
     try:
@@ -876,7 +964,10 @@ def test_cancel_after_receipt_collection_preserves_receipts_and_rolls_back(tmp_p
     services = BlockingVerificationServices()
     artifacts = FakeArtifacts()
     task_id = "work-order-cancelled"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=("a.txt contains new",),
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         submitted = wo.submit({
@@ -951,7 +1042,10 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
     services = NoChangeTestServices()
     artifacts = FakeArtifacts()
     task_id = "work-order-final-validation"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id,
+        acceptance_criteria=("pytest suite",), evidence_types={"pytest suite": "test"},
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         submitted = wo.submit({
@@ -1004,7 +1098,9 @@ def test_idle_worker_retires_cleanly_and_can_restart(tmp_path):
     services = FakeServices(patch)
     artifacts = FakeArtifacts()
     task_id = "work-order-restarted-worker"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains new",),
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         wo.worker_idle_seconds = 0.05
@@ -1061,7 +1157,9 @@ def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
     services = BlockingReviewServices(patch)
     artifacts = FakeArtifacts()
     task_id = "work-order-continued"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains new",),
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "debug"})
@@ -1153,7 +1251,9 @@ def test_validation_failure_uses_bounded_repair_then_revalidates(tmp_path):
     services = RepairServices()
     artifacts = FakeArtifacts()
     task_id = "work-order-repair"
-    verification_store = owned_verification_context(tmp_path, root, artifacts, task_id)
+    verification_store = owned_verification_context(
+        tmp_path, root, artifacts, task_id, acceptance_criteria=("a.txt contains fixed",),
+    )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
         sub = wo.submit({"root": str(root.resolve()), "task": "make a.txt fixed", "task_id": task_id, "acceptance_criteria": ["a.txt contains fixed"], "response_profile": "debug"})
@@ -1171,13 +1271,19 @@ def test_work_order_http_post_transport_routes_to_orchestrator(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> origin/feat/verified-execution-engine
         f'''[local_ai_hub]
 config_schema_version = 1
 
 [server]
+<<<<<<< HEAD
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
 bind = "127.0.0.1"
 port = 11435
 state_dir = "{state_dir.as_posix()}"
@@ -1342,6 +1448,9 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
             return SimpleNamespace(
                 task_id=task_id,
                 owner=task_owner,
+                contract=SimpleNamespace(slo_profile={"verified_execution": {"version": 1, "units": {
+                    "a.txt contains new": {"evidence_type": "source_review"},
+                }}}),
                 checkpoint=SimpleNamespace(state_data={
                     "_agent_task_scope": {
                         "version": 4,

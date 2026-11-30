@@ -30,9 +30,9 @@ def _make_index(tmp_path):
 
 
 def test_code_index_budget_configuration_is_bounded():
-    validate_config({"code_index": {"max_index_bytes": 16 * 1024 * 1024}})
+    validate_config({"local_ai_hub": {"config_schema_version": 1}, "code_index": {"max_index_bytes": 16 * 1024 * 1024}})
     with pytest.raises(ConfigError):
-        validate_config({"code_index": {"max_index_bytes": 0}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "code_index": {"max_index_bytes": 0}})
 
 
 def test_write_growth_estimate_covers_measured_trigram_heavy_file(tmp_path, monkeypatch):

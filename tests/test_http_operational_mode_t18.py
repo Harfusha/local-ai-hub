@@ -103,6 +103,7 @@ def test_mode_get_and_admin_post_are_tokenless_for_loopback(monkeypatch) -> None
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_legacy_dashboard_shell_route_is_not_served() -> None:
     handler = _handler("/dashboard")
     handler.do_GET()
@@ -121,6 +122,8 @@ def test_retired_web_path_does_not_serve_a_shell(monkeypatch) -> None:
 >>>>>>> origin/feat/git-change-intelligence
 
 
+=======
+>>>>>>> origin/feat/verified-execution-engine
 def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp_path) -> None:
     class AgentTasks:
         state_store = SimpleNamespace(enabled=True)
@@ -129,10 +132,14 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
             return http_server.TaskPage(total_count=0, active_count=0)
 
 <<<<<<< HEAD
+<<<<<<< HEAD
         def count(self, *_args, **_kwargs):
 =======
         def count(self, status=None, **_kwargs):
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        def count(self, *_args, **_kwargs):
+>>>>>>> origin/feat/verified-execution-engine
             return 0
 
     _install_mode_api(monkeypatch, "gaming")
@@ -152,6 +159,7 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
 
     assert handler.responses == [(200, {
         "success": True, "tasks": [], "total_count": 0, "active_count": 0,
+<<<<<<< HEAD
         "global_total_count": 0, "global_active_count": 0,
         "count_scope": "repository", "root": str(tmp_path),
 <<<<<<< HEAD
@@ -161,6 +169,12 @@ def test_gaming_mode_keeps_read_only_agent_task_route_available(monkeypatch, tmp
         "offset": 0, "limit": 20, "next_offset": 0,
         "has_more": False, "query_truncated": False,
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        "global_total_count": 0, "global_active_count": 0, "count_scope": "repository",
+        "root": str(tmp_path),
+        "offset": 0, "limit": 20, "next_offset": 0, "has_more": False,
+        "query_truncated": False,
+>>>>>>> origin/feat/verified-execution-engine
     })]
 
 
@@ -504,7 +518,7 @@ def test_mode_get_returns_completed_background_unload(monkeypatch) -> None:
         "reason": "all_models_unloaded",
         "unloaded": ["model-a"],
         "remaining": [],
-        "debug": "must not reach dashboard response",
+        "debug": "must not reach status response",
         "in_process_cuda_detached": ["embeddings"],
         "in_process_cuda_release_failed": {"reranker": "TimeoutError", "secret": "must not leak"},
     }
@@ -827,12 +841,15 @@ def test_in_process_cuda_release_timeout_keeps_runtime_unload_incomplete(monkeyp
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_http_server_has_no_legacy_dashboard_html_asset() -> None:
     assert not hasattr(http_server, "DASHBOARD_HTML")
 
 
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
 def test_admin_mode_post_defers_unload_if_inference_active(monkeypatch) -> None:
     unload_calls = []
     # The route drains process-wide request registries when switching modes.

@@ -9,7 +9,12 @@ from unittest.mock import Mock, create_autospec
 
 import pytest
 
-from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.preprocess import (
+    ProjectPreprocessor,
+    _ensure_file_refs_revision_tracking,
+    _NonRetryablePreprocessingError,
+    initialize_fts_rows,
+)
 from local_ai_hub.rag import RAGStore
 from local_ai_hub.services import LocalAIServices
 
@@ -45,16 +50,20 @@ def prep(tmp_path):
             CREATE TABLE file_refs (
                 root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER,
 <<<<<<< HEAD
+<<<<<<< HEAD
                 rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL
                 , centrality_score REAL NOT NULL DEFAULT 0
 =======
                 rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL,
                 centrality_score REAL DEFAULT 0
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL,
+                centrality_score REAL NOT NULL DEFAULT 0
+>>>>>>> origin/feat/verified-execution-engine
             );
             CREATE TABLE file_refs_revision (root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE source_index (root TEXT, path TEXT, content_hash TEXT, text TEXT);
-            CREATE TABLE source_fts (root TEXT, path TEXT, content TEXT);
             CREATE TABLE hot_query_state (
                 root TEXT, query TEXT, revision_hash TEXT, updated_at REAL
             );
@@ -62,13 +71,19 @@ def prep(tmp_path):
                 root TEXT, query TEXT, revision_hash TEXT, capsule_json TEXT, updated_at REAL
             );
         """)
+        initialize_fts_rows(con, allow_create=True)
     return worker
 
 
 def add_pending(prep, root, path):
     with closing(prep._connect()) as con:
         con.execute(
+<<<<<<< HEAD
             "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) VALUES(?,?,?,0,'',0,1,0)",
+=======
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) "
+            "VALUES(?,?,?,0,'',0,1,0)",
+>>>>>>> origin/feat/verified-execution-engine
             (root, path, "current-hash"),
         )
         con.execute("INSERT INTO source_index VALUES(?,?,?,?)", (root, path, "current-hash", "cached text"))
@@ -90,7 +105,12 @@ def add_completed_project(prep, root, workspace="repo-workspace"):
             (root, workspace),
         )
         con.execute(
+<<<<<<< HEAD
             "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) VALUES(?,?,?,0,?,0,1,0)",
+=======
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) "
+            "VALUES(?,?,?,0,?,0,1,0)",
+>>>>>>> origin/feat/verified-execution-engine
             (root, "service.py", "current-hash", "current-hash"),
         )
         con.commit()
@@ -123,7 +143,12 @@ def test_rag_idle_requeues_semantic_paths_missing_from_workspace(prep, tmp_path)
     prep.rag.indexed_paths.return_value = set()
     with closing(prep._connect()) as con:
         con.execute(
+<<<<<<< HEAD
             "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) VALUES(?,?,?,0,?,0,1,0)",
+=======
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) "
+            "VALUES(?,?,?,0,?,0,1,0)",
+>>>>>>> origin/feat/verified-execution-engine
             (root, "service.py", "current-hash", "current-hash"),
         )
         con.commit()
@@ -151,7 +176,12 @@ def test_rag_reconciles_missing_synced_paths_while_other_paths_are_pending(prep,
     add_pending(prep, root, "pending.py")
     with closing(prep._connect()) as con:
         con.execute(
+<<<<<<< HEAD
             "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) VALUES(?,?,?,0,?,0,1,0)",
+=======
+            "INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash,last_accessed_at,size,updated_at) "
+            "VALUES(?,?,?,0,?,0,1,0)",
+>>>>>>> origin/feat/verified-execution-engine
             (root, "service.py", "synced-hash", "synced-hash"),
         )
         con.commit()
@@ -207,6 +237,52 @@ def test_indexing_passes_cached_content_and_cleans_missing_paths(prep, tmp_path,
             prep.rag.remove_paths.assert_called_once_with(workspace="repo-workspace", paths=["module.py"])
             assert con.execute("SELECT COUNT(*) FROM file_refs").fetchone()[0] == 0
             assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 0
+
+
+def test_noncanonical_source_hash_is_invalidated_before_rag_publish(prep, tmp_path):
+    root = str(tmp_path)
+    (tmp_path / "module.py").write_text("actual bytes", encoding="utf-8")
+    add_pending(prep, root, "module.py")
+    prep.repo_tools = Mock()
+    prep.repo_tools._read_snapshot.return_value = (hashlib.sha256(b"actual bytes").hexdigest(), None)
+    prep.rag.index_paths_step.return_value = {"success": True, "processed_paths": []}
+
+    assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
+
+    prep.rag.index_paths_step.assert_not_called()
+    with closing(prep._connect()) as con:
+        assert tuple(con.execute(
+            "SELECT needs_hash,rag_hash FROM file_refs WHERE root=? AND path=?",
+            (root, "module.py"),
+        ).fetchone()) == (1, None)
+        assert con.execute("SELECT COUNT(*) FROM source_index WHERE root=?", (root,)).fetchone()[0] == 0
+
+
+def test_existing_preprocess_state_requires_update_for_missing_revision_tracking(prep):
+    with closing(prep._connect()) as con:
+        con.execute("DROP TABLE file_refs_revision")
+        with pytest.raises(RuntimeError, match="update migration required"):
+            _ensure_file_refs_revision_tracking(con, allow_create=False)
+        assert con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_refs_revision'"
+        ).fetchone() is None
+
+
+def test_rebuild_required_stays_explicit_and_does_not_auto_reindex(prep, tmp_path):
+    root = str(tmp_path)
+    (tmp_path / "module.py").write_text("cached text", encoding="utf-8")
+    add_pending(prep, root, "module.py")
+    prep.rag.index_paths_step.return_value = {
+        "success": False, "error": "embedding_space_rebuild_required",
+        "rebuild_required": True, "retryable": False,
+    }
+
+    with pytest.raises(_NonRetryablePreprocessingError, match="embedding_space_rebuild_required"):
+        prep._step_rag({"root": root, "workspace": "repo-workspace"})
+
+    prep.rag._request_workspace_reindex.assert_not_called()
+    with closing(prep._connect()) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] == ""
 
 
 def test_embedding_space_reindex_selects_already_synced_paths(prep, tmp_path):

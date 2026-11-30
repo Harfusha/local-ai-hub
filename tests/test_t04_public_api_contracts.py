@@ -75,6 +75,8 @@ def test_health_reports_running_and_installed_versions_separately(live_api, monk
 
 
 def test_resolve_imports_get_and_post_share_auto_default(live_api, tmp_path):
+    from urllib.parse import urlencode
+
     app, client = live_api
     calls = []
     root = tmp_path / "repo"
@@ -86,9 +88,11 @@ def test_resolve_imports_get_and_post_share_auto_default(live_api, tmp_path):
 
     app.services.resolve_imports = resolve_imports
 
-    get_result = client.get(f"/api/resolve_imports?root={root}&symbol=Thing")
-    post_result = client.post("/api/resolve_imports", {"root": str(root), "symbol": "Thing"})
+    get_result = client.get("/api/resolve_imports?" + urlencode({"root": str(root), "symbols": "Thing"}))
+    post_result = client.post("/api/resolve_imports", {"root": str(root), "symbols": ["Thing"]})
 
+    assert get_result.get("success") is True, get_result
+    assert post_result.get("success") is True, post_result
     assert get_result["language"] == "auto"
     assert post_result["language"] == "auto"
     assert calls == [(str(root.resolve()), ["Thing"], "auto"), (str(root.resolve()), ["Thing"], "auto")]
@@ -103,6 +107,7 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
 =======
     def proxy(endpoint, payload, *, source, **_kwargs):
@@ -110,6 +115,9 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
 =======
     def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    def proxy(endpoint, payload, *, source, **_kwargs):
+>>>>>>> origin/feat/verified-execution-engine
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "hello"},
                 "prompt_eval_count": 3, "eval_count": 1}
@@ -170,6 +178,7 @@ def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeyp
     seen = []
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, repository_root=None, model_route_requested=False: (
 =======
     monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, **_kwargs: (
@@ -177,6 +186,9 @@ def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeyp
 =======
     monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, repository_root=None, model_route_requested=False: (
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, **_kwargs: (
+>>>>>>> origin/feat/verified-execution-engine
         seen.append((endpoint, payload, source)) or {
             "done": True, "model": model, "message": {"role": "assistant", "content": "ok"},
             "prompt_eval_count": 1, "eval_count": 1,
@@ -240,6 +252,7 @@ def test_chat_completions_sse_is_openai_shaped_and_still_uses_hub_queue(live_api
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
 =======
     def proxy(endpoint, payload, *, source, **_kwargs):
@@ -247,6 +260,9 @@ def test_chat_completions_sse_is_openai_shaped_and_still_uses_hub_queue(live_api
 =======
     def proxy(endpoint, payload, *, source, repository_root=None, model_route_requested=False):
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    def proxy(endpoint, payload, *, source, **_kwargs):
+>>>>>>> origin/feat/verified-execution-engine
         seen.append((endpoint, payload, source))
         return {"done": True, "model": model, "message": {"role": "assistant", "content": "streamed"},
                 "prompt_eval_count": 2, "eval_count": 1}
@@ -309,8 +325,17 @@ def test_task_list_query_filters_contract_and_checkpoint_before_limit(live_api, 
     app, client = live_api
     root = str(tmp_path)
 
+    def contract(goal, criterion):
+        return {
+            "goal": goal,
+            "acceptance_criteria": [criterion],
+            "slo_profile": {"verified_execution": {"version": 1, "units": {
+                criterion: {"evidence_type": "test"},
+            }}},
+        }
+
     matching = client.create_task(
-        {"goal": "goal-needle", "acceptance_criteria": ["criterion-needle"]},
+        contract("goal-needle", "criterion-needle"),
         task_id="query-match",
         root=root,
     )
@@ -327,13 +352,13 @@ def test_task_list_query_filters_contract_and_checkpoint_before_limit(live_api, 
         },
     })
     assert checkpoint["success"] is True
-    unrelated = client.create_task({"goal": "Newest unrelated task"}, task_id="query-other", root=root)
+    unrelated = client.create_task(contract("Newest unrelated task", "unrelated task"), task_id="query-other", root=root)
     assert unrelated["success"] is True
 
     owner_client = type(client)(config_path=str(tmp_path / "config.toml"), auto_start=False)
     owner_client.agent = "distinct-owner"
     try:
-        owner_task = owner_client.create_task({"goal": "Owner-only task"}, task_id="query-owner", root=root)
+        owner_task = owner_client.create_task(contract("Owner-only task", "owner-only task"), task_id="query-owner", root=root)
         assert owner_task["success"] is True
     finally:
         owner_client.close()
@@ -371,8 +396,17 @@ def test_task_list_query_skips_stale_matches_before_limit(live_api):
     from local_ai_hub.sqlite_support import connect_sqlite
 
     app, _client = live_api
-    stale = app.agent_tasks.create(GoalContract(goal="page-needle stale"), ScopeContext(), task_id="stale-match")
-    fresh = app.agent_tasks.create(GoalContract(goal="page-needle fresh"), ScopeContext(), task_id="fresh-match")
+    def contract(goal):
+        return GoalContract(
+            goal=goal,
+            acceptance_criteria=("query pagination",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "query pagination": {"evidence_type": "test"},
+            }}},
+        )
+
+    stale = app.agent_tasks.create(contract("page-needle stale"), ScopeContext(), task_id="stale-match")
+    fresh = app.agent_tasks.create(contract("page-needle fresh"), ScopeContext(), task_id="fresh-match")
     con = connect_sqlite(app.agent_state.db_path)
     try:
         con.execute(

@@ -338,10 +338,14 @@ _GAMING_DRAIN_TIMEOUT_SECONDS = 4.5
 
 # Monitoring/control reads must never appear as workload. Keep this hard safety set
 <<<<<<< HEAD
+<<<<<<< HEAD
 # independent of user config so a UI refresh cannot create immortal active jobs.
 =======
 # independent of user config so a desktop status refresh cannot create immortal active jobs.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+# independent of user config so repeated status reads cannot create immortal active jobs.
+>>>>>>> origin/feat/verified-execution-engine
 MONITOR_PATHS = {
     "/health", "/ready", "/api/live", "/api/live/status",
     "/api/status", "/api/mode", "/api/capabilities", "/api/metrics", "/api/adoption",
@@ -497,7 +501,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/models/manage": "model.manage",
             "/api/mode": "status.read",
             "/api/status": "status.read",
-            "/api/updates": "status.read",
+            "/api/managed-updates": "status.read",
             "/api/repair-priorities": "telemetry.read",
             "/api/telemetry/report": "telemetry.read",
             "/api/telemetry/timeline": "telemetry.read",
@@ -509,6 +513,10 @@ def _http_admin_action(method: str, path: str) -> str | None:
             return "maintenance"
         return {
             "/api/admin/mode": "mode.control",
+<<<<<<< HEAD
+=======
+            "/api/managed-updates": "maintenance",
+>>>>>>> origin/feat/verified-execution-engine
             "/api/bundle/import": "bundle.import",
             "/api/config": "config.write",
             "/api/config/update": "config.write",
@@ -547,7 +555,11 @@ def _apply_live_debug_trace_toggle(app: Any, settings: dict[str, Any]) -> bool:
         return False
     store.enabled = enabled
 
+<<<<<<< HEAD
     # Desktop status is cached for a short interval. Keep its copy of the
+=======
+    # Operator status is cached for a short interval. Keep its copy of the
+>>>>>>> origin/feat/verified-execution-engine
     # live switch coherent so the post-update poll cannot immediately redraw
     # the old value over the server-confirmed setting.
     status_cache = getattr(app, "_live_status_cache", None)
@@ -636,11 +648,11 @@ HTTP_MODE_SAFE_METHOD_REJECTIONS = frozenset({
 
 def _http_mode_action(path: str, payload: Mapping[str, Any] | None = None) -> str:
     if path == "/api/speculative-lint":
-        action = str((payload or {}).get("action", "submit")).strip().lower().replace("-", "_")
+        action = str((payload or {}).get("action", "submit")).strip().lower()
         return "speculative_lint" if action == "submit" else f"speculative_lint_{action}"
     if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action_key = "action" if path == "/api/work-orders" else ("job_action" if "job_action" in (payload or {}) else "action")
-        return str((payload or {}).get(action_key, "submit")).strip().lower().replace("-", "_")
+        return str((payload or {}).get(action_key, "submit")).strip().lower()
     if path == "/api/delegate":
         return "delegate"
     return path.removeprefix("/api/").replace("/", "_").replace("-", "_") or "http_request"
@@ -660,7 +672,7 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
     if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
         action = _http_mode_action(path, payload)
     else:
-        action = str((payload or {}).get("action", "")).strip().lower().replace("-", "_")
+        action = str((payload or {}).get("action", "")).strip().lower()
     if path == "/api/evaluation" and action == "report":
         return "gaming_read"
     if path == "/api/async-jobs" and action in {"status", "wait", "result", "cancel", "retry", "evaluation_report"}:
@@ -1318,7 +1330,7 @@ _AGENT_TASK_ACTIONS = frozenset({
     "claim", "adopt", "repair_session", "projection_restore_preview", "projection_restore",
     "projection_restore_batch_preview", "projection_restore_batch",
 })
-_AGENT_VERIFICATION_ACTIONS = frozenset({"receipt", "completion", "export", "native_receipt", "project_command"})
+_AGENT_VERIFICATION_ACTIONS = frozenset({"receipt", "completion", "export", "history", "native_receipt", "project_command"})
 _AGENT_BLACKBOARD_RETIRED_FIELDS = frozenset({"key", "value", "approver", "sections", "record"})
 
 

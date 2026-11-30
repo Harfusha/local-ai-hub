@@ -20,6 +20,7 @@ def _client(tmp_path):
     config.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
 =======
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
@@ -27,6 +28,9 @@ def _client(tmp_path):
 =======
         "[local_ai_hub]\nconfig_schema_version=1\n"
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+>>>>>>> origin/feat/verified-execution-engine
         "[server]\nport=39123\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
@@ -1037,7 +1041,7 @@ def test_coord_pubsub_adapters_send_canonical_fields_without_numeric_coercion(tm
         root="repo",
         topic="updates",
         message={"state": "ready"},
-        publisher="worker-1",
+        sender="worker-1",
     )
     invalid = client.coord(
         "pubsub_poll",
@@ -1076,7 +1080,7 @@ def test_coord_pubsub_adapters_send_canonical_fields_without_numeric_coercion(tm
                 "root": "repo",
                 "topic": "updates",
                 "message": {"state": "ready"},
-                "publisher": "worker-1",
+                "sender": "worker-1",
             },
         },
         {
@@ -1374,6 +1378,7 @@ def test_continue_conversation_sends_task_over_real_http_and_keeps_transcript(tm
     config.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
 =======
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
@@ -1381,6 +1386,9 @@ def test_continue_conversation_sends_task_over_real_http_and_keeps_transcript(tm
 =======
         f"[local_ai_hub]\nconfig_schema_version=1\n\n"
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+>>>>>>> origin/feat/verified-execution-engine
         f"[server]\nport={server.server_port}\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",

@@ -137,7 +137,13 @@ def test_task_completion_gate_checks_receipt_freshness(tmp_path: Path):
     task_store = TaskStore(state_store=state_store)
     verif_store = VerificationStore(state_store=state_store, task_store=task_store)
 
-    contract = GoalContract(goal="Pass tests", acceptance_criteria=("all_passed",))
+    contract = GoalContract(
+        goal="Pass tests",
+        acceptance_criteria=("all_passed",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "all_passed": {"evidence_type": "test"},
+        }}},
+    )
     context = ScopeContext(task_id="test")
     task = task_store.create(contract=contract, context=context)
     task_store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="k1")
@@ -149,6 +155,8 @@ def test_task_completion_gate_checks_receipt_freshness(tmp_path: Path):
         criterion="all_passed",
         passed=True,
         evidence_id="ev_expired",
+        command_id="cmd-expired",
+        evidence_type="test",
         expires_at=time.time() - 100.0,
     )
     verif_store.record(expired_rcpt)
@@ -209,13 +217,14 @@ def test_blackboard_in_compiled_context(tmp_path: Path):
 
 
 def test_agent_scope_parse_and_contract_reject_aliases():
+    contract = GoalContract(goal="Refactor parser").to_dict()
     for value in ("code", "project", "repo", "workspace", "user", "UNKNOWN_RANDOM"):
         with pytest.raises(ValueError):
             AgentScope.parse(value, default=AgentScope.TASK)
+        invalid = {**contract, "scope": value}
         with pytest.raises(ValueError):
-            GoalContract.from_dict({"goal": "Refactor parser", "scope": value})
-    contract = GoalContract.from_dict({"goal": "Refactor parser", "scope": "task"})
-    assert contract.scope is AgentScope.TASK
+            GoalContract.from_dict(invalid)
+    assert GoalContract.from_dict(contract).scope is AgentScope.TASK
 
 
 def test_lease_claim_auto_resolves_absolute_paths(tmp_path: Path):

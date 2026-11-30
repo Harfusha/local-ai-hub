@@ -169,7 +169,13 @@ def test_task_create_and_resume_keep_global_without_sqlite_repository_memory(tmp
     }
 
     task = tasks.create(
-        GoalContract(goal="Use current repository and owner-global facts"),
+        GoalContract(
+            goal="Use current repository and owner-global facts",
+            acceptance_criteria=("memory isolation",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "memory isolation": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=coordination_id, branch="main", task_id="memory-task"),
         task_id="memory-task",
         repo_root=str(root),

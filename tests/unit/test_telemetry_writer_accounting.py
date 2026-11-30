@@ -138,7 +138,7 @@ def test_report_preserves_stale_cached_summary_detail(tmp_path: Path) -> None:
     assert "cached_summary_data" in report["detail"]["omitted_sections"]
 
 
-def test_dashboard_and_realtime_cache_hits_refresh_writer_status(tmp_path: Path) -> None:
+def test_event_report_and_realtime_cache_hits_refresh_writer_status(tmp_path: Path) -> None:
     store = _store_without_writer(tmp_path)
     with store._stats_lock:
         store._stats.update(attempted=1, accepted=1, queued=1, processed=1, written=1)
@@ -150,16 +150,25 @@ def test_dashboard_and_realtime_cache_hits_refresh_writer_status(tmp_path: Path)
         "scope": "window",
     }
     key = (30, "window")
+<<<<<<< HEAD
     store._report_cache[key] = {"summary": summary}
     store._report_cache_at[key] = time.monotonic()
+=======
+    store._event_report_cache[key] = {"summary": summary}
+    store._event_report_cache_at[key] = time.monotonic()
+>>>>>>> origin/feat/verified-execution-engine
     for index in range(100):
         store._queue.put_nowait(("test", {"index": index}))
     assert store._enqueue("test", {"overflow": True}) is False
 
+<<<<<<< HEAD
     dashboard = store.telemetry_report(30, scope="window")
+=======
+    report = store.cached_event_report(30, scope="window")
+>>>>>>> origin/feat/verified-execution-engine
     live = store.realtime_summary(scope="window")
 
-    assert dashboard["summary"]["summary_cache_stale"] is True
-    assert dashboard["summary"]["detail"]["status"] == "incomplete"
+    assert report["summary"]["summary_cache_stale"] is True
+    assert report["summary"]["detail"]["status"] == "incomplete"
     assert live["summary_cache_stale"] is True
     assert live["detail"]["status"] == "incomplete"

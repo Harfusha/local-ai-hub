@@ -2977,7 +2977,12 @@ def run_benchmark(
             if inference_server_url is not None else ""
         )
         app_config_path.write_text(
+<<<<<<< HEAD
             "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+=======
+            "[local_ai_hub]\n"
+            "config_schema_version = 1\n\n"
+>>>>>>> origin/feat/verified-execution-engine
             "[server]\n"
             'bind = "127.0.0.1"\n'
             "port = 11497\n"
@@ -3278,8 +3283,13 @@ def run_benchmark(
                 if not isinstance(state_fingerprint, str) or not state_fingerprint:
                     return {"success": False}
                 cache_key = cache_stable_hash({
+<<<<<<< HEAD
                     "op": "code-index", "root": canonical_root(repo_root), "state": state_fingerprint,
                     "params": params, "version": 2,
+=======
+                    "op": "code-index", "root": canonical_root(repo_root), "state": state_fingerprint, "params": params,
+                    "version": 2,
+>>>>>>> origin/feat/verified-execution-engine
                 })
                 cached = app.services.repo_cache.get(cache_key)
             except Exception:

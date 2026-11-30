@@ -141,7 +141,8 @@ def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_pat
     root = init_repo(tmp_path)
     artifacts = FakeArtifacts()
     services = Services("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
-    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task")
+    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
+                                               acceptance_criteria=("a.txt contains new",))
     initial_generation = verification.task_store.get("bounded-task").checkpoint.state_data.get("mutation_generation", 0)
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts,
                           verification_store=verification)
@@ -843,7 +844,8 @@ def test_bounded_order_applies_only_allowed_patch_and_runs_only_approved_command
 
     root = init_repo(tmp_path)
     services, artifacts = PlannedCommands(), FakeArtifacts()
-    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task")
+    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
+                                               acceptance_criteria=("a.txt contains new",))
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts,
                           verification_store=verification)
     try:
@@ -900,7 +902,8 @@ def test_bounded_order_rolls_back_ambiguous_validation(tmp_path, response):
     root = init_repo(tmp_path)
     artifacts = FakeArtifacts()
     services = AmbiguousValidation("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
-    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task")
+    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
+                                               acceptance_criteria=("a.txt contains new",))
     cfg = config(tmp_path)
     cfg.setdefault("features", {})["local_diagnostic_dispatch"] = True
     wo = WorkOrchestrator(cfg, tmp_path / "state", services, None, FakeLeases(), artifacts,
@@ -987,7 +990,8 @@ def test_cancel_during_validation_does_not_record_late_receipt(tmp_path, save_ar
 
     artifacts = Artifacts()
     services = LateValidation("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
-    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task")
+    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
+                                               acceptance_criteria=("tests pass",))
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts,
                           verification_store=verification)
     try:
@@ -1596,7 +1600,8 @@ def test_bound_bounded_work_does_not_synthesize_broker_receipt(tmp_path):
 
     root = init_repo(tmp_path)
     artifacts = FakeArtifacts()
-    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task")
+    verification = owned_verification_context(tmp_path, root, artifacts, "bounded-task",
+                                               acceptance_criteria=("tests pass",))
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", NoBrokerReceipt(
         "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"), None, FakeLeases(), artifacts,
         verification_store=verification)
@@ -1704,7 +1709,9 @@ def test_bounded_work_executes_approved_command_through_real_broker(tmp_path, bo
 
     services = BrokerServices()
     artifacts = FakeArtifacts()
-    verification = owned_verification_context(tmp_path, root, artifacts, "agent-task") if bound else None
+    verification = owned_verification_context(
+        tmp_path, root, artifacts, "agent-task", acceptance_criteria=("a.txt contains new",)
+    ) if bound else None
     wo = WorkOrchestrator(cfg, tmp_path / "work-state", services, None, FakeLeases(), artifacts,
                           verification_store=verification)
     broker.set_fencing_lease_store(wo.fencing_store)

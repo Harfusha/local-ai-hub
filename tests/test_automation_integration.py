@@ -103,7 +103,11 @@ def test_actual_http_task_root_binding_and_session_lifecycle(tmp_path):
     state = tmp_path / "state"
     root = tmp_path / "repo"
     root.mkdir()
+<<<<<<< HEAD
     config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n[server]\nstate_dir="{state.as_posix()}"\n[hardware]\nprofile="high"\n[features]\nlocal_automation=true\n[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n[code_intelligence]\nenabled=false\n', encoding="utf-8")
+=======
+    config.write_text(f'[local_ai_hub]\nconfig_schema_version=1\n[server]\nstate_dir="{state.as_posix()}"\n[hardware]\nprofile="high"\n[features]\nlocal_automation=true\n[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n[code_intelligence]\nenabled=false\n', encoding="utf-8")
+>>>>>>> origin/feat/verified-execution-engine
     app = LocalAIApp(str(config))
     calls = []
     class Backend:
@@ -128,7 +132,11 @@ def test_actual_http_task_root_binding_and_session_lifecycle(tmp_path):
             with exc:
                 return json.load(exc)
     try:
-        created = post("/api/agent-state/tasks", {"action": "create", "root": str(root), "contract": {"goal": "HTTP automation fixture", "acceptance_criteria": ["owned fixture"]}})
+        created = post("/api/agent-state/tasks", {"action": "create", "root": str(root), "contract": {
+            "goal": "HTTP automation fixture", "acceptance_criteria": ["owned fixture"],
+            "slo_profile": {"verified_execution": {"version": 1, "profile": "change_review",
+                "units": {"owned fixture": {"dimension": "integration", "evidence_type": "source_review"}}}},
+        }})
         assert created["success"], created
         task = created["task"]["task_id"]
         base = {"root": str(root), "task_id": task}

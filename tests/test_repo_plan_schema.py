@@ -11,6 +11,7 @@ from local_ai_hub.repo_plan.schema_validation import SCHEMA_PATH
 from local_ai_hub.repo_plan.models import (
     PlanLifecycle,
     RepoPlan,
+    RepoPlanTask,
 )
 
 from local_ai_hub.repo_plan.schema_validation import (
@@ -63,6 +64,36 @@ def test_example_plan_valid_and_roundtrip():
     assert json.loads(serialized) == json.loads(raw_bytes.decode("utf-8"))
     # Determinism: serializing again produces identical string
     assert serialize_plan_json(plan.to_dict()) == serialized
+
+
+def test_plan_task_round_trips_verified_execution_graph_metadata():
+    metadata = {
+        "version": 1,
+        "profile": "custom",
+        "units": {
+            "tests": {
+                "dimension": "correctness",
+                "evidence_type": "test",
+                "priority": 80,
+                "depends_on": [],
+            },
+        },
+        "required_dimensions": ["correctness"],
+    }
+    task = RepoPlanTask.from_dict("task_graph", {
+        "title": "Graph contract",
+        "description": "",
+        "kind": "code",
+        "work_status": "planned",
+        "depends_on": [],
+        "clarifications": [],
+        "acceptance_criteria": ["tests"],
+        "next_action": "",
+        "blocker": None,
+        "verified_execution": metadata,
+    })
+
+    assert task.to_dict()["verified_execution"] == metadata
 
 
 def test_reject_duplicate_keys():

@@ -60,10 +60,14 @@ def test_isolated_work_context_reaches_model_prompt(tmp_path, monkeypatch):
     cfg = tmp_path / "isolated.toml"
     cfg.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = " + json.dumps(str(tmp_path / "state"))
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + ("[server]\nstate_dir = " + json.dumps(str(tmp_path / "state"))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        "[local_ai_hub]\nconfig_schema_version = 1\n[server]\nstate_dir = " + json.dumps(str(tmp_path / "state"))
+>>>>>>> origin/feat/verified-execution-engine
         + "\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
         + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
         + "\n[preprocessing]\nenabled = false\n[security]\nallowed_roots = ["

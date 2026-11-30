@@ -27,7 +27,11 @@ def test_service_failure_remains_a_runtime_failure():
     assert outcome == (False, "http_error", True)
 
 
+<<<<<<< HEAD
 def test_retired_v1_not_found_is_a_regular_http_failure():
+=======
+def test_retired_v1_route_404_is_an_http_failure():
+>>>>>>> origin/feat/verified-execution-engine
     outcome = _telemetry_http_outcome(
         404,
         {"success": False, "error": "not found"},
@@ -35,6 +39,16 @@ def test_retired_v1_not_found_is_a_regular_http_failure():
     )
 
     assert outcome == (False, "http_error", True)
+<<<<<<< HEAD
+=======
+
+
+def test_retired_compatibility_outcome_uses_generic_http_cohort():
+    from local_ai_hub.telemetry_aggregates import TelemetryAggregateMixin
+
+    assert TelemetryAggregateMixin._event_cohort("http", "compatibility_404") == "agent_http"
+    assert "compatibility" not in TelemetryAggregateMixin._cohort_summary([])
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_task_failure_with_http_200_is_an_application_error():

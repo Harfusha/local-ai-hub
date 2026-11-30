@@ -1,5 +1,6 @@
-from pathlib import Path
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,10 +11,21 @@ from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.verification_rules import complete_task_with_project_rules
 
 
+def _waiver_contract() -> GoalContract:
+    return GoalContract(
+        goal="Example",
+        acceptance_criteria=("tests pass",),
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "units": {"tests pass": {"evidence_type": "test"}},
+        }},
+    )
+
+
 def test_completion_requires_explicit_operator_waiver(tmp_path: Path) -> None:
     store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
     task = store.create(
-        GoalContract(goal="Example", acceptance_criteria=("tests pass",)),
+        _waiver_contract(),
         ScopeContext(repository_id="example"),
         repo_root=str(tmp_path),
     )
@@ -43,7 +55,7 @@ def test_completion_requires_explicit_operator_waiver(tmp_path: Path) -> None:
 def test_completion_rejects_invalid_waiver(tmp_path: Path, waiver: object) -> None:
     store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
     task = store.create(
-        GoalContract(goal="Example", acceptance_criteria=("tests pass",)),
+        _waiver_contract(),
         ScopeContext(repository_id="example"),
         repo_root=str(tmp_path),
     )
@@ -57,7 +69,7 @@ def test_project_completion_preserves_unverified_result(tmp_path: Path) -> None:
     verification = VerificationStore(store.state_store, task_store=store)
     store.set_verification_store(verification)
     task = store.create(
-        GoalContract(goal="Example", acceptance_criteria=("tests pass",)),
+        _waiver_contract(),
         ScopeContext(repository_id="example"),
         repo_root=str(tmp_path),
     )
@@ -69,6 +81,44 @@ def test_project_completion_preserves_unverified_result(tmp_path: Path) -> None:
     assert completed.status is TaskStatus.COMPLETED
     assert completed.verification_receipts == {}
     assert verification.completion(task.task_id).complete is False
+
+
+def test_project_completion_rejects_migrated_empty_contract_before_preflight(
+    tmp_path: Path,
+) -> None:
+    task = SimpleNamespace(
+        task_id="legacy-task", owner="owner", contract=GoalContract(goal="migrated empty contract"),
+        context=ScopeContext(repository_id="example"),
+        checkpoint=SimpleNamespace(state_data={}), verification_receipts={}, lease_id="", created_at=1.0,
+    )
+    preflight_calls = 0
+
+    def track_preflight(*args, **kwargs):
+        nonlocal preflight_calls
+        preflight_calls += 1
+
+    def reject_complete(*_args, **_kwargs):
+        raise CompletionGateError("criteria required")
+
+    created_event = SimpleNamespace(
+        kind="task.created",
+        payload={"task_id": task.task_id, "checkpoint": {"state_data": {"repo_root": str(tmp_path)}}},
+    )
+    store = SimpleNamespace(
+        state_store=SimpleNamespace(events=lambda **_kwargs: [created_event]),
+        get=lambda _task_id: task,
+        _validate_memory_audit=lambda _task: None,
+        _completion_content_snapshot=lambda _task: None,
+        preflight_completion_response_budget=track_preflight,
+        complete=reject_complete,
+    )
+    verification = SimpleNamespace(task_store=store)
+    with pytest.raises(CompletionGateError):
+        complete_task_with_project_rules(
+            store, verification, task.task_id, root=tmp_path, state_dir=tmp_path,
+            current_revision="revision", actor=task.owner,
+        )
+    assert preflight_calls == 0
 
 
 def test_mcp_forwards_explicit_waiver(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,7 +139,7 @@ def test_mcp_forwards_explicit_waiver(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_waiver_does_not_bypass_pending_fenced_work(tmp_path: Path) -> None:
     store = TaskStore(AgentStateStore(str(tmp_path / "state.db")))
     task = store.create(
-        GoalContract(goal="Example", acceptance_criteria=("tests pass",)),
+        _waiver_contract(),
         ScopeContext(repository_id="example"), repo_root=str(tmp_path),
     )
     pending = replace(task, checkpoint=replace(

@@ -23,6 +23,7 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11502\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
@@ -30,6 +31,11 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
 >>>>>>> origin/feat/git-change-intelligence
         "\n[agent_state]\nenabled = true\n"
         f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n'),
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11502\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n"
+        f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))
@@ -37,6 +43,9 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
         GoalContract(
             goal="route receipt validation",
             acceptance_criteria=("focused test",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "focused test": {"evidence_type": "test"},
+            }}},
         ),
         ScopeContext(
             repository_id=mcp_server.canonical_workspace_id(root),
@@ -77,7 +86,8 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
             urllib.request.urlopen(request)
         result = json.loads(error.value.read().decode("utf-8"))
         assert error.value.code == 400, result
-        assert result["error"] == "passed verification receipt requires evidence_id"
+        assert "evidence_id" in result["error"]
+        assert "non-canonical" in result["error"]
         assert result["terminal"] is True
         assert result["retryable"] is False
     finally:
@@ -103,6 +113,7 @@ def test_http_memory_delete_requires_verified_worktree_scope(tmp_path: Path):
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
@@ -110,6 +121,11 @@ def test_http_memory_delete_requires_verified_worktree_scope(tmp_path: Path):
 >>>>>>> origin/feat/git-change-intelligence
         "\n[agent_state]\nenabled = true\n"
         f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n'),
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n"
+        f'\n[security]\nallowed_roots = ["{Path(root).as_posix()}"]\n')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))

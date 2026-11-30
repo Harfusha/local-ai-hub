@@ -135,6 +135,7 @@ def rebuild_agent_state_projection(
             if not task_id:
                 continue
 <<<<<<< HEAD
+<<<<<<< HEAD
             contract_json = json_dumps(GoalContract.from_dict(payload.get("contract", {})).to_dict())
             checkpoint_data = dict(payload.get("checkpoint", {}))
             checkpoint_data["state_data"] = {
@@ -170,6 +171,24 @@ def rebuild_agent_state_projection(
 =======
             checkpoint_json = json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":"))
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            project_contract = payload["contract"]
+            runtime_contract = GoalContract.from_dict({
+                **project_contract,
+                "scope": "task",
+                "slo_profile": {},
+            }).to_dict()
+            contract_json = json.dumps(runtime_contract, ensure_ascii=False)
+            project_checkpoint = payload["checkpoint"]
+            checkpoint = TaskCheckpoint.from_dict({
+                **project_checkpoint,
+                "evidence_ids": [],
+                "state_data": {
+                    "_agent_task_scope": {"version": 2, "repo_root": str(root)},
+                },
+            }).to_dict()
+            checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
+>>>>>>> origin/feat/verified-execution-engine
             status = payload.get("status", "planned")
             # Canonical project records accept the plan-facing spelling, while
             # the runtime TaskStore uses TaskStatus.ACTIVE.

@@ -46,7 +46,7 @@ def test_tool_accounting_accepts_current_signed_event_shape():
 
 @pytest.mark.parametrize(("path", "payload", "field"), [
     ("/api/code/symbol", {"root": ".", "symbol": ""}, "symbol"),
-    ("/api/code-intelligence/query", {"root": ".", "action": "callers", "query": ""}, "query"),
+    ("/api/code-intelligence/query", {"root": ".", "action": "search", "query": ""}, "query"),
     ("/api/code/diagnostics", {"root": ".", "path": ""}, "path"),
 ])
 def test_code_requests_reject_empty_required_inputs(path, payload, field):
@@ -92,6 +92,7 @@ def test_json_response_records_live_http_completion(monkeypatch):
     handler._common_headers = lambda: None
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     handler._close_trace_context = lambda: None
     handler._send(
         200,
@@ -102,6 +103,12 @@ def test_json_response_records_live_http_completion(monkeypatch):
 =======
     handler._send(200, {"success": True})
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    handler._send(
+        200, {"success": True}, raw_body=b"<html><body>ok</body></html>",
+        content_type="text/html; charset=utf-8",
+    )
+>>>>>>> origin/feat/verified-execution-engine
 
     assert len(events) == 1
     assert events[0]["event_type"] == "http"

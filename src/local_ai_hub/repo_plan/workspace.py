@@ -38,6 +38,14 @@ _UNSET = object()
 _BOARD_DESCRIPTION_MAX_CHARS = 2048
 
 
+def _reject_unverified_execution_completion(task: dict[str, Any]) -> None:
+    if (task.get("verified_execution") is not None
+            and task.get("work_status") in {"done", "completed"}):
+        raise RepoPlanConflictError(
+            "verified execution completion must be projected from Agent OS after receipt validation"
+        )
+
+
 @contextmanager
 def _workspace_storage_lock(storage):
     with _guard_storage_paths(storage):
@@ -416,6 +424,7 @@ class RepoPlanWorkspace:
                 task.setdefault("acceptance_criteria", [])
                 task.setdefault("next_action", "")
                 task.setdefault("blocker", None)
+                _reject_unverified_execution_completion(task)
                 plan_dict["tasks"][tid] = task
         validate_plan_dict(plan_dict, repo_root=self.repo_root)
 
@@ -526,6 +535,8 @@ class RepoPlanWorkspace:
 
         tasks = plan_dict.setdefault("tasks", {})
         task = tasks.get(clean_task_id)
+        if task is not None and work_status is not _UNSET:
+            _reject_unverified_execution_completion({**task, "work_status": work_status})
 
         if task is None:
             # Create new task
@@ -634,6 +645,8 @@ class RepoPlanWorkspace:
         if task_id not in tasks:
             raise RepoPlanNotFoundError(f"Task '{task_id}' not found in plan '{plan_id}'")
 
+        if tasks[task_id].get("verified_execution") is not None:
+            raise RepoPlanConflictError("verified execution obligation cannot be deleted")
         if tasks[task_id].get("work_status") in {"in_progress", "source_ready"}:
             raise RepoPlanConflictError("Cannot delete a task with active or unintegrated source work")
         if tasks[task_id].get("deliveries"):

@@ -393,6 +393,30 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     if diff is None:
         diff = {"success": False, "paths_complete": False, "error": "diff_unavailable"}
     analysis_status = guard.diff_analysis_status(diff)
+    if analysis_status != "complete":
+        return {
+            **base,
+            "success": False,
+            "guarded": True,
+            "delivery_mode": mode,
+            "terminal": True,
+            "retryable": False,
+            "stop_code": "context_diff_incomplete",
+            "analysis_status": analysis_status,
+            "error": "guarded context stopped: repository diff is incomplete",
+            "context": "",
+            "evidence": [],
+            "warnings": [{
+                "severity": "critical",
+                "code": "diff_analysis_incomplete",
+                "message": "repository diff could not be verified as complete",
+                "evidence_ids": [],
+                "affected_paths": list(changed_paths),
+                "recommended_action": "obtain a complete repository diff at the current revision",
+                "requires_approval": True,
+            }],
+            "warning_ids": [],
+        }
     drift_warnings = guard.check_drift(
         request,
         contract,
@@ -424,7 +448,46 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "task_status": "",
             "waiting": False,
         }
+    try:
+        task_status, waiting, approved = self._guard_task_state(request, warnings, revision)
+    except Exception as exc:
+        return {
+            "success": False, "terminal": True, "retryable": False,
+            "stop_code": "context_task_state_unavailable",
+            "error": f"context task state unavailable: {type(exc).__name__}",
+            "context": "", "evidence": [],
+        }
+    if task_status.lower() == "waiting":
+        approved = False
+    if boundary and not approved:
+        warning_payload = [
+            warning.to_dict() if hasattr(warning, "to_dict") else dict(warning)
+            for warning in warnings
+        ]
+        return {
+            **base,
+            "success": False,
+            "guarded": True,
+            "delivery_mode": mode,
+            "terminal": True,
+            "retryable": False,
+            "stop_code": "context_approval_required",
+            "error": "guarded context withheld until boundary approval",
+            "warnings": warning_payload[:24],
+            "analysis_status": analysis_status,
+            "repo_revision": revision,
+            "changed_paths": list(changed_paths),
+            "task_status": task_status,
+            "waiting": waiting,
+            "requires_approval": True,
+            "decision_recorded": False,
+            "decision_persisted": False,
+            "context": "",
+            "evidence": [],
+            "evidence_ids": [],
+        }
     relevance = self._adaptive_relevance(request, evidence, revision, memory_revision)
+    critic_result = self._semantic_critic(request, evidence, revision)
     retrieval_report = dict(base.get("retrieval") or {})
     backend_states = dict(retrieval_report.get("backend_states") or {})
     model_state = (
@@ -433,7 +496,17 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         else "degraded"
     )
     backend_states["local_model"] = model_state
+    backend_states["semantic_critic"] = (
+        "used" if critic_result.get("success")
+        else "skipped" if critic_result.get("skipped")
+        else "degraded"
+    )
     retrieval_report["backend_states"] = dict(sorted(backend_states.items()))
+    if critic_result.get("success") is True:
+        retrieval_report["semantic_critic_identity"] = {
+            "reviewer_identity": critic_result.get("reviewer_identity", ""),
+            "identity_verified": critic_result.get("identity_verified") is True,
+        }
     retrieval_report["used_backends"] = sorted(name for name, state in backend_states.items() if state == "used")
     retrieval_report["skipped_backends"] = sorted(name for name, state in backend_states.items() if state == "skipped")
     retrieval_report["degraded_backends"] = sorted(name for name, state in backend_states.items() if state == "degraded")
@@ -450,7 +523,13 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             if severity is None and isinstance(warning, dict):
                 severity = warning.get("severity", "warning")
             metric("warning", severity=str(severity or "warning"))
-    model_warnings = tuple(relevance.get("warnings", ()))[:24] if isinstance(relevance, dict) else ()
+    critic_warnings = tuple(
+        warning.to_dict() if callable(getattr(warning, "to_dict", None)) else warning
+        for warning in critic_result.get("warnings", ())
+    )
+    model_warnings = (
+        tuple(relevance.get("warnings", ())) + critic_warnings
+    )[:24] if isinstance(relevance, dict) else critic_warnings[:24]
     pack = AdaptiveContextPack(
         contract=contract,
         reuse_candidates=candidates,
@@ -484,6 +563,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "stop_code": "context_decision_persistence_failed",
             "error": "context decision could not be persisted", "context": "", "evidence": [],
         }
+<<<<<<< HEAD
     try:
         task_status, waiting, task_approved = self._guard_task_state(request, warnings, revision)
     except Exception as exc:
@@ -496,6 +576,8 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     approved = self._guard_truthy(request.approval) or task_approved
     if str(task_status).lower() == "waiting":
         approved = False
+=======
+>>>>>>> origin/feat/verified-execution-engine
     result = dict(base)
     result.update({
         "query": request.query,

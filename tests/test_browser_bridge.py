@@ -30,6 +30,7 @@ PNG_DATA = base64.b64encode(b"png-fixture").decode("ascii")
 
 def config() -> dict:
     return {
+        "local_ai_hub": {"config_schema_version": 1},
         "browser_bridge": {
             "enabled": True,
             "allowed_origins": ["chrome-extension://fixture"],
@@ -669,12 +670,12 @@ def test_capture_artifacts_are_bundled_and_network_is_metadata_only() -> None:
 
 
 def test_browser_bridge_config_validates_bounds_without_becoming_required() -> None:
-    validate_config({"server": {"port": 11435}})
+    validate_config({"local_ai_hub": {"config_schema_version": 1}, "server": {"port": 11435}})
     validate_config({"server": {"port": 11435}, **config()})
     with pytest.raises(ConfigError, match="allowed_origins"):
-        validate_config({"server": {"port": 11435}, "browser_bridge": {"allowed_origins": "not-a-list"}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "server": {"port": 11435}, "browser_bridge": {"allowed_origins": "not-a-list"}})
     with pytest.raises(ConfigError, match="exact origins"):
-        validate_config({"server": {"port": 11435}, "browser_bridge": {"allowed_origins": ["chrome-extension://*"]}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "server": {"port": 11435}, "browser_bridge": {"allowed_origins": ["chrome-extension://*"]}})
 
 
 def test_extension_is_explicit_current_tab_only_and_does_not_mutate_pages() -> None:

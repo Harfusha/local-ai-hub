@@ -433,6 +433,7 @@ def _agent_output(
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     return result if source_slice else services_module._reconcile_existing_budget(result) or result
 =======
     if isinstance(result, dict):
@@ -461,6 +462,17 @@ def _agent_output(
         projected.update(recovery_fields)
     return projected
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
+            and isinstance(value, dict) and isinstance(result, dict)):
+        result.update({
+            key: value[key]
+            for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
+            if key in value
+        })
+
+    return services_module._reconcile_existing_budget(result) or result
+>>>>>>> origin/feat/verified-execution-engine
 
 def _instrumented_tool(services_module: Any = None):
     if services_module is None:
@@ -592,6 +604,7 @@ def _instrumented_tool(services_module: Any = None):
             except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
 <<<<<<< HEAD
+<<<<<<< HEAD
                 failure_reason = services_module._adoption_reason(exc)
                 services_module._record_adoption(
                     fn.__name__, arguments, None, duration_ms,
@@ -600,6 +613,9 @@ def _instrumented_tool(services_module: Any = None):
 =======
                 services_module._record_adoption(fn.__name__, arguments, None, duration_ms, failed=True, failure=exc, event_id=call_event_id)
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                services_module._record_adoption(fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id)
+>>>>>>> origin/feat/verified-execution-engine
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},

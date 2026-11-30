@@ -287,16 +287,17 @@ class PreprocessStorageMixin:
                 );
                 """
             )
-            services_module.initialize_fts_rows(con)
-            services_module._ensure_file_refs_revision_tracking(con)
+            services_module.initialize_fts_rows(
+                con, allow_create=not getattr(self, "_preprocess_db_preexisting", False),
+            )
+            services_module._ensure_file_refs_revision_tracking(
+                con, allow_create=not getattr(self, "_preprocess_db_preexisting", False),
+            )
             enrichment_columns = {
                 row[1] for row in con.execute("PRAGMA table_info(file_card_enrichment)").fetchall()
             }
             if "claim_id" not in enrichment_columns:
-                try:
-                    con.execute("ALTER TABLE file_card_enrichment ADD COLUMN claim_id TEXT")
-                except services_module.sqlite3.OperationalError:
-                    pass
+                raise RuntimeError("preprocessing update migration required: missing file-card claim_id")
             con.commit()
 
     def _invalidate_rag_sync_state(self) -> None:

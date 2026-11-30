@@ -606,7 +606,13 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     target = tmp_path / "rollback-target.txt"
     target.write_text("baseline", encoding="utf-8")
     tasks.create(
-        GoalContract(goal="exercise rollback"),
+        GoalContract(
+            goal="exercise rollback",
+            acceptance_criteria=("rollback",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "rollback": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(
             repository_id=mcp_server.canonical_workspace_id(str(tmp_path.resolve())),
             task_id=task_id,
@@ -928,16 +934,16 @@ def test_local_ai_coord_pubsub_poll_forwards_topic_and_cursor(monkeypatch, tmp_p
     }]
 
 
-def test_local_ai_coord_pubsub_publish_forwards_topic_message_and_publisher(monkeypatch, tmp_path):
+def test_local_ai_coord_pubsub_publish_forwards_topic_message_and_sender(monkeypatch, tmp_path):
     root = str(tmp_path.resolve())
     message = {"state": "ready", "revision": "r8"}
     backend = _prepare_coord_rpc(monkeypatch)
-    result = mcp_server.local_ai_coord(action='pubsub_publish', root=root, topic="build-status", message=message, publisher="worker-2")
+    result = mcp_server.local_ai_coord(action='pubsub_publish', root=root, topic="build-status", message=message, sender="worker-2")
     assert result["success"] is True
     calls = backend.calls
     assert calls == [{
         "action": "pubsub_publish", "topic": "build-status", "message": message,
-        "publisher": "worker-2", "root": root,
+        "sender": "worker-2", "root": root,
     }]
 
 

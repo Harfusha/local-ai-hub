@@ -32,6 +32,7 @@ def test_init_workspace(tmp_path):
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_concurrent_workspace_initialization_publishes_one_project_identity(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     import json
@@ -116,6 +117,8 @@ def test_independent_processes_initialize_one_project_identity(tmp_path):
 >>>>>>> origin/feat/git-change-intelligence
 
 
+=======
+>>>>>>> origin/feat/verified-execution-engine
 @pytest.mark.parametrize("selected_plan", ["", "plan_bad"])
 def test_board_reports_unreadable_plan_instead_of_silent_empty_result(workspace, selected_plan):
     _root, ws = workspace
@@ -257,6 +260,85 @@ def test_task_operations_in_workspace(workspace):
 
     plan_now = ws.get_plan("plan_tasks")
     assert "task_1" not in plan_now["plan"]["tasks"]
+
+
+@pytest.mark.parametrize("status", ["done", "completed"])
+def test_plan_edit_cannot_complete_verified_execution_task(workspace, status):
+    _root, ws = workspace
+    from local_ai_hub.verified_execution import normalize_execution
+
+    criteria = ["review contract"]
+    graph = normalize_execution(criteria, {
+        "version": 1,
+        "profile": "custom",
+        "required_dimensions": ["contract"],
+        "units": {criteria[0]: {"dimension": "contract", "evidence_type": "source_review"}},
+    })
+    created = ws.create_plan(
+        "plan_vee", "Verified work", tasks={"task_vee": {
+            "title": "Review contract", "description": "", "kind": "code",
+            "work_status": "planned", "depends_on": [], "clarifications": [],
+            "acceptance_criteria": criteria, "next_action": "review", "blocker": None,
+            "verified_execution": graph,
+        }},
+    )
+
+    with pytest.raises(RepoPlanConflictError, match="verified execution completion"):
+        ws.edit_task("plan_vee", "task_vee", work_status=status,
+                     expected_revision=created["file_revision"])
+
+    current = ws.get_plan("plan_vee")
+    assert current["plan"]["tasks"]["task_vee"]["work_status"] == "planned"
+
+
+def test_plan_creation_cannot_import_completed_verified_execution_task(workspace):
+    _root, ws = workspace
+    from local_ai_hub.verified_execution import normalize_execution
+
+    criteria = ["review contract"]
+    graph = normalize_execution(criteria, {
+        "version": 1,
+        "profile": "custom",
+        "required_dimensions": ["contract"],
+        "units": {criteria[0]: {"dimension": "contract", "evidence_type": "source_review"}},
+    })
+    with pytest.raises(RepoPlanConflictError, match="verified execution completion"):
+        ws.create_plan(
+            "plan_vee_import", "Verified work", tasks={"task_vee": {
+                "title": "Review contract", "description": "", "kind": "code",
+                "work_status": "done", "depends_on": [], "clarifications": [],
+                "acceptance_criteria": criteria, "next_action": "review", "blocker": None,
+                "verified_execution": graph,
+            }},
+        )
+    assert not (ws.plans_dir / "plan_vee_import.plan.json").exists()
+
+
+def test_plan_delete_cannot_remove_verified_execution_obligation(workspace):
+    _root, ws = workspace
+    from local_ai_hub.verified_execution import normalize_execution
+
+    criteria = ["review contract"]
+    graph = normalize_execution(criteria, {
+        "version": 1,
+        "profile": "custom",
+        "required_dimensions": ["contract"],
+        "units": {criteria[0]: {"dimension": "contract", "evidence_type": "source_review"}},
+    })
+    created = ws.create_plan(
+        "plan_vee_delete", "Verified work", tasks={"task_vee": {
+            "title": "Review contract", "description": "", "kind": "code",
+            "work_status": "planned", "depends_on": [], "clarifications": [],
+            "acceptance_criteria": criteria, "next_action": "review", "blocker": None,
+            "verified_execution": graph,
+        }},
+    )
+
+    with pytest.raises(RepoPlanConflictError, match="verified execution obligation cannot be deleted"):
+        ws.delete_task("plan_vee_delete", "task_vee", expected_revision=created["file_revision"])
+
+    current = ws.get_plan("plan_vee_delete")
+    assert "task_vee" in current["plan"]["tasks"]
 
 
 def test_kanban_board_view(workspace):

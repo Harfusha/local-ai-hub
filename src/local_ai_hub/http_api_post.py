@@ -158,7 +158,7 @@ class HttpPostHelpersMixin:
     def _handle_post_work_orders(self, payload: Any) -> None:
         if not getattr(services_module.APP, "work_orchestrator", None) or not services_module.APP.work_orchestrator.enabled:
             self._send(403, {"success": False, "unsupported": True, "error": "work orchestrator is disabled", "terminal": True}); return
-        action = str(payload.get("action", "submit")).strip().lower().replace("-", "_")
+        action = str(payload.get("action", "submit")).strip().lower()
         work_id = str(payload.get("work_id", "")).strip()
 
         def send_work_result(result: Any) -> None:
@@ -188,7 +188,7 @@ class HttpPostHelpersMixin:
         self._send(400, {"success": False, "error": "unknown work-order action", "terminal": True}); return
 
     def _handle_post_async_jobs(self, payload: Any) -> None:
-        action = str(payload.get("action", "")).strip().lower().replace("-", "_")
+        action = str(payload.get("action", "")).strip().lower()
         if action == "submit":
             if bool(payload.get("conversation", False)):
                 self._send(400, {"success": False, "error": "conversations require delivery=sync", "terminal": True, "retryable": False}); return
@@ -200,10 +200,9 @@ class HttpPostHelpersMixin:
                     "terminal": True,
                     "retryable": False,
                 }); return
-            job_action = raw_job_action.strip()
+            job_action = raw_job_action.strip().lower()
             supported_actions = getattr(services_module.APP.async_jobs, "ACTIONS", None)
-            normalized_job_action = job_action.lower().replace("-", "_")
-            if isinstance(supported_actions, (set, frozenset)) and normalized_job_action not in supported_actions:
+            if not isinstance(supported_actions, (set, frozenset)) or job_action not in supported_actions:
                 self._send(400, {
                     "success": False,
                     "error": "unsupported async task action",
@@ -531,6 +530,7 @@ class HttpPostHelpersMixin:
                 value.strip().lower() in {"0", "false", "no"}
                 for value in query.get("light", []) if isinstance(value, str)
             )
+<<<<<<< HEAD
         detail_enabled = (
             services_module.detailed_diagnostics_enabled(
                 config, store=getattr(services_module.APP, "debug_traces", None),
@@ -543,6 +543,15 @@ class HttpPostHelpersMixin:
                 or services_module.agent_diagnostics_enabled(config, {})
             )
         )
+=======
+        trace_store = getattr(services_module.APP, "debug_traces", None)
+        if explicit_detail_request:
+            detail_enabled = services_module.detailed_diagnostics_enabled(config, store=trace_store)
+        else:
+            detail_enabled = services_module.agent_diagnostics_enabled(config, {}) or getattr(
+                trace_store, "enabled", False
+            ) is True
+>>>>>>> origin/feat/verified-execution-engine
         wire_data = (
             services_module.project_status_response(data, enabled=detail_enabled)
             if response_path in {"/api/status", "/api/live/status"}

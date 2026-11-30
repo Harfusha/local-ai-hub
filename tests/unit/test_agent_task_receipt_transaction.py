@@ -13,6 +13,16 @@ from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
+def _contract(goal: str) -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=("criterion",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "criterion": {"evidence_type": "test"},
+        }}},
+    )
+
+
 def test_task_projection_writes_keep_filesystem_io_outside_sqlite_transactions(
     tmp_path, monkeypatch
 ):
@@ -45,7 +55,7 @@ def test_task_projection_writes_keep_filesystem_io_outside_sqlite_transactions(
         monkeypatch.setattr(Path, name, _guarded)
 
     store.create(
-        GoalContract(goal="Create safely", acceptance_criteria=("criterion",)),
+        _contract("Create safely"),
         ScopeContext(repository_id="repo-1", task_id=task_id),
         task_id=task_id,
     )
@@ -67,7 +77,7 @@ def test_task_projection_write_timeout_rolls_back_slow_index_work(
     task_id = f"task-slow-{operation}"
     if operation == "update":
         store.create(
-            GoalContract(goal="Update safely", acceptance_criteria=("criterion",)),
+            _contract("Update safely"),
             ScopeContext(repository_id="repo-1", task_id=task_id),
             task_id=task_id,
             actor="initial-owner",
@@ -84,7 +94,7 @@ def test_task_projection_write_timeout_rolls_back_slow_index_work(
     with pytest.raises(TimeoutError, match="duration budget"):
         if operation == "create":
             store.create(
-                GoalContract(goal="Create safely", acceptance_criteria=("criterion",)),
+                _contract("Create safely"),
                 ScopeContext(repository_id="repo-1", task_id=task_id),
                 task_id=task_id,
             )
@@ -114,7 +124,7 @@ def test_receipt_projection_and_event_roll_back_when_transaction_budget_expires(
     store = TaskStore(state_store)
     task_id = "task-receipt-rollback"
     store.create(
-        GoalContract(goal="Record proof", acceptance_criteria=("criterion",)),
+        _contract("Record proof"),
         ScopeContext(repository_id="repo-1", task_id=task_id),
         task_id=task_id,
     )
@@ -138,7 +148,7 @@ def test_task_creation_rolls_back_when_transaction_budget_expires(tmp_path, monk
     monkeypatch.setattr(agent_tasks, "write_transaction", expired_sqlite_transaction, raising=False)
     with pytest.raises(TimeoutError, match="duration budget"):
         store.create(
-            GoalContract(goal="Create safely", acceptance_criteria=("criterion",)),
+            _contract("Create safely"),
             ScopeContext(repository_id="repo-1", task_id=task_id),
             task_id=task_id,
         )
@@ -150,7 +160,7 @@ def test_task_creation_rolls_back_when_transaction_budget_expires(tmp_path, monk
 def test_task_create_idempotent_replay_leaves_commit_to_transaction_owner(tmp_path):
     state_store = AgentStateStore(tmp_path / "state.sqlite3")
     store = TaskStore(state_store)
-    contract = GoalContract(goal="Replay safely", acceptance_criteria=("criterion",))
+    contract = _contract("Replay safely")
     context = ScopeContext(repository_id="repo-1", task_id="task-create-replay")
 
     first = store.create(
@@ -168,7 +178,7 @@ def test_task_update_rolls_back_when_transaction_budget_expires(tmp_path, monkey
     store = TaskStore(state_store)
     task_id = "task-update-rollback"
     store.create(
-        GoalContract(goal="Update safely", acceptance_criteria=("criterion",)),
+        _contract("Update safely"),
         ScopeContext(repository_id="repo-1", task_id=task_id),
         task_id=task_id,
     )
@@ -195,7 +205,7 @@ def test_projection_save_rolls_back_when_transaction_budget_expires(tmp_path, mo
     store = TaskStore(state_store)
     task_id = "task-projection-rollback"
     current = store.create(
-        GoalContract(goal="Save safely", acceptance_criteria=("criterion",)),
+        _contract("Save safely"),
         ScopeContext(repository_id="repo-1", task_id=task_id),
         task_id=task_id,
     )
@@ -214,7 +224,7 @@ def test_same_transition_replay_aborts_when_transaction_budget_expires(tmp_path,
     store = TaskStore(state_store)
     task_id = "task-replay-timeout"
     store.create(
-        GoalContract(goal="Replay safely", acceptance_criteria=("criterion",)),
+        _contract("Replay safely"),
         ScopeContext(repository_id="repo-1", task_id=task_id),
         task_id=task_id,
     )

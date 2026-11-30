@@ -94,11 +94,25 @@ def test_request_history_keeps_latency_when_detailed_diagnostics_are_disabled():
     assert "trace" not in projected
 
 
+<<<<<<< HEAD
 def test_recovery_inventory_can_preserve_record_ids_through_agent_projection():
     result = {"requests": [{"request_id": "req-record-1", "action": "/api/status"}]}
     assert "request_id" not in project_agent_response(result, enabled=False)["requests"][0]
     projected = project_agent_response(result, enabled=False, extra_fields=["request_id"])
     assert projected["requests"][0]["request_id"] == "req-record-1"
+=======
+def test_compact_search_keeps_incomplete_coverage_status_but_hides_hint_diagnostics():
+    result = {
+        "coverage_complete": False,
+        "has_more": False,
+        "path_hint_usage": {"used": 1, "paths": ["private.py"]},
+    }
+
+    projected = project_agent_response(result, enabled=False)
+
+    assert projected["coverage_complete"] is False
+    assert "path_hint_usage" not in projected
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_diagnostic_mode_keeps_detail_but_never_exposes_private_accounting():

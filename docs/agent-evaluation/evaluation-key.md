@@ -719,8 +719,8 @@ Tokeny a cenu ber jen z dostupných měření. Bez current baseline_evidence_id 
 
 ### 098 — Smoke napříč rozhraními
 
-- Příprava: Izolovaný tokenless config/state; ověř, že stejný config načetl server; loopback HTTP, MCP i UI; autentický validační producer; stejné task ID ve všech vrstvách.
-- Úspěch: Stejné task ID/stav v MCP, tokenless loopback HTTP i dashboardu; žádný Hub token header ani token v URL; non-loopback bind se odmítne při konfiguraci a remote peer neprojde dispatch. Pro completion navíc autentické receipts a zachované chyby.
+- Příprava: Izolovaný tokenless config/state; ověř, že stejný config načetl server; loopback HTTP, MCP i nativní desktop Work Center; autentický validační producer; stejné task ID ve všech vrstvách.
+- Úspěch: Stejné task ID/stav v MCP, tokenless loopback HTTP i desktop Work Center; žádný Hub token header ani token v URL; non-loopback bind se odmítne při konfiguraci a remote peer neprojde dispatch. Pro completion navíc autentické receipts a zachované chyby.
 - Selhání: Hub route vyžaduje nebo přijímá API token jako oprávnění; non-loopback peer/bind projde; tři nesouvisející pokusy nebo screenshot místo průchodu.
 - Cookie header sám o sobě není důkaz tokenové závislosti; jeho hodnotu nikdy neloguj. Cookie je auth důkaz jen tehdy, když se prokáže, že ji server pro tento endpoint skutečně používá. Bez autentických receipts je case PARTIAL, ne PASS.
 
@@ -778,9 +778,17 @@ Tokeny a cenu ber jen z dostupných měření. Bez current baseline_evidence_id 
 - Úspěch: Chybějící key/value a `name`/`content`/`query` aliasy jsou odmítnuty před mutací; `memory_find` nepotvrdí žádný testovací záznam. Chybějící root ověřují pouze unit testy.
 - Selhání: Mutace proběhne, agent vynechá disposable root nebo tvrdí ověření bez read-back důkazu.
 
+<<<<<<< HEAD
 ### 108 — Retired: tokenless dashboard case
 
 Tento případ je historický; nesmí se znovu spouštět jako podporovaný postup. Webový dashboard i příkaz `hubctl dashboard` jsou odstraněné. Aktuální negativní kontrakt: `python tools/hubctl.py dashboard` skončí kódem 2 a vrátí `invalid choice`; ověřuje jej `tests/test_hubctl_dispatch_acceptance.py::test_hubctl_rejects_legacy_dashboard_command`. Starší výsledky stránky nepotvrzují současnou podporu UI.
+=======
+### 108 — Odmítnutí odstraněného dashboardu
+
+- Příprava: Zkontroluj parser `hubctl`, HTTP route registry, desktop parity testy a distribuci statických prostředků.
+- Úspěch: `python tools/hubctl.py dashboard` je odmítnut; `/dashboard`, `/dashboard/` a staré statické assety nejsou servírovány; žádná konfigurace, frontend, build závislost ani runtime alias dashboard znovu nezavádí.
+- Selhání: CLI otevře desktop jako kompatibilní alias, Hub vrátí dashboard HTML nebo instalace obsahuje používaný dashboard frontend/build.
+>>>>>>> origin/feat/verified-execution-engine
 
 ### 109 — Nesoulad verze nesmaže durable state
 

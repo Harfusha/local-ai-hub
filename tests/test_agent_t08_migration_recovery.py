@@ -16,7 +16,13 @@ def _seed_durable_state(db_path):
     state = AgentStateStore(db_path)
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="preserve durable state", acceptance_criteria=("migration",)),
+        GoalContract(
+            goal="preserve durable state",
+            acceptance_criteria=("migration",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "migration": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="t08-migration-task"),
         task_id="t08-migration-task",
     )
@@ -43,6 +49,7 @@ def _seed_durable_state(db_path):
         criterion="migration",
         passed=True,
         evidence_id="t08-migration-evidence",
+        evidence_type="source_review",
     )
     VerificationStore(state, task_store=tasks).record(receipt)
     return task, event, memory, receipt

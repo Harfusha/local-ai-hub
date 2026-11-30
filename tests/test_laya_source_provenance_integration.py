@@ -102,8 +102,25 @@ def test_laya_runtime_decision_uses_existing_metadata_telemetry():
     app._record_laya_runtime_decision(request, decision)
 
     assert calls == [(
+<<<<<<< HEAD
         metadata,
         {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1", "provider_label": "generic_mcp"},
+=======
+        {
+            **metadata,
+            "provider_label": "generic_mcp",
+            "baseline_available": False,
+            "baseline_match": None,
+            "runtime_latency_ms": None,
+            "inference_latency_ms": None,
+            "queue_wait_ms": None,
+            "backend": None,
+            "fallback_used": None,
+            "fallback_reason": None,
+        },
+        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1",
+         "provider_label": "generic_mcp"},
+>>>>>>> origin/feat/verified-execution-engine
     )]
     assert calls[0][0]["provider_label"] == "generic_mcp"
 
@@ -371,7 +388,7 @@ def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capt
     app._record_laya_capture_observation = lambda *_args, **_kwargs: True
 
     class Adapter:
-        def evaluate_context_source(self, request, _evidence, **kwargs):
+        def evaluate_decision(self, request, _evidence, **kwargs):
             decision = SimpleNamespace(
                 success=True, status=SimpleNamespace(value="success"), suggestion="indexed",
                 reason_codes=("EVIDENCE_SUFFICIENT",),

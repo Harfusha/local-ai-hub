@@ -27,6 +27,7 @@ def _live_api_resources(tmp_path, monkeypatch):
         config = tmp_path / "config.toml"
         config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
             '[local_ai_hub]\nconfig_schema_version = 1\n\n'
             f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
             f'state_dir = "{(tmp_path / "state").as_posix()}"\n',
@@ -34,6 +35,10 @@ def _live_api_resources(tmp_path, monkeypatch):
             '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
             f'state_dir = "{(tmp_path / "state").as_posix()}"\n'),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
+            f'state_dir = "{(tmp_path / "state").as_posix()}"\n')),
+>>>>>>> origin/feat/verified-execution-engine
             encoding="utf-8",
         )
         app = LocalAIApp(str(config))
@@ -63,6 +68,8 @@ def _live_api_resources(tmp_path, monkeypatch):
 
 
 def test_resolve_imports_get_and_post_share_auto_default(live_api):
+    from urllib.parse import urlencode
+
     app, client = live_api
     root = str(Path(app.config["server"]["state_dir"]).parent.resolve())
     calls = []
@@ -72,14 +79,17 @@ def test_resolve_imports_get_and_post_share_auto_default(live_api):
         return {"success": True, "language": language}
 
     app.services.resolve_imports = resolve_imports
-    get_result = client.get(f"/api/resolve_imports?root={root}&symbol=Thing")
-    post_result = client.post("/api/resolve_imports", {"root": root, "symbol": "Thing"})
+    get_result = client.get("/api/resolve_imports?" + urlencode({"root": root, "symbols": "Thing"}))
+    post_result = client.post("/api/resolve_imports", {"root": root, "symbols": ["Thing"]})
 
+    assert get_result.get("success") is True, get_result
+    assert post_result.get("success") is True, post_result
     assert get_result["language"] == "auto"
     assert post_result["language"] == "auto"
     assert calls == [(root, ["Thing"], "auto"), (root, ["Thing"], "auto")]
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 def test_chat_completions_rejects_unconfigured_model(live_api):
     _app, client = live_api
@@ -87,11 +97,17 @@ def test_chat_completions_rejects_unconfigured_model(live_api):
         "model": "not-configured",
         "messages": [{"role": "user", "content": "hello"}],
     })
+=======
+def test_retired_v1_chat_completions_rejects_valid_payload(live_api):
+    _app, client = live_api
+    result = client.post("/v1/chat/completions", {"messages": [{"role": "user", "content": "hello"}]})
+>>>>>>> origin/feat/verified-execution-engine
     assert result["success"] is False
     assert result["status_code"] == 400
     assert "model" in result["error"]
 
 
+<<<<<<< HEAD
 @pytest.mark.parametrize("messages", ["not-a-list", [], [{}] * 513])
 def test_chat_completions_rejects_invalid_messages(live_api, messages):
     app, client = live_api
@@ -100,12 +116,22 @@ def test_chat_completions_rejects_invalid_messages(live_api, messages):
         "model": "qwen2.5-coder:7b",
         "messages": messages,
     })
+=======
+@pytest.mark.parametrize("messages", ["not-a-list", [], [{}] * 129])
+def test_retired_v1_chat_completions_invalid_payloads_reach_404(live_api, messages):
+    _app, client = live_api
+    result = client.post("/v1/chat/completions", {"messages": messages})
+>>>>>>> origin/feat/verified-execution-engine
     assert result["success"] is False
     assert result["status_code"] == 400
     assert "messages" in result["error"]
 
 
+<<<<<<< HEAD
 def test_chat_completions_rejects_oversized_declared_body_before_reading(live_api):
+=======
+def test_retired_v1_chat_completions_rejects_large_declared_body_before_reading(live_api):
+>>>>>>> origin/feat/verified-execution-engine
     _app, client = live_api
 =======
 def test_chat_completions_rejects_oversized_declared_body_before_reading(live_api):
@@ -118,7 +144,7 @@ def test_chat_completions_rejects_oversized_declared_body_before_reading(live_ap
 
     connection = HTTPConnection(target.hostname, target.port, timeout=5)
     try:
-        connection.putrequest("POST", "/api/chat/completions")
+        connection.putrequest("POST", "/v1/chat/completions")
         connection.putheader("Content-Type", "application/json")
 <<<<<<< HEAD
         connection.putheader("Content-Length", str(16 * 1024 * 1024 + 1))
@@ -139,11 +165,15 @@ def test_client_list_tasks_serializes_query_and_preserves_positional_args(tmp_pa
     config = tmp_path / "config.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
         f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n",
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     client = HubClient(config_path=str(config), auto_start=False)

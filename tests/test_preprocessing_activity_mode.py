@@ -239,6 +239,7 @@ def test_each_profile_resolves_and_restores_user_overridden_project_limit(tmp_pa
         path = tmp_path / f"{profile}.toml"
         path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
             '[local_ai_hub]\nconfig_schema_version = 1\n\n'
             f'[server]\nstate_dir = "{state.as_posix()}"\n'
 =======
@@ -246,6 +247,11 @@ def test_each_profile_resolves_and_restores_user_overridden_project_limit(tmp_pa
 >>>>>>> origin/feat/git-change-intelligence
             f'[hardware]\nprofile = "{profile}"\n'
             '[preprocessing.exclusive]\nmax_projects = 7\nmodel_parallel = 3\n'),
+=======
+            ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir = "{state.as_posix()}"\n'
+            f'[hardware]\nprofile = "{profile}"\n'
+            '[preprocessing.exclusive]\nmax_projects = 7\nmodel_parallel = 3\n')),
+>>>>>>> origin/feat/verified-execution-engine
             encoding="utf-8",
         )
         config = load_config(path)
@@ -451,6 +457,7 @@ def test_exclusive_config_overrides_selected_profile(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
@@ -458,6 +465,11 @@ def test_exclusive_config_overrides_selected_profile(tmp_path, monkeypatch):
 >>>>>>> origin/feat/git-change-intelligence
         '[hardware]\nprofile = "high"\n'
         '[preprocessing.exclusive]\nmax_projects = 4\ncpu_workers = 5\nmodel_parallel = 2\n'),
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        '[hardware]\nprofile = "high"\n'
+        '[preprocessing.exclusive]\nmax_projects = 4\ncpu_workers = 5\nmodel_parallel = 2\n')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     config = load_config(path)

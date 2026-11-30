@@ -646,7 +646,7 @@ def test_missing_file_prune_rolls_back_when_required_source_fts_table_is_missing
             con.execute("DROP TABLE source_fts")
             con.commit()
 
-        with pytest.raises(sqlite3.OperationalError, match=r"no such table: (?:main\.)?source_fts"):
+        with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
             pre._prune_missing_file_refs(str(root))
 
         with closing(pre._connect()) as con:

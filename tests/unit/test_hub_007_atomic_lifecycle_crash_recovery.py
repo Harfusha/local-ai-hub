@@ -18,6 +18,16 @@ import local_ai_hub.agent_semaphores as semaphore_module
 from local_ai_hub.resilience import RecoveryJournal
 
 
+def _contract() -> GoalContract:
+    return GoalContract(
+        goal="atomic change",
+        acceptance_criteria=("atomic lifecycle",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "atomic lifecycle": {"evidence_type": "test"},
+        }}},
+    )
+
+
 def test_failure_point_1_pre_fence_failure(tmp_path: Path):
     """Failure Point 1: Pre-fence failure (lease expired or lost prior to begin mutation).
 
@@ -27,7 +37,7 @@ def test_failure_point_1_pre_fence_failure(tmp_path: Path):
     repo.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
     task = tasks.create(
-        GoalContract(goal="atomic change"),
+        _contract(),
         ScopeContext(task_id="t-1"),
         task_id="t-1",
         actor="owner",
@@ -68,7 +78,7 @@ def test_failure_point_2_in_guard_write_failure_and_rollback(tmp_path: Path):
     repo.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
     task = tasks.create(
-        GoalContract(goal="atomic change"),
+        _contract(),
         ScopeContext(task_id="t-2"),
         task_id="t-2",
         actor="owner",
@@ -123,7 +133,7 @@ def test_failure_point_3_unfinalized_barrier_crash_recovery(tmp_path: Path):
     db_path = tmp_path / "agent.sqlite3"
     tasks1 = TaskStore(AgentStateStore(db_path))
     task = tasks1.create(
-        GoalContract(goal="atomic change"),
+        _contract(),
         ScopeContext(task_id="t-3"),
         task_id="t-3",
         actor="owner",
@@ -169,7 +179,7 @@ def test_failure_point_4_stale_fence_token_injection(tmp_path: Path):
     repo.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
     task = tasks.create(
-        GoalContract(goal="atomic change"),
+        _contract(),
         ScopeContext(task_id="t-4"),
         task_id="t-4",
         actor="owner",
@@ -213,7 +223,9 @@ def test_failure_point_4_stale_fence_token_injection(tmp_path: Path):
         finalize=lambda: None,
         **base,
     )
-    tasks.validate_completion(task.task_id)
+    with pytest.raises(CompletionGateError) as error:
+        tasks.validate_completion(task.task_id)
+    assert "fenced work mutation" not in str(error.value)
 
 
 def test_failure_point_5_finalization_callback_failure(tmp_path: Path):
@@ -226,7 +238,7 @@ def test_failure_point_5_finalization_callback_failure(tmp_path: Path):
     repo.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
     task = tasks.create(
-        GoalContract(goal="atomic change"),
+        _contract(),
         ScopeContext(task_id="t-5"),
         task_id="t-5",
         actor="owner",
@@ -260,7 +272,9 @@ def test_failure_point_5_finalization_callback_failure(tmp_path: Path):
 
     # Successive retry with valid finalization clears barrier
     tasks._finish_fenced_work_mutation(task.task_id, rollback=False, finalize=lambda: None, **args)
-    tasks.validate_completion(task.task_id)
+    with pytest.raises(CompletionGateError) as error:
+        tasks.validate_completion(task.task_id)
+    assert "fenced work mutation" not in str(error.value)
 
 
 def test_unknown_state_never_reported_as_success(tmp_path: Path):

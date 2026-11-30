@@ -47,7 +47,12 @@ def test_derived_sqlite_recovery_preserves_agent_state_and_leases(tmp_path, deri
     state = AgentStateStore(state_dir / "agent_state.sqlite")
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="preserve durable state", acceptance_criteria=("receipt",)),
+        GoalContract(
+            goal="preserve durable state", acceptance_criteria=("receipt",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "receipt": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="t05-durable-task"),
         task_id="t05-durable-task",
     )
@@ -73,6 +78,7 @@ def test_derived_sqlite_recovery_preserves_agent_state_and_leases(tmp_path, deri
         passed=True,
         expires_at=None,
         evidence_id="t05-durable-evidence",
+        evidence_type="source_review",
     )
     verifications.record(receipt)
 
@@ -214,7 +220,12 @@ def test_cache_rebuild_failure_keeps_durable_state_intact_and_retries(tmp_path, 
     state = AgentStateStore(durable_path)
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="survive failed cache rebuild", acceptance_criteria=("event",)),
+        GoalContract(
+            goal="survive failed cache rebuild", acceptance_criteria=("event",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "event": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id="t05-cache-rebuild-failure"),
         task_id="t05-cache-rebuild-failure",
     )
@@ -280,7 +291,12 @@ def test_process_crash_after_cache_rebuild_preserves_durable_agent_state(tmp_pat
     state = AgentStateStore(state_dir / "agent_state.sqlite")
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="survive cache rebuild crash", acceptance_criteria=("receipt",)),
+        GoalContract(
+            goal="survive cache rebuild crash", acceptance_criteria=("receipt",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "receipt": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="t05-cache-crash"),
         task_id="t05-cache-crash",
     )
@@ -303,6 +319,7 @@ def test_process_crash_after_cache_rebuild_preserves_durable_agent_state(tmp_pat
         passed=True,
         expires_at=None,
         evidence_id="t05-cache-crash-evidence",
+            evidence_type="source_review",
     )
     verifications.record(receipt)
 
@@ -344,7 +361,12 @@ def test_concurrent_derived_recovery_preserves_durable_agent_state(tmp_path, der
     state = AgentStateStore(state_dir / "agent_state.sqlite3")
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="survive concurrent derived recovery", acceptance_criteria=("memory",)),
+        GoalContract(
+            goal="survive concurrent derived recovery", acceptance_criteria=("memory",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "memory": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id="t05-concurrent-recovery"),
         task_id="t05-concurrent-recovery",
     )

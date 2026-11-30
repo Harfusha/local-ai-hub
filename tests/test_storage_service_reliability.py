@@ -133,6 +133,7 @@ def test_verification_store_indexes_and_retry(tmp_path: Path):
         passed=True,
         evidence_id="ev_test",
         command_id="cmd-verification-test",
+        evidence_type="test",
     )
     vstore.record(rcpt)
 
@@ -219,7 +220,13 @@ def test_task_store_lock_and_retry(tmp_path: Path):
     context_token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tstore.create(
-            contract=GoalContract(goal="test goal", acceptance_criteria=("crit1",)),
+            contract=GoalContract(
+                goal="test goal",
+                acceptance_criteria=("crit1",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "crit1": {"evidence_type": "test"},
+                }}},
+            ),
             context=ScopeContext(repository_id="repo1"),
             repo_root=str(tmp_path),
         )
@@ -250,7 +257,13 @@ def test_task_store_lock_and_retry(tmp_path: Path):
 
     # Stale task filtering test
     stale_task = tstore.create(
-        contract=GoalContract(goal="stale goal", acceptance_criteria=("crit2",)),
+        contract=GoalContract(
+            goal="stale goal",
+            acceptance_criteria=("crit2",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "crit2": {"evidence_type": "test"},
+            }}},
+        ),
         context=ScopeContext(repository_id="repo1"),
     )
     tstore.transition(stale_task.task_id, TaskStatus.ACTIVE, reason="activate", actor="agent", idempotency_key="act_2")

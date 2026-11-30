@@ -49,7 +49,15 @@ def test_async_job_receipt_requires_committed_success(tmp_path: Path, monkeypatc
     monkeypatch.setattr(VerificationReceipt, "create", track_receipt)
 
     # Create an Agent OS task
-    contract = GoalContract(goal="Analyze repo architecture", acceptance_criteria=("async_job:reason",), scope=AgentScope.TASK)
+    contract = GoalContract(
+        goal="Analyze repo architecture",
+        acceptance_criteria=("async_job:reason",),
+        scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "units": {"async_job:reason": {"evidence_type": "source_review"}},
+        }},
+    )
     context = ScopeContext(repository_id="repo-1", branch="main", task_id="task-1")
     task = task_store.create(contract=contract, context=context, task_id="task-1")
     assert task.status == TaskStatus.PLANNED

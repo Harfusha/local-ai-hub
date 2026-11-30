@@ -37,7 +37,7 @@ class _RepoTools:
         return _Snapshot()
 
     def git_diff(self, root, base="HEAD", staged=False, max_tokens=10000):
-        return {"success": True, "revision": "revision-1", "changed_paths": ["src/app.py"], "diff": ""}
+        return {"success": True, "paths_complete": True, "revision": "revision-1", "changed_paths": ["src/app.py"], "diff": ""}
 
     def context_pack(self, root, query, *, max_tokens, top_k):
         return {
@@ -133,6 +133,22 @@ def test_guarded_context_routes_task_and_phase_through_single_guard():
     assert result["context_pack"]["contract"]["goal"] == "find route"
 
 
+def test_review_context_surfaces_semantic_critic_findings():
+    services = _guarded_services(_Guard())
+    finding = GuardWarning(
+        "warning", "semantic_critic_finding", "response total omits tax",
+        ("backend-1", "frontend-1"), ("api.py", "Checkout.tsx"),
+        "review the cited semantic mismatch", False, "semantic_critic",
+    )
+    services._adaptive_relevance = lambda *_args: {"success": True, "warnings": []}
+    services._semantic_critic = lambda *_args: {"success": True, "warnings": (finding,)}
+
+    result = services.adaptive_context_pack(_request(phase="review"), mode="adaptive")
+
+    assert result["model_warnings"][0]["code"] == "semantic_critic_finding"
+    assert result["retrieval"]["backend_states"]["semantic_critic"] == "used"
+
+
 class _ProductionDriftGuard(_Guard):
     def check_drift(self, request, contract, changed_paths, diff, *, reuse_candidates=None):
         self.calls.append(("drift", request))
@@ -151,7 +167,52 @@ def test_adaptive_context_reuses_candidates_for_drift_check():
     assert [call[0] for call in guard.calls].count("reuse") == 1
 
 
-def test_adaptive_context_reports_unavailable_diff_analysis():
+def test_context_delivery_withholds_on_paths_that_disagree_with_diff():
+    guard = _ProductionDriftGuard()
+    services = _guarded_services(guard)
+    from types import SimpleNamespace
+
+    class Tasks:
+        state = SimpleNamespace(status="active", checkpoint=None)
+
+        def get(self, _task_id):
+            return self.state
+
+        def transition(self, _task_id, target, **_kwargs):
+            self.state.status = target.value
+
+        def checkpoint(self, *_args, **_kwargs):
+            return self.state
+
+    guard.task_store = Tasks()
+    services.repo_tools.git_diff = lambda *args, **kwargs: {
+        "success": True,
+        "paths_complete": True,
+        "revision": "revision-1",
+        "changed_paths": ["src/actual.py"],
+        "diff": "+actual",
+    }
+
+    def reject_unverified_context(*_args, **_kwargs):
+        raise AssertionError("unverified context reached model")
+
+    services._adaptive_relevance = reject_unverified_context
+    services._semantic_critic = reject_unverified_context
+
+    result = services.adaptive_context_pack(
+        _request(changed_paths=("src/claimed.py",)), mode="adaptive",
+    )
+
+    assert result["success"] is False
+    assert result["stop_code"] == "context_approval_required"
+    assert result["warnings"][0]["code"] == "scope_unverified"
+    assert result["warnings"][0]["requires_approval"] is True
+    assert result["task_status"] == "waiting"
+    assert result.get("context", "") == ""
+    assert result.get("evidence", []) == []
+
+
+def test_adaptive_context_blocks_unavailable_diff_analysis():
     guard = _ProductionDriftGuard()
     services = _guarded_services(guard)
     services.repo_tools.git_diff = lambda *args, **kwargs: {
@@ -162,7 +223,34 @@ def test_adaptive_context_reports_unavailable_diff_analysis():
 
     result = services.adaptive_context_pack(_request(), mode="adaptive")
 
+    assert result["success"] is False
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert result["stop_code"] == "context_diff_incomplete"
     assert result["analysis_status"] == "unavailable"
+    assert result["context"] == ""
+    assert result["evidence"] == []
+
+
+def test_adaptive_context_blocks_partial_diff_analysis():
+    guard = _ProductionDriftGuard()
+    services = _guarded_services(guard)
+    services.repo_tools.git_diff = lambda *args, **kwargs: {
+        "success": True,
+        "paths_complete": True,
+        "changed_paths": ["src/app.py"],
+        "diff": "+partial",
+        "truncated": True,
+        "revision": "revision-1",
+    }
+
+    result = services.adaptive_context_pack(_request(), mode="adaptive")
+
+    assert result["success"] is False
+    assert result["stop_code"] == "context_diff_incomplete"
+    assert result["analysis_status"] == "partial"
+    assert result["context"] == ""
+    assert result["evidence"] == []
 
 
 def test_guarded_context_uses_configured_preload_profile(tmp_path):
@@ -387,11 +475,22 @@ def test_boundary_warning_waits_then_approval_resumes_task():
 
     guard.memory_store = Memory()
     services = _guarded_services(guard)
+    relevance = services._adaptive_relevance
+    critic = services._semantic_critic
+    services._adaptive_relevance = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unapproved context reached relevance model"))
+    services._semantic_critic = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unapproved context reached critic"))
 
     waiting = services.adaptive_context_pack(_request(), mode="adaptive")
     assert waiting["task_status"] == "waiting"
+    assert waiting["success"] is False
+    assert waiting["waiting"] is True
+    assert waiting["requires_approval"] is True
+    assert waiting.get("context", "") == ""
+    assert waiting.get("evidence", []) == []
     assert tasks.checkpoints[0].evidence_ids == ("e1",)
 
+    services._adaptive_relevance = relevance
+    services._semantic_critic = critic
     resumed = services.adaptive_context_pack(_request(approval=True), mode="adaptive")
     assert resumed["task_status"] == "active"
     assert tasks.status.value == "active"
@@ -514,7 +613,12 @@ def test_taskless_context_pack_cache_identity_includes_repository_root(monkeypat
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
+        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/verified-execution-engine
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n',
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -573,10 +677,15 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
+        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/verified-execution-engine
         "\n[agent_state]\nenabled = true\n"
         "\n[telemetry]\nmode = \"full\"\n"
         "\n[agent_output]\ndetailed_diagnostics = true\n"),
@@ -585,6 +694,13 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
     app = LocalAIApp(str(cfg_path))
     # This test exercises HTTP validation and request shaping, not external
     # repository backends.
+    app.services.repo_tools.git_diff = lambda *_args, **_kwargs: {
+        "success": True,
+        "paths_complete": True,
+        "revision": "http-validation-revision",
+        "changed_paths": [],
+        "diff": "",
+    }
     app.services._hybrid_context = lambda *_args, **_kwargs: {
         "success": True,
         "context": "bounded test context",
@@ -1555,7 +1671,7 @@ def test_context_identity_changes_when_repository_revision_changes():
             return type("Snapshot", (), {"revision": self.revision, "changed_paths": ()})()
 
         def git_diff(self, root, base="HEAD", staged=False, max_tokens=10000):
-            return {"success": True, "revision": self.revision, "changed_paths": [], "diff": ""}
+            return {"success": True, "paths_complete": True, "revision": self.revision, "changed_paths": [], "diff": ""}
 
     class RevisionedDeterministic:
 
@@ -1686,7 +1802,12 @@ def test_context_http_preflights_guard_task_and_returns_bounded_failure(tmp_path
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+=======
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
+        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/verified-execution-engine
         "\n[agent_state]\nenabled = true\n",
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'

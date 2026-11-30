@@ -6,7 +6,6 @@ from pathlib import Path
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_verification import (
     VerificationReceipt,
-    criterion_evidence_type,
     evaluate_completion_receipts,
 )
 
@@ -22,7 +21,7 @@ def make_proof_receipt(
     mutation_generation: int = 1,
     command_id: str | None = None,
 ) -> VerificationReceipt:
-    kind = criterion_evidence_type(criterion)
+    kind = "source_review"
     cmd_key = command_id or ("cmd-1" if kind in {"test", "benchmark"} else "")
     proof = {
         "kind": "work_command_verification" if cmd_key else "work_source_review",
@@ -79,6 +78,7 @@ def test_stale_receipt_rejected(tmp_path: Path):
         repository_revision="rev-abc",
         mutation_generation=2,
         artifact_store=art_store,
+        required_evidence_types={"test_suite_passes": "source_review"},
     )
     assert result.complete is False
     assert "test_suite_passes" in result.stale_criteria
@@ -103,6 +103,7 @@ def test_wrong_scope_or_owner_receipt_rejected(tmp_path: Path):
         repository_revision="rev-abc",
         mutation_generation=1,
         artifact_store=art_store,
+        required_evidence_types={"lint_clean": "source_review"},
     )
     assert result.complete is False
     assert "lint_clean" in result.unsatisfied_criteria
@@ -131,6 +132,7 @@ def test_deleted_or_missing_artifact_receipt_rejected(tmp_path: Path):
         repository_revision="rev-abc",
         mutation_generation=1,
         artifact_store=empty_art_store,
+        required_evidence_types={"build_artifact_verified": "source_review"},
     )
     assert result.complete is False
     assert "build_artifact_verified" in result.unsatisfied_criteria
@@ -156,6 +158,7 @@ def test_tampered_hash_or_mismatched_revision_rejected(tmp_path: Path):
         mutation_generation=1,
         artifact_store=art_store,
         require_repository_revision=True,
+        required_evidence_types={"critical_security_check": "source_review"},
     )
     assert result.complete is False
     assert "critical_security_check" in result.stale_criteria
@@ -181,14 +184,18 @@ def test_incomplete_criteria_rejected(tmp_path: Path):
         repository_revision="rev-ok",
         mutation_generation=1,
         artifact_store=art_store,
+        required_evidence_types={
+            "criterion_1_done": "source_review",
+            "criterion_2_done": "source_review",
+        },
     )
     assert result.complete is False
     assert "criterion_1_done" in result.satisfied_criteria
     assert "criterion_2_done" in result.unsatisfied_criteria
 
 
-def test_strong_receipt_schema_with_source_revision_and_artifacts(tmp_path: Path):
-    """DoD: Complete, valid, fresh verification with matching revision succeeds."""
+def test_receipt_artifacts_without_explicit_evidence_types_fail_closed(tmp_path: Path):
+    """Structurally valid artifacts cannot satisfy criteria without a canonical evidence contract."""
     art_store = ArtifactStore(tmp_path / "artifacts")
     receipt1 = make_proof_receipt(
         task_id="t-valid",
@@ -216,7 +223,7 @@ def test_strong_receipt_schema_with_source_revision_and_artifacts(tmp_path: Path
         artifact_store=art_store,
         require_repository_revision=True,
     )
-    assert result.complete is True
-    assert set(result.satisfied_criteria) == {"test_passes", "lint_passes"}
-    assert len(result.unsatisfied_criteria) == 0
+    assert result.complete is False
+    assert result.satisfied_criteria == ()
+    assert set(result.unsatisfied_criteria) == {"test_passes", "lint_passes"}
     assert len(result.stale_criteria) == 0

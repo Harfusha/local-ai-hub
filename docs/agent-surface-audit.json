@@ -710,7 +710,10 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_get_live",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "success"
+        ],
         "response_producers": [
           "APP.telemetry.live"
         ],
@@ -725,7 +728,12 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_get_live_status",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "local:status"
         ],
@@ -764,6 +772,7 @@
         "action_literals": []
       }
     },
+<<<<<<< HEAD
     "GET /api/updates": {
       "decision": "retain",
       "role": "readiness_or_control",
@@ -824,6 +833,8 @@
         ]
       }
     },
+=======
+>>>>>>> origin/feat/verified-execution-engine
     "GET /api/mode": {
       "decision": "retain",
       "role": "readiness_or_control",
@@ -1658,6 +1669,28 @@
         ]
       }
     },
+    "MCP local_ai_coord.critic_review": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Task-bound independent critic review supplies criterion-mapped findings and model identity to the verified-execution completion gate.",
+      "response_policy": "Preserve task and repository identity, review status, model provenance, criterion mappings, cited evidence, errors and retryability; critic output never substitutes for source evidence or receipts.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
     "MCP local_ai_coord.curate_dataset": {
       "decision": "diagnostic",
       "role": "operator_diagnostic",
@@ -1990,7 +2023,10 @@
         ]
       }
     },
+<<<<<<< HEAD
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
     "MCP local_ai_coord.plan_archive": {
       "decision": "retain",
       "role": "agent",
@@ -5941,7 +5977,7 @@
         "handler": "do_OPTIONS"
       }
     },
-    "OPTIONS /api/vision/review": {
+    "OPTIONS /api/task/vision": {
       "decision": "protocol_boundary",
       "role": "browser_protocol",
       "reason": "Host/origin-validated browser bridge preflight; no diagnostic or application payload.",
@@ -6493,8 +6529,6 @@
         ],
         "action_literals": [
           "rediscover",
-          "refresh",
-          "reset",
           "reset_sessions",
           "status"
         ]
@@ -9407,40 +9441,6 @@
         "action_literals": []
       }
     },
-    "POST /api/vision": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Explicit semantic/media/browser work or retrieval primitive; generated content, captures and result artifacts are essential task outputs.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside dashboard detail; caller documents remain opaque.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_route_registry.py",
-        "handler": "post_task_vision_1",
-        "literal_response_fields": [],
-        "response_producers": [
-          "APP.services.vision",
-          "_invoke_cancellable_request",
-          "local:result"
-        ],
-        "action_literals": []
-      }
-    },
-    "POST /api/vision/review": {
-      "decision": "retain",
-      "role": "agent",
-      "reason": "Explicit semantic/media/browser work or retrieval primitive; generated content, captures and result artifacts are essential task outputs.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside dashboard detail; caller documents remain opaque.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_route_registry.py",
-        "handler": "post_task_vision_1",
-        "literal_response_fields": [],
-        "response_producers": [
-          "APP.services.vision",
-          "_invoke_cancellable_request",
-          "local:result"
-        ],
-        "action_literals": []
-      }
-    },
     "POST /api/work-orders": {
       "decision": "retain",
       "role": "agent",
@@ -9609,6 +9609,7 @@
         "action_literals": []
       }
     },
+<<<<<<< HEAD
     "MCP local_ai_coord.negative_knowledge_preview": {
       "decision": "retain",
       "role": "agent",
@@ -9662,10 +9663,30 @@
         "response_producers": [
           "local:result",
           "patch_project_config"
+=======
+    "GET /api/managed-updates": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Canonical managed updater checks and applies signed, scoped updates; it is the sole supported path for one-time update migration.",
+      "response_policy": "Preserve updater result, status, and errors; enforce managed-update target and signature checks before installation.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "do_GET",
+        "literal_response_fields": [
+          "error",
+          "success"
+        ],
+        "response_producers": [
+          "controller.install",
+          "controller.status",
+          "local:result",
+          "self._handle_managed_updates"
+>>>>>>> origin/feat/verified-execution-engine
         ],
         "action_literals": []
       }
     },
+<<<<<<< HEAD
     "POST /api/recovery-journal": {
       "decision": "retain",
       "role": "readiness_or_control",
@@ -9791,6 +9812,28 @@
         "action_literals": []
       }
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    "POST /api/managed-updates": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Canonical managed updater checks and applies signed, scoped updates; it is the sole supported path for one-time update migration.",
+      "response_policy": "Preserve updater result, status, and errors; enforce managed-update target and signature checks before installation.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_managed_updates_1",
+        "literal_response_fields": [
+          "error",
+          "success"
+        ],
+        "response_producers": [
+          "controller.install",
+          "controller.status",
+          "local:result",
+          "self._handle_managed_updates"
+        ],
+        "action_literals": []
+      }
+>>>>>>> origin/feat/verified-execution-engine
     }
   }
 }

@@ -32,7 +32,11 @@ body:
     id: python
     attributes:
       label: Python version
+<<<<<<< HEAD
       placeholder: "3.14"
+=======
+      placeholder: "8.2.1"
+>>>>>>> origin/feat/verified-execution-engine
     validations:
       required: true
 

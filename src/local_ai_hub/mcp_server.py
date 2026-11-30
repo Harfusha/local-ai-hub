@@ -722,10 +722,14 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
             outcome, reason = "bypassed", "explicit_client_signal"
         elif failed:
 <<<<<<< HEAD
+<<<<<<< HEAD
             outcome, reason = "failed", failure_reason or "other"
 =======
             outcome, reason = "failed", _adoption_reason(failure) if failure is not None else "other"
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            outcome, reason = "failed", _adoption_reason(result)
+>>>>>>> origin/feat/verified-execution-engine
         elif payload.get("fallback_used") is True:
             outcome, reason = "fallback_used", _adoption_reason(payload.get("error"))
         elif payload.get("success") is True:

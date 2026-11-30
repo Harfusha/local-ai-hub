@@ -91,7 +91,7 @@ def test_spoofed_actor_and_privilege_headers_are_rejected():
         assert payload.get("error_code") == "spoofed_auth_header"
 
 
-def test_cross_origin_browser_requests_are_rejected():
+def test_cross_origin_requests_are_rejected():
     # External Origin rejected
     handler_external = _create_test_handler(
         headers={"Host": "127.0.0.1:11435", "Origin": "http://evil.com"},
@@ -99,6 +99,7 @@ def test_cross_origin_browser_requests_are_rejected():
     assert handler_external._require_authorized() is False
     assert handler_external.responses[0][0] == 403
 
+<<<<<<< HEAD
 <<<<<<< HEAD
     # Desktop clients reject browser metadata.
     handler_cross_site = _create_test_handler(
@@ -135,6 +136,11 @@ def test_cross_origin_browser_requests_are_rejected():
     )
     assert handler_no_origin_mut._require_authorized() is False
     assert handler_no_origin_mut.responses[0][0] == 403
+=======
+    # Native loopback clients use canonical local authorization without Origin.
+    handler_no_origin_mut = _create_test_handler(command="POST", headers={"Host": "127.0.0.1:11435"})
+    assert handler_no_origin_mut._require_authorized() is True
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_unauthorized_agent_cannot_complete_other_agent_task(tmp_path):
@@ -144,7 +150,13 @@ def test_unauthorized_agent_cannot_complete_other_agent_task(tmp_path):
 
     state_store = AgentStateStore(str(tmp_path / "state.db"))
     tasks = TaskStore(state_store)
-    contract = GoalContract(goal="test task", acceptance_criteria=["criterion 1"])
+    contract = GoalContract(
+        goal="test task",
+        acceptance_criteria=["criterion 1"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "criterion 1": {"evidence_type": "test"},
+        }}},
+    )
     task = tasks.create(
         contract,
         ScopeContext(repository_id="repo-1", task_id="task-1"),
@@ -175,7 +187,13 @@ def test_reserved_actor_cleanup_rejection(tmp_path):
 
     state_store = AgentStateStore(str(tmp_path / "state.db"))
     tasks = TaskStore(state_store)
-    contract = GoalContract(goal="test task", acceptance_criteria=["criterion 1"])
+    contract = GoalContract(
+        goal="test task",
+        acceptance_criteria=["criterion 1"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "criterion 1": {"evidence_type": "test"},
+        }}},
+    )
     task = tasks.create(
         contract,
         ScopeContext(repository_id="repo-1", task_id="task-2"),

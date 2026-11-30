@@ -12,6 +12,7 @@ python tools/hubctl.py desktop
 ```
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 Only the `desktop` CLI command launches this application. There is no web fallback. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
 
 ## Find your work
@@ -86,6 +87,9 @@ Repository knowledge has **Browse**, **Declarations**, **Task handoffs**, and **
 =======
  A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+Hub control surface is native desktop, CLI and MCP. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
+>>>>>>> origin/feat/verified-execution-engine
 
 ## Portable build
 
@@ -110,6 +114,7 @@ Select a repository root and open **Changes & commits** for summary, details, lo
 ## Release status
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 The current PR is a draft. See [parity and evidence](DESKTOP_PARITY.md) for gaps and verification requirements. Passing builds do not establish complete behavioral parity.
 
 The native desktop bridge CI also exercises a real loopback Hub HTTP server in an isolated temporary installation, with local model startup disabled. The test runs the actual one-shot JSON bridge subprocess and checks scoped statistics, reset isolation, and offline behavior after shutting down the server. It does not claim to test graphical interaction or managed service startup.
@@ -120,3 +125,10 @@ The current PR is a draft. See [acceptance evidence](DESKTOP_PARITY.md) for open
 
 Changes & commits also exposes local staging preview, confirmed staging apply, confirmed exact staged-tree commit and read-only recovery list/inspection. Supply explicit paths, hunk IDs if needed, observed revision and preview tree. Re-observe after staging. Sequence verification and publication remain CLI operations. The bridge exposes typed operations and does not run arbitrary commands.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+Release acceptance requires full feature coverage, supported-platform CI, installed runtime checks and required repository protections. Passing builds alone do not establish behavioral acceptance.
+
+## Verified execution
+
+Tasks → Create task requires each acceptance criterion on its own line with an explicit `source_review:`, `test:`, or `benchmark:` evidence type. Session-scoped tasks also require a session ID and bind it to task context. Tasks → Work Center shows the canonical verification projection for a scoped Agent OS task, pages the full obligation hierarchy and newest-first receipt history separately, opens that task's event history in Activity, and runs its independent critic review. Receipt history classifies current verified, stale or failed receipts and marks older evidence superseded. Required critic review blocks completion until current reviewer identity and task binding are verified. Tasks → Plan execution retrieves the bounded plan-level execution validation. Completion remains gated by Agent OS. See [Verified execution](VERIFIED_EXECUTION.md).
+>>>>>>> origin/feat/verified-execution-engine

@@ -2,6 +2,8 @@
 
 Generated 2026-11-08 from the then-current action inventory and declared contracts in src/local_ai_hub/operation_contracts.py. This is a source-contract snapshot, not a live MCP inventory; use mcp-action-coverage.md for this session's exposed actions.
 
+The `pubsub_publish` and `wait_for_event` field rows were reconciled with the current canonical inputs (`sender` and `filter_payload`) on 2026-11-29. Other rows remain the original source-contract snapshot.
+
 This is source/schema evidence, not runtime acceptance. The live MCP schema controls exposure. Actions present only in this snapshot are unavailable unless the live schema exposes them; runtime permissions, root authorization, consent and cleanup must still be verified by the matching prompt.
 
 ## Tool-level gates
@@ -319,7 +321,7 @@ The table lists every declared property and its schema-level type/default/constr
 | local_ai_coord | remote_sections | object | blackboard_merge |
 | local_ai_coord | expected_version | integer; minimum=0 | blackboard_update |
 | local_ai_coord | message | any | task_fail, pubsub_publish |
-| local_ai_coord | publisher | string; default="agent" | pubsub_publish |
+| local_ai_coord | sender | string; default="agent" | pubsub_publish |
 | local_ai_coord | topic | string; default="default" | pubsub_publish, wait_for_event, pubsub_poll |
 | local_ai_coord | after_ts | number; minimum=0; maximum=1000000000000 | pubsub_poll |
 | local_ai_coord | ttl_seconds | ['integer', 'number'] | shared/handler-defined |
@@ -571,13 +573,13 @@ Fields use action metadata: required, non-empty, allowed (if explicitly restrict
 | local_ai_coord.claim | none | none | shared schema; scoped: changed_paths, path, file |  | none in operation contract | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.leases | none | none | shared schema; scoped: none declared |  | none in operation contract | read_only; retry=True; idem=True; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.pubsub_poll | none | none | root, topic, after_seq, limit, after_ts | root:string default=.; topic:string default=default; after_seq:integer maximum=9223372036854775807; limit:integer minimum=1 maximum=1000 default=1000; after_ts:number maximum=1000000000000 | agent_os | read_only; retry=True; idem=True; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
-| local_ai_coord.pubsub_publish | message | none | root, topic, message, publisher | root:string default=.; topic:string default=default; publisher:string default=agent | agent_os | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
+| local_ai_coord.pubsub_publish | message | none | root, topic, message, sender | root:string default=.; topic:string default=default; sender:string default=agent | agent_os | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.release | none | none | shared schema; scoped: changed_paths, path, file |  | none in operation contract | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.renew | none | none | shared schema; scoped: path, file |  | none in operation contract | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.semaphore_acquire | name | name | root, name, capacity, timeout, ttl_seconds, purpose, owner | root:string default=.; capacity:integer minimum=1 default=1 | agent_os | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.semaphore_release | name, lease_id | name, lease_id | root, name, lease_id, owner | root:string default=. | agent_os | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.semaphore_status | none | none | root, name | root:string default=. | agent_os | read_only; retry=True; idem=True; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
-| local_ai_coord.wait_for_event | topic | topic | root, topic, timeout, filter, filter_payload | root:string default=.; topic:string default=default | agent_os | read_only; retry=True; idem=True; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
+| local_ai_coord.wait_for_event | topic | topic | root, topic, timeout, filter_payload | root:string default=.; topic:string default=default | agent_os | read_only; retry=True; idem=True; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.simulate_merge | source_branch | source_branch | root, source_branch, target_branch | root:string default=.; target_branch:string default=HEAD | agent_os | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.swarm_cancel | swarm_id | swarm_id | root, swarm_id, reason | root:string default=. | agent_os | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |
 | local_ai_coord.swarm_dispatch | goal | goal | root, goal, target_paths, test_command, author | root:string default=.; target_paths:['array', 'null'] items(string); author:string default=agent | agent_os | coordination_state; retry=False; idem=False; replay=False | success, error, terminal, retryable, degraded, stale, cancelled, evidence_ids |

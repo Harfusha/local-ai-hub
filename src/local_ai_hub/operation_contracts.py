@@ -25,6 +25,7 @@ MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
     "type": "object",
     "properties": {
+<<<<<<< HEAD
         "incident_id": {"type": "string", "maxLength": 128},
         "operation_class": {"type": "string", "enum": ["agent", "command", "tool", "mcp", "verification"]},
         "error_class": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -35,6 +36,17 @@ _INCIDENT_RECORD_SCHEMA = {
         "verified_fix": {"type": "string", "maxLength": 1500},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "affected_paths": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 512}},
+=======
+        "root_cause": {"type": "string", "maxLength": 4096},
+        "verified_fix": {"type": "string", "maxLength": 4096},
+        "message": {"type": "string", "maxLength": 4096},
+        "operation_class": {"type": "string", "maxLength": 160},
+        "exit_code": {"type": "integer", "minimum": -(1 << 31), "maximum": (1 << 32) - 1},
+        "state_revision": {"type": "string", "maxLength": 256},
+        "evidence_ids": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 256}},
+        "affected_paths": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
+        "category": {"type": "string", "maxLength": 160},
+>>>>>>> origin/feat/verified-execution-engine
     },
     "required": ["operation_class", "error_class", "signature_hash", "resolved"],
     "additionalProperties": False,
@@ -299,7 +311,11 @@ _COORD_ACTIONS = (
     "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_repair_session",
     "task_complete", "task_fail", "task_heartbeat", "ask", "answer", "memory_record", "memory_get", "memory_find",
     "memory_promote", "memory_delete", "context_compile",
+<<<<<<< HEAD
     "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision",
+=======
+    "verify_receipt", "verify_completion", "critic_review", "verify_export", "negative_knowledge_record", "negative_knowledge_find", "incident_decision",
+>>>>>>> origin/feat/verified-execution-engine
     "blackboard_update", "blackboard_get", "blackboard_list", "blackboard_merge", "blackboard_delete",
     "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease",
     "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "curate_dataset", "task_sync",
@@ -495,7 +511,7 @@ _ACTION_SCOPED_FIELDS = {
         "remote_sections": frozenset({"blackboard_merge"}),
         "expected_version": frozenset({"blackboard_update"}),
         "message": frozenset({"pubsub_publish"}),
-        "publisher": frozenset({"pubsub_publish"}),
+        "sender": frozenset({"pubsub_publish"}),
         "topic": frozenset({"pubsub_publish", "pubsub_poll", "wait_for_event"}),
         "after_ts": frozenset({"pubsub_poll"}),
         "goal": frozenset({"swarm_dispatch", "task_update"}),
@@ -822,8 +838,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "baseline_screenshot_artifact_id", "bundle_artifact_id", "dom_artifact_id",
                 "accessibility_artifact_id", "computed_styles_artifact_id", "runtime_artifact_id",
                 "network_artifact_id", "source", "cloud_fallback", "root", "dom", "accessibility",
-                "computed_styles", "runtime", "viewport", "page", "bundle", "html",
-                "accessibility_snapshot", "computed_style_data", "runtime_context", "json_schema", "operation",
+                "computed_styles", "runtime", "viewport", "page", "bundle", "json_schema", "operation",
             ),
             "eval_drift": ("task",),
             "complete_code": ("prompt", "candidate", "max_tokens"),
@@ -865,10 +880,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "quality_pass": {"type": ["boolean", "null"]},
             "test_pass": {"type": ["boolean", "null"]},
             **{name: {"type": ["string", "object"]} for name in (
-                "dom", "accessibility", "computed_styles", "runtime", "bundle", "accessibility_snapshot",
-                "computed_style_data", "runtime_context",
+                "dom", "accessibility", "computed_styles", "runtime", "bundle",
             )},
-            "html": {"type": "string"},
             "viewport": {"type": "object"},
             "page": {"type": "object"},
             "candidate_data": {"type": "object"},
@@ -958,6 +971,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             ),
             "verify_receipt": ("root", "receipt"),
             "verify_completion": ("root", "task_id", "repository_revision"),
+            "critic_review": ("root", "task_id"),
             "verify_export": ("root", "task_id", "format"),
             "swarm_dispatch": ("root", "goal", "target_paths", "test_command", "author"),
             "swarm_step": ("root", "swarm_id", "role", "swarm_action", "payload"),
@@ -978,9 +992,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "blackboard_list": ("root", "task_id"),
             "blackboard_merge": ("root", "task_id", "board_id", "remote_sections"),
             "blackboard_delete": ("root", "task_id", "board_id", "section"),
-            "pubsub_publish": ("root", "topic", "message", "publisher"),
+            "pubsub_publish": ("root", "topic", "message", "sender"),
             "pubsub_poll": ("root", "topic", "after_seq", "limit", "after_ts"),
-            "wait_for_event": ("root", "topic", "timeout", "filter", "filter_payload"),
+            "wait_for_event": ("root", "topic", "timeout", "filter_payload"),
             "semaphore_acquire": ("root", "name", "capacity", "timeout", "ttl_seconds", "purpose", "owner"),
             "semaphore_release": ("root", "name", "lease_id", "owner"),
             "semaphore_status": ("root", "name"),
@@ -1013,11 +1027,11 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_update": ("root", "plan_id", "expected_revision", "title", "description", "lifecycle", "default_target_ref", "spec_refs", "accountable_role", "owner", "idempotency_key"),
             "plan_task_edit": ("root", "plan_id", "expected_revision", "task_id", "task_data", "idempotency_key", "owner"),
             "plan_task_delete": ("root", "plan_id", "expected_revision", "task_id", "idempotency_key", "owner"),
-            "plan_validate": ("root", "plan_id"),
+            "plan_validate": ("root", "plan_id", "include", "task_offset", "task_limit"),
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
             "plan_board_view": ("root", "plan_id", "query", "worktree_id"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
-            "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary"),
+            "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary", "execution_patch"),
         },
         required={
             "task_create": ("root", "contract"),
@@ -1047,6 +1061,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "context_compile": ("task_id",),
             "verify_receipt": ("receipt",),
             "verify_completion": ("task_id",),
+            "critic_review": ("root", "task_id"),
             "verify_export": ("task_id",),
             "blackboard_update": ("content",),
             "blackboard_merge": ("remote_sections",),
@@ -1084,6 +1099,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task_zombie_reap": ("task_id",),
             "context_compile": ("task_id",),
             "verify_completion": ("task_id",),
+            "critic_review": ("root", "task_id"),
             "verify_export": ("task_id",),
             "swarm_dispatch": ("goal",),
             "swarm_step": ("swarm_id",),
@@ -1142,10 +1158,15 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             )},
             "consent": {"type": "boolean", "default": False},
             "expected_revision": {"type": "string", "minLength": 1},
+<<<<<<< HEAD
             "expected_binding": {"type": "object"},
             "expected_root": {"type": "string", "minLength": 1},
             "expected_criteria": {"type": "array", "items": {"type": "string"}},
             "expected_task_revision": {"type": "number", "minimum": 0},
+=======
+            "task_offset": {"type": "integer", "minimum": 0, "default": 0},
+            "task_limit": {"type": "integer", "minimum": 1, "maximum": 128, "default": 64},
+>>>>>>> origin/feat/verified-execution-engine
             "lifecycle": {"type": "string", "enum": ["draft", "active", "paused", "completed", "cancelled", "archived"]},
             "default_target_ref": {"type": ["string", "null"]},
             "spec_refs": {"type": "array", "items": {"type": "object"}},
@@ -1154,6 +1175,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "default": None},
             "output_summary": {"type": "string", "default": ""},
             "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+            "execution_patch": {"type": ["object", "null"], "additionalProperties": True},
             "criteria": {"type": "array", "items": {"type": "string"}},
             "kind": {"type": "string", "default": ""},
             "allow_adopt": {"type": "boolean", "default": False},
@@ -1184,10 +1206,14 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "min_receipts": {"type": "integer", "default": 1},
             "laya_operation": {"type": ["object", "null"], "default": None,
 <<<<<<< HEAD
+<<<<<<< HEAD
                 "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset uses the state_dir candidate lifecycle: candidate creation requires canonical task/session identity and authorized evidence provenance from an actual runtime callback; per-example consent receipts are not required. Candidate capture uses a bounded atomic write. task_id is required for candidate creation and other workflows needing a real Agent OS task. Repo-root Laya JSONL import is retired."},
 =======
                 "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. Capture binds canonical task/session identity and authorized evidence provenance; per-example consent receipts are not required. Candidate dataset output uses an atomic write. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task."},
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset candidate capture requires canonical task/session identity and authorized evidence provenance, uses an atomic write, and per-example consent receipts are not required."},
+>>>>>>> origin/feat/verified-execution-engine
             "session_id": {"type": "string", "default": "", "maxLength": 256},
             "question_id": {"type": "string", "default": "", "maxLength": 80},
             "question": {"type": "string", "default": "", "maxLength": 16_384},
@@ -1196,7 +1222,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "remote_sections": {"type": "object"},
             "expected_version": {"type": "integer", "minimum": 0},
             "message": {},
-            "publisher": {"type": "string", "default": "agent"},
+            "sender": {"type": "string", "default": "agent"},
             "topic": {"type": "string", "default": "default"},
             "after_ts": {"type": "number", "minimum": 0, "maximum": 1_000_000_000_000},
             "ttl_seconds": {"type": ["integer", "number"], "description": "Optional explicit lifetime; omitted values preserve the selected action's default."},
@@ -1281,7 +1307,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "timeout": {"type": "number", "minimum": 0, "default": 0},
             "labels": {"type": "array", "items": {"type": "string"}},
             "details": {"type": "object"},
-            "filter": {"type": "object"},
             "filter_payload": {"type": "object"},
             "include": {"type": "array", "items": {"type": "string"}},
             "extra_fields": {"type": "array", "items": {"type": "string"}},

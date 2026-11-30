@@ -145,7 +145,7 @@ def test_get_mode_returns_persisted_snapshot_for_loopback(monkeypatch, tmp_path)
     assert response["revision"] == 1
 
 
-def test_get_mode_is_available_to_loopback_dashboard_without_token(monkeypatch, tmp_path):
+def test_get_mode_is_available_to_loopback_client_without_token(monkeypatch, tmp_path):
     handler, _app, responses = _handler(
         monkeypatch, tmp_path, method="GET", path="/api/mode", auth_token=None
     )

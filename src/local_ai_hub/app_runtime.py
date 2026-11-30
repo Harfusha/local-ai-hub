@@ -13,7 +13,11 @@ from .app import (
     CommandBroker as CommandBroker,
     ContextCompiler as ContextCompiler,
     DEFAULT_IDLE_UNLOAD_SECONDS as DEFAULT_IDLE_UNLOAD_SECONDS,
+<<<<<<< HEAD
     DesktopUpdates as DesktopUpdates,
+=======
+    ReleaseUpdates as ReleaseUpdates,
+>>>>>>> origin/feat/verified-execution-engine
     DebugTraceStore as DebugTraceStore,
     DeterministicEngine as DeterministicEngine,
     EmbeddingModel as EmbeddingModel,
@@ -79,7 +83,11 @@ LocalAIApp = None
 class AppRuntimeMixin:
     def __init__(self, config_path: str | None = None):
         self.config = load_config(config_path)
+<<<<<<< HEAD
         self.desktop_updates = DesktopUpdates(self.config.get("_config_path"))
+=======
+        self.release_updates = ReleaseUpdates(self.config.get("_config_path"))
+>>>>>>> origin/feat/verified-execution-engine
         state_dir = Path(self.config["server"]["state_dir"])
         state_initialization = ensure_state_version(state_dir)
         from .change_snapshot_sessions import ensure_fresh_install_schema
@@ -200,7 +208,11 @@ class AppRuntimeMixin:
             max_payload_bytes=int(agent_state_cfg.get("max_payload_bytes", 65536)),
         )
         self.agent_tasks = TaskStore(self.agent_state)
+        self.agent_tasks.code_index = self.code_index
         laya_cfg = self.config.get("laya", {})
+        self.agent_tasks.problem_reviewer_public_keys = dict(
+            agent_state_cfg.get("problem_reviewers", {})
+        )
         reviewer_cfg = laya_cfg.get("reviewers", {}) if isinstance(laya_cfg, dict) else {}
         reviewer_public_keys = reviewer_cfg.get("public_keys", []) if isinstance(reviewer_cfg, dict) else []
         self.laya_candidates = LayaCandidateStore(
@@ -234,6 +246,7 @@ class AppRuntimeMixin:
             artifact_store=self.artifacts,
             evidence_store=self.evidence,
         )
+        self.agent_verification.code_index = self.code_index
         self.agent_policy = PolicyEngine(self.agent_state)
         self.agent_tasks.set_policy_engine(self.agent_policy)
         self.agent_blackboard = BlackboardStore(state_dir / "agent_state.sqlite", state_store=self.agent_state)
@@ -245,6 +258,8 @@ class AppRuntimeMixin:
             incident_store=self.agent_incidents,
             lease_store=self.leases,
             blackboard=self.agent_blackboard,
+            repository_tools=self.repo_tools,
+            code_index=self.code_index,
         )
         self.agent_task_memory_context = ContextCompiler(
             self.agent_state,
@@ -273,6 +288,9 @@ class AppRuntimeMixin:
             telemetry=self.telemetry,
             execution_pool=self.execution_pool,
         )
+        self.agent_verification.set_active_task_operation_count_lookup(
+            self.async_jobs.active_task_operation_count,
+        )
         self._bind_service_inference_admission()
         self.speculative_lint = SpeculativeLintQueue(self.async_jobs, self.config)
         self.commands = CommandBroker(self.config, self.artifacts, self.repo_state)
@@ -298,6 +316,7 @@ class AppRuntimeMixin:
             task_store=self.agent_tasks,
             memory_store=self.agent_memory,
             verification_store=self.agent_verification,
+            code_index=self.code_index,
         )
         self.services.set_consistency_guard(self.consistency_guard)
         self.swarm = SwarmCoordinator(state_dir / "agent_state.sqlite", leases=self.leases, blackboard=self.agent_blackboard, verifications=self.agent_verification)
@@ -310,10 +329,14 @@ class AppRuntimeMixin:
         try:
             self._recover_pending_bundle_imports()
 <<<<<<< HEAD
+<<<<<<< HEAD
         except BaseException:
 =======
         except Exception:
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        except Exception:
+>>>>>>> origin/feat/verified-execution-engine
             self.close()
             raise
         self.token_router = LosslessTokenRouter(self.config, self.services)
@@ -406,10 +429,14 @@ class AppRuntimeMixin:
             threading.Thread(target=detect_hardware, name="local-ai-hardware-warmup", daemon=True).start()
             def _status_ticker() -> None:
 <<<<<<< HEAD
+<<<<<<< HEAD
                 # Avoid making periodic refreshes compete with MCP/native desktop
 =======
                 # Avoid making periodic refreshes compete with MCP/desktop
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                # Avoid making periodic refreshes compete with MCP/operator
+>>>>>>> origin/feat/verified-execution-engine
                 # callers when a status collection runs longer than its cache TTL.
                 while not self._shutdown.wait(30.0):
                     try:

@@ -4,6 +4,7 @@ from local_ai_hub.features import FeatureSet
 from local_ai_hub import mcp_server
 from local_ai_hub.operation_contracts import (
     operation_actions,
+    operation_input_schema,
     operation_parameters_schema,
     operation_tool_input_schema,
     validate_operation_call,
@@ -18,6 +19,14 @@ def test_action_schema_publishes_only_canonical_names():
     assert not removed_repo_actions.intersection(
         operation_tool_input_schema("local_ai_repo", mcp_server.FEATURES)["properties"]["action"]["enum"]
     )
+    assert "critic_review" in operation_actions("local_ai_coord", mcp_server.FEATURES)
+    assert "plan_adopt_legacy_board" not in operation_actions("local_ai_coord", mcp_server.FEATURES)
+    review = operation_input_schema("local_ai_coord", "critic_review", mcp_server.FEATURES)
+    assert review["required"] == ["action", "root", "task_id"]
+    assert validate_operation_call(
+        "local_ai_coord", {"action": "critic_review", "root": ".", "task_id": "task-1"},
+        features=mcp_server.FEATURES,
+    ) is None
 
 
 def test_short_and_normalized_action_aliases_are_rejected():

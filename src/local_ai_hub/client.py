@@ -1307,7 +1307,7 @@ class HubClient:
         """Fail closed: only known read-only or explicitly idempotent POSTs replay."""
         path = path.lower().split("?", 1)[0]
         if path == "/api/async-jobs":
-            action = str((payload or {}).get("action", "")).strip().lower().replace("-", "_")
+            action = str((payload or {}).get("action", "")).strip().lower()
             if action in {"status", "wait", "result", "cancel"}:
                 return True
             request_id = (payload or {}).get("request_id")
@@ -1483,7 +1483,7 @@ class HubClient:
                     raise RepositoryScopeError("record cannot override root", "invalid_incident_root")
             except RepositoryScopeError as exc:
                 return self._identity_preflight(str(exc), exc.code)
-        if act in {"context_compile", "verify_receipt", "verify_completion", "verify_export", "memory_record", "memory_delete", "memory_promote"}:
+        if act in {"context_compile", "verify_receipt", "verify_completion", "critic_review", "verify_export", "memory_record", "memory_delete", "memory_promote"}:
             validation_error = validate_operation_arguments("local_ai_coord", act, dict(kwargs))
             if validation_error:
                 return {
@@ -1579,6 +1579,11 @@ class HubClient:
             if "repository_revision" in kwargs:
                 payload["repository_revision"] = kwargs["repository_revision"]
             return self.post("/api/agent-state/verification", payload)
+        if act == "critic_review":
+            return self.post("/api/agent-state/verification", {
+                "action": "critic_review", "task_id": kwargs["task_id"],
+                "root": kwargs.get("root", "."),
+            })
         if act == "verify_export":
             return self.post("/api/agent-state/verification", {
                 "action": "export",
@@ -1671,23 +1676,23 @@ class HubClient:
                 "branch": kwargs.get("branch") or None,
             })
         if act == "pubsub_publish":
-            allowed = {"root", "topic", "message", "publisher"}
+            allowed = {"root", "topic", "message", "sender"}
             if set(kwargs) - allowed:
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
-                        "error": "pubsub_publish accepts only root, topic, message, and publisher"}
+                        "error": "pubsub_publish accepts only root, topic, message, and sender"}
             if "message" not in kwargs:
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
                         "error": "pubsub_publish requires message"}
             topic = kwargs.get("topic", "default")
-            publisher = kwargs.get("publisher", "agent")
-            if not isinstance(topic, str) or not isinstance(publisher, str):
+            sender = kwargs.get("sender", "agent")
+            if not isinstance(topic, str) or not isinstance(sender, str):
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
-                        "error": "pubsub topic and publisher must be strings"}
+                        "error": "pubsub topic and sender must be strings"}
             return self.post("/api/coord/pubsub_publish", {
                 "root": kwargs.get("root", "."),
                 "topic": topic,
                 "message": kwargs["message"],
-                "publisher": publisher,
+                "sender": sender,
             })
         if act == "pubsub_poll":
             allowed = {"root", "topic", "after_seq", "limit", "after_ts"}
@@ -1731,11 +1736,14 @@ class HubClient:
                 "target_branch": kwargs.get("target_branch", "HEAD"),
             })
         if act == "wait_for_event":
+            if "filter" in kwargs:
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                        "error": "wait_for_event field 'filter' is retired; use filter_payload"}
             timeout_val = float(kwargs.get("timeout", 60.0))
             return self.post("/api/coord/wait_for_event", {
                 "topic": kwargs.get("topic", "default"),
                 "timeout": timeout_val,
-                "filter": kwargs.get("filter") or kwargs.get("filter_payload"),
+                "filter_payload": kwargs.get("filter_payload"),
             }, timeout=max(timeout_val + 5.0, 180.0))
         if act == "semaphore_acquire":
             timeout_val = float(kwargs.get("timeout", 0.0))
@@ -1817,8 +1825,13 @@ class HubClient:
         return self.coord(action="plan_task_delete", root=root, plan_id=plan_id, task_id=task_id,
                           expected_revision=expected_revision, idempotency_key=idempotency_key, owner=owner)
 
-    def validate_plan(self, plan_id: str, *, root: str) -> dict[str, Any]:
-        return self.coord(action="plan_validate", plan_id=plan_id, root=root)
+    def validate_plan(self, plan_id: str, *, root: str, include: list[str] | None = None,
+                      task_offset: int = 0, task_limit: int = 64) -> dict[str, Any]:
+        arguments = {"action": "plan_validate", "plan_id": plan_id, "root": root,
+                     "task_offset": task_offset, "task_limit": task_limit}
+        if include is not None:
+            arguments["include"] = include
+        return self.coord(**arguments)
 
     def archive_plan(self, plan_id: str, *, root: str, expected_revision: str,
                      idempotency_key: str = "", owner: str = "agent") -> dict[str, Any]:
@@ -1841,11 +1854,13 @@ class HubClient:
     def reconcile_plan_steering(self, task_id: str, steering_id: str, *, root: str,
                                 spec_rel_path: str, spec_content: str, acceptance_criteria: list[str],
                                 expected_revision: str, expected_spec_revision: str,
-                                summary: str = "") -> dict[str, Any]:
+                                summary: str = "",
+                                execution_patch: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.coord(action="plan_reconcile_steering", root=root, task_id=task_id,
                           steering_id=steering_id, spec_rel_path=spec_rel_path, spec_content=spec_content,
                           acceptance_criteria=acceptance_criteria, expected_revision=expected_revision,
-                          expected_spec_revision=expected_spec_revision, summary=summary)
+                          expected_spec_revision=expected_spec_revision, summary=summary,
+                          execution_patch=execution_patch)
 
     def context_compile(self, task_id: str, token_budget: int = 4000, changed_paths: list[str] | None = None, since_hash: str = "", compact: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -1872,6 +1887,8 @@ class HubClient:
         details: dict[str, Any] | None = None,
         root: str | None = None,
         repository_revision: str | None = None,
+        *,
+        evidence_type: str,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "action": "receipt",
@@ -1882,6 +1899,7 @@ class HubClient:
                 "command_id": command_id,
                 "evidence_id": evidence_id,
                 "details": details or {},
+                "evidence_type": evidence_type,
             },
         }
         if root is not None:

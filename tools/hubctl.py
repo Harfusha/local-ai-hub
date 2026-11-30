@@ -298,11 +298,15 @@ def status_inventory_lines(st: dict) -> tuple[str, str]:
 def main() -> int:
 <<<<<<< HEAD
     parser = argparse.ArgumentParser(description="Control the Local AI Hub singleton")
+<<<<<<< HEAD
     parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "compress-instructions", "client", "knowledge"])
 =======
     parser = HubctlArgumentParser(description="Control the Local AI Hub singleton")
     parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "caveman-compress", "compress-instructions", "client", "knowledge", "changes"])
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    parser.add_argument("action", choices=["status", "start", "stop", "restart", "watch", "desktop", "service-status", "agent-state", "cleanup", "clean", "generate", "tasks", "plans", "memory", "doctor", "logs", "pause", "resume", "mode", "caveman-compress", "compress-instructions", "client", "knowledge", "execution"])
+>>>>>>> origin/feat/verified-execution-engine
     parser.add_argument("sub_arg", nargs="?", default=None, metavar="ARG", help="Mode name (for mode action) or client subcommand (status, detect, inject, remove, config)")
     parser.add_argument("--client", dest="client_name", type=str, default="", help="Client ID for client commands (antigravity, codex, claude, opencode, cursor, windsurf, devin, vscode, gemini_cli)")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
@@ -315,6 +319,7 @@ def main() -> int:
     parser.add_argument("--manifest", type=Path, default=None, help="Exact staged instruction manifest for review-staged, apply-staged or restore-staged")
     parser.add_argument("--manifest-sha256", default="", help="Digest of the reviewed staged instruction manifest")
     parser.add_argument("--task-id", type=str, default="", help="Task ID for task lookup")
+    parser.add_argument("--critic-review", action="store_true", help="Run and record the configured independent critic for a verified execution task")
     parser.add_argument("--status", type=str, default="", help="Task status filter (planned, active, verifying, completed, failed, blocked)")
     parser.add_argument("--complete", action="store_true", help="Mark task as completed")
     parser.add_argument("--fail", action="store_true", help="Mark task as failed")
@@ -350,6 +355,7 @@ def main() -> int:
     parser.add_argument("--head", default="HEAD", help="Head Git commit/ref for committed knowledge diff")
     parser.add_argument("--changed-path", action="append", default=[], help="Repository-relative path for knowledge impact (repeatable)")
     parser.add_argument("--finding-id", default="", help="Knowledge quality finding ID")
+    parser.add_argument("--problem-id", default="", help="Published verified-execution problem ID")
     parser.add_argument("--subject-digest", default="", help="Conflict subject digest from the current catalog")
     parser.add_argument("--decision", choices=["acceptable", "expected", "confirmed_issue", "false_positive", "deferred"])
     parser.add_argument("--limit", type=int, default=50, help="Maximum items to return")
@@ -475,6 +481,7 @@ def main() -> int:
     elif args.action == "knowledge":
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
             parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
 =======
@@ -485,6 +492,10 @@ def main() -> int:
         if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild"}:
             parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, handoff-preflight, diff, batch-preview, batch-apply, batch-recover or projection-rebuild")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild", "execution-publish"}:
+            parser.error("knowledge requires catalog, query, validate, audit, sync-status, impact, remediate, init, save, review, handoff-export, handoff-resume, handoff-list, handoff-preflight, diff, batch-preview, batch-apply, batch-recover, projection-rebuild or execution-publish")
+>>>>>>> origin/feat/verified-execution-engine
         if args.root is None:
             parser.error("knowledge requires an explicit --root")
         if args.sub_arg in {"init", "save", "review"} and (not args.apply or args.dry_run):
@@ -506,6 +517,11 @@ def main() -> int:
             parser.error("knowledge remediate requires --finding-id and --subject-digest")
         if args.sub_arg == "remediate" and args.apply and (args.dry_run or not args.task_id):
             parser.error("knowledge remediate --apply requires explicit new --task-id and no --dry-run")
+        if args.sub_arg == "execution-publish":
+            if not args.task_id or not args.problem_id or args.expected_revision is None:
+                parser.error("execution-publish requires --task-id, --problem-id and --expected-revision")
+            if args.apply and (args.dry_run or not args.preview_digest or not args.operation_id):
+                parser.error("execution-publish --apply requires reviewed --preview-digest and --operation-id")
         if args.sub_arg == "handoff-export" and not args.task_id:
             parser.error("handoff-export requires --task-id")
         if args.sub_arg == "handoff-export" and args.apply and (args.dry_run or args.expected_revision is None or not args.preview_digest):
@@ -703,6 +719,35 @@ def main() -> int:
 
         try:
             store = RepoKnowledgeStore(args.root)
+            if args.sub_arg == "execution-publish":
+                from types import SimpleNamespace
+
+                from local_ai_hub.agent_task_models import TaskState
+                from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
+
+                root = str(store.root)
+                hub_client = HubClient(config_path=_config_arg(args.config))
+                try:
+                    response = hub_client.get_task(args.task_id, root=root)
+                finally:
+                    hub_client.close()
+                if response.get("success") is not True or not isinstance(response.get("task"), dict):
+                    print(json.dumps({"success": False, "error": "Scoped task unavailable"}))
+                    return 1
+                task = TaskState.from_dict(response["task"])
+                payload = {
+                    "action": "save_execution_problem" if args.apply else "preview_execution_problem",
+                    "root": root, "task_id": args.task_id, "problem_id": args.problem_id,
+                    "expected_revision": args.expected_revision,
+                    **({"preview_digest": args.preview_digest, "operation_id": args.operation_id,
+                        "apply": True} if args.apply else {}),
+                }
+                result = manage_repository_knowledge(
+                    {}, payload, authorize_operator_write=lambda: args.apply is True and not args.dry_run,
+                    task_store=SimpleNamespace(get=lambda key: task if key == task.task_id else None),
+                )
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                return 0 if result.get("success") is True else 1
             if args.sub_arg in {"batch-preview", "batch-apply", "batch-recover"}:
                 from local_ai_hub.repo_knowledge_batch import apply_knowledge_batch, preview_knowledge_batch
 
@@ -762,7 +807,11 @@ def main() -> int:
                 )
                 tasks = response.get("tasks")
                 if response.get("success") is not True or not isinstance(tasks, list):
+<<<<<<< HEAD
                     print(json.dumps({"success": False, "error": "Scoped task inventory unavailable"}))
+=======
+                    print(json.dumps({"success": False, "error": "Scoped task snapshot inventory unavailable"}))
+>>>>>>> origin/feat/verified-execution-engine
                     return 1
                 result = preflight_task_handoffs(
                     store, tasks[:args.limit],
@@ -1377,6 +1426,53 @@ def main() -> int:
             for p in plans:
                 print(f"{p.get('status', 'draft'):<12} {p.get('plan_id', ''):<24} {p.get('title', '')}")
         return 0
+    if args.action == "execution":
+        if not args.task_id or args.root is None:
+            print("Execution requires --task-id and --root.", file=sys.stderr)
+            return 1
+        if args.complete or args.fail:
+            print("Execution is read-only; use tasks for lifecycle transitions.", file=sys.stderr)
+            return 1
+        c = HubClient(config_path=_config_arg(args.config))
+        critic_result = None
+        if args.critic_review:
+            critic_result = c.coord(
+                "critic_review", root=str(args.root.resolve()), task_id=args.task_id,
+            )
+            if critic_result.get("success") is not True:
+                if args.raw_json:
+                    print(json.dumps(critic_result, indent=2, ensure_ascii=False))
+                else:
+                    print(f"Critic review unavailable: {critic_result.get('error', 'request failed')}", file=sys.stderr)
+                return 1
+        result = c.verify_completion(args.task_id, root=str(args.root.resolve()))
+        if args.raw_json:
+            print(json.dumps({**result, **({"critic_review_result": critic_result} if critic_result else {})}, indent=2, ensure_ascii=False))
+        if result.get("success") is not True:
+            if not args.raw_json:
+                print(f"Execution status unavailable: {result.get('error', 'request failed')}", file=sys.stderr)
+            return 1
+        completion = result.get("completion")
+        execution = completion.get("execution") if isinstance(completion, dict) else None
+        if not isinstance(execution, dict) or not execution:
+            if not args.raw_json:
+                print("Task has no verified execution contract.", file=sys.stderr)
+            return 1
+        if not args.raw_json:
+            if critic_result:
+                review = critic_result.get("critic_review", {})
+                print(f"Critic review: {review.get('status', 'unknown')} · identity verified: {review.get('identity_verified', False)}")
+                if review.get("reason"):
+                    print(f"  Reason: {review['reason']}")
+            from local_ai_hub.verified_execution import execution_resume_summary
+
+            print(f"Task: {args.task_id}")
+            print(execution_resume_summary(execution))
+            for name, counts in sorted(execution.get("dimensions", {}).items()):
+                print(f"  {name}: {counts['verified']}/{counts['total']}")
+            for item in execution.get("problems", {}).get("open_preview", []):
+                print(f"  Problem {item['id']}: {item['title']}")
+        return 0 if completion.get("complete") is True and execution.get("ready_for_completion_attempt") is True else 2
     if args.action == "tasks":
         c = client()
         target_root = str(args.root.resolve()) if args.root else None

@@ -16,7 +16,7 @@ from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_identity import AgentScope
 from local_ai_hub.agent_incidents import IncidentStore
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, MemoryStore
-from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskCheckpoint, TaskState, TaskStatus, TaskStore
+from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, ScopeContext, TaskCheckpoint, TaskState, TaskStatus, TaskStore
 from local_ai_hub import trace_context
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub import agent_verification
@@ -88,7 +88,13 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
     state_store = AgentStateStore(db)
     task_store = TaskStore(state_store, default_heartbeat_ttl=10.0)
 
-    contract = GoalContract(goal="test heartbeat")
+    contract = GoalContract(
+        goal="test heartbeat",
+        acceptance_criteria=("heartbeat",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "heartbeat": {"evidence_type": "test"},
+        }}},
+    )
     context = ScopeContext()
     trace_token = trace_context.set_context(
         agent="agent-a", request_id="heartbeat-request", trace_id="heartbeat-trace"
@@ -139,26 +145,34 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
     assert task_store.get("task_block").status == TaskStatus.ABANDONED
 
 
-def test_task_complete_from_waiting_blocked(tmp_path: Path) -> None:
+def test_task_complete_from_waiting_or_blocked_requires_verified_receipts(tmp_path: Path) -> None:
     db = tmp_path / "state.sqlite3"
     state_store = AgentStateStore(db)
     task_store = TaskStore(state_store)
 
-    contract = GoalContract(goal="complete waiting", acceptance_criteria=())
+    contract = GoalContract(
+        goal="complete waiting",
+        acceptance_criteria=("task lifecycle",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "task lifecycle": {"evidence_type": "test"},
+        }}},
+    )
     context = ScopeContext()
     t_wait = task_store.create(contract, context, task_id="t_wait_comp")
     task_store.transition(t_wait.task_id, TaskStatus.ACTIVE, reason="act", actor="agent", idempotency_key="act_wc")
     task_store.transition(t_wait.task_id, TaskStatus.WAITING, reason="wait", actor="agent", idempotency_key="wait_wc")
 
-    completed = task_store.complete("t_wait_comp")
-    assert completed.status == TaskStatus.COMPLETED
+    with pytest.raises(CompletionGateError, match="Cannot transition to COMPLETED"):
+        task_store.complete("t_wait_comp")
+    assert task_store.get("t_wait_comp").status == TaskStatus.WAITING
 
     t_block = task_store.create(contract, context, task_id="t_block_comp")
     task_store.transition(t_block.task_id, TaskStatus.ACTIVE, reason="act", actor="agent", idempotency_key="act_bc")
     task_store.transition(t_block.task_id, TaskStatus.BLOCKED, reason="block", actor="agent", idempotency_key="block_bc")
 
-    completed_b = task_store.complete("t_block_comp")
-    assert completed_b.status == TaskStatus.COMPLETED
+    with pytest.raises(CompletionGateError, match="Cannot transition to COMPLETED"):
+        task_store.complete("t_block_comp")
+    assert task_store.get("t_block_comp").status == TaskStatus.BLOCKED
 
 
 def test_blackboard_delete(tmp_path: Path) -> None:

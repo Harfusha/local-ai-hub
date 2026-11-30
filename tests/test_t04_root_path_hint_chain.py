@@ -53,9 +53,13 @@ state_dir = fixture_root / "state"
 config_path = fixture_root / "hub.toml"
 config_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
     "[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\n"
 =======
     "[local_ai_hub]\nconfig_schema_version = 1\n"
+=======
+    "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+>>>>>>> origin/feat/verified-execution-engine
     "[server]\n"
 >>>>>>> origin/feat/git-change-intelligence
     'bind = "127.0.0.1"\n'

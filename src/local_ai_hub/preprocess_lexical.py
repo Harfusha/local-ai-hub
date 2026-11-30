@@ -3,18 +3,14 @@
 from collections.abc import Iterable
 from hashlib import sha256
 import sqlite3
-import time
 
 from .sqlite_support import write_transaction
 
 
 SHARED_FTS_ROWS = "source_fts_bindings"
-LEGACY_FTS = "source_fts"
-_COPY_FTS = "source_fts_next"
-_RETIRED_FTS = "source_fts_retired"
+_FTS_TABLE = "source_fts"
 _WRITE_BATCH_ROWS = 256
 _WRITE_BATCH_BYTES = 8 * 1024 * 1024
-_MIGRATION_BATCH_ROWS = 128
 
 _SHARED_SCHEMA = (
     """CREATE TABLE source_fts_documents (
@@ -51,6 +47,7 @@ def _create_shared_schema(con: sqlite3.Connection, index: str) -> None:
     _create_delete_trigger(con, index)
 
 
+<<<<<<< HEAD
 def fts_layout(con: sqlite3.Connection) -> str:
     return str(con.execute("""SELECT CASE
         WHEN EXISTS (SELECT 1 FROM sqlite_master WHERE name='source_fts_migration') THEN 'source_fts_next'
@@ -64,10 +61,13 @@ def require_canonical_fts_layout(con: sqlite3.Connection) -> str:
     return SHARED_FTS_ROWS
 
 
+=======
+>>>>>>> origin/feat/verified-execution-engine
 def writable_fts_layout(con: sqlite3.Connection) -> str:
     started = not con.in_transaction
     if started:
         con.execute("BEGIN IMMEDIATE")
+<<<<<<< HEAD
     try:
         return require_canonical_fts_layout(con)
     except Exception:
@@ -78,16 +78,19 @@ def writable_fts_layout(con: sqlite3.Connection) -> str:
 
 def has_retired_fts(con: sqlite3.Connection) -> bool:
     return con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (_RETIRED_FTS,)).fetchone() is not None
+=======
+    if not has_canonical_shared_fts(con):
+        raise sqlite3.DatabaseError("preprocess state requires the update-time lexical-index migration")
+    return SHARED_FTS_ROWS
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def has_canonical_shared_fts(con: sqlite3.Connection) -> bool:
     """Return whether every shared-index object needed by current runtime exists."""
-    if fts_layout(con) != SHARED_FTS_ROWS or has_retired_fts(con):
-        return False
     columns = {
         "source_fts_documents": ("id", "digest", "content"),
         "source_fts_bindings": ("id", "root", "path", "document_id"),
-        "source_fts": ("root", "path", "content"),
+        _FTS_TABLE: ("root", "path", "content"),
     }
     for table, expected in columns.items():
         actual = tuple(str(row[1]) for row in con.execute(f'PRAGMA table_info("{table}")'))
@@ -110,30 +113,30 @@ def has_canonical_shared_fts(con: sqlite3.Connection) -> bool:
     }
     if not expected_objects.issubset(objects):
         return False
-    sql_row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='source_fts'").fetchone()
+    sql_row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (_FTS_TABLE,)).fetchone()
     sql = " ".join(str(sql_row[0] or "").lower().split()) if sql_row else ""
     return "using fts5" in sql and "content='source_fts_contents'" in sql and "content_rowid='id'" in sql
 
 
-def initialize_fts_rows(con: sqlite3.Connection) -> str:
+def initialize_fts_rows(con: sqlite3.Connection, *, allow_create: bool = False) -> str:
     with write_transaction(con, rollback_label="lexical index schema"):
-        if con.execute("SELECT 1 FROM sqlite_master WHERE name='source_fts'").fetchone() is None:
-            _create_shared_schema(con, LEGACY_FTS)
-        layout = fts_layout(con)
-        if layout != SHARED_FTS_ROWS or not has_canonical_shared_fts(con):
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (_FTS_TABLE,)).fetchone() is None:
+            if not allow_create:
+                raise sqlite3.DatabaseError("preprocess state requires the update-time lexical-index migration")
+            _create_shared_schema(con, _FTS_TABLE)
+        if not has_canonical_shared_fts(con):
             raise sqlite3.DatabaseError("preprocess state requires the update-time lexical-index migration")
-        return layout
+        return SHARED_FTS_ROWS
 
 
-_LegacyRow = tuple[int | None, str | None, str | None, str | None]
-_PendingRow = tuple[int | None, str | None, str | None, bytes, str | None]
+_PendingRow = tuple[str | None, str | None, bytes, str | None]
 
 
 def _write_shared_batch(con: sqlite3.Connection, index: str, batch: list[_PendingRow]) -> None:
     con.execute("""CREATE TEMP TABLE IF NOT EXISTS source_fts_pending (
-        seq INTEGER PRIMARY KEY, legacy_id INTEGER, root TEXT, path TEXT, digest BLOB NOT NULL, content TEXT
+        seq INTEGER PRIMARY KEY, root TEXT, path TEXT, digest BLOB NOT NULL, content TEXT
     )""")
-    con.executemany("INSERT INTO source_fts_pending(legacy_id,root,path,digest,content) VALUES(?,?,?,?,?)", batch)
+    con.executemany("INSERT INTO source_fts_pending(root,path,digest,content) VALUES(?,?,?,?)", batch)
     con.execute("""INSERT INTO source_fts_documents(digest,content)
         SELECT digest,content FROM source_fts_pending WHERE 1 ON CONFLICT(digest) DO NOTHING""")
     if con.execute("""SELECT 1 FROM source_fts_pending p
@@ -143,29 +146,30 @@ def _write_shared_batch(con: sqlite3.Connection, index: str, batch: list[_Pendin
     # Allocate shared row IDs under the same write lock as the FTS posting insert.
     last_id = con.execute("SELECT COALESCE(MAX(id),0) FROM source_fts_bindings").fetchone()[0]
     con.execute("""INSERT INTO source_fts_bindings(id,root,path,document_id)
-        SELECT COALESCE(p.legacy_id,?+p.seq),p.root,p.path,d.id FROM source_fts_pending p
+        SELECT ?+p.seq,p.root,p.path,d.id FROM source_fts_pending p
         JOIN source_fts_documents d ON d.digest=p.digest""", (last_id,))
     con.execute(f"""INSERT INTO {index}(rowid,root,path,content)
-        SELECT COALESCE(legacy_id,?+seq),root,path,content FROM source_fts_pending""", (last_id,))
+        SELECT ?+seq,root,path,content FROM source_fts_pending""", (last_id,))
     con.execute("DELETE FROM source_fts_pending")
 
 
-def _insert_shared_rows(con: sqlite3.Connection, index: str, rows: Iterable[_LegacyRow]) -> None:
+def _insert_shared_rows(con: sqlite3.Connection, index: str, rows: Iterable[tuple[str | None, str | None, str | None]]) -> None:
     batch: list[_PendingRow] = []
     batch_bytes = 0
-    for rowid, root, path, content in rows:
+    for root, path, content in rows:
         encoded = content.encode("utf-8") if content is not None else b""
         row_bytes = len(encoded)
         if batch and (len(batch) == _WRITE_BATCH_ROWS or batch_bytes + row_bytes > _WRITE_BATCH_BYTES):
             _write_shared_batch(con, index, batch)
             batch.clear()
             batch_bytes = 0
-        batch.append((rowid, root, path, sha256(encoded).digest() if content is not None else b"", content))
+        batch.append((root, path, sha256(encoded).digest() if content is not None else b"", content))
         batch_bytes += row_bytes
     if batch:
         _write_shared_batch(con, index, batch)
 
 
+<<<<<<< HEAD
 def insert_fts_rows(con: sqlite3.Connection, layout: str, rows: Iterable[tuple[str, str, str]]) -> None:
     if layout != require_canonical_fts_layout(con):
         raise sqlite3.DatabaseError("preprocess state requires the update-time lexical-index migration")
@@ -296,3 +300,13 @@ def advance_fts_migration(
                 )
             )""")
         return True
+=======
+def insert_fts_rows(con: sqlite3.Connection, rows: Iterable[tuple[str, str, str]]) -> None:
+    writable_fts_layout(con)
+    _insert_shared_rows(con, _FTS_TABLE, rows)
+
+
+def delete_fts_rows(con: sqlite3.Connection, where: str, params: tuple) -> None:
+    writable_fts_layout(con)
+    con.execute(f"DELETE FROM {SHARED_FTS_ROWS} AS published WHERE {where}", params)
+>>>>>>> origin/feat/verified-execution-engine

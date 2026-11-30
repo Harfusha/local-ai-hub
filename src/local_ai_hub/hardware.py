@@ -415,9 +415,15 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "background_code": "qwen2.5-coder:3b",
             "draft_code": "qwen2.5-coder:0.5b",
             "fast_code": "qwen2.5-coder:3b",
+<<<<<<< HEAD
             "heavy_code": "qwen2.5-coder:7b",
             "reasoning": "qwen3.5:9b",
             "general": "qwen2.5-coder:7b",
+=======
+            "heavy_code": "qwen2.5-coder:3b",
+            "reasoning": "qwen2.5-coder:3b",
+            "general": "qwen2.5-coder:3b",
+>>>>>>> origin/feat/verified-execution-engine
             "vision": "qwen3-vl:4b",
         },
         "features": {"reranker": True, "search_summaries": False, "vision": True},
@@ -463,9 +469,15 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "background_code": "qwen2.5-coder:3b",
             "draft_code": "qwen2.5-coder:0.5b",
             "fast_code": "qwen2.5-coder:3b",
+<<<<<<< HEAD
             "heavy_code": "qwen2.5-coder:7b",
             "reasoning": "qwen3.5:9b",
             "general": "qwen2.5-coder:7b",
+=======
+            "heavy_code": "qwen2.5-coder:3b",
+            "reasoning": "qwen2.5-coder:7b",
+            "general": "qwen2.5-coder:3b",
+>>>>>>> origin/feat/verified-execution-engine
             "vision": "qwen3-vl:4b",
         },
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1, "max_queue": 32},
@@ -534,9 +546,15 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "background_code": "qwen2.5-coder:3b",
             "draft_code": "qwen2.5-coder:0.5b",
             "fast_code": "qwen2.5-coder:3b",
+<<<<<<< HEAD
             "heavy_code": "qwen2.5-coder:7b",
             "reasoning": "qwen3.5:9b",
             "general": "qwen2.5-coder:7b",
+=======
+            "heavy_code": "qwen2.5-coder:3b",
+            "reasoning": "qwen2.5-coder:7b",
+            "general": "qwen2.5-coder:3b",
+>>>>>>> origin/feat/verified-execution-engine
             "vision": "qwen3-vl:4b",
         },
         "scheduler": {"max_parallel": 1},

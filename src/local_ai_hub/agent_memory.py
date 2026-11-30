@@ -23,6 +23,8 @@ from .agent_events import AgentEvent, AgentStateStore
 from .agent_identity import AgentScope, MemoryKind, MemoryStatus
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 
+_RETIRED_TENANT_IDENTITY_FIELDS = frozenset({"tenant", "tenant_id", "tenant_key", "tenant_scope"})
+
 try:
     import numpy as np
     _NUMPY_AVAILABLE = True
@@ -253,7 +255,7 @@ class MemoryRecord:
     def __post_init__(self) -> None:
         if not isinstance(self.provenance, dict):
             raise ValueError("memory provenance must be an object")
-        if "tenant" in self.provenance or "tenant_key" in self.provenance:
+        if _RETIRED_TENANT_IDENTITY_FIELDS.intersection(self.provenance):
             raise ValueError("retired memory provenance field: tenant identity")
 
     @classmethod
@@ -448,8 +450,10 @@ class MemoryRecord:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> MemoryRecord:
-        if "tenant" in data or "tenant_key" in data:
+        if _RETIRED_TENANT_IDENTITY_FIELDS.intersection(data):
             raise ValueError("retired memory field: tenant identity")
+        if set(data) != set(cls.__dataclass_fields__):
+            raise ValueError("memory record fields are not canonical")
         return cls(
             record_id=str(data["record_id"]),
             kind=MemoryKind(data["kind"]),
@@ -633,10 +637,20 @@ class MemoryStore:
                     if con.execute(
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_memory_records'"
                     ).fetchone() is not None:
+                        invalid = con.execute(
+                            "SELECT 1 FROM agent_memory_records WHERE provenance IS NOT NULL AND ("
+                            "json_valid(provenance) = 0 OR "
+                            "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END) != 'object') "
+                            "LIMIT 1"
+                        ).fetchone()
+                        if invalid is not None:
+                            raise RuntimeError("invalid memory provenance; explicit offline data conversion is required")
                         legacy = con.execute(
                             "SELECT 1 FROM agent_memory_records WHERE "
                             "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant') IS NOT NULL "
+                            "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_id') IS NOT NULL "
                             "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_key') IS NOT NULL "
+                            "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_scope') IS NOT NULL "
                             "LIMIT 1"
                         ).fetchone()
                         if legacy is not None:
@@ -2480,7 +2494,7 @@ class MemoryStore:
                             provenance_valid = False
                         if not provenance_valid:
                             return False, None
-                        if "tenant" in provenance or "tenant_key" in provenance:
+                        if _RETIRED_TENANT_IDENTITY_FIELDS.intersection(provenance):
                             raise RuntimeError("retired memory identity found; explicit offline data conversion is required")
                         for identity_key, expected in identity_values.items():
                             if not expected or identity_key == scope_identity_key:

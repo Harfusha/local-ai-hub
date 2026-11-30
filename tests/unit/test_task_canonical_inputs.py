@@ -12,7 +12,11 @@ from local_ai_hub.operation_contracts import operation_actions, validate_operati
 
 @pytest.fixture(autouse=True)
 def _active_task_mode(monkeypatch, tmp_path):
+<<<<<<< HEAD
     # Exercise canonical dispatch after the operator diagnostics opt-in.
+=======
+    # Exercise canonical dispatch after the diagnostics opt-in.
+>>>>>>> origin/feat/verified-execution-engine
     diagnostic_config = tmp_path / "diagnostic-config.toml"
     diagnostic_config.write_text('[telemetry]\nmode="full"\n', encoding="utf-8")
     monkeypatch.setattr(mcp_server, "CFG", {
@@ -229,17 +233,31 @@ def test_vision_contract_keeps_distinct_artifact_inputs():
         "computed_styles_artifact_id": "styles-id", "runtime_artifact_id": "runtime-id",
         "network_artifact_id": "network-id", "source": "browser",
         "cloud_fallback": True, "dom": {}, "accessibility": {}, "computed_styles": {},
-        "runtime": {}, "viewport": {}, "page": {}, "bundle": {}, "html": "<main />",
-        "accessibility_snapshot": {}, "computed_style_data": {}, "runtime_context": {},
+        "runtime": {}, "viewport": {}, "page": {}, "bundle": {},
         "json_schema": {},
     }
     assert validate_operation_arguments("local_ai_task", "vision", values) is None
+
+
+@pytest.mark.parametrize("alias", [
+    {"html": "<main />"},
+    {"accessibility_snapshot": {}},
+    {"computed_style_data": {}},
+    {"runtime_context": {}},
+])
+def test_vision_contract_rejects_retired_inline_aliases(alias):
+    values = {"prompt": "inspect", "candidate": "image.png", **alias}
+    assert validate_operation_arguments("local_ai_task", "vision", values) is not None
 
 
 @pytest.mark.parametrize(("action", "arguments", "alias"), [
     ("hardware_benchmark", {"prompt": "benchmark"}, {"task": "old prompt"}),
     ("speculative_draft", {"task": "draft"}, {"prompt": "old task"}),
     ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"context": "old image"}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"html": "<main />"}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"accessibility_snapshot": {}}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"computed_style_data": {}}),
+    ("vision", {"prompt": "inspect", "candidate": "image.png"}, {"runtime_context": {}}),
     ("eval_drift", {"task": "suite"}, {"prompt": "old suite"}),
     ("complete_code", {"prompt": "prefix", "candidate": "suffix"}, {"task": "old suffix"}),
     ("scaffold", {"prompt": "spec", "language": "rust"}, {"candidate": "old language"}),

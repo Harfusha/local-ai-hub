@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 
+<<<<<<< HEAD
 def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_project_incidents import list_project_incidents
@@ -28,6 +29,143 @@ def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -
         if len(results) >= max(1, min(100, limit)):
             break
     return results
+=======
+def _completion_obligation_page(payload: dict[str, Any]) -> tuple[int, int]:
+    from .verified_execution import MAX_PREVIEW
+
+    offset = payload.get("obligation_offset", 0)
+    limit = payload.get("obligation_limit", MAX_PREVIEW)
+    if (type(offset) is not int or not 0 <= offset <= (1 << 31) - 1
+            or type(limit) is not int or not 1 <= limit <= MAX_PREVIEW):
+        raise ValueError("obligation page bounds are invalid")
+    return offset, limit
+
+
+def build_execution_critic_review(
+    services: Any, task: Any, *, root: str, repository_revision: str,
+    completion: Any = None, now: float | None = None,
+) -> dict[str, Any]:
+    import re
+    import time
+    import uuid
+    from .agent_consistency import ConsistencyRequest
+
+    state = task.checkpoint.state_data
+    criteria = tuple(task.contract.acceptance_criteria)
+    checkpoint = task.checkpoint
+    execution = getattr(completion, "execution", {})
+    execution = execution if isinstance(execution, dict) else {}
+    coverage = execution.get("coverage", {})
+    coverage = coverage if isinstance(coverage, dict) else {}
+    problem_counts = execution.get("problems", {})
+    problem_counts = problem_counts if isinstance(problem_counts, dict) else {}
+    review_context = (
+        f"goal={getattr(task.contract, 'goal', '')}; "
+        f"criteria={' | '.join(criteria)}; "
+        f"untrusted_agent_checkpoint={getattr(checkpoint, 'phase', '')}/"
+        f"{getattr(checkpoint, 'next_action', '')}; "
+        f"checkpoint_blockers={' | '.join(getattr(checkpoint, 'blockers', ()))}; "
+        f"server_completion={getattr(completion, 'complete', 'unavailable')}; "
+        f"coverage={coverage.get('verified', 0)}/{coverage.get('total', 0)}; "
+        f"unsatisfied={' | '.join(getattr(completion, 'unsatisfied_criteria', ()))}; "
+        f"stale={' | '.join(getattr(completion, 'stale_criteria', ()))}; "
+        f"open_blocking_problems={problem_counts.get('blocking_open', 0)}"
+    )
+    pages = [criteria[index:index + 16] for index in range(0, len(criteria), 16)] or [()]
+    page_results = []
+    for page_index, page in enumerate(pages, start=1):
+        request = ConsistencyRequest(
+            root=root, task_id=task.task_id, session_id=task.context.session_id,
+            phase="review",
+            query=("Independent review; checkpoint claims are untrusted; "
+                   f"criteria page {page_index}/{len(pages)}; "
+                   + review_context[:500]),
+            focus=page, token_budget=2400,
+            changed_paths=tuple(checkpoint.affected_paths),
+        )
+        try:
+            pack = services.adaptive_context_pack(request, mode="adaptive")
+        except Exception as exc:
+            pack = {"success": False, "retrieval": {}, "model_warnings": [],
+                    "stop_code": f"critic_request_{type(exc).__name__}"}
+        retrieval = pack.get("retrieval") if isinstance(pack, dict) else None
+        backends = retrieval.get("backend_states") if isinstance(retrieval, dict) else None
+        critic_state = backends.get("semantic_critic") if isinstance(backends, dict) else None
+        critic_identity = retrieval.get("semantic_critic_identity") if isinstance(retrieval, dict) else None
+        candidate_identity = critic_identity.get("reviewer_identity") if isinstance(critic_identity, dict) else ""
+        verified_identity = candidate_identity if (
+            isinstance(candidate_identity, str)
+            and re.fullmatch(r"ollama:.+:sha256:[0-9a-f]{64}", candidate_identity) is not None
+            and critic_identity.get("identity_verified") is True
+        ) else ""
+        usable = critic_state == "used" and isinstance(pack, dict) and pack.get("success") is True
+        page_results.append((usable, critic_state, verified_identity, pack))
+        if not usable:
+            break
+
+    all_usable = len(page_results) == len(pages) and all(item[0] for item in page_results)
+    identities = {item[2] for item in page_results}
+    reviewer_identity = next(iter(identities)) if len(identities) == 1 else ""
+    if all_usable:
+        status = "complete" if reviewer_identity and task.context.session_id else "identity_unverified"
+        reason = "" if status == "complete" else (
+            "critic reviewer identity changed between criterion pages"
+            if len(identities) != 1 else
+            "critic output lacks a server-verified reviewer identity digest"
+            if not reviewer_identity else "critic task has no server-bound session"
+        )
+    else:
+        failed_page = next(item for item in page_results if not item[0])
+        status = "unavailable" if failed_page[1] == "skipped" else "degraded"
+        pack = failed_page[3]
+        reason = str((pack.get("stop_code") if isinstance(pack, dict) else "")
+                     or f"semantic critic backend state: {failed_page[1] or 'unknown'}")[:800]
+
+    findings = []
+    finding_overflow = False
+    if all_usable:
+        for _usable, _critic_state, _identity, pack in page_results:
+            if not isinstance(pack.get("model_warnings"), list):
+                continue
+            for warning in pack["model_warnings"]:
+                if not isinstance(warning, dict) or warning.get("code") != "semantic_critic_finding":
+                    continue
+                claim = warning.get("text")
+                evidence_ids = warning.get("evidence_ids")
+                paths = warning.get("paths")
+                if (not isinstance(claim, str) or not isinstance(evidence_ids, (list, tuple))
+                        or not isinstance(paths, (list, tuple)) or not evidence_ids or not paths):
+                    continue
+                if len(findings) >= 12:
+                    finding_overflow = True
+                    break
+                findings.append({
+                    "claim": claim[:400],
+                    "criterion": warning.get("criterion", "") if warning.get("criterion", "") in criteria else "",
+                    "evidence_ids": list(evidence_ids)[:8],
+                    "paths": list(paths)[:8],
+                })
+            if finding_overflow:
+                break
+
+    if finding_overflow:
+        status = "degraded"
+        reason = "critic findings exceed the global review limit"
+        findings = []
+        reviewer_identity = ""
+    elif not all_usable:
+        reviewer_identity = ""
+    return {
+        "version": 1, "review_id": str(uuid.uuid4()), "task_id": task.task_id,
+        "session_id": task.context.session_id, "status": status,
+        "reviewer_identity": str(reviewer_identity)[:240], "identity_verified": status == "complete",
+        "repository_revision": repository_revision,
+        "mutation_generation": state.get("mutation_generation", 0),
+        "contract_revision": state.get("contract_revision", 1),
+        "observed_at": float(time.time() if now is None else now),
+        "reason": reason, "findings": findings,
+    }
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
@@ -78,6 +216,54 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
     if not getattr(services_module.APP, "agent_verification", None) or not services_module.APP.agent_verification.state_store.enabled:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
     action = payload.get("action", "")
+    if action == "critic_review":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not self._require_scoped_task(task_id):
+            return
+        root = str(payload.get("root", "")).strip()
+        verifier = services_module.APP.agent_verification
+        task_store = getattr(verifier, "task_store", None)
+        task = task_store.get(task_id) if task_store is not None else None
+        from .verified_execution import EXECUTION_KEY
+        if task is None or EXECUTION_KEY not in task.contract.slo_profile:
+            self._send(404, {"success": False, "error": "verified execution task not found",
+                             "terminal": True, "retryable": False}); return
+        current_revision, revision_stop = services_module._completion_revision_or_stop(
+            root, getattr(services_module.APP, "repo_tools", None),
+            getattr(services_module.APP, "repo_state", None),
+        )
+        if revision_stop:
+            self._send(409, revision_stop); return
+        try:
+            completion = verifier.completion(task_id, current_revision=current_revision)
+        except Exception as exc:
+            self._send(503, {"success": False, "error": "critic completion context is unavailable",
+                             "stop_code": f"critic_completion_{type(exc).__name__}",
+                             "terminal": True, "retryable": False}); return
+        review = build_execution_critic_review(
+            services_module.APP.services, task, root=root, repository_revision=current_revision,
+            completion=completion,
+        )
+        latest_revision, revision_stop = services_module._completion_revision_or_stop(
+            root, getattr(services_module.APP, "repo_tools", None),
+            getattr(services_module.APP, "repo_state", None),
+        )
+        if revision_stop or latest_revision != current_revision:
+            self._send(409, revision_stop or {
+                "success": False, "terminal": True, "retryable": False,
+                "stop_code": "critic_repository_revision_changed",
+                "error": "repository changed during critic review",
+            }); return
+        try:
+            stored = task_store.record_execution_critic_review(
+                task_id, review, actor=task.owner,
+                current_repository_revision=current_revision,
+            )
+        except (TypeError, ValueError) as exc:
+            self._send(409, {"success": False, "error": str(exc),
+                             "terminal": True, "retryable": False}); return
+        self._send(200, {"success": True,
+                         "critic_review": stored.checkpoint.state_data["_verified_execution_critic_review"]}); return
     if action == "receipt":
         rcpt_data = payload.get("receipt")
         if not isinstance(rcpt_data, dict):
@@ -94,6 +280,8 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
             if "receipt_id" in rcpt_data:
                 rcpt = services_module.VerificationReceipt.from_dict(rcpt_data)
             else:
+                if type(rcpt_data.get("evidence_type")) is not str:
+                    raise ValueError("receipt.evidence_type must be explicit")
                 rcpt = services_module.VerificationReceipt.create(
                     task_id=str(rcpt_data.get("task_id", "")),
                     criterion=str(rcpt_data.get("criterion", "")),
@@ -105,6 +293,7 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
                     owner=self._agent() or "agent",
                     expires_at=rcpt_data.get("expires_at"),
                     details=rcpt_data.get("details"),
+                    evidence_type=rcpt_data["evidence_type"],
                 )
             saved = services_module.APP.agent_verification.record(rcpt)
             collector = getattr(services_module.APP, "training_collector", None)
@@ -159,6 +348,10 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
         except Exception as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "completion":
+        try:
+            obligation_offset, obligation_limit = _completion_obligation_page(payload)
+        except ValueError as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         task_id = str(payload.get("task_id", "")).strip()
         if not self._require_scoped_task(task_id):
             return
@@ -181,7 +374,24 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
                 "stop_code": "completion_repository_revision_mismatch",
                 "error": "requested repository revision does not match the current repository revision",
             }); return
-        res = services_module.APP.agent_verification.completion(task_id, current_revision=current_revision)
+        verifier = services_module.APP.agent_verification
+        from .verified_execution import EXECUTION_KEY
+        from .verification_rules import evaluate_project_completion
+
+        task_store = getattr(verifier, "task_store", None)
+        task = task_store.get(task_id) if task_store is not None else None
+        profile = getattr(getattr(task, "contract", None), "slo_profile", {})
+        if isinstance(profile, dict) and EXECUTION_KEY in profile and current_revision:
+            res = evaluate_project_completion(
+                verifier, task_id, root=root, current_revision=current_revision,
+                state_dir=verifier.state_store.db_path.parent,
+                obligation_offset=obligation_offset, obligation_limit=obligation_limit,
+            )
+        else:
+            res = verifier.completion(
+                task_id, current_revision=current_revision,
+                obligation_offset=obligation_offset, obligation_limit=obligation_limit,
+            )
         if not current_revision and any(
             str(getattr(receipt, "repository_revision", "") or "").strip()
             for receipt in res.receipts
@@ -203,6 +413,19 @@ def handle_agent_state_verification(self: Any, payload: dict[str, Any]) -> None:
             return
         format_val = str(payload.get("format", "markdown")).strip().lower()
         res = services_module.APP.agent_verification.export_receipts(task_id, format=format_val)
+        self._send(200, res); return
+    if action == "history":
+        task_id = str(payload.get("task_id", "")).strip()
+        if not self._require_scoped_task(task_id):
+            return
+        offset = payload.get("offset")
+        limit = payload.get("limit")
+        try:
+            res = services_module.APP.agent_verification.receipt_history_page(
+                task_id, offset=offset, limit=limit,
+            )
+        except ValueError as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         self._send(200, res); return
     self._send(400, {"success": False, "error": f"unknown verification action '{action}'", "terminal": True, "retryable": False}); return
 

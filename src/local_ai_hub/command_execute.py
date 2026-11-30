@@ -731,7 +731,9 @@ class CommandExecuteMixin:
             "exit_code": -9 if (timed_out or cancelled or aborted_interactive) else int(process.returncode or 0),
             "timed_out": timed_out, "cancelled": cancelled, "aborted_interactive": aborted_interactive,
             "cleanup_unconfirmed": cleanup_unconfirmed,
-            **({"outcome_unknown": True, "fail_closed": True, "retryable": False} if cleanup_unconfirmed else {}),
+            "outcome_unknown": cleanup_unconfirmed,
+            "in_progress": False,
+            **({"fail_closed": True, "retryable": False} if cleanup_unconfirmed else {}),
             "output_capture_unconfirmed": capture_unconfirmed,
             "stdout": stdout, "stderr": stderr,
             "duration_ms": round((capture_finished - started) * 1000, 1),
@@ -742,7 +744,7 @@ class CommandExecuteMixin:
             },
             "log_chunks_dropped": callback_chunks_dropped,
             **({"log_callback_dropped_chars": callback_dropped_chars} if callback_dropped_chars else {}),
-            **({"log_callback_delivery_unconfirmed": True} if callback_delivery_unconfirmed else {}),
+            "log_callback_delivery_unconfirmed": callback_delivery_unconfirmed,
             **(
                 {"error": "interactive_prompt_detected: command aborted because it requested interactive input"} if aborted_interactive
                 else {"error": "command cancelled"} if cancelled

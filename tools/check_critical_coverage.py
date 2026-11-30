@@ -10,7 +10,11 @@ import sys
 
 CRITICAL = (
     "agent_policy", "async_jobs", "file_locks", "http_transport",
+<<<<<<< HEAD
     "context_delivery", "command_batches", "operator_settings", "shutdown",
+=======
+    "context_delivery", "command_batches", "settings_contracts", "shutdown",
+>>>>>>> origin/feat/verified-execution-engine
     "owned_model", "model_lifecycle", "semantic_quality",
     "agent_identity", "agent_memory", "command_broker", "command_run", "http_api_auth", "http_server",
 )

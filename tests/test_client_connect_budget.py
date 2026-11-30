@@ -15,7 +15,11 @@ from local_ai_hub.client import HubClient, _TransportFailure
 def _client(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text(
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
+=======
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
+>>>>>>> origin/feat/verified-execution-engine
         "[server]\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
         "[client]\nhealth_timeout_seconds=0.1\n",
         encoding="utf-8",

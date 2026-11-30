@@ -21,10 +21,14 @@ def _config(tmp_path: Path):
     path = tmp_path / "config.toml"
     path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'''[local_ai_hub]\nconfig_schema_version=1\n\n[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nsqlite_busy_timeout_seconds=0.05\nsqlite_write_retries=5\n[workspace_cache]\nfingerprint_ttl_seconds=0.1\ngit_probe_timeout_seconds=0.1\ngit_status_timeout_seconds=0.1\nslow_git_cooldown_seconds=2\n''',
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nsqlite_busy_timeout_seconds=0.05\nsqlite_write_retries=5\n[workspace_cache]\nfingerprint_ttl_seconds=0.1\ngit_probe_timeout_seconds=0.1\ngit_status_timeout_seconds=0.1\nslow_git_cooldown_seconds=2\n'''),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\nauto_tune=false\n[prewarm]\nenabled=false\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nsqlite_busy_timeout_seconds=0.05\nsqlite_write_retries=5\n[workspace_cache]\nfingerprint_ttl_seconds=0.1\ngit_probe_timeout_seconds=0.1\ngit_status_timeout_seconds=0.1\nslow_git_cooldown_seconds=2\n''')),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     return load_config(str(path))

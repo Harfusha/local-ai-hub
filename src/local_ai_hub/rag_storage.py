@@ -25,6 +25,25 @@ from .sqlite_support import (
 RAGStore = None
 
 
+def rag_index_fingerprint(config: dict[str, Any]) -> str:
+    model_cfg = config.get("models", {})
+    cpu_cfg = config.get("cpu_retrieval", {})
+    rag_cfg = config.get("rag", {})
+    return stable_hash({
+        "app_version": RAG_INDEX_COMPAT_VERSION,
+        "embedding": model_cfg.get("embedding"),
+        "backend": model_cfg.get("embedding_backend"),
+        "device": model_cfg.get("embedding_device"),
+        "digest": model_cfg.get("embedding_digest") or model_cfg.get("model_digest"),
+        "revision": model_cfg.get("embedding_revision") or model_cfg.get("model_revision"),
+        "dimension": model_cfg.get("embedding_dimension", cpu_cfg.get("embedding_dimension")),
+        "normalized": model_cfg.get("embedding_normalized"),
+        "max_seq": cpu_cfg.get("embedding_max_seq_length", 8192),
+        "chunk_chars": rag_cfg.get("chunk_chars", 4500),
+        "chunk_overlap": rag_cfg.get("chunk_overlap_chars", 450),
+    })
+
+
 class RAGStorageMixin:
     def __init__(self, config: dict[str, Any], services: Any = None, reranker: Any = None):
         self.config = config
@@ -49,22 +68,7 @@ class RAGStorageMixin:
         self._sqlite_write_retries = max(
             1, int(preprocessing_cfg.get("sqlite_write_retries", 6))
         )
-        rag_cfg = config.get("rag", {})
-        cpu_cfg = config.get("cpu_retrieval", {})
-        model_cfg = config.get("models", {})
-        self.index_fingerprint = stable_hash({
-            "app_version": RAG_INDEX_COMPAT_VERSION,
-            "embedding": model_cfg.get("embedding"),
-            "backend": model_cfg.get("embedding_backend"),
-            "device": model_cfg.get("embedding_device"),
-            "digest": model_cfg.get("embedding_digest") or model_cfg.get("model_digest"),
-            "revision": model_cfg.get("embedding_revision") or model_cfg.get("model_revision"),
-            "dimension": model_cfg.get("embedding_dimension", cpu_cfg.get("embedding_dimension")),
-            "normalized": model_cfg.get("embedding_normalized"),
-            "max_seq": cpu_cfg.get("embedding_max_seq_length", 8192),
-            "chunk_chars": rag_cfg.get("chunk_chars", 4500),
-            "chunk_overlap": rag_cfg.get("chunk_overlap_chars", 450),
-        })
+        self.index_fingerprint = rag_index_fingerprint(config)
         self.index_reset = False
         self.index_fingerprint_mismatch = self._validate_existing_database(self.db_path, self.index_fingerprint)
         if self.index_fingerprint_mismatch:
@@ -161,7 +165,12 @@ class RAGStorageMixin:
                 metadata = con.execute(
                     "SELECT value FROM rag_meta WHERE key='index_fingerprint'"
                 ).fetchone()
-                stored_fingerprint = str(metadata[0]) if metadata is not None else None
+                if metadata is None:
+                    raise RuntimeError(
+                        "RAG database is missing its index fingerprint; original database and sidecars "
+                        "were preserved; explicit offline rebuild required"
+                    )
+                stored_fingerprint = str(metadata[0])
                 return stored_fingerprint != fingerprint
         except sqlite3.DatabaseError as exc:
             raise RuntimeError(
@@ -267,24 +276,7 @@ class RAGStorageMixin:
                 "INSERT OR IGNORE INTO rag_meta(key,value) VALUES('index_fingerprint',?)",
                 (self.index_fingerprint,),
             )
-            reset_marker = con.execute(
-                "SELECT value FROM rag_meta WHERE key='embedding_reset_version'"
-            ).fetchone()
-            if reset_marker and str(reset_marker[0]) == "8.0":
-                rag_vectors = con.execute(
-                    "SELECT 1 FROM chunks WHERE embedding NOT IN ('', '[]') LIMIT 1"
-                ).fetchone()
-                content_vectors = con.execute(
-                    "SELECT 1 FROM content_rag_chunks WHERE length(embedding_blob)>0 LIMIT 1"
-                ).fetchone()
-                if not rag_vectors and not content_vectors:
-                    con.execute(
-                        "UPDATE rag_meta SET value=? WHERE key='index_fingerprint'",
-                        (self.index_fingerprint,),
-                    )
-                    self.index_fingerprint_mismatch = False
-                    self.index_reset = True
-            elif fingerprint_mismatch:
+            if fingerprint_mismatch:
                 self.index_fingerprint_mismatch = True
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_workspace ON chunks(workspace)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_chunks_embedding_space ON chunks(workspace, embedding_space, path, chunk_no)")

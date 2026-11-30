@@ -25,6 +25,15 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
         assert "Laya does not fetch evidence or grant permissions" in skill
 
 
+def test_provider_skills_do_not_advertise_retired_legacy_board_import():
+    for provider in PROVIDERS:
+        skill = (
+            ROOT / "plugins" / provider / "local-ai-hub" / "skills"
+            / "local-ai-orchestrator" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        assert "plan_adopt_legacy_board" not in skill
+
+
 def test_orchestrator_skill_discovery_description_covers_supported_providers():
     source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
     if not source.is_file():
@@ -187,8 +196,12 @@ def test_codex_plugin_bundles_native_mcp_hooks_and_current_skills():
     assert (plugin / "scripts" / "run_hub.py").is_file()
     assert set(hooks["hooks"]) == {
         "SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse",
-        "PermissionRequest", "PostToolUse",
+        "PermissionRequest", "PostToolUse", "Stop",
     }
+    stop = hooks["hooks"]["Stop"][0]["hooks"][0]
+    assert stop["type"] == "command"
+    assert stop["timeout"] == 5
+    assert stop["command"] == "python ${PLUGIN_ROOT}/hooks/codex_hook.py"
     assert hooks["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
     for event in ("UserPromptSubmit", "SubagentStart"):
         handler = hooks["hooks"][event][0]["hooks"][0]
@@ -209,6 +222,10 @@ def test_claude_plugin_bundles_native_mcp_hooks_and_current_skills():
     assert hooks["hooks"]["PreToolUse"][0]["matcher"] == "Bash|PowerShell|Read"
     assert hooks["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|PowerShell|Read"
     assert "SubagentStart" in hooks["hooks"]
+    stop = hooks["hooks"]["Stop"][0]["hooks"][0]
+    assert stop["type"] == "command"
+    assert stop["timeout"] == 5
+    assert stop["command"].endswith(" host_hooks --host claude")
     assert (plugin / "scripts" / "run_hub.py").is_file()
     _assert_shared_skills(plugin)
 

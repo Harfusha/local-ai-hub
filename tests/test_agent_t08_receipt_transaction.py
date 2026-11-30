@@ -75,7 +75,16 @@ def _command_broker_for_task(tmp_path, task_id):
     verifier = VerificationStore(state_store, task_store=tasks, artifact_store=artifacts)
     tasks.set_verification_store(verifier)
     tasks.create(
-        GoalContract(goal="command receipt contract", acceptance_criteria=("tests",)),
+        GoalContract(
+            goal="command receipt contract",
+            acceptance_criteria=("tests",),
+            slo_profile={
+                "verified_execution": {
+                    "version": 1,
+                    "units": {"tests": {"evidence_type": "test"}}
+                }
+            },
+        ),
         ScopeContext(repository_id=coordination_id, task_id=task_id),
         task_id=task_id,
         actor="agent",
@@ -104,7 +113,12 @@ def test_receipt_projection_helper_is_caller_transaction_atomic(tmp_path):
     tasks = TaskStore(state_store)
     task_id = "task-caller-owned-receipt"
     tasks.create(
-        GoalContract(goal="caller-owned receipt", acceptance_criteria=("tests",)),
+        GoalContract(
+            goal="caller-owned receipt", acceptance_criteria=("tests",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id=task_id),
         task_id=task_id,
     )
@@ -154,7 +168,16 @@ def test_command_receipt_is_durable_and_allows_task_completion(tmp_path, monkeyp
     tasks.set_verification_store(verifier)
     task_id = "command-receipt-completion"
     tasks.create(
-        GoalContract(goal="command receipt completion", acceptance_criteria=("tests",)),
+        GoalContract(
+            goal="command receipt completion",
+            acceptance_criteria=("tests",),
+            slo_profile={
+                "verified_execution": {
+                    "version": 1,
+                    "units": {"tests": {"evidence_type": "test"}}
+                }
+            },
+        ),
         ScopeContext(repository_id=coordination_id, task_id=task_id),
         task_id=task_id,
         actor="agent",

@@ -18,8 +18,61 @@ CodeIndex = None
 
 
 class CodeIndexImpactMixin:
+<<<<<<< HEAD
     def impact(self, root: str, changed_paths: list[str], max_symbols: int = 48, max_dependents: int = 30, *,
                verify_freshness: bool = False) -> dict[str, Any]:
+=======
+    def verify_impact_freshness(
+        self, root: str, changed_paths: list[str], impact: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Verify content hashes for a bounded impact result, not graph completeness."""
+        empty = {
+            "status": "verification_incomplete", "checked_paths": 0,
+            "verified_count": 0, "stale_count": 0, "unknown_count": 1,
+        }
+        try:
+            resolved_root = canonical_root(root)
+            if (type(impact) is not dict or impact.get("success") is not True
+                    or impact.get("root") != resolved_root
+                    or type(changed_paths) is not list
+                    or any(type(path) is not str or not path for path in changed_paths)):
+                return empty
+            paths = list(dict.fromkeys(self._norm_rel(path) for path in changed_paths))
+            for key in ("likely_dependents", "suggested_tests"):
+                rows = impact.get(key)
+                if type(rows) is not list:
+                    return empty
+                for row in rows:
+                    path = row.get("path") if type(row) is dict else None
+                    if type(path) is not str or not path or self._norm_rel(path) != path:
+                        return empty
+                    if path not in paths:
+                        paths.append(path)
+            if not paths or len(paths) > 64:
+                return {
+                    "status": "verification_budget_exceeded" if paths else "not_checked",
+                    "checked_paths": 0, "verified_count": 0, "stale_count": 0,
+                    "unknown_count": len(paths),
+                }
+            freshness = self._candidate_freshness(resolved_root, paths, content_hash=True)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return empty
+        verified = freshness.get("verified_paths") if type(freshness) is dict else None
+        stale = freshness.get("stale_paths") if type(freshness) is dict else None
+        unknown = freshness.get("unknown_paths") if type(freshness) is dict else None
+        if (type(verified) is not list or type(stale) is not list or type(unknown) is not list
+                or any(type(path) is not str for path in (*verified, *stale, *unknown))
+                or len(verified) + len(stale) + len(unknown) != len(paths)):
+            return empty
+        status = "stale" if stale else "unknown" if unknown else "verified_current"
+        return {
+            "status": status, "checked_paths": len(verified) + len(stale),
+            "verified_count": len(verified), "stale_count": len(stale),
+            "unknown_count": len(unknown),
+        }
+
+    def impact(self, root: str, changed_paths: list[str], max_symbols: int = 48, max_dependents: int = 30) -> dict[str, Any]:
+>>>>>>> origin/feat/verified-execution-engine
         """Resolve changed symbols, dependents and likely tests from SQLite only."""
         resolved_root = canonical_root(root)
         changed = list(dict.fromkeys(self._norm_rel(p) for p in changed_paths if self._norm_rel(p)))
@@ -72,7 +125,7 @@ class CodeIndexImpactMixin:
                     if len(symbol_rows) < max_symbols:
                         remaining = max_symbols - len(symbol_rows)
                         fetched_symbols = con.execute(
-                            f"SELECT path,name,kind,line,name_path FROM symbols WHERE root=? AND {_root_archive_path_sql('path')} AND path IN ({placeholders}) ORDER BY path,line LIMIT ?",
+                            f"SELECT path,name,kind,line,end_line,name_path FROM symbols WHERE root=? AND {_root_archive_path_sql('path')} AND path IN ({placeholders}) ORDER BY path,line LIMIT ?",
                             (resolved_root, *chunk, remaining),
                         ).fetchall()
                         if len(fetched_symbols) == remaining:
@@ -91,7 +144,7 @@ class CodeIndexImpactMixin:
                             symbols_truncated = True
                 symbol_rows = symbol_rows[:max_symbols]
                 changed_symbols = [
-                    {"name": str(r["name"]), "name_path": str(r["name_path"] or r["name"]), "kind": str(r["kind"]), "path": str(r["path"]), "line": int(r["line"])}
+                    {"name": str(r["name"]), "name_path": str(r["name_path"] or r["name"]), "kind": str(r["kind"]), "path": str(r["path"]), "line": int(r["line"]), "end_line": int(r["end_line"] or r["line"])}
                     for r in symbol_rows
                 ]
                 names = list(dict.fromkeys(str(r["name"]) for r in symbol_rows if str(r["name"])))
@@ -112,7 +165,13 @@ class CodeIndexImpactMixin:
                         path = self._norm_rel(str(r["path"]))
                         if path in changed:
                             continue
+<<<<<<< HEAD
                         item = dependent_scores.setdefault(path, {"path": path, "symbols": [], "edge_kinds": [], "mentions": 0})
+=======
+                        item = dependent_scores.setdefault(
+                            path, {"path": path, "symbols": [], "mentions": 0, "edge_kinds": set(), "edge_evidence": []}
+                        )
+>>>>>>> origin/feat/verified-execution-engine
                         name = str(r["name"])
                         if name not in item["symbols"] and len(item["symbols"]) < 8:
                             item["symbols"].append(name)
@@ -120,12 +179,22 @@ class CodeIndexImpactMixin:
                             item["edge_kinds"].append("symbol_reference")
                         item["mentions"] += int(r["mentions"] or 0)
                     edge_rows = con.execute(
+<<<<<<< HEAD
                         f"SELECT path,dst,kind,dst_name FROM edges WHERE root=? AND {_root_archive_path_sql('path')} AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders})) LIMIT ?",
+=======
+                        f"SELECT path,src,dst,kind,line FROM edges WHERE root=? AND {_root_archive_path_sql('path')} "
+                        f"AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders})) LIMIT ?",
+>>>>>>> origin/feat/verified-execution-engine
                         (resolved_root, *name_params, *name_params, dependent_scan_limit),
                     ).fetchall()
                     if len(edge_rows) == dependent_scan_limit:
                         has_more_edges = con.execute(
+<<<<<<< HEAD
                             f"SELECT 1 FROM edges WHERE root=? AND {_root_archive_path_sql('path')} AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders})) LIMIT 1 OFFSET ?",
+=======
+                            f"SELECT 1 FROM edges WHERE root=? AND {_root_archive_path_sql('path')} "
+                            f"AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders})) LIMIT 1 OFFSET ?",
+>>>>>>> origin/feat/verified-execution-engine
                             (resolved_root, *name_params, *name_params, dependent_scan_limit),
                         ).fetchone()
                         dependent_source_truncated = dependent_source_truncated or has_more_edges is not None
@@ -133,6 +202,7 @@ class CodeIndexImpactMixin:
                         path = self._norm_rel(str(r["path"]))
                         if path in changed:
                             continue
+<<<<<<< HEAD
                         item = dependent_scores.setdefault(path, {"path": path, "symbols": [], "edge_kinds": [], "mentions": 0})
                         dst = str(r["dst_name"] or r["dst"])
                         if dst not in item["symbols"] and len(item["symbols"]) < 8:
@@ -141,6 +211,27 @@ class CodeIndexImpactMixin:
                         if edge_kind not in item["edge_kinds"] and len(item["edge_kinds"]) < 8:
                             item["edge_kinds"].append(edge_kind)
                         item["mentions"] += 2 if edge_kind in {"imports", "inherits"} else 1
+=======
+                        item = dependent_scores.setdefault(
+                            path, {"path": path, "symbols": [], "mentions": 0, "edge_kinds": set(), "edge_evidence": []}
+                        )
+                        dst = str(r["dst"])
+                        if dst not in item["symbols"] and len(item["symbols"]) < 8:
+                            item["symbols"].append(dst)
+                        kind = str(r["kind"])
+                        item["mentions"] += 2 if kind in {"imports", "inherits", "implements"} else 1
+                        if kind in {"calls", "imports", "inherits", "implements"}:
+                            item["edge_kinds"].add(kind)
+                            evidence = {
+                                "kind": kind,
+                                "source": str(r["src"] or "")[:128],
+                                "target": dst[:128],
+                                "line": int(r["line"] or 0),
+                            }
+                            if evidence["source"] and evidence["target"] and evidence["line"] > 0:
+                                if evidence not in item["edge_evidence"] and len(item["edge_evidence"]) < 8:
+                                    item["edge_evidence"].append(evidence)
+>>>>>>> origin/feat/verified-execution-engine
 
                 # Expand file-level import dependents transitively. Direct symbol
                 # references alone miss tests of intermediate modules when a
@@ -187,7 +278,14 @@ class CodeIndexImpactMixin:
                                 visited_paths.add(importer_path)
                                 next_frontier.append(importer_path)
                                 item = dependent_scores.setdefault(
+<<<<<<< HEAD
                                     importer_path, {"path": importer_path, "symbols": [], "edge_kinds": [], "mentions": 0}
+=======
+                                    importer_path, {
+                                        "path": importer_path, "symbols": [], "mentions": 0,
+                                        "edge_kinds": set(), "edge_evidence": [],
+                                    }
+>>>>>>> origin/feat/verified-execution-engine
                                 )
                                 if "transitive_import" not in item["edge_kinds"] and len(item["edge_kinds"]) < 8:
                                     item["edge_kinds"].append("transitive_import")
@@ -238,12 +336,13 @@ class CodeIndexImpactMixin:
                                 WHERE root=? AND {_root_archive_path_sql('path')} AND name IN ({name_placeholders})
                                 UNION
                                 SELECT path FROM edges
-                                WHERE root=? AND {_root_archive_path_sql('path')} AND dst IN ({name_placeholders})
+                                WHERE root=? AND {_root_archive_path_sql('path')}
+                                  AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders}))
                             ) AS candidate_paths
                             WHERE path NOT IN ({changed_placeholders})
                             """,
                             (
-                                resolved_root, *name_params,
+                                resolved_root, *name_params, *name_params,
                                 resolved_root, *name_params,
                                 *changed,
                             ),
@@ -259,12 +358,13 @@ class CodeIndexImpactMixin:
                                 SELECT COUNT(*) FROM (
                                     SELECT path FROM refs WHERE root=? AND {_root_archive_path_sql('path')} AND name IN ({name_placeholders})
                                     UNION
-                                    SELECT path FROM edges WHERE root=? AND {_root_archive_path_sql('path')} AND dst IN ({name_placeholders})
+                                    SELECT path FROM edges WHERE root=? AND {_root_archive_path_sql('path')}
+                                      AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders}))
                                 ) AS candidate_paths
                                 WHERE path NOT IN ({changed_placeholders})
                                 """,
                                 (
-                                    resolved_root, *name_params,
+                                    resolved_root, *name_params, *name_params,
                                     resolved_root, *name_params,
                                     *changed,
                                 ),
@@ -282,12 +382,13 @@ class CodeIndexImpactMixin:
                                 FROM refs WHERE root=? AND {_root_archive_path_sql('path')} AND name IN ({name_placeholders})
                                 UNION
                                 SELECT trim(replace(path, char(92), '/'), '/') AS normalized_path
-                                FROM edges WHERE root=? AND {_root_archive_path_sql('path')} AND dst IN ({name_placeholders})
+                                FROM edges WHERE root=? AND {_root_archive_path_sql('path')}
+                                  AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders}))
                             )
                             WHERE normalized_path NOT IN ({changed_placeholders})
                             """,
                             (
-                                resolved_root, *name_params,
+                                resolved_root, *name_params, *name_params,
                                 resolved_root, *name_params,
                                 *changed,
                             ),
@@ -298,7 +399,21 @@ class CodeIndexImpactMixin:
                     if cached_candidate_count is None and dependent_candidate_count_exact:
                         self._impact_candidate_count_l1.set(candidate_count_key, dependent_candidate_count)
 
-                likely_dependents = sorted(dependent_scores.values(), key=lambda x: (-int(x["mentions"]), str(x["path"])))[:max_dependents]
+                likely_dependents = sorted(
+                    (
+                        {
+                            **item,
+                            "symbols": sorted(item["symbols"]),
+                            "edge_kinds": sorted(item["edge_kinds"]),
+                            "edge_evidence": sorted(
+                                item["edge_evidence"],
+                                key=lambda row: (row["kind"], row["source"], row["target"], row["line"]),
+                            ),
+                        }
+                        for item in dependent_scores.values()
+                    ),
+                    key=lambda x: (-int(x["mentions"]), str(x["path"])),
+                )[:max_dependents]
                 indexed_test_rows = con.execute(
                     f"SELECT path FROM files WHERE root=? AND {_root_archive_path_sql('path')} AND (lower(path) LIKE '%test%' OR lower(path) LIKE '%spec%') LIMIT 501",
                     (resolved_root,),
@@ -350,9 +465,27 @@ class CodeIndexImpactMixin:
         sorted_test_scores = sorted(((score, path) for path, score in best_test_scores.items()), key=lambda x: (-x[0], x[1]))
         suggested_tests_truncated = indexed_tests_truncated or len(sorted_test_scores) > 20
         suggested_tests = [{"path": path, "score": score} for score, path in sorted_test_scores[:20]]
+<<<<<<< HEAD
         for item in dependent_scores.values():
             item["edge_kinds"] = sorted(item["edge_kinds"])
         sorted_dependents = sorted(dependent_scores.values(), key=lambda x: (-int(x["mentions"]), str(x["path"])))
+=======
+        sorted_dependents = sorted(
+            (
+                {
+                    **item,
+                    "symbols": sorted(item["symbols"]),
+                    "edge_kinds": sorted(item["edge_kinds"]),
+                    "edge_evidence": sorted(
+                        item["edge_evidence"],
+                        key=lambda row: (row["kind"], row["source"], row["target"], row["line"]),
+                    ),
+                }
+                for item in dependent_scores.values()
+            ),
+            key=lambda x: (-int(x["mentions"]), str(x["path"])),
+        )
+>>>>>>> origin/feat/verified-execution-engine
         dependents_truncated = (
             symbols_truncated or dependent_source_truncated or import_graph_truncated
             or len(sorted_dependents) > max_dependents

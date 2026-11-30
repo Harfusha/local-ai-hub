@@ -27,7 +27,10 @@ def test_disposable_cache_rebuild_preserves_live_agent_state(tmp_path):
     task_store.create(
         GoalContract(
             goal="preserve state when rebuilding disposable cache",
-            acceptance_criteria=("agent state survives cache recovery",),
+            acceptance_criteria=("cache isolation",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "cache isolation": {"evidence_type": "source_review"},
+            }}},
         ),
         ScopeContext(task_id=task_id),
         task_id=task_id,
@@ -56,6 +59,7 @@ def test_disposable_cache_rebuild_preserves_live_agent_state(tmp_path):
         "cache isolation",
         passed=True,
         evidence_id="cache-rebuild-probe",
+        evidence_type="source_review",
     )
     VerificationStore(state_store, task_store=task_store).record(receipt)
 
@@ -94,6 +98,9 @@ def test_failed_disposable_cache_schema_rebuild_preserves_live_agent_state(
         GoalContract(
             goal="preserve state when disposable cache schema rebuild fails",
             acceptance_criteria=("cache schema failure",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "cache schema failure": {"evidence_type": "source_review"},
+            }}},
         ),
         ScopeContext(task_id=task_id),
         task_id=task_id,
@@ -121,6 +128,7 @@ def test_failed_disposable_cache_schema_rebuild_preserves_live_agent_state(
         "cache schema failure",
         passed=True,
         evidence_id="cache-schema-failure-probe",
+        evidence_type="source_review",
     )
     VerificationStore(state_store, task_store=task_store).record(receipt)
     cache_path.write_bytes(b"damaged disposable cache")

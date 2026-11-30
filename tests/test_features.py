@@ -352,19 +352,22 @@ enabled = true
         assert dec.kind == "cache"
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     def test_retired_dashboard_settings_have_no_runtime_effect(self):
         features = FeatureSet({"features": {"dashboard": False}, "monitoring": {"dashboard_enabled": False}})
         assert not hasattr(features, "dashboard")
 
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
     def test_config_update_allows_feature_toggles(self, tmp_path):
         from local_ai_hub.http_server import Handler
         from local_ai_hub import http_server
         from local_ai_hub.resilience import RecoveryJournal
 
         cfg_file = tmp_path / "config.toml"
-        cfg_file.write_text("[features]\ncommands = true\n", encoding="utf-8")
+        cfg_file.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[features]\ncommands = true\n")), encoding="utf-8")
         journal = RecoveryJournal(tmp_path)
         old_app = http_server.APP
 

@@ -1761,7 +1761,7 @@ def test_codex_plugin_packages_skills_and_all_configured_hook_surfaces():
 
 def test_setup_skip_service_does_not_restart_global_hub_without_registering_service(tmp_path, monkeypatch):
     config_source = tmp_path / "config.toml"
-    config_source.write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
+    config_source.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
     install_dir = tmp_path / "install"
     config = {
         "setup": {
@@ -1792,7 +1792,7 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
 
     def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None):
         destination.mkdir(parents=True, exist_ok=True)
-        (destination / "config.toml").write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
+        (destination / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
         if after_swap is not None:
             assert after_swap()[0] is True
         return True
@@ -1828,7 +1828,7 @@ def test_setup_skip_service_does_not_restart_global_hub_without_registering_serv
 
 def test_setup_stop_failure_skips_runtime_setup_and_service_start(tmp_path, monkeypatch):
     config_source = tmp_path / "config.toml"
-    config_source.write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
+    config_source.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
     install_dir = tmp_path / "install"
     config = {"setup": {}}
     events = []
@@ -2529,11 +2529,15 @@ def test_setup_rerun_preserves_installed_config_without_explicit_override(tmp_pa
     source = tmp_path / "source"
     install = tmp_path / "installed"
     source.mkdir(); install.mkdir()
-    (source / "config.toml").write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="cpu"\n', encoding="utf-8")
+    (source / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="cpu"\n')), encoding="utf-8")
     installed = install / "config.toml"
+<<<<<<< HEAD
     installed.write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
+=======
+    installed.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n')), encoding="utf-8")
+>>>>>>> origin/feat/verified-execution-engine
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     selected, cfg, selected_install = setup.select_config_source(None)
     assert selected == installed.resolve()
@@ -2547,9 +2551,13 @@ def test_setup_explicit_config_wins_over_installed_config(tmp_path: Path, monkey
     source.mkdir(); install.mkdir()
     explicit = source / "custom.toml"
     explicit.write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="low"\n', encoding="utf-8")
+<<<<<<< HEAD
     (install / "config.toml").write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
+=======
+    (install / "config.toml").write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n')), encoding="utf-8")
+>>>>>>> origin/feat/verified-execution-engine
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     selected, cfg, selected_install = setup.select_config_source(explicit)
     assert selected == explicit.resolve()
@@ -2587,9 +2595,11 @@ def test_v8_setup_migration_clears_active_vectors_without_backup(tmp_path: Path,
         "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL);"
         "CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
     )
+    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
     with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
         con.executescript(schema)
         con.execute("INSERT INTO chunks VALUES('[0.1,0.2]','old-space')")
+        con.execute("INSERT INTO rag_meta VALUES('index_fingerprint',?)", (setup.rag_index_fingerprint(config),))
         con.commit()
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
@@ -2597,12 +2607,16 @@ def test_v8_setup_migration_clears_active_vectors_without_backup(tmp_path: Path,
         "status": "current", "version": 9, "backups": [],
     })
 
-    result = setup.migrate_release_state(state, create_backup=False)
+    result = setup.migrate_release_state(state, config=config)
 
     assert result["embedding_reset"] == "migrated"
-    assert result["embedding_reset_backup"] is None
+    assert Path(result["embedding_reset_backup"]).is_dir()
     assert setup.run_state_migrations(state)["status"] == "current"
     assert verify_embedding_reset(state)
+    with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
+        assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == (
+            setup.rag_index_fingerprint(config),
+        )
 
 
 def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, monkeypatch):
@@ -2616,9 +2630,11 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
         "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL);"
         "CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
     )
+    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
     with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
         con.executescript(schema)
         con.execute("INSERT INTO chunks VALUES('[0.1,0.2]','old-space')")
+        con.execute("INSERT INTO rag_meta VALUES('index_fingerprint',?)", (setup.rag_index_fingerprint(config),))
         con.commit()
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
@@ -2626,7 +2642,7 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
         "status": "current", "version": 9, "backups": [],
     })
 
-    result = setup.migrate_release_state(state)
+    result = setup.migrate_release_state(state, config=config)
 
     assert result["embedding_reset"] == "migrated"
     assert result["embedding_reset_backup"] is not None
@@ -2761,7 +2777,7 @@ def test_copy_install_tree_copies_only_current_package_roots(tmp_path: Path, mon
     for name in ("requirements-core.txt", "defaults.toml", "pyproject.toml", "README.md"):
         (source / name).write_text("x", encoding="utf-8")
     config = source / "config.toml"
-    config.write_text("[hardware]\nprofile='cpu'\n", encoding="utf-8")
+    config.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile='cpu'\n")), encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
     target = tmp_path / "install"

@@ -22,7 +22,7 @@ _PARSERS: dict[str, Any] = {}
 _LANGUAGES: dict[str, Any] = {}
 _INIT_ATTEMPTED = False
 _PARSER_LOCK = threading.RLock()
-_LAZY_LANGUAGE_PACKS = {"java": "java", "cpp": "cpp"}
+_LAZY_LANGUAGE_PACKS = {"java": "java", "cpp": "cpp", "php": "php"}
 
 _IN_WORKER = False
 _WORKER_POOL: ProcessPoolExecutor | None = None
@@ -387,6 +387,7 @@ _KNOWN_LANGUAGES = {
     "typescript": "typescript", "ts": "typescript",
     "tsx": "tsx",
     "javascript": "javascript", "js": "javascript", "jsx": "javascript",
+    "php": "php",
     "python": "python", "py": "python",
     "go": "go", "golang": "go",
     "rust": "rust", "rs": "rust",
@@ -395,7 +396,7 @@ _KNOWN_LANGUAGES = {
 }
 _KNOWN_EXTENSIONS = (
     ".c", ".cc", ".cpp", ".cs", ".cxx", ".go", ".h", ".hpp",
-    ".java", ".js", ".jsx", ".py", ".rs", ".ts", ".tsx",
+    ".java", ".js", ".jsx", ".php", ".py", ".rs", ".ts", ".tsx",
 )
 
 
@@ -509,6 +510,7 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
         "ts": "typescript", "typescript": "typescript",
         "tsx": "tsx" if "tsx" in _PARSERS else "typescript",
         "js": "javascript", "jsx": "javascript", "javascript": "javascript",
+        "php": "php",
         "py": "python", "python": "python",
         "go": "go", "golang": "go",
         "rs": "rust", "rust": "rust",
@@ -575,6 +577,8 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 result = _extract_rust(root, lines, source_bytes)
             elif key == "java":
                 result = _extract_java(root, lines, source_bytes)
+            elif key == "php":
+                result = _extract_php(root, source_bytes)
             elif key == "cpp":
                 result = _extract_cpp(root, lines, source_bytes)
             else:
@@ -970,6 +974,37 @@ def _extract_java(
 
     visit(root)
     return syms, refs, edges
+
+
+def _extract_php(root: Any, source_bytes: bytes) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    edges: list[dict[str, Any]] = []
+
+    def visit(node: Any) -> None:
+        if node.type == "namespace_use_declaration":
+            group = next((child for child in node.children if child.type == "namespace_use_group"), None)
+            prefix_node = next(
+                (child for child in node.children if child.type in {"namespace_name", "qualified_name"}), None
+            )
+            prefix = _node_text(prefix_node, source_bytes).lstrip("\\") if group and prefix_node else ""
+            clauses = group.children if group is not None else node.children
+            for clause in clauses:
+                if clause.type != "namespace_use_clause":
+                    continue
+                name_node = next((part for part in clause.children if part.type in {
+                    "qualified_name", "namespace_name", "name",
+                }), None)
+                name = _node_text(name_node, source_bytes).lstrip("\\") if name_node else ""
+                if name:
+                    edges.append({
+                        "src": "<module>", "dst": f"{prefix}\\{name}" if prefix else name,
+                        "kind": "imports", "line": node.start_point[0] + 1,
+                    })
+            return
+        for child in node.children:
+            visit(child)
+
+    visit(root)
+    return [], [], edges
 
 
 def _cpp_declarator_name(node: Any, source_bytes: bytes) -> str:

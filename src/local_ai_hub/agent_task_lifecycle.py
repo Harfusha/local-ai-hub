@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+<<<<<<< HEAD
 from collections.abc import Mapping, Sequence
+=======
+_PLAN_RECONCILIATION_AUTHORITY = object()
+
+from collections.abc import Mapping
+>>>>>>> origin/feat/verified-execution-engine
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
@@ -162,24 +168,30 @@ class TaskLifecycleMixin:
 
     def _verify_completion(self, task: TaskState, *, current_revision: str = "", _waive_receipts: bool = False) -> None:
         completion_started_at = time.monotonic()
+        migration_state = task.checkpoint.state_data.get("vee_migration")
+        if isinstance(migration_state, Mapping) and migration_state.get("requires_recontract") is True:
+            raise CompletionGateError(
+                "Cannot transition to COMPLETED: migrated task requires explicit evidence-type recontracting"
+            )
         if "_pending_fenced_work" in task.checkpoint.state_data:
             raise CompletionGateError("Cannot transition to COMPLETED: fenced work mutation is pending")
+        from .verified_execution import EXECUTION_KEY
+
+        if EXECUTION_KEY in task.contract.slo_profile and task.checkpoint.blockers:
+            raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved checkpoint blockers")
         memory_audit_validator = getattr(self, "_validate_memory_audit", None)
         if callable(memory_audit_validator):
             memory_audit_validator(task)
         if not task.contract.acceptance_criteria:
-            return
+            raise CompletionGateError("Cannot transition to COMPLETED: acceptance criteria are required")
+        if EXECUTION_KEY not in task.contract.slo_profile:
+            raise CompletionGateError("Cannot transition to COMPLETED: verified_execution contract is required")
 
         state_data = task.checkpoint.state_data
         try:
-            from .verification_rules import (
-                _task_created_state_data,
-                _task_project_root,
-                project_command_environment_sha256,
-            )
+            from .verification_rules import _task_execution_root, project_command_environment_sha256
 
-            initial_state_data = _task_created_state_data(self, task.task_id)
-            repo_root = _task_project_root(task, initial_state_data)
+            repo_root = _task_execution_root(self, task)
         except Exception as exc:
             raise CompletionGateError(
                 "Cannot transition to COMPLETED: trusted task project root is unavailable"
@@ -268,6 +280,25 @@ class TaskLifecycleMixin:
             ) from exc
 
         complete = result.get("complete", False) if isinstance(result, Mapping) else getattr(result, "complete", False)
+        if EXECUTION_KEY in task.contract.slo_profile:
+            execution = result.get("execution", {}) if isinstance(result, Mapping) else getattr(result, "execution", {})
+            scope_check = execution.get("scope_check", {})
+            if scope_check and scope_check.get("complete") is not True:
+                raise CompletionGateError("Cannot transition to COMPLETED: repository inventory scope changed or is unavailable")
+            if (task.contract.slo_profile[EXECUTION_KEY].get("knowledge_guard")
+                    and execution.get("knowledge_check", {}).get("complete") is not True):
+                raise CompletionGateError("Cannot transition to COMPLETED: required repository knowledge consistency check failed")
+            if task.contract.slo_profile[EXECUTION_KEY].get("require_independent_critic"):
+                from .execution_critic import critic_review_gate
+
+                critic_ready, _ = critic_review_gate(True, execution.get("critic_review"))
+                if not critic_ready:
+                    raise CompletionGateError(
+                        "Cannot transition to COMPLETED: required independent critic review is missing, stale, or unverified"
+                    )
+            problems = execution.get("problems", {})
+            if problems.get("blocking_open", 0):
+                raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved blocking problems")
         if complete is not True:
             if _waive_receipts and complete is False:
                 self._observe_laya_completion(
@@ -384,6 +415,7 @@ class TaskLifecycleMixin:
         current = self.get(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+<<<<<<< HEAD
         if expected_binding is not None and (
             not _task_matches_scope(current, expected_root, task_id)
             or current.owner != actor
@@ -392,6 +424,10 @@ class TaskLifecycleMixin:
             or current.contract.acceptance_criteria != tuple(expected_criteria)
         ):
             raise ConcurrentTaskUpdateError("task session binding does not match")
+=======
+        if current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
+            raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
+>>>>>>> origin/feat/verified-execution-engine
         if _expected_completion_content is not None and (
             current.contract != _expected_completion_content[0]
             or current.context != _expected_completion_content[1]
@@ -422,6 +458,12 @@ class TaskLifecycleMixin:
                 checkpoint,
                 allow_server_memory_refresh=_allow_server_memory_refresh,
             )
+
+        if target is TaskStatus.COMPLETED:
+            from .verified_execution import EXECUTION_KEY
+
+            if EXECUTION_KEY in current.contract.slo_profile and current.checkpoint.blockers:
+                raise CompletionGateError("Cannot complete with unresolved checkpoint blockers; record their resolution first")
 
         if target == current.status:
             if target == TaskStatus.COMPLETED:
@@ -679,6 +721,10 @@ class TaskLifecycleMixin:
             or current.owner not in (_expected_completion_content[6], actor)
         ):
             raise ConcurrentTaskUpdateError("task completion content changed after response preflight")
+        from .verified_execution import EXECUTION_KEY
+
+        if EXECUTION_KEY in current.contract.slo_profile and current.checkpoint.blockers:
+            raise CompletionGateError("Cannot complete with unresolved checkpoint blockers; record their resolution first")
         requested_checkpoint = current.checkpoint
         if checkpoint is not None:
             requested_checkpoint = _preserve_checkpoint_memory_state(current.checkpoint.state_data, checkpoint)
@@ -725,20 +771,12 @@ class TaskLifecycleMixin:
                 _expected_completion_content=expected_completion_content,
             )
             return completed
-        if current.status not in (TaskStatus.PLANNED, TaskStatus.ACTIVE, TaskStatus.VERIFYING,
-                                  TaskStatus.WAITING, TaskStatus.BLOCKED):
-            raise InvalidTransitionError(f"Cannot complete task {task_id} from {current.status.value}")
+        if current.status not in (TaskStatus.PLANNED, TaskStatus.ACTIVE, TaskStatus.VERIFYING):
+            raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
         self.preflight_completion_response_budget(
             task_id, response_budget_tokens, actor=actor, checkpoint=completion_checkpoint,
             completion_updated_at=completion_updated_at,
         )
-        if response_budget_tokens is not None:
-            candidate = replace(
-                current, status=TaskStatus.COMPLETED, owner=actor,
-                updated_at=completion_updated_at, heartbeat_expires_at=0.0,
-                checkpoint=completion_checkpoint,
-            )
-            self._verify_completion(candidate, _waive_receipts=operator_waiver is not None)
         if current.status == TaskStatus.PLANNED:
             current = self.transition(
                 task_id,
@@ -746,16 +784,6 @@ class TaskLifecycleMixin:
                 reason="auto-activated before completion",
                 actor=actor,
                 idempotency_key=f"{idempotency_key}_act" if idempotency_key else "",
-                _prepared_updated_at=completion_updated_at,
-                _expected_completion_content=expected_completion_content,
-            )
-        if current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
-            current = self.transition(
-                task_id,
-                TaskStatus.ACTIVE,
-                reason="auto-resumed before completion",
-                actor=actor,
-                idempotency_key=f"{idempotency_key}_res" if idempotency_key else "",
                 _prepared_updated_at=completion_updated_at,
                 _expected_completion_content=expected_completion_content,
             )
@@ -1119,7 +1147,13 @@ class TaskLifecycleMixin:
         actor: str,
         reason: str,
         expected_revision: int,
+<<<<<<< HEAD
         session_id: str | None = None,
+=======
+        execution_patch: dict[str, Any] | None = None,
+        response_budget_tokens: int | None = None,
+        _plan_reconciliation_authority: object | None = None,
+>>>>>>> origin/feat/verified-execution-engine
     ) -> TaskState:
         """Persist an owner-bound contract revision and invalidate prior receipts by CAS."""
         if type(expected_revision) is not int or expected_revision < 1:
@@ -1156,18 +1190,85 @@ class TaskLifecycleMixin:
             "recorded_at": time.time(),
             "reason": reason.strip(),
         }]
+<<<<<<< HEAD
+=======
+        criteria = tuple(acceptance_criteria)
+        from .verified_execution import validate_criteria_revision
+
+        retained: dict[str, str] = {}
+        retired: set[str] = set()
+        if execution_patch is not None:
+            from .execution_steering import revise_graph
+            from .execution_problems import PROBLEM_STATE_KEY
+            from .agent_task_models import _task_scope_root
+            from .repo_plan.agent_bridge import TaskBindingManager
+
+            root = _task_scope_root(current)
+            if (root and TaskBindingManager(root).get_binding(task_id) is not None
+                    and _plan_reconciliation_authority is not _PLAN_RECONCILIATION_AUTHORITY):
+                raise ValueError("plan-bound graph amendments require plan reconciliation")
+            contract, retired = revise_graph(current.contract, execution_patch,
+                                             problems=state_data.get(PROBLEM_STATE_KEY, {}))
+            if criteria not in (current.contract.acceptance_criteria, tuple(contract.acceptance_criteria)):
+                raise ValueError("graph amendment must use add_criteria")
+            validate_criteria_revision(
+                current.contract, contract.acceptance_criteria, candidate_contract=contract,
+            )
+            retained = {name: receipt for name, receipt in current.verification_receipts.items()
+                        if name in current.contract.acceptance_criteria and name not in retired}
+        else:
+            validate_criteria_revision(current.contract, criteria)
+            contract = replace(current.contract, acceptance_criteria=criteria)
+        revised_at = time.time()
+        if execution_patch is not None:
+            history[-1]["retired_criteria"] = sorted(retired)
+            history[-1]["recorded_at"] = revised_at
+            migration_state = state_data.get("vee_migration")
+            if isinstance(migration_state, Mapping) and migration_state.get("requires_recontract") is True:
+                from .verified_execution import EVIDENCE_TYPES
+
+                unit_patch = execution_patch.get("units")
+                if type(unit_patch) is not dict or any(
+                    type(unit_patch.get(criterion)) is not dict
+                    or unit_patch[criterion].get("evidence_type") not in EVIDENCE_TYPES
+                    for criterion in contract.acceptance_criteria
+                ):
+                    raise ValueError("migration recovery must explicitly set evidence_type for every criterion")
+                state_data.pop("vee_migration", None)
+                checkpoint_blockers = tuple(
+                    blocker for blocker in current.checkpoint.blockers
+                    if blocker != "vee_migration_review_required"
+                )
+            else:
+                checkpoint_blockers = current.checkpoint.blockers
+        else:
+            checkpoint_blockers = current.checkpoint.blockers
+>>>>>>> origin/feat/verified-execution-engine
         state_data["contract_history"] = history
         state_data["contract_revision"] = revision + 1
-        checkpoint = replace(current.checkpoint, state_data=state_data)
+        checkpoint = replace(current.checkpoint, state_data=state_data, blockers=checkpoint_blockers)
         status = TaskStatus.VERIFYING if current.status == TaskStatus.COMPLETED else current.status
+<<<<<<< HEAD
         updated = replace(current, contract=contract, context=context, checkpoint=checkpoint,
                           verification_receipts={}, status=status, updated_at=time.time())
+=======
+        updated = replace(current, contract=contract, checkpoint=checkpoint,
+                          verification_receipts=retained, status=status, updated_at=revised_at)
+        self._preflight_response_budget(updated, response_budget_tokens)
+>>>>>>> origin/feat/verified-execution-engine
         event = AgentEvent.create(
             stream_id=f"task:{task_id}",
             kind="task.contract_revised",
             payload={"task_id": task_id, "contract_revision": revision + 1,
+<<<<<<< HEAD
                      "contract": contract.to_dict(), "session_id": context.session_id,
                      "reason": reason.strip()},
+=======
+                     "acceptance_criteria": list(contract.acceptance_criteria),
+                     "reason": reason.strip(),
+                     **({"contract": contract.to_dict(), "retired_criteria": sorted(retired),
+                         "retained_receipt_ids": retained, "revised_at": revised_at} if execution_patch is not None else {})},
+>>>>>>> origin/feat/verified-execution-engine
             idempotency_key=f"contract_revision_{task_id}_{revision + 1}",
             actor=actor,
         )

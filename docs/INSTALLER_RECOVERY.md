@@ -26,13 +26,19 @@ On Linux and macOS, restarting the service during an update can wait up to 65 se
 
 After a migration failure, verified backups appear in `backups` in the update report and in `migration.backups` in `setup-report.json`. An empty list means the operation did not report a verified backup.
 
+The offline state migration converts the retired `agent_state.sqlite3`, `leases.sqlite3`, and `agent_blackboard.sqlite3` paths into the single `agent_state.sqlite` store. It validates source databases, keeps the update backup, verifies imported rows, and refuses conflicting histories without changing the installed state. These old paths are not read by normal runtime; if conversion cannot safely reconcile the histories, preserve the reported backup and follow the recovery instructions rather than deleting either copy.
+
 The updater waits up to 45 minutes for the installer result. If the result remains unconfirmed, review the retained sibling `.<install-name>.auto-update-attempt` directory. It holds the installer log, the staged release and any result the installer writes later. Keep the directory until the installer has finished and the installed version and service state have been verified. Automatic updates stop while the directory is present.
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 Only one update attempt can prepare an installation and publish its result at a time. If the final report fails to write after the installer ran, the report may be absent; review `result.json` and `installer.log` in the retained attempt directory.
 =======
 Only one update attempt can prepare an installation and publish its result at a time. If the final report fails to write after the installer ran, review `result.json` and `installer.log` in the retained attempt directory. The desktop can still show the earlier installing status.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+Only one update attempt can prepare an installation and publish its result at a time. If the final report fails to write after the installer ran, review `result.json` and `installer.log` in the retained attempt directory. The desktop can still show the earlier installing status.
+>>>>>>> origin/feat/verified-execution-engine
 
 For a maintenance window, schedule that same command under the installation owner's account. In Windows Task Scheduler, create a daily or weekly task at the chosen time; set **Program** to the absolute system Python path from `py -3 -c "import sys; print(sys.executable)"`, **Arguments** to `"C:\Users\USER\.local-ai-hub\tools\auto_update.py" --apply` with the resolved install path, and **Start in** to the installation directory. On Linux, use a systemd **user** service and timer with `ExecStart=/usr/bin/python3 /home/USER/.local-ai-hub/tools/auto_update.py --apply` and the chosen `OnCalendar`; enable lingering if the user manager must run while logged out. On macOS, use a per-user LaunchAgent with `ProgramArguments` containing the absolute system Python path, updater path, and `--apply`, plus `StartCalendarInterval` for the chosen window. Keep each scheduler under the same account as the Hub service. Scheduling is opt-in; the installer does not create these tasks.
 
@@ -75,13 +81,26 @@ Registered migrations are format-specific and fail closed on unknown layouts:
 
 - State 6 → 7 upgrades the exact agent relation, embedding, preprocessing, and FTS schemas.
 <<<<<<< HEAD
+<<<<<<< HEAD
 - State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. The archive is update-time migration/recovery evidence only; runtime has no action to import or adopt it. The update cannot infer a repository for global board rows.
 =======
 - State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` archive, then removes the active SQLite database. Global board rows have no repository identity, so the updater preserves them in the verified archive; normal runtime exposes no importer. Recreate only still-needed work as canonical plan tasks, using the archive as update-time recovery evidence.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+- State 7 → 8 exports the exact global `agent_board.sqlite` schema to the verified `agent_board.legacy.json` recovery archive, then removes the active SQLite database. Global rows have no repository identity, so the updater never imports them into a project automatically. No runtime API reads or imports this archive; use the documented recovery procedure only if manual recovery is required.
+>>>>>>> origin/feat/verified-execution-engine
 - State 8 → 9 renames the exact old basename-only endpoint statistics table to `endpoint_stats_basename_archive`, verifies every row, and removes its runtime table/index path. Exact-root statistics remain active. Unknown or colliding tables stop the update with the original state and verified backup retained.
 - State 9 → 10 converts the exact pre-runtime Laya decision telemetry shape to the current shape while preserving existing values.
 - State 10 → 11 converts incident rows that used `verified_fix="resolved"` into unresolved rows with no verified fix. The exact incident table schema and database integrity are checked first; unknown layouts stop the update. Current runtime rejects new uses of that reserved placeholder.
+- State 11 → 12 keeps only canonical typed work-order verification receipts. Noncanonical historical receipts are invalidated; work orders previously marked complete are reopened as `needs_agent` and must be verified again.
+- State 12 → 13 retains signed-form problem dispositions and archives unsigned historical entries as `unverified`. Current completion and authorization logic does not accept the archived entries as signed decisions.
+- State 13 → 14 updates the exact preprocessing schema and recovery text; unsupported layouts stop the update.
+- State 14 → 15 consolidates retired durable database paths into `agent_state.sqlite` with exact schema and row verification.
+- State 15 → 16 rewrites Laya candidate hashes to bind repository, task, and session identity. Unknown hashes or unsupported schemas stop the update; runtime accepts only the identity-bound form.
+- State 16 → 17 invalidates untyped verification receipts and reopens tasks whose completion relied on them.
+- State 17 → 18 adds explicit VEE contracts to persisted tasks; ambiguous criteria require owner recontracting.
+- State 18 → 19 converts blackboard content to canonical JSON and rejects malformed vector clocks.
+- State 19 → 20 converts retired preprocessing `serena` checkpoints to the canonical `lexical` phase. The updater verifies the database and resulting phase; runtime no longer schedules or interprets the retired phase.
 
 An older, unknown, corrupt, or newer state version therefore stops safely; do not edit `state_version.json` by hand. Keep the state directory and use a compatible release or ask an AI to inspect the exact error and write a conversion plan. A failed migration keeps the verified backup and leaves original state active.
 
@@ -94,14 +113,18 @@ On a migration failure, inspect `setup-report.json` for `status: requires_manual
 Install a release that ships `tools/auto_update.py` using the regular installer before enabling scheduled updates. The target must have a valid install ownership marker, regular `config.toml`, managed `.venv`, and versioned state. Keep the installation in a separate directory from your Git checkout. Use Git and system Python 3.11 or newer under the installation owner's account.
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 The native desktop's **Updates** screen shows verified release availability. Choose **Review update**, confirm that Hub can restart, and choose **Install and restart**. The updater rechecks the displayed version and commit before applying it. It runs as a separate user task through Task Scheduler, user systemd, or launchd. The desktop reads `auto-update-desktop.json` after reconnecting.
 =======
 The desktop **Updates** view shows verified release availability. Review the version and commit, confirm that Hub can restart, then choose **Install and restart**. The updater rechecks the displayed version and commit before applying it. It runs as a separate user task through Task Scheduler, user systemd, or launchd. The desktop reads `auto-update-report.json` after reconnecting.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+The desktop's **Updates** view shows verified release availability. Choose **Review update**, confirm that Hub can restart, and choose **Install and restart**. The updater rechecks the displayed version and commit before applying it. It runs as a separate user task through Task Scheduler, user systemd, or launchd. Desktop reads `auto-update-report.json` after reconnecting.
+>>>>>>> origin/feat/verified-execution-engine
 
 Run `python -I -B <install-dir>/tools/auto_update.py` to check for a newer stable GitHub release. Add `--apply` to install it. The updater verifies the official release's wheel, smoke receipt and source commit, stages core dependencies, then stops the Hub for the payload swap and offline migrations. It migrates unversioned base/runtime TOML to the current schema with verified adjacent backups before the new runtime opens it. Runtime startup rejects unversioned config; defaults do not silently stamp user files. It keeps the installed configuration and restores the prior environment and state if activation fails and the candidate can be stopped. A service that was disabled stays disabled. The update can temporarily need disk space for another copy of the runtime and state.
 
-For persisted state, the updater recognizes the exact unversioned v5 Agent State signature (`agent_state.sqlite`, internal schema version 1, the recorded relation and embedding columns) and routes it through the registered 6→7→8→9→10→11 migrations. The v5 global board database is archived by 7→8; basename-only endpoint statistics are preserved in a non-runtime archive by 8→9. Retired tenant identity in Agent Memory, an unknown Agent State schema, an unknown board layout, an unknown endpoint-statistics layout, or an unknown incident schema stops the update; the updater retains a verified state backup and does not guess or rewrite the live state. This source contract is signature-based and does not imply support for every v5 installation or arbitrary unversioned databases. Other historical state formats must have their own explicit migration before they are accepted.
+For persisted state, the updater recognizes the exact unversioned v5 Agent State signature (`agent_state.sqlite`, internal schema version 1, the recorded relation and embedding columns) and routes it through the registered 6→7→8→9→10→11→12→13→14→15→16 migrations. The v5 global board database is archived by 7→8; basename-only endpoint statistics are preserved in a non-runtime archive by 8→9; work-order receipts and signed problem dispositions are migrated by 11→12 and 12→13. Laya candidate hashes are identity-bound by 15→16. Historical unsigned problem dispositions are retained as unverified history and are not accepted as current signed decisions. Retired tenant identity in Agent Memory stops the update during read-only preflight with an explicit offline-conversion and data-revalidation requirement; the live state remains unchanged. Unknown layouts stop the update, and failures after migration staging retain a verified state backup. The updater does not guess or rewrite the live state. This source contract is signature-based and does not imply support for every v5 installation or arbitrary unversioned databases. Other historical state formats must have their own explicit migration before they are accepted.
 
 To enable automatic updates, schedule the `--apply` command for your maintenance window. Use absolute paths to **system Python** and the installed script. Run under the same user who installed the Hub.
 

@@ -381,7 +381,7 @@ def test_inventory_extracts_surfaces_and_resolves_dynamic_route_registry(tmp_pat
     )
     assert "GET /api/context/pack" not in inventory["http_routes_by_target"]
     assert inventory["http_routes_by_target"]["OPTIONS /api/browser/"]["match"] == "prefix"
-    assert inventory["http_routes_by_target"]["OPTIONS /api/vision/review"]["match"] == "exact"
+    assert inventory["http_routes_by_target"]["OPTIONS /api/task/vision"]["match"] == "exact"
     assert "GET /health" in inventory["http_routes_by_target"]
     assert "POST /health" in inventory["http_routes_by_target"]
     assert inventory["http_routes_by_target"]["OPTIONS /api/browser/"]["classification"] == (
@@ -421,8 +421,11 @@ def test_http_route_evidence_status_captures_dynamic_and_backend_gates(tmp_path)
             if not getattr(APP, "agent_state", None) or not APP.agent_state.enabled:
                 return self._send(403, {"error": "agent state disabled"})
             return self.events()
+<<<<<<< HEAD
         if self.path == "/":
             return self._send(404, {"error": "not found"})
+=======
+>>>>>>> origin/feat/verified-execution-engine
         if self.path == "/api/browser/capability":
             if not APP.config.get("browser_bridge", {}).get("enabled", True):
                 return self._send(501, {"error": "browser bridge disabled"})
@@ -1575,7 +1578,7 @@ def test_schema_fallback_uses_project_defaults_not_ambient_config(tmp_path, monk
     write(tmp_path, "defaults.toml", (ROOT / "defaults.toml").read_text(encoding="utf-8"))
     ambient_config = tmp_path / "ambient.toml"
     ambient_config.write_text(
-        "[features]\nstatus = false\ntasks = false\nwork_orchestrator = false\n",
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[features]\nstatus = false\ntasks = false\nwork_orchestrator = false\n")),
         encoding="utf-8",
     )
     monkeypatch.setenv("LOCAL_AI_CONFIG", str(ambient_config))

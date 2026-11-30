@@ -21,14 +21,19 @@ from local_ai_hub.sqlite_support import connect_sqlite
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def _post(base_url: str, path: str, payload: dict, *, desktop: bool = False):
 =======
 def _post(base_url: str, path: str, payload: dict, *, client: str | None = None):
 >>>>>>> origin/feat/git-change-intelligence
+=======
+def _post(base_url: str, path: str, payload: dict):
+>>>>>>> origin/feat/verified-execution-engine
     headers = {
         "Content-Type": "application/json",
         "Connection": "close",
     }
+<<<<<<< HEAD
 <<<<<<< HEAD
     if desktop:
         headers.pop("Origin")
@@ -41,6 +46,8 @@ def _post(base_url: str, path: str, payload: dict, *, client: str | None = None)
         headers["Origin"] = base_url
         headers["Sec-Fetch-Site"] = "same-origin"
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
     request = Request(
         f"{base_url}{path}", data=json.dumps(payload).encode("utf-8"),
         headers=headers, method="POST",
@@ -264,6 +271,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             **batch, "action": "save_batch", "preview_digest": preview["preview_digest"],
             "operation_id": "publish-billing-v1", "apply": True,
         }
+<<<<<<< HEAD
         status, denied = _post(base_url, "/api/repo/knowledge/manage", save)
         assert status == 403 and denied["success"] is False
         assert not (control / "agent-os/tasks/task-idempotent-billing.json").exists()
@@ -275,6 +283,9 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert status == 403 and retired_dashboard["success"] is False
         status, published = _post(base_url, "/api/repo/knowledge/manage", save, client="desktop")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        status, published = _post(base_url, "/api/repo/knowledge/manage", save)
+>>>>>>> origin/feat/verified-execution-engine
         assert status == 200 and published["success"] is True
         assert len(published["file_revisions"]) == 4
 
@@ -282,22 +293,31 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             "root": str(root), "action": "rebuild_projection",
         })
         assert status == 200 and rebuilt["success"] is True
+<<<<<<< HEAD
         assert rebuilt["rebuilt"] == {"tasks": 3, "memory": 1, "incidents": 1}
         assert [item.incident_id for item in app.agent_incidents.list_incidents(root=str(root))] == [
             "inc-billing-timeout",
         ]
 
+=======
+        assert rebuilt["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
+>>>>>>> origin/feat/verified-execution-engine
         status, task_result = _post(base_url, "/api/agent-state/tasks", {
             "action": "get", "root": str(root), "task_id": "task-idempotent-billing",
         })
         assert status == 200 and task_result["success"] is True, task_result
         assert task_result["task"]["status"] == "active"
         assert task_result["task"]["checkpoint"]["next_action"] == "verify retry behavior"
+<<<<<<< HEAD
         status, ordinary_result = _post(base_url, "/api/agent-state/tasks", {
             "action": "get", "root": str(root), "task_id": "task-ordinary-billing",
         })
         assert status == 200 and ordinary_result["success"] is True
         assert ordinary_result["task"]["contract"]["goal"] == "Keep billing retries idempotent"
+=======
+        assert task_result["task"]["contract"]["scope"] == "task"
+        assert task_result["task"]["contract"]["slo_profile"] == {}
+>>>>>>> origin/feat/verified-execution-engine
 
         status, memory_result = _get(base_url, "/api/agent-state/memory", {
             "record_id": "mem-billing-retry-rule", "scope": "repository", "root": str(root),
@@ -406,7 +426,17 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
     try:
         task_id = "task-http-projection-recovery"
         task = app.agent_tasks.create(
+<<<<<<< HEAD
             GoalContract(goal="Close monthly customer billing accurately", acceptance_criteria=["Billing state is reconciled"]),
+=======
+            GoalContract(
+                goal="Close monthly customer billing accurately",
+                acceptance_criteria=("billing workflow",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "billing workflow": {"evidence_type": "test"},
+                }}},
+            ),
+>>>>>>> origin/feat/verified-execution-engine
             ScopeContext(repository_id=project_id, task_id=task_id),
             task_id=task_id,
             repo_root=str(root),
@@ -430,10 +460,14 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
             "event_digest": preview["event_digest"],
         }
 <<<<<<< HEAD
+<<<<<<< HEAD
         status, restored = _post(base_url, "/api/agent-state/tasks", restore, desktop=True)
 =======
         status, restored = _post(base_url, "/api/agent-state/tasks", restore, client="desktop")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        status, restored = _post(base_url, "/api/agent-state/tasks", restore)
+>>>>>>> origin/feat/verified-execution-engine
         assert status == 200 and restored["restored"] is True
         assert app.agent_tasks.get(task_id).to_dict() == task.to_dict()
         assert app.agent_tasks.state_store.events(f"task:{task_id}") == original_events

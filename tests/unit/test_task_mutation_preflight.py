@@ -33,7 +33,22 @@ def _activate_coord(monkeypatch):
 
 
 def _contract() -> GoalContract:
-    return GoalContract(goal="preflight task", acceptance_criteria=(), scope=AgentScope.TASK)
+    return GoalContract(
+        goal="preflight task", acceptance_criteria=("preflight check",), scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {
+            "version": 1, "units": {"preflight check": {"evidence_type": "source_review"}},
+        }},
+    )
+
+
+def _record_completion_receipt(store: TaskStore, task) -> None:
+    from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+
+    receipt = VerificationReceipt.create(
+        task.task_id, "preflight check", owner=task.owner,
+        evidence_id="fixture-source-review", evidence_type="source_review",
+    )
+    VerificationStore(store.state_store, task_store=store).record(receipt)
 
 
 def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> dict[str, object]:
@@ -242,7 +257,7 @@ def test_registered_mcp_task_list_sanitizes_private_state_without_memory(tmp_pat
         checkpoint = response["tasks"][0]["checkpoint"]
         assert checkpoint["blockers"] == []
         assert checkpoint["state_data"]["marker"] == "visible"
-        assert set(checkpoint["state_data_omitted"]) == {"_pending_fenced_work", "memory_audit_history"}
+        assert "state_data_omitted" not in checkpoint
 
 
 def test_registered_mcp_task_list_rejects_budget_too_small_without_dropping_tasks(tmp_path, monkeypatch):
@@ -435,6 +450,7 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
         _contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
         task_id="complete-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+    _record_completion_receipt(store, created)
     cleanup_calls = []
     monkeypatch.setattr(store, "cleanup_worktree", lambda *args, **kwargs: cleanup_calls.append(args))
 
@@ -454,6 +470,7 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
         _contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
         task_id="transition-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+    _record_completion_receipt(store, created)
     active = store.transition(
         created.task_id, TaskStatus.ACTIVE, reason="activate", actor=created.owner,
         idempotency_key="activate-transition-cleanup",
@@ -485,6 +502,7 @@ def test_idle_reaper_accepts_scheduled_worktree_before_expiry(tmp_path, monkeypa
         _contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
         auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+    _record_completion_receipt(store, created)
     completed = store.complete(created.task_id, actor=created.owner)
     monkeypatch.setattr(
         process_utils,
@@ -532,6 +550,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     with pytest.raises(ValueError, match="task contract requires a non-empty contract.goal"):
 =======
     with pytest.raises(ValueError, match="task contract requires goal"):
@@ -539,6 +558,9 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
 =======
     with pytest.raises(ValueError, match="task contract requires goal"):
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    with pytest.raises(ValueError, match="task contract fields are not canonical"):
+>>>>>>> origin/feat/verified-execution-engine
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -546,8 +568,10 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
 
 @pytest.mark.parametrize("goal", [True, 7, {}, []])
 def test_goal_contract_rejects_non_string_goal(goal):
+    contract = GoalContract(goal="valid goal").to_dict()
+    contract["goal"] = goal
     with pytest.raises(ValueError, match="goal to be a string"):
-        GoalContract.from_dict({"goal": goal})
+        GoalContract.from_dict(contract)
 
 
 @pytest.mark.parametrize("alias", ["title", "description", "summary", "intent", "prompt", "query", "task", "criteria"])
@@ -740,6 +764,9 @@ def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
             goal="verified task",
             acceptance_criteria=("syntax",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"syntax": {"evidence_type": "test"}},
+            }},
         ),
         ScopeContext(),
         task_id="unsupported-evaluator",
@@ -768,6 +795,9 @@ def test_completion_evaluator_receives_full_current_contract_without_project_rul
             goal="verified task",
             acceptance_criteria=("syntax",),
             scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"syntax": {"evidence_type": "test"}},
+            }},
         ),
         ScopeContext(),
         task_id="current-evaluator-contract",
@@ -943,10 +973,14 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
             "action": "task_create",
             "root": str(Path.cwd()),
 <<<<<<< HEAD
+<<<<<<< HEAD
             "contract": {"goal": "wire task"},
 =======
                 "contract": {"goal": "wire task"},
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            "contract": _contract().to_dict(),
+>>>>>>> origin/feat/verified-execution-engine
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -955,6 +989,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         structured = result[1] if isinstance(result, tuple) else visible
         return visible, structured
 
+<<<<<<< HEAD
 <<<<<<< HEAD
     soft_limited, soft_limited_structured = invoke(128)
 =======
@@ -972,6 +1007,20 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
     assert accepted_structured.get("context_id") == "context-wire", accepted_structured
     assert accepted_structured["request_id"] == "request-wire"
+=======
+    rejected, rejected_structured = invoke(512)
+    assert client.requests[-1]["response_budget_tokens"] == 512
+    assert rejected_structured.get("mutation_applied") is False, {
+        key: rejected_structured.get(key)
+        for key in ("error", "status_code", "request_id", "mutation_applied", "operation_not_started", "task_id", "context_id")
+    }
+    assert rejected_structured["operation_not_started"] is True
+    assert rejected_structured["request_id"] == "request-wire"
+
+    accepted, accepted_structured = invoke(adequate_budget)
+    assert client.requests[-1]["response_budget_tokens"] == adequate_budget
+    assert accepted_structured["task_id"] == "wire-task"
+>>>>>>> origin/feat/verified-execution-engine
     assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
     assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
     assert task_memory_wire_tokens(accepted_structured, 2048) <= 2048
@@ -1431,7 +1480,10 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store, recovery=None, debug_traces=None))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_agent_state_tasks_1"})
+<<<<<<< HEAD
     monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: "_handle_post_agent_state_tasks")
+=======
+>>>>>>> origin/feat/verified-execution-engine
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/tasks"
     handler.headers = {"Content-Type": "application/json"}

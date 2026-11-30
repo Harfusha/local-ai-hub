@@ -45,6 +45,8 @@ class _T09CompletionStore:
         project_config_digest="",
         configured_environment_sha256=None,
         project_root="",
+        obligation_offset=0,
+        obligation_limit=12,
     ) -> CompletionResult:
         self.completion_calls += 1
         task = self.task_store.get(task_id)
@@ -66,6 +68,8 @@ class _T09CompletionStore:
             "project_config_digest": project_config_digest,
             "configured_environment_sha256": configured_environment_sha256,
             "project_root": project_root,
+            "obligation_offset": obligation_offset,
+            "obligation_limit": obligation_limit,
         }
         return CompletionResult(
             task_id=task_id,
@@ -84,7 +88,13 @@ def test_project_completion_forwards_config_and_task_generation_to_t09_store(
     task_store = TaskStore(state_store)
     persisted_store = VerificationStore(state_store, task_store=task_store)
     task = task_store.create(
-        GoalContract(goal="project task", acceptance_criteria=("acceptance",)),
+        GoalContract(
+            goal="project task",
+            acceptance_criteria=("acceptance",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "acceptance": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id="task-21"),
         task_id="task-21",
         actor="owner-21",
@@ -99,7 +109,9 @@ def test_project_completion_forwards_config_and_task_generation_to_t09_store(
             task_id=task.task_id,
             criterion="acceptance",
             evidence_id="evidence-21",
+            command_id="command-21",
             repository_revision="revision-21",
+            evidence_type="test",
         )
     )
     task_store.add_verification_receipt(
@@ -133,6 +145,8 @@ def test_project_completion_forwards_config_and_task_generation_to_t09_store(
         "project_config_digest": "",
         "configured_environment_sha256": None,
         "project_root": "",
+        "obligation_offset": 0,
+        "obligation_limit": 12,
     }
     assert result.receipts[0].receipt_id == receipt.receipt_id
     assert result.receipts[0].repository_revision == "revision-21"
@@ -146,7 +160,13 @@ def test_project_completion_rejects_invalid_mutation_generation_before_t09_call(
     task_store = TaskStore(state_store)
     persisted_store = VerificationStore(state_store, task_store=task_store)
     task = task_store.create(
-        GoalContract(goal="project task", acceptance_criteria=("acceptance",)),
+        GoalContract(
+            goal="project task",
+            acceptance_criteria=("acceptance",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "acceptance": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id="task-21"),
         task_id="task-21",
         actor="owner-21",
@@ -188,6 +208,10 @@ def test_http_task_completion_uses_persisted_project_receipts(
     config_path.write_text(
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+        f'[local_ai_hub]\nconfig_schema_version = 1\n'
+>>>>>>> origin/feat/verified-execution-engine
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[local_ai_hub]\nconfig_schema_version = 1\n"
 =======
@@ -216,7 +240,11 @@ def test_http_task_completion_uses_persisted_project_receipts(
     app.agent_tasks.create(
         GoalContract(
             goal="verify configured project rules",
-            acceptance_criteria=("required_commands",),
+            acceptance_criteria=("test", "required_commands"),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "test": {"evidence_type": "test"},
+                "required_commands": {"evidence_type": "source_review"},
+            }}},
         ),
         ScopeContext(task_id=task_id, repository_id=coordination_id, session_id="session-http-completion"),
         task_id=task_id,

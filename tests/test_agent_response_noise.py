@@ -84,10 +84,14 @@ def test_mcp_boundary_omits_infrastructure_noise_and_preserves_outcome(monkeypat
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_mcp_boundary_detail_requires_persistent_toggle(monkeypatch):
 =======
 def test_mcp_boundary_detail_requires_diagnostics_toggle(monkeypatch):
 >>>>>>> origin/feat/git-change-intelligence
+=======
+def test_mcp_boundary_detail_requires_full_telemetry(monkeypatch):
+>>>>>>> origin/feat/verified-execution-engine
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **k: None)

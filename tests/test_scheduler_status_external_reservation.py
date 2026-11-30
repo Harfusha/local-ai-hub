@@ -179,4 +179,5 @@ def test_isolated_scheduler_can_share_hub_gpu_fence_with_separate_state(tmp_path
 @pytest.mark.parametrize("path", ["relative/external-gpu-reservation", "C:/temp/wrong-name"])
 def test_config_rejects_noncanonical_shared_gpu_fence_path(path):
     with pytest.raises(ConfigError, match="external_gpu_reservation_path"):
-        validate_config({"scheduler": {"external_gpu_reservation_path": path}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1},
+                         "scheduler": {"external_gpu_reservation_path": path}})

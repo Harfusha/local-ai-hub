@@ -107,6 +107,7 @@ def test_client_verify_receipt_targets_agent_state_verification(
     result = client.verify_receipt(
         "task-17",
         "route assertion",
+        evidence_type="source_review",
         passed=False,
         command_id="cmd-17",
         evidence_id="ev-17",
@@ -123,6 +124,7 @@ def test_client_verify_receipt_targets_agent_state_verification(
                 "receipt": {
                     "task_id": "task-17",
                     "criterion": "route assertion",
+                    "evidence_type": "source_review",
                     "passed": False,
                     "command_id": "cmd-17",
                     "evidence_id": "ev-17",

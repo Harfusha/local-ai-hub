@@ -11,6 +11,7 @@ def _client(tmp_path) -> HubClient:
     config = tmp_path / "client.toml"
     config.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n\n"
         f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
@@ -18,6 +19,10 @@ def _client(tmp_path) -> HubClient:
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
+        "[client]\nmax_request_timeout_seconds=5\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     return HubClient(config_path=str(config), auto_start=False)

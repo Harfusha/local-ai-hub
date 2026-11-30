@@ -3,10 +3,14 @@
 `defaults.toml` is the authoritative reference. `config.toml` should contain only overrides. User values are merged after the auto-selected hardware profile, so explicit settings always win. Malformed explicit TOML and invalid transport/resource limits fail fast.
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 Runtime accepts only config files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup migrates config and runtime overrides only when updating an existing installation, verifies adjacent recovery copies, and stamps the current version. A fresh installation rejects unversioned or retired settings; run the updater for an existing installation before starting it. Native desktop runtime overrides are written with the current schema marker.
 =======
 Runtime accepts only config files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup/update migrates unversioned config and runtime overrides before launch, verifies adjacent recovery copies, and stamps the current version. Run the updater before starting an unversioned config.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+Runtime accepts only config files stamped with `local_ai_hub.config_schema_version = 1`; defaults do not make an unversioned user file current. Setup/update migrates unversioned config and runtime overrides before launch, verifies adjacent recovery copies, and stamps the current version. Run the updater before starting an unversioned config. New operator runtime overrides are written with the current schema marker.
+>>>>>>> origin/feat/verified-execution-engine
 
 ## HTTP authentication
 
@@ -15,10 +19,14 @@ The HTTP server accepts loopback peers only and binds to `127.0.0.1`. Hub API cr
 ## Telemetry and trace detail
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 `[telemetry].mode` is the single detail control: `off` disables persisted telemetry, `minimal` keeps aggregate request counts and fatal errors, and `full` enables detailed traces and endpoint latency data. The native desktop writes the canonical `telemetry.mode` setting (`full` or `minimal`). Trace retention and size limits, including `max_list_limit`, also live under `[telemetry]`.
 =======
 `[telemetry].mode` is the single detail control: `off` disables persisted telemetry, `minimal` keeps aggregate request counts and fatal errors, and `full` enables detailed traces and endpoint latency data. Set the canonical `telemetry.mode` value (`full` or `minimal`) in the active configuration. Trace retention and size limits, including `max_list_limit`, also live under `[telemetry]`.
 >>>>>>> origin/feat/git-change-intelligence
+=======
+`[telemetry].mode` is the single detail control: `off` disables persisted telemetry, `minimal` keeps aggregate request counts and fatal errors, and `full` enables detailed traces and endpoint latency data. Desktop and CLI controls write the canonical `telemetry.mode` setting (`full` or `minimal`). Trace retention and size limits, including `max_list_limit`, also live under `[telemetry]`.
+>>>>>>> origin/feat/verified-execution-engine
 
 The retired `[debug_traces]` and `[observability.debug_traces]` tables are converted during setup/update into `[telemetry]`; each changed config is first copied to a verified adjacent backup. Runtime config loading rejects these retired tables. Run the installer/update before starting a config that still contains them.
 
@@ -133,16 +141,33 @@ Deterministic/indexed evidence is authoritative. Local-model passes may rank evi
 
 ## Agent Operating System state
 
-`[agent_state]` controls the local agent operating system state layer. It is enabled by default (`enabled = true`). When enabled, state is stored in `agent_state.sqlite3` under `server.state_dir`.
+`[agent_state]` controls the local agent operating system state layer. It is enabled by default (`enabled = true`). When enabled, state is stored in `agent_state.sqlite` under `server.state_dir`.
 - `event_retention_days = 30`: Retention period for agent-state events and snapshots.
 - `max_payload_bytes = 65536`: Event payload size ceiling.
 - `snapshot_interval_events = 50`: Periodic state snapshot interval.
 - `cleanup_batch_size = 100`: Maximum cleanup batch size.
+- `[agent_state.problem_reviewers]`: Up to 64 reviewer IDs mapped to unique
+  base64-encoded raw Ed25519 public keys (32 bytes). Keep private keys outside
+  Hub configuration. Dispositions require a valid signature from one of these
+  reviewers; the reporter cannot review their own problem. Changing the key
+  under an ID rotates that identity for new decisions.
+
+```toml
+[agent_state.problem_reviewers]
+reviewer-1 = "BASE64_RAW_ED25519_PUBLIC_KEY"
+```
+
 - Governed promotion: Global memory and learned policy promotion strictly require explicit user approval.
 
+<<<<<<< HEAD
 ## Runtime override sidecar
 
 Runtime overrides live in `config.runtime.toml` next to the active primary configuration. They do not rewrite `config.toml`, preserving comments, secrets and hand-maintained settings. Runtime overrides are merged last and require a Hub restart to take effect. Removing the sidecar resets only runtime overrides.
+=======
+## Operator-managed overrides
+
+Desktop and CLI write only `config.runtime.toml` next to the active primary configuration. They never rewrite `config.toml`; this preserves comments, secrets and hand-maintained settings. Runtime overrides are merged last and require a hub restart to take effect. Resetting operator overrides deletes only the sidecar.
+>>>>>>> origin/feat/verified-execution-engine
 
 ## Modular Features and Dynamic Generation
 

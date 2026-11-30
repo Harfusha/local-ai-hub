@@ -77,6 +77,7 @@ def test_lexical_step_indexes_text_without_parsing_python_ast(tmp_path, monkeypa
     import threading
     import local_ai_hub.preprocess_ingest as module
     from local_ai_hub.preprocess import ProjectPreprocessor
+    from local_ai_hub.preprocess_lexical import initialize_fts_rows
 
     source = tmp_path / 'a.py'
     source.write_text('x = 1\n', encoding='utf-8')
@@ -86,7 +87,7 @@ def test_lexical_step_indexes_text_without_parsing_python_ast(tmp_path, monkeypa
         con.execute('CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER)')
         con.execute('CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT, updated_at REAL, text_origin TEXT, PRIMARY KEY(root,path))')
         con.execute('CREATE TABLE content_lexical(content_hash TEXT PRIMARY KEY, text TEXT, updated_at REAL)')
-        con.execute('CREATE TABLE source_fts(root TEXT, path TEXT, content TEXT)')
+        initialize_fts_rows(con, allow_create=True)
         con.execute('INSERT INTO file_refs VALUES(?,?,?,0)', (str(tmp_path), 'a.py', digest))
         con.commit()
 

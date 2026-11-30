@@ -427,8 +427,9 @@ def test_task_scaffold(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    ("framework", "required", "forbidden"),
+    ("framework", "required", "incomplete_marker"),
     [
+<<<<<<< HEAD
         ("pytest", "@pytest.mark.skip", "assert True"),
 <<<<<<< HEAD
             ("nunit", "[Test, Ignore(", "Assert.Pass()"),
@@ -443,6 +444,16 @@ def test_task_scaffold(tmp_path: Path):
 )
 def test_generate_tests_template_scaffold_is_explicitly_incomplete(
     tmp_path: Path, framework: str, required: str, forbidden: str,
+=======
+        ("pytest", "@pytest.mark.skip", "TODO"),
+        ("nunit", "Ignore(", "Replace scaffold"),
+        ("jest", "it.skip(", "TODO"),
+        ("other", "Ignore(", "Replace scaffold"),
+    ],
+)
+def test_generate_tests_template_scaffold_is_explicitly_incomplete(
+    tmp_path: Path, framework: str, required: str, incomplete_marker: str,
+>>>>>>> origin/feat/verified-execution-engine
 ):
     services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
 
@@ -453,12 +464,15 @@ def test_generate_tests_template_scaffold_is_explicitly_incomplete(
     assert result["success"] is True
     assert result["method"] == "template-scaffold"
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert result["complete"] is False
     assert result["requires_review"] is True
 =======
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> origin/feat/verified-execution-engine
     assert required in result["test_code"]
-    assert forbidden not in result["test_code"]
+    assert incomplete_marker in result["test_code"]
 
 
 def test_generate_tests_template_jest_scaffold_escapes_symbol(tmp_path: Path):

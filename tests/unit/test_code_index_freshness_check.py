@@ -56,3 +56,53 @@ def test_content_verification_distinguishes_preserved_mtime_and_size(tmp_path, m
         assert verified["stale"] is True
     finally:
         index.close()
+
+
+def test_impact_freshness_verifies_changed_and_candidate_sources(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "api.py").write_text("def api(): return 1\n", encoding="utf-8")
+    (root / "consumer.py").write_text("from api import api\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "rag": {"extensions": [".py"]}}
+    index = CodeIndex(config, RepositoryTools(config))
+    monkeypatch.setattr(index, "_parse_file_content", lambda *_args, **_kwargs: ([], [], []))
+    try:
+        assert index.update_file(str(root), "api.py")["success"]
+        assert index.update_file(str(root), "consumer.py")["success"]
+        impact = {"success": True, "root": str(root.resolve()), "likely_dependents": [
+            {"path": "consumer.py"},
+        ], "suggested_tests": []}
+
+        current = index.verify_impact_freshness(str(root), ["api.py"], impact)
+        assert current == {
+            "status": "verified_current", "checked_paths": 2,
+            "verified_count": 2, "stale_count": 0, "unknown_count": 0,
+        }
+
+        (root / "consumer.py").write_text("from api import api as current_api\n", encoding="utf-8")
+        stale = index.verify_impact_freshness(str(root), ["api.py"], impact)
+        assert stale["status"] == "stale"
+        assert stale["checked_paths"] == 2
+        assert stale["verified_count"] == 1
+        assert stale["stale_count"] == 1
+        assert stale["unknown_count"] == 0
+    finally:
+        index.close()
+
+
+def test_impact_freshness_refuses_partial_hash_coverage(tmp_path):
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    index = CodeIndex(config, RepositoryTools(config))
+    try:
+        impact = {
+            "success": True, "root": str(tmp_path.resolve()),
+            "likely_dependents": [{"path": f"module_{number}.py"} for number in range(64)],
+            "suggested_tests": [],
+        }
+        freshness = index.verify_impact_freshness(str(tmp_path), ["changed.py"], impact)
+        assert freshness == {
+            "status": "verification_budget_exceeded", "checked_paths": 0,
+            "verified_count": 0, "stale_count": 0, "unknown_count": 65,
+        }
+    finally:
+        index.close()

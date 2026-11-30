@@ -100,10 +100,14 @@ class FeatureSet:
         self.code_intelligence: bool = self.repo and bool(feat.get("code_intelligence", True)) and bool(ci.get("enabled", True))
         self.serena: bool = self.code_intelligence and bool(ci.get("serena_enabled", True))
 <<<<<<< HEAD
+<<<<<<< HEAD
         # Preprocessing & Subagents & Agent OS & Laya
 =======
         # Preprocessing, subagents, Agent OS and Laya
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        # Preprocessing & Subagents & Agent OS & Laya
+>>>>>>> origin/feat/verified-execution-engine
         self.preprocessing: bool = self.repo and bool(feat.get("preprocessing", True)) and bool(prep.get("enabled", True))
         self.subagents: bool = self.tasks and bool(feat.get("subagents", True)) and bool(sub.get("enabled", True))
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))

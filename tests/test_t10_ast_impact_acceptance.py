@@ -347,7 +347,11 @@ def test_impact_chunks_large_changed_path_sets_and_caps_graph_queries(tmp_path: 
     symbol_queries = [sql for sql in statements if "SELECT path,name,kind,line,name_path FROM symbols" in sql]
     assert len(symbol_queries) == 1
     assert "LIMIT 12" in symbol_queries[0]
+<<<<<<< HEAD
     graph_queries = [sql for sql in statements if "SELECT path,dst,kind,dst_name FROM edges" in sql]
+=======
+    graph_queries = [sql for sql in statements if "SELECT path,src,dst,kind,line FROM edges" in sql]
+>>>>>>> origin/feat/verified-execution-engine
     assert len(graph_queries) == 1
     assert "LIMIT 200" in graph_queries[0]
 

@@ -25,10 +25,14 @@ def cfg(tmp_path: Path):
     f = tmp_path / "config.toml"
     f.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         f'''[local_ai_hub]\nconfig_schema_version=1\n\n[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nmax_preprocessing_projects=2\nauto_recheck_seconds=1800\n[local_tools]\nenabled=true\nbootstrap_deterministic_tools=true\ndirect_synthesis_confidence=0.90\n''',
 =======
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'''[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nmax_preprocessing_projects=2\nauto_recheck_seconds=1800\n[local_tools]\nenabled=true\nbootstrap_deterministic_tools=true\ndirect_synthesis_confidence=0.90\n'''),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        f'''[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir="{(tmp_path / 'state').as_posix()}"\n[hardware]\nprofile="cpu"\n[preprocessing]\nenabled=false\nfs_watcher_enabled=false\nmax_preprocessing_projects=2\nauto_recheck_seconds=1800\n[local_tools]\nenabled=true\nbootstrap_deterministic_tools=true\ndirect_synthesis_confidence=0.90\n''',
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     return load_config(str(f))

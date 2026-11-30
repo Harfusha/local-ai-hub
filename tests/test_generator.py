@@ -172,7 +172,7 @@ class TestSkillReferences:
         assert "local_ai_command" not in refs["tools.md"]
         assert "preprocessing.md" not in refs
 
-    def test_references_semantic_delegation_on_demand(self):
+    def test_references_required_semantic_second_pass(self):
         cfg = {"ollama": {"enabled": True}}
         refs = generate_skill_references(cfg)
         skill = generate_skill_markdown(cfg)
@@ -195,7 +195,11 @@ class TestSkillReferences:
             assert "required semantic second pass" in normalized
             assert "semantic output is advisory" in normalized
             assert "local_ai_status" not in generated
+<<<<<<< HEAD
         assert "for semantic task triggers and action-specific input fields" in refs["tools.md"].lower()
+=======
+        assert "follow the required contract in action routing above" in refs["tools.md"].lower()
+>>>>>>> origin/feat/verified-execution-engine
         assert "local_ai_status" not in policy
 
     @pytest.mark.parametrize(
@@ -217,8 +221,13 @@ class TestSkillReferences:
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}})
 
+<<<<<<< HEAD
         assert "for semantic task triggers and action-specific input fields" in refs["tools.md"].lower()
         assert "local_ai_task" in refs["tools.md"]
+=======
+        assert "`local_ai_task`: exposed local actions" in refs["tools.md"].lower()
+        assert "follow the required contract in action routing above" in refs["tools.md"].lower()
+>>>>>>> origin/feat/verified-execution-engine
 
 
 class TestGlobalPolicyGeneration:
@@ -257,16 +266,21 @@ class TestGlobalPolicyGeneration:
         assert 'mode="bounded"' in install_section
 
     def test_tiered_instructions_promote_only_exposed_actions(self):
-        low = generate_skill_markdown({"hardware": {"profile": "low"}})
-        balanced = generate_skill_markdown({"features": {"search_summaries": True, "local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})
-        high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
+        low = generate_skill_markdown({"ollama": {"enabled": True}, "hardware": {"profile": "low"}})
+        balanced = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"search_summaries": True, "local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})
+        high = generate_skill_markdown({"ollama": {"enabled": True}, "features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
         assert 'local_ai_task(action="compress", text="...")' in low
         assert 'local_ai_task(action="reason", problem="...")' not in low
         assert 'summarize_results=true' not in low
+<<<<<<< HEAD
         assert 'local_ai_task(action="reason", problem="...")' in balanced
+=======
+        assert 'local_ai_task(action="reason")' not in balanced
+>>>>>>> origin/feat/verified-execution-engine
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
+        assert 'local_ai_task(action="reason",' in high
         assert 'local_ai_work(action="submit"' in high
         gated_high = generate_skill_markdown({"hardware": {"profile": "high"}})
         assert 'local_ai_task(action="reason", problem="...")' not in gated_high
@@ -298,7 +312,7 @@ class TestGlobalPolicyGeneration:
         assert "rolls back write failures" in policy
         assert "no auto-commit" in policy
 
-    def test_policy_semantic_delegation_on_demand(self):
+    def test_policy_requires_semantic_second_pass(self):
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
@@ -464,15 +478,23 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
+<<<<<<< HEAD
             assert "required semantic second pass" in normalized
             assert "semantic output is advisory" in normalized
+=======
+            assert "after evidence" in normalized
+>>>>>>> origin/feat/verified-execution-engine
 
     def test_schema_handoff_contract_respects_status_gate(self):
         schemas = generate_mcp_tool_schemas({"features": {"status": False}, "ollama": {"enabled": True}})
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
+<<<<<<< HEAD
             assert "required semantic second pass" in description.lower()
+=======
+            assert "after evidence" in description.lower()
+>>>>>>> origin/feat/verified-execution-engine
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(

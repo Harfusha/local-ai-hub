@@ -916,7 +916,7 @@ def test_incremental_inventory_invalidates_learned_priority_after_content_change
         stat = source.stat()
         digest = tools._hash_file_only(source)
         with closing(pre._connect()) as con:
-            _ensure_file_refs_revision_tracking(con)
+            _ensure_file_refs_revision_tracking(con, allow_create=True)
             con.execute(
                 "INSERT INTO projects(root,workspace,status,phase,generation,registered_at,updated_at,next_check_at,last_complete_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 (root, "workspace", "complete", "complete", 0, now, now, 0, now),
@@ -974,7 +974,7 @@ def test_real_learned_query_recovers_after_incremental_reindex_and_card_generati
         stat = source.stat()
         digest = tools._hash_file_only(source)
         with closing(pre._connect()) as con:
-            _ensure_file_refs_revision_tracking(con)
+            _ensure_file_refs_revision_tracking(con, allow_create=True)
             con.execute(
                 "INSERT INTO projects(root,workspace,status,phase,generation,registered_at,updated_at,next_check_at,last_complete_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 (root, "workspace", "complete", "complete", 0, now, now, 0, now),

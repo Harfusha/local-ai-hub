@@ -118,6 +118,171 @@ def test_retired_post_alias_returns_404_before_auth_or_service(
     assert events == ["response:404"]
 
 
+@pytest.mark.parametrize(
+    "path,payload",
+    [
+        ("/api/repo/call_graph", {"query": "old"}),
+        ("/api/code/find_symbol", {"name_path_pattern": "old"}),
+        ("/api/code/find_symbol", {"pattern": "new", "relative_path": "old.py"}),
+        ("/api/code/find_implementations", {"name": "Old"}),
+        ("/api/code/find_referencing_symbols", {"name": "Old"}),
+        ("/api/code/ast_outline", {"file": "old.py"}),
+        ("/api/code/symbols_overview", {"file": "old.py"}),
+        ("/api/code/diagnostics", {"file": "old.py"}),
+        ("/api/code/batch_replace", {"replacements": [{"path": "x", "old": "a", "new": "b"}]}),
+        ("/api/code-intelligence/query", {"action": "dead"}),
+        ("/api/code-intelligence/query", {"action": "dead_code"}),
+        ("/api/code-intelligence/query", {"action": "repository_stats"}),
+        ("/api/code-intelligence/query", {"action": "stats"}),
+        ("/api/code-intelligence/query", {"action": "symbols_overview", "path": "x.py"}),
+        ("/api/code-intelligence/query", {"action": "find_references", "path": "x.py"}),
+        ("/api/code-intelligence/query", {"action": "referencing", "path": "x.py"}),
+        ("/api/code-intelligence/query", {"action": "find-symbol", "query": "Thing"}),
+        ("/api/code-intelligence/control", {"action": "refresh"}),
+        ("/api/code-intelligence/control", {"action": "reset"}),
+        ("/api/code-intelligence/control", {"action": "reset-sessions"}),
+        ("/api/repo/cross_repo_contract", {"root": "backend", "client_root": "frontend"}),
+        ("/api/embed", {"input": ["text"]}),
+        ("/api/repo/find_files", {"query": "*.py"}),
+        ("/api/benchmark/run", {"prompt": "x", "task": "old"}),
+        ("/api/benchmark/run", {"num_tokens": 10, "max_tokens": 20}),
+        ("/api/refactor_impact", {"file": "x.py", "path": "old.py"}),
+        ("/api/resolve_imports", {"symbols": ["A"], "symbol": "Old"}),
+        ("/api/git/synthesize_commit", {"hint": "new", "message": "old"}),
+        ("/api/code/ast_rename", {"file": "x.py", "path": "old.py"}),
+        ("/api/code/ast_rename", {"old_symbol": "A", "symbol": "Old"}),
+        ("/api/code/ast_rename", {"new_symbol": "B", "replacement": "Old"}),
+        ("/api/code/generate_mocks", {"file": "x.py", "path": "old.py"}),
+        ("/api/repo/affected_tests", {"paths": ["x.py"], "changed_paths": ["old.py"]}),
+        ("/api/repo/mutation_test", {"file": "x.py", "path": "old.py"}),
+        ("/api/repo/type_stubs", {"file": "x.py", "path": "old.py"}),
+        ("/api/repo/skeletonize", {"target_symbols": ["A"], "targets": ["Old"]}),
+        ("/api/repo/split_changes", {"changed_files": ["x.py"], "paths": ["old.py"]}),
+        ("/api/rag/docset/index", {"name": "docs", "docset": "old", "root": ".", "dir": "old"}),
+        ("/api/rag/docset/search", {"name": "docs", "docset": "old"}),
+        ("/api/repo/generate_dataset", {"schema_or_model": {}, "schema": {"old": True}}),
+        ("/api/repo/profile_digest", {"profile_path": "cpu.prof", "path": "old.prof"}),
+        ("/api/coord/pubsub_publish", {"sender": "agent", "publisher": "old"}),
+        ("/api/coord/wait_for_event", {"filter_payload": {}, "filter": {"old": True}}),
+    ],
+)
+def test_retired_http_request_fields_and_actions_are_rejected(path: str, payload: dict[str, object]) -> None:
+    with pytest.raises(http_server.RequestBodyError):
+        http_server.Handler._validate_payload(path, payload)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/code/find_symbol?name_path_pattern=Old",
+        "/api/code/find_symbol?pattern=New&relative_path=old.py",
+        "/api/code/find_implementations?name=Old",
+        "/api/code/find_referencing_symbols?name=Old",
+        "/api/telemetry/report?recent_errors=5",
+        "/api/repo/affected_tests?path=old.py",
+        "/api/resolve_imports?symbol=Old",
+    ],
+)
+def test_retired_get_query_fields_are_rejected_before_authorization(path: str) -> None:
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = path
+    handler._reject_identity_fields = lambda _query: True
+    responses: list[int] = []
+    handler._send = lambda status, _payload: responses.append(status)
+
+    handler.do_GET()
+
+    assert responses == [400]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/agent-state/blackboard?board_id=current",
+        "/api/telemetry/report?error_limit=5",
+        "/api/repo/affected_tests?paths=current.py",
+        "/api/resolve_imports?symbols=Current",
+    ],
+)
+def test_canonical_get_query_fields_pass_retired_field_guard(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    monkeypatch.setattr(http_server, "APP", object())
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = path
+    handler._reject_identity_fields = lambda _query: True
+    responses: list[int] = []
+    handler._send = lambda status, _payload: responses.append(status)
+    handler._require_authorized = lambda: responses.append(401) or False
+
+    handler.do_GET()
+
+    assert responses == [401]
+
+
+@pytest.mark.parametrize(
+    "path,payload",
+    [
+        ("/api/repo/call_graph", {"symbol": "Thing"}),
+        ("/api/code/find_symbol", {"pattern": "Thing"}),
+        ("/api/code/find_implementations", {"symbol": "Thing"}),
+        ("/api/code/find_referencing_symbols", {"symbol": "Thing"}),
+        ("/api/code/ast_outline", {"path": "thing.py"}),
+        ("/api/code/symbols_overview", {"path": "thing.py"}),
+        ("/api/code/diagnostics", {"path": "thing.py"}),
+        ("/api/code/batch_replace", {"edits": [{"path": "thing.py", "old": "a", "new": "b"}]}),
+        ("/api/code-intelligence/query", {"action": "search", "query": "Thing"}),
+        ("/api/code-intelligence/query", {"action": "overview", "query": "Thing", "path": "thing.py"}),
+        ("/api/code-intelligence/query", {"action": "references", "query": "Thing", "path": "thing.py"}),
+        ("/api/code-intelligence/query", {"action": "find_symbol", "query": "Thing"}),
+        ("/api/code-intelligence/control", {"action": "status"}),
+        ("/api/code-intelligence/control", {"action": "rediscover"}),
+        ("/api/code-intelligence/control", {"action": "reset_sessions"}),
+        ("/api/repo/cross_repo_contract", {"backend_root": "backend", "frontend_root": "frontend"}),
+        ("/api/embed", {"texts": ["text"]}),
+        ("/api/repo/find_files", {"pattern": "*.py"}),
+        ("/api/benchmark/run", {"prompt": "x", "num_tokens": 10}),
+        ("/api/refactor_impact", {"file": "x.py"}),
+        ("/api/resolve_imports", {"symbols": ["A"]}),
+        ("/api/git/synthesize_commit", {"hint": "fix"}),
+        ("/api/code/ast_rename", {"file": "x.py", "old_symbol": "A", "new_symbol": "B"}),
+        ("/api/code/generate_mocks", {"file": "x.py", "symbol": "A"}),
+        ("/api/repo/affected_tests", {"paths": ["x.py"]}),
+        ("/api/repo/mutation_test", {"file": "x.py"}),
+        ("/api/repo/type_stubs", {"file": "x.py"}),
+        ("/api/repo/skeletonize", {"target_symbols": ["A"]}),
+        ("/api/repo/split_changes", {"changed_files": ["x.py"]}),
+        ("/api/rag/docset/index", {"name": "docs", "root": "."}),
+        ("/api/rag/docset/search", {"name": "docs", "query": "x"}),
+        ("/api/repo/generate_dataset", {"schema_or_model": {}}),
+        ("/api/repo/profile_digest", {"profile_path": "cpu.prof"}),
+        ("/api/coord/wait_for_event", {"filter_payload": {"task_id": "task-1"}}),
+    ],
+)
+def test_canonical_http_request_fields_are_accepted(path: str, payload: dict[str, object]) -> None:
+    http_server.Handler._validate_payload(path, payload)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"action": "submit", "job_action": "review-diff"},
+        {"action": "evaluation-report"},
+    ],
+)
+def test_async_job_actions_reject_retired_spellings(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=SimpleNamespace(ACTIONS={"review_diff"})))
+    with pytest.raises(http_server.RequestBodyError):
+        http_server.Handler._validate_payload("/api/async-jobs", payload)
+
+
+def test_async_job_submit_accepts_canonical_job_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=SimpleNamespace(ACTIONS={"review_diff"})))
+    http_server.Handler._validate_payload("/api/async-jobs", {"action": "submit", "job_action": "review_diff"})
+
+
 @pytest.mark.parametrize("path", [
     "/api/coord/board_item_create", "/api/coord/board_item_update",
     "/api/coord/board_item_delete", "/api/coord/board_item_get",
@@ -128,12 +293,16 @@ def test_retired_board_mutation_routes_are_unregistered(path: str) -> None:
     assert select_http_routes("POST", path) == ()
 
 
+@pytest.mark.parametrize("path", ["/api/vision", "/api/vision/review"])
+def test_retired_vision_alias_routes_are_unregistered(path: str) -> None:
+    assert select_http_routes("POST", path) == ()
+
+
 def test_remaining_multi_path_rules_are_distinct_operations() -> None:
     multi_path_rules = {rule.route_id for rule in POST_ROUTE_REGISTRY if len(rule.paths) > 1}
 
     assert multi_path_rules == {
         "post_browser_capture_abandon_1",
-        "post_task_vision_1",
         "post_chat_1",
     }
     for path in (
@@ -142,8 +311,6 @@ def test_remaining_multi_path_rules_are_distinct_operations() -> None:
         "/api/browser/capture/abandon",
         "/api/leases/claim_batch",
         "/api/task/vision",
-        "/api/vision",
-        "/api/vision/review",
         "/api/generate",
         "/api/chat",
         "/api/embed",

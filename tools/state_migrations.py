@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import shutil
@@ -13,7 +14,7 @@ import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from local_ai_hub.state_lifecycle import (
     BOOTSTRAP_STATE_ENTRIES,
@@ -37,6 +38,10 @@ from local_ai_hub.telemetry_contracts import (
 )
 
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_EMBEDDING_SPACE_RECOVERY_MESSAGE = (
+    "Embedding space metadata is missing. Run an explicit workspace reindex after verifying "
+    "the configured embedding model."
+)
 
 
 class StateMigration:
@@ -130,7 +135,11 @@ def _table_columns(con: sqlite3.Connection, table: str) -> tuple[str, ...] | Non
 
 def _is_supported_unversioned_v5_state(root: Path) -> bool:
     """Recognize the last unversioned v5 layout by exact durable schema, never by filename alone."""
-    agent_db = root / "agent_state.sqlite"
+    canonical_db = root / "agent_state.sqlite"
+    legacy_db = root / "agent_state.sqlite3"
+    if canonical_db.exists() and legacy_db.exists():
+        raise RuntimeError("unversioned state contains both Agent State database paths; state is unchanged")
+    agent_db = canonical_db if canonical_db.exists() else legacy_db
     board_db = root / "agent_board.sqlite"
     if not agent_db.is_file() or agent_db.is_symlink() or not board_db.is_file() or board_db.is_symlink():
         return False
@@ -147,10 +156,20 @@ def _is_supported_unversioned_v5_state(root: Path) -> bool:
             if con.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_memory_records'"
             ).fetchone():
+                invalid = con.execute(
+                    "SELECT 1 FROM agent_memory_records WHERE provenance IS NOT NULL AND ("
+                    "json_valid(provenance) = 0 OR "
+                    "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END) != 'object') "
+                    "LIMIT 1"
+                ).fetchone()
+                if invalid:
+                    raise RuntimeError("unversioned v5 state contains invalid memory provenance; state is unchanged")
                 tenant = con.execute(
                     "SELECT 1 FROM agent_memory_records WHERE "
                     "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant') IS NOT NULL "
+                    "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_id') IS NOT NULL "
                     "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_key') IS NOT NULL "
+                    "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_scope') IS NOT NULL "
                     "LIMIT 1"
                 ).fetchone()
                 if tenant:
@@ -160,6 +179,49 @@ def _is_supported_unversioned_v5_state(root: Path) -> bool:
     except sqlite3.Error as exc:
         raise RuntimeError(f"unversioned v5 agent state is unreadable; state is unchanged: {exc}") from exc
     return True
+
+
+def _reject_retired_memory_tenant_state(root: Path) -> None:
+    database = root / "agent_state.sqlite"
+    if not database.exists():
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("agent state path is not a regular database file; state is unchanged")
+    uri = database.resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError("agent state failed integrity check; state is unchanged")
+            if con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_memory_records'"
+            ).fetchone() is None:
+                return
+            columns = {str(row[1]) for row in con.execute("PRAGMA table_info(agent_memory_records)")}
+            if "provenance" not in columns:
+                return
+            invalid = con.execute(
+                "SELECT 1 FROM agent_memory_records WHERE provenance IS NOT NULL AND ("
+                "json_valid(provenance) = 0 OR "
+                "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END) != 'object') "
+                "LIMIT 1"
+            ).fetchone()
+            if invalid:
+                raise RuntimeError("state contains invalid memory provenance; state is unchanged")
+            retired = con.execute(
+                "SELECT 1 FROM agent_memory_records WHERE "
+                "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant') IS NOT NULL "
+                "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_id') IS NOT NULL "
+                "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_key') IS NOT NULL "
+                "OR json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE '{}' END, '$.tenant_scope') IS NOT NULL "
+                "LIMIT 1"
+            ).fetchone()
+            if retired:
+                raise RuntimeError(
+                    "state contains retired tenant identity in agent_memory_records.provenance; "
+                    "state is unchanged. Offline conversion and data revalidation are required before update."
+                )
+    except sqlite3.Error as exc:
+        raise RuntimeError(f"agent state preflight failed; state is unchanged: {exc}") from exc
 
 
 def _create_file_card_enrichment_v7(con: sqlite3.Connection, *, appended_claim_id: bool) -> None:
@@ -217,9 +279,8 @@ def _migrate_preprocess_schema_6_to_7(state: Path) -> None:
         return
     if not database.is_file() or database.is_symlink():
         raise RuntimeError(f"preprocess state path is not a regular database file: {database}")
-    from local_ai_hub.preprocess_lexical import (
-        SHARED_FTS_ROWS, advance_fts_migration, fts_layout, has_canonical_shared_fts, initialize_fts_rows,
-    )
+    from local_ai_hub.preprocess_lexical import SHARED_FTS_ROWS, has_canonical_shared_fts, initialize_fts_rows
+    from tools.preprocess_fts_migration import advance_fts_migration, fts_layout
 
     with closing(sqlite3.connect(database, timeout=15.0)) as con:
         con.execute("PRAGMA busy_timeout=15000")
@@ -259,7 +320,7 @@ def _migrate_preprocess_schema_6_to_7(state: Path) -> None:
         # FTS copy is resumable in batches, but runs only against the staged copy
         # while the update owns the state. Startup refuses to perform this work.
         if con.execute("SELECT 1 FROM sqlite_master WHERE name='source_fts'").fetchone() is None:
-            initialize_fts_rows(con)
+            initialize_fts_rows(con, allow_create=True)
         while advance_fts_migration(con, write_timeout_seconds=30.0):
             pass
         if fts_layout(con) != SHARED_FTS_ROWS or not has_canonical_shared_fts(con):
@@ -465,6 +526,7 @@ def _migrate_incident_placeholder_10_to_11(state: Path) -> None:
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
     database = state / "agent_state.sqlite"
     if not database.exists():
@@ -633,11 +695,295 @@ def _migrate_change_snapshot_sessions_12_to_13(state: Path) -> None:
 
 def _git_change_ledger_schema_v14(state: Path) -> bool:
     database = state / "git-change-ledger.sqlite"
+=======
+_WORK_ORDER_COLUMNS_V12 = {
+    "work_id", "root", "task", "state", "payload_json", "result_json",
+    "cancel_requested", "created_at", "updated_at",
+}
+_VERIFICATION_RECEIPT_FIELDS_V12 = {
+    "receipt_id", "task_id", "criterion", "owner", "change_intent_id", "evidence_id",
+    "command_id", "repository_revision", "mutation_generation", "evidence_type",
+    "observed_at", "expires_at", "passed", "details",
+}
+
+
+def _canonical_work_receipt_v12(receipt: object) -> bool:
+    if not isinstance(receipt, dict) or set(receipt) != _VERIFICATION_RECEIPT_FIELDS_V12:
+        return False
+    text_fields = (
+        "receipt_id", "task_id", "criterion", "owner", "change_intent_id",
+        "evidence_id", "command_id", "repository_revision", "evidence_type",
+    )
+    if any(
+        type(receipt.get(name)) is not str
+        or "\x00" in receipt[name]
+        or receipt[name].strip() != receipt[name]
+        for name in text_fields
+    ):
+        return False
+    if not all(receipt.get(name) for name in ("receipt_id", "task_id", "criterion")):
+        return False
+    if receipt.get("evidence_type") not in {"test", "benchmark", "source_review"}:
+        return False
+    if type(receipt.get("passed")) is not bool:
+        return False
+    generation = receipt.get("mutation_generation")
+    observed_at = receipt.get("observed_at")
+    expires_at = receipt.get("expires_at")
+    details = receipt.get("details")
+    if type(generation) is not int or generation < 0:
+        return False
+    if type(observed_at) not in (int, float) or not math.isfinite(observed_at) or observed_at < 0:
+        return False
+    if expires_at is not None and (
+        type(expires_at) not in (int, float) or not math.isfinite(expires_at) or expires_at < 0
+    ):
+        return False
+    if not isinstance(details, dict):
+        return False
+    if receipt["passed"] and not receipt["evidence_id"]:
+        return False
+    return not (
+        receipt["passed"]
+        and receipt["evidence_type"] in {"test", "benchmark"}
+        and not receipt["command_id"]
+    )
+
+
+def _work_order_receipts_v12(state: Path, *, migrate: bool) -> bool:
+    database = state / "work_orders.sqlite3"
+    if not database.exists():
+        return True
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError(f"work order state path is not a regular database file: {database}")
+    try:
+        with closing(sqlite3.connect(database, timeout=15.0)) as con:
+            con.execute("PRAGMA busy_timeout=15000")
+            con.execute("BEGIN IMMEDIATE" if migrate else "BEGIN")
+            tables = {
+                str(row[0]) for row in con.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if "work_orders" not in tables:
+                con.rollback()
+                return True
+            columns = {
+                str(row[1]) for row in con.execute("PRAGMA table_info(work_orders)").fetchall()
+            }
+            if columns != _WORK_ORDER_COLUMNS_V12:
+                raise RuntimeError("unsupported work_orders schema for state 11->12 migration")
+            rows = con.execute(
+                "SELECT work_id,state,result_json FROM work_orders ORDER BY work_id"
+            ).fetchall()
+            for work_id, work_state, raw_result in rows:
+                try:
+                    result = json.loads(str(raw_result or "{}"))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError("invalid work order result during state 11->12 migration") from exc
+                if not isinstance(result, dict):
+                    raise RuntimeError("work order result must be an object during state 11->12 migration")
+                receipts = result.get("verification_receipts")
+                if receipts is None:
+                    continue
+                if not isinstance(receipts, list):
+                    raise RuntimeError("work order verification_receipts must be a list during state 11->12 migration")
+                canonical = all(_canonical_work_receipt_v12(receipt) for receipt in receipts)
+                if canonical:
+                    continue
+                if not migrate:
+                    con.rollback()
+                    return False
+                invalid_criteria = sorted({
+                    str(receipt.get("criterion", "")).strip()
+                    for receipt in receipts
+                    if isinstance(receipt, dict) and str(receipt.get("criterion", "")).strip()
+                })
+                result["verification_receipts"] = []
+                verification = result.get("verification")
+                if isinstance(verification, dict):
+                    gate = verification.get("receipt_gate")
+                    if isinstance(gate, dict):
+                        gate["complete"] = False
+                        gate["unsatisfied_criteria"] = invalid_criteria or [
+                            "verification receipts need fresh evidence"
+                        ]
+                next_state = str(work_state)
+                if next_state == "complete":
+                    next_state = "needs_agent"
+                    result["status"] = "needs_agent"
+                    result["error"] = (
+                        "Update migration invalidated noncanonical verification receipts; "
+                        "run verification again."
+                    )
+                updated = con.execute(
+                    "UPDATE work_orders SET state=?,result_json=? WHERE work_id=? AND state=? AND result_json=?",
+                    (
+                        next_state,
+                        json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                        work_id,
+                        work_state,
+                        raw_result,
+                    ),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("work order changed during state 11->12 migration")
+            if migrate:
+                con.commit()
+            else:
+                con.rollback()
+            return True
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        if migrate:
+            raise
+        return False
+
+
+def _state_schema_v12(state: Path) -> bool:
+    return _state_schema_v11(state) and _work_order_receipts_v12(state, migrate=False)
+
+
+def _migrate_work_order_receipts_11_to_12(state: Path) -> None:
+    if not _work_order_receipts_v12(state, migrate=True):
+        raise RuntimeError("work order receipts failed verification after 11->12 migration")
+
+
+def _archive_unsigned_problem_dispositions(value: Any) -> tuple[Any, bool]:
+    changed = False
+    if isinstance(value, list):
+        result = []
+        for item in value:
+            converted, item_changed = _archive_unsigned_problem_dispositions(item)
+            result.append(converted)
+            changed |= item_changed
+        return result, changed
+    if not isinstance(value, dict):
+        return value, False
+    result = {}
+    for key, item in value.items():
+        converted, item_changed = _archive_unsigned_problem_dispositions(item)
+        result[key] = converted
+        changed |= item_changed
+    registry = result.get("_verified_execution_problems")
+    if isinstance(registry, dict):
+        for record in registry.values():
+            if not isinstance(record, dict):
+                continue
+            active = record.get("dispositions", [])
+            if not isinstance(active, list):
+                raise ValueError("invalid execution problem history during 12->13 migration")
+            unsigned = [entry for entry in active if not (
+                isinstance(entry, dict) and isinstance(entry.get("authentication"), dict)
+                and entry["authentication"].get("scheme") == "ed25519"
+                and set(entry["authentication"]) >= {
+                    "reviewer_id", "task_id", "repository_id", "public_key",
+                    "public_key_sha256", "payload_sha256", "signature_sha256", "signature",
+                }
+            )]
+            if unsigned:
+                if len(unsigned) + len(record.get("historical_dispositions", [])) > 16:
+                    raise ValueError("execution problem history exceeds migration bound")
+                archived = list(record.get("historical_dispositions", []))
+                archived.extend({"status": "unverified", "entry": entry} for entry in unsigned)
+                record["historical_dispositions"] = archived
+                record["dispositions"] = [entry for entry in active if entry not in unsigned]
+                changed = True
+    return result, changed
+
+
+def _migrate_problem_dispositions_12_to_13(state: Path) -> None:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("agent state path is not a regular database file")
+    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("agent state database failed integrity check")
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        targets = {
+            "agent_tasks_projection": ("checkpoint",),
+            "agent_events": ("payload",),
+            "agent_snapshots": ("state",),
+        }
+        updates: list[tuple[str, str, str, Any, Any]] = []
+        for table, columns in targets.items():
+            if table not in tables:
+                continue
+            available = {str(row[1]) for row in con.execute(f'PRAGMA table_info("{table}")')}
+            for column in columns:
+                if column not in available:
+                    raise RuntimeError(f"unsupported {table} layout for 12->13 migration")
+                key = "task_id" if table == "agent_tasks_projection" else (
+                    "event_id" if table == "agent_events" else "snapshot_id"
+                )
+                if key not in available:
+                    raise RuntimeError(f"unsupported {table} identity for 12->13 migration")
+                for row_id, raw in con.execute(f'SELECT "{key}", "{column}" FROM "{table}"'):
+                    try:
+                        parsed = json.loads(raw or "{}")
+                    except (TypeError, json.JSONDecodeError) as exc:
+                        raise RuntimeError(f"invalid JSON in {table}.{column}") from exc
+                    converted, changed = _archive_unsigned_problem_dispositions(parsed)
+                    if changed:
+                        updates.append((table, column, key, row_id, json.dumps(
+                            converted, ensure_ascii=False, separators=(",", ":"),
+                        )))
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            for table, column, key, row_id, value in updates:
+                result = con.execute(
+                    f'UPDATE "{table}" SET "{column}"=? WHERE "{key}"=?', (value, row_id),
+                )
+                if result.rowcount != 1:
+                    raise RuntimeError(f"{table} row changed during 12->13 migration")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("agent state database failed integrity check after 12->13 migration")
+
+
+def _state_schema_v13(state: Path) -> bool:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return _state_schema_v12(state)
+    try:
+        with closing(sqlite3.connect(database, timeout=5.0)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                return False
+            tables = {str(row[0]) for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            for table, column in (("agent_tasks_projection", "checkpoint"),
+                                  ("agent_events", "payload"), ("agent_snapshots", "state")):
+                if table not in tables:
+                    continue
+                for (raw,) in con.execute(f'SELECT "{column}" FROM "{table}"'):
+                    value = json.loads(raw or "{}")
+                    converted, changed = _archive_unsigned_problem_dispositions(value)
+                    if changed or converted != value:
+                        return False
+            return _state_schema_v12(state)
+    except (OSError, sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _state_schema_v14(state: Path) -> bool:
+    if not _state_schema_v13(state):
+        return False
+    database = state / "preprocess.sqlite3"
+>>>>>>> origin/feat/verified-execution-engine
     if not database.exists():
         return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm"))
     if not database.is_file() or database.is_symlink():
         return False
     try:
+<<<<<<< HEAD
         with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=5.0)) as con:
             tables = {str(row[0]) for row in con.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
@@ -658,11 +1004,345 @@ def _state_schema_v15(state: Path) -> bool:
     from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, verify_schema
 
     return verify_schema(state / DATABASE_NAME)
+=======
+        with closing(sqlite3.connect(database, timeout=5.0)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                return False
+            tables = {str(row[0]) for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            if "projects" in tables:
+                columns = {str(row[1]) for row in con.execute('PRAGMA table_info("projects")')}
+                if "last_error" not in columns or con.execute(
+                    "SELECT 1 FROM projects WHERE last_error='embedding_space_rebuild_required' LIMIT 1"
+                ).fetchone() is not None:
+                    return False
+            if "file_refs" in tables:
+                from local_ai_hub.preprocess import _ensure_file_refs_revision_tracking
+
+                _ensure_file_refs_revision_tracking(con, allow_create=False)
+            return True
+    except (OSError, RuntimeError, sqlite3.Error):
+        return False
+
+
+_LEGACY_DURABLE_PATHS = ("agent_state.sqlite3", "leases.sqlite3", "agent_blackboard.sqlite3")
+
+
+def _sqlite_ok(path: Path) -> None:
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f"legacy durable database is not a regular file: {path.name}")
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, timeout=5.0)) as con:
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError(f"legacy durable database failed integrity check: {path.name}")
+
+
+def _sqlite_has_rows(path: Path) -> bool:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, timeout=5.0)) as con:
+        for (table,) in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ):
+            quoted = '"' + str(table).replace('"', '""') + '"'
+            if con.execute(f"SELECT 1 FROM {quoted} LIMIT 1").fetchone() is not None:
+                return True
+    return False
+
+
+def _same_file_digest(left: Path, right: Path) -> bool:
+    def digest(path: Path) -> bytes:
+        value = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                value.update(chunk)
+        return value.digest()
+    return digest(left) == digest(right)
+
+
+def _move_legacy_agent_state(state: Path) -> None:
+    source, target = state / "agent_state.sqlite3", state / "agent_state.sqlite"
+    if not source.exists():
+        return
+    marker = state / ".update-migration-validate-agent-state"
+    if marker.exists():
+        raise RuntimeError("Agent State migration validation marker already exists")
+    marker.touch(exist_ok=False)
+    _sqlite_ok(source)
+    for suffix in ("-wal", "-shm", "-journal"):
+        if (state / f"{source.name}{suffix}").exists():
+            raise RuntimeError(f"legacy durable database has an uncheckpointed sidecar: {source.name}{suffix}")
+    if not target.exists():
+        os.replace(source, target)
+        return
+    _sqlite_ok(target)
+    source_rows, target_rows = _sqlite_has_rows(source), _sqlite_has_rows(target)
+    if _same_file_digest(source, target):
+        source.unlink()
+    elif source_rows and not target_rows:
+        target.unlink()
+        os.replace(source, target)
+    elif target_rows and not source_rows or not source_rows and not target_rows:
+        source.unlink()
+    else:
+        raise RuntimeError("legacy Agent State and canonical history both contain conflicting data; backup retained")
+
+
+def _sqlite_table_shape(con: sqlite3.Connection, schema: str, table: str) -> tuple[tuple[str, str, int, int], ...]:
+    return tuple(
+        (str(row[1]), str(row[2]).upper(), int(row[3]), int(row[5]))
+        for row in con.execute(f'PRAGMA {schema}.table_info("{table}")')
+    )
+
+
+_BOARD_SHAPE = (
+    ("board_id", "TEXT", 1, 1), ("section", "TEXT", 1, 2),
+    ("content", "TEXT", 1, 0), ("author", "TEXT", 1, 0),
+    ("vector_clock", "TEXT", 1, 0), ("timestamp", "REAL", 1, 0),
+    ("version", "INTEGER", 1, 0),
+)
+_LEASE_SHAPES = {
+    "leases": (
+        ("lease_id", "TEXT", 1, 1), ("owner", "TEXT", 1, 0),
+        ("root_id", "TEXT", 1, 0), ("root_path", "TEXT", 1, 0),
+        ("path", "TEXT", 1, 2), ("purpose", "TEXT", 1, 0),
+        ("created_at", "REAL", 1, 0), ("expires_at", "REAL", 1, 0),
+    ),
+    "lease_waits": (
+        ("owner", "TEXT", 1, 2), ("blocked_by", "TEXT", 1, 3),
+        ("root_id", "TEXT", 1, 1), ("requested_path", "TEXT", 1, 4),
+        ("updated_at", "REAL", 1, 0),
+    ),
+}
+_LEGACY_LEASE_SHAPES = {
+    "leases": (
+        ("lease_id", "TEXT", 1, 1), ("tenant", "TEXT", 1, 0),
+        ("root_id", "TEXT", 1, 0), ("root_path", "TEXT", 1, 0),
+        ("path", "TEXT", 1, 2), ("purpose", "TEXT", 1, 0),
+        ("created_at", "REAL", 1, 0), ("expires_at", "REAL", 1, 0),
+    ),
+    "lease_waits": (
+        ("tenant", "TEXT", 1, 1), ("blocked_by", "TEXT", 1, 2),
+        ("root_id", "TEXT", 1, 0), ("requested_path", "TEXT", 1, 3),
+        ("updated_at", "REAL", 1, 0),
+    ),
+}
+
+
+def _merge_legacy_tables(
+    state: Path, source: Path, *,
+    expected: Mapping[str, tuple[tuple[str, str, int, int], ...]],
+    target_shapes: Mapping[str, tuple[tuple[str, str, int, int], ...]] | None = None,
+    column_mapping: Mapping[str, str] | None = None,
+) -> bool:
+    if not source.exists():
+        return False
+    _sqlite_ok(source)
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as source_con:
+        tables = {str(row[0]) for row in source_con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )}
+        if tables - set(expected):
+            raise RuntimeError(f"unsupported tables in legacy {source.name}: {sorted(tables - set(expected))}")
+        for table in tables:
+            if _sqlite_table_shape(source_con, "main", table) != expected[table]:
+                raise RuntimeError(f"unsupported schema in legacy {source.name}: {table}")
+    target_shapes = target_shapes or expected
+    column_mapping = column_mapping or {}
+    target = state / "agent_state.sqlite"
+    from local_ai_hub.agent_events import AgentStateStore
+    state_store = AgentStateStore(target)
+    state_store._ensure_schema()
+    if target_shapes == _LEASE_SHAPES:
+        from local_ai_hub.leases import ScopeLeaseStore
+
+        ScopeLeaseStore(state)
+    else:
+        from local_ai_hub.agent_blackboard import BlackboardStore
+
+        BlackboardStore(target, state_store=state_store)
+    with closing(sqlite3.connect(target, timeout=15.0, isolation_level=None, uri=True)) as con:
+        for table, shape in target_shapes.items():
+            if table not in tables:
+                continue
+            columns = tuple(row[0] for row in shape)
+            if _sqlite_table_shape(con, "main", table) != shape:
+                raise RuntimeError(f"canonical Agent State schema conflict: {table}")
+        source_uri = source.resolve().as_uri() + "?mode=ro&immutable=1"
+        con.execute("ATTACH DATABASE ? AS legacy", (source_uri,))
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            for table in sorted(tables):
+                source_shape = expected[table]
+                target_shape = target_shapes[table]
+                columns = tuple(row[0] for row in target_shape)
+                source_columns = {row[0] for row in source_shape}
+                source_name = {
+                    column: column if column in source_columns else column_mapping[column]
+                    for column in columns
+                }
+                keys = tuple(column for column, _kind, _required, pk in target_shape if pk)
+                join = " AND ".join(
+                    f'legacy."{source_name[key]}"=current."{key}"' for key in keys
+                )
+                different = " OR ".join(
+                    f'legacy."{source_name[column]}" IS NOT current."{column}"'
+                    for column in columns if column not in keys
+                ) or "0"
+                conflicts = con.execute(
+                    f'SELECT 1 FROM legacy."{table}" AS legacy JOIN main."{table}" AS current '
+                    f'ON {join} WHERE {different} LIMIT 1'
+                ).fetchone()
+                if conflicts:
+                    raise RuntimeError(f"legacy {source.name} conflicts with canonical Agent State: {table}")
+                column_list = ", ".join(f'"{column}"' for column in columns)
+                select_list = ", ".join(f'"{source_name[column]}"' for column in columns)
+                con.execute(
+                    f'INSERT OR IGNORE INTO main."{table}" ({column_list}) '
+                    f'SELECT {select_list} FROM legacy."{table}"'
+                )
+                missing = con.execute(
+                    f'SELECT 1 FROM legacy."{table}" AS legacy LEFT JOIN main."{table}" AS current '
+                    f'ON {join} WHERE current."{keys[0]}" IS NULL LIMIT 1'
+                ).fetchone()
+                if missing:
+                    raise RuntimeError(f"legacy {source.name} migration verification failed: {table}")
+            con.commit()
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
+        finally:
+            con.execute("DETACH DATABASE legacy")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError(f"canonical Agent State failed integrity check after {source.name} migration")
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        (state / f"{source.name}{suffix}").unlink(missing_ok=True)
+    return True
+
+
+def _migrate_legacy_durable_paths_14_to_15(state: Path) -> None:
+    _move_legacy_agent_state(state)
+    staged_sources = []
+    for name in ("agent_blackboard.sqlite3", "leases.sqlite3"):
+        source = state / name
+        if not source.exists():
+            continue
+        _sqlite_ok(source)
+        for suffix in ("-wal", "-shm", "-journal"):
+            if (state / f"{name}{suffix}").exists():
+                raise RuntimeError(f"legacy durable database has an uncheckpointed sidecar: {name}{suffix}")
+        staged = state / f".update-migration-{name}"
+        if staged.exists():
+            raise RuntimeError(f"legacy durable database migration staging path already exists: {staged.name}")
+        os.replace(source, staged)
+        staged_sources.append((staged, name))
+    for source, original_name in staged_sources:
+        if original_name == "leases.sqlite3":
+            uri = source.resolve().as_uri() + "?mode=ro&immutable=1"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
+                legacy_columns = {
+                    table: _sqlite_table_shape(con, "main", table)
+                    for table in _LEGACY_LEASE_SHAPES
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                }
+            legacy_schema = bool(legacy_columns) and all(
+                _LEGACY_LEASE_SHAPES[table] == shape for table, shape in legacy_columns.items()
+            )
+            owner_schema = bool(legacy_columns) and all(
+                _LEASE_SHAPES[table] == shape for table, shape in legacy_columns.items()
+            )
+            if not (legacy_schema or owner_schema):
+                raise RuntimeError("unsupported schema in legacy leases.sqlite3")
+            _merge_legacy_tables(
+                state, source,
+                expected=_LEGACY_LEASE_SHAPES if legacy_schema else _LEASE_SHAPES,
+                target_shapes=_LEASE_SHAPES,
+                column_mapping={"owner": "tenant"} if legacy_schema else {},
+            )
+            continue
+        _merge_legacy_tables(
+            state, source,
+            expected={"agent_blackboard": _BOARD_SHAPE},
+        )
+    marker = state / ".update-migration-validate-agent-state"
+    if marker.exists():
+        from local_ai_hub.agent_events import AgentStateStore
+
+        database = state / "agent_state.sqlite"
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, timeout=5.0)) as con:
+            AgentStateStore._classify_schema(con)
+        marker.unlink()
+
+
+def _state_schema_v15(state: Path) -> bool:
+    if (not _state_schema_v14(state)
+            or any((state / name).exists() for name in _LEGACY_DURABLE_PATHS)
+            or any(state.glob(".update-migration-*.sqlite3"))
+            or (state / ".update-migration-validate-agent-state").exists()):
+        return False
+    return True
+
+
+def _migrate_laya_candidate_hashes_15_to_16(state: Path) -> None:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise RuntimeError("Agent State sidecar exists without its database")
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("Agent State path is not a regular database file")
+    from local_ai_hub.laya_candidates import _candidate_content_hash, _captured_candidate_hash
+
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("Agent State failed integrity check before candidate hash migration")
+        if con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='laya_candidates'"
+        ).fetchone() is None:
+            return
+        expected_columns = (
+            "candidate_id", "repository_scope", "task_id", "session_id", "group_id",
+            "content_hash", "status", "candidate_json", "created_at", "updated_at",
+        )
+        if _table_columns(con, "laya_candidates") != expected_columns:
+            raise RuntimeError("unsupported Laya candidate schema for state 15->16 migration")
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            rows = con.execute(
+                "SELECT candidate_id,repository_scope,task_id,session_id,content_hash,candidate_json "
+                "FROM laya_candidates ORDER BY candidate_id"
+            ).fetchall()
+            for candidate_id, scope, task_id, session_id, stored_hash, candidate_json in rows:
+                if any(type(value) is not str or not value for value in (
+                    candidate_id, scope, task_id, session_id, stored_hash, candidate_json,
+                )):
+                    raise RuntimeError("Laya candidate identity or hash is invalid")
+                current_hash = _candidate_content_hash(scope, task_id, session_id, candidate_json)
+                if stored_hash == current_hash:
+                    continue
+                if stored_hash != _captured_candidate_hash(candidate_json):
+                    raise RuntimeError(f"Laya candidate {candidate_id} has an unsupported content hash")
+                result = con.execute(
+                    "UPDATE laya_candidates SET content_hash=? WHERE candidate_id=? AND content_hash=?",
+                    (current_hash, candidate_id, stored_hash),
+                )
+                if result.rowcount != 1:
+                    raise RuntimeError(f"Laya candidate {candidate_id} changed during migration")
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError("Agent State failed integrity check during candidate hash migration")
+            con.commit()
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def _state_schema_v16(state: Path) -> bool:
     if not _state_schema_v15(state):
         return False
+<<<<<<< HEAD
     from local_ai_hub.change_commit_journal import verify_commit_journal_for_update
 
     return verify_commit_journal_for_update(state / "git-commit-journal.sqlite")
@@ -748,11 +1428,484 @@ def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
         return False
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)) as con:
+=======
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm", "-journal"))
+    try:
+        from local_ai_hub.laya_candidates import _candidate_content_hash
+
+        uri = database.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                return False
+            if con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='laya_candidates'"
+            ).fetchone() is None:
+                return True
+            rows = con.execute(
+                "SELECT repository_scope,task_id,session_id,content_hash,candidate_json FROM laya_candidates"
+            )
+            return all(
+                type(scope) is str and type(task_id) is str and type(session_id) is str
+                and type(stored_hash) is str and type(candidate_json) is str
+                and bool(scope) and bool(task_id) and bool(session_id) and bool(stored_hash) and bool(candidate_json)
+                and stored_hash == _candidate_content_hash(scope, task_id, session_id, candidate_json)
+                for scope, task_id, session_id, stored_hash, candidate_json in rows
+            )
+    except (OSError, sqlite3.Error, TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
+_VERIFICATION_RECEIPT_COLUMNS_V17 = (
+    "receipt_id", "task_id", "criterion", "change_intent_id", "evidence_id", "command_id",
+    "repository_revision", "observed_at", "expires_at", "passed", "details",
+)
+
+
+def _verified_execution_receipts_17(state: Path, *, migrate: bool) -> bool:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise RuntimeError("Agent State sidecar exists without its database")
+        return True
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("Agent State path is not a regular database file")
+
+    from local_ai_hub.agent_verification import _stored_receipt
+
+    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("Agent State failed integrity check before receipt migration")
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        if "agent_verification_receipts" not in tables:
+            return True
+        if tuple(_table_columns(con, "agent_verification_receipts")) != _VERIFICATION_RECEIPT_COLUMNS_V17:
+            raise RuntimeError("unsupported verification receipt schema for state 16->17 migration")
+        rows = con.execute(
+            "SELECT receipt_id,task_id,criterion,change_intent_id,evidence_id,command_id,"
+            "repository_revision,observed_at,expires_at,passed,details "
+            "FROM agent_verification_receipts ORDER BY receipt_id"
+        ).fetchall()
+        invalid: list[tuple[Any, ...]] = []
+        for row in rows:
+            try:
+                _stored_receipt(row)
+            except (KeyError, TypeError, ValueError, OverflowError, json.JSONDecodeError):
+                invalid.append(tuple(row))
+        if not invalid:
+            return True
+        if not migrate:
+            return False
+        if "agent_events" not in tables:
+            raise RuntimeError("noncanonical verification receipts lack preserved event history")
+
+        invalid_ids = {str(row[0]) for row in invalid}
+        for row in invalid:
+            receipt_id, task_id, criterion = (str(row[0]), str(row[1]), str(row[2]))
+            event_row = con.execute(
+                "SELECT payload FROM agent_events WHERE stream_id=? AND kind=? AND idempotency_key=?",
+                (f"verification:{task_id}", "verification.receipt_recorded", f"rcpt_{receipt_id}"),
+            ).fetchone()
+            if event_row is None:
+                raise RuntimeError(f"noncanonical verification receipt {receipt_id} has no preserved event")
+            try:
+                payload = json.loads(event_row[0])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"verification receipt history is malformed for {receipt_id}") from exc
+            if (not isinstance(payload, dict) or payload.get("receipt_id") != receipt_id
+                    or payload.get("task_id") != task_id or payload.get("criterion") != criterion):
+                raise RuntimeError(f"verification receipt history does not match {receipt_id}")
+        state_store = None
+        projection_columns: set[str] = set()
+        if "agent_tasks_projection" in tables:
+            from local_ai_hub.agent_events import AgentEvent, AgentStateStore
+
+            state_store = AgentStateStore(database)
+            state_store._ensure_schema()
+            projection_columns = set(_table_columns(con, "agent_tasks_projection"))
+            if not {"task_id", "status", "owner", "lease_id", "receipts", "heartbeat_expires_at", "updated_at"}.issubset(projection_columns):
+                raise RuntimeError("unsupported task projection for verification receipt migration")
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            if state_store is not None:
+                task_rows = con.execute(
+                    "SELECT task_id,status,owner,lease_id,receipts,heartbeat_expires_at,updated_at "
+                    "FROM agent_tasks_projection ORDER BY task_id"
+                ).fetchall()
+                for task_id, status, owner, lease_id, raw_receipts, heartbeat, updated_at in task_rows:
+                    try:
+                        receipts = json.loads(raw_receipts)
+                    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                        raise RuntimeError(f"task receipt mapping is malformed for {task_id}") from exc
+                    if not isinstance(receipts, dict) or any(
+                        not isinstance(criterion, str) or not isinstance(receipt_id, str)
+                        for criterion, receipt_id in receipts.items()
+                    ):
+                        raise RuntimeError(f"task receipt mapping is malformed for {task_id}")
+                    cleaned = {criterion: receipt_id for criterion, receipt_id in receipts.items()
+                               if receipt_id not in invalid_ids}
+                    if cleaned == receipts:
+                        continue
+                    reopened = status == "completed"
+                    now = time.time()
+                    result = con.execute(
+                        "UPDATE agent_tasks_projection SET status=?,owner=?,lease_id=?,receipts=?,"
+                        "heartbeat_expires_at=?,updated_at=? WHERE task_id=? AND status=? AND receipts=?",
+                        ("active" if reopened else status, "" if reopened else owner,
+                         "" if reopened else lease_id,
+                         json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                         0.0 if reopened else heartbeat, max(now, float(updated_at)), task_id,
+                         status, raw_receipts),
+                    )
+                    if result.rowcount != 1:
+                        raise RuntimeError(f"task {task_id} changed during receipt invalidation migration")
+                    ids = sorted(receipt_id for receipt_id in receipts.values() if receipt_id in invalid_ids)
+                    digest = hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode("utf-8")).hexdigest()
+                    event = AgentEvent.create(
+                        stream_id=f"task:{task_id}", kind="task.receipts_invalidated",
+                        payload={"reason": "update_invalidated_noncanonical_receipts",
+                                 "invalidated_count": len(ids), "invalidated_receipts_sha256": digest,
+                                 "invalidated_receipt_ids_preview": ids[:16],
+                                 "from_status": status, "to_status": "active" if reopened else status},
+                        idempotency_key=f"state_v16_17_receipts_{hashlib.sha256(str(task_id).encode('utf-8')).hexdigest()}",
+                        actor="local-ai-hub-updater",
+                    )
+                    appended = state_store.append_in_transaction(con, event, strict_idempotency=True)
+                    if appended.error or appended.event is None:
+                        raise RuntimeError(appended.error or f"task receipt invalidation audit failed for {task_id}")
+            for row in invalid:
+                result = con.execute(
+                    "DELETE FROM agent_verification_receipts WHERE receipt_id=? AND task_id=? AND criterion=? AND details IS ?",
+                    (row[0], row[1], row[2], row[10]),
+                )
+                if result.rowcount != 1:
+                    raise RuntimeError(f"verification receipt changed during migration: {row[0]}")
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError("Agent State failed integrity check during receipt migration")
+            con.commit()
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
+    return True
+
+
+def _migrate_verified_execution_receipts_16_to_17(state: Path) -> None:
+    if not _verified_execution_receipts_17(state, migrate=True):
+        raise RuntimeError("verified execution receipt migration failed verification")
+
+
+def _migrate_vee_contracts_17_to_18(state: Path) -> None:
+    """Move task contracts to typed VEE and invalidate every pre-cutover receipt."""
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm", "-journal")):
+            raise RuntimeError("Agent State sidecar exists without its database")
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("Agent State path is not a regular database file")
+
+    from local_ai_hub.agent_events import AgentEvent, AgentStateStore
+    from local_ai_hub.agent_task_models import GoalContract, TaskState
+    from local_ai_hub.json_utils import dumps as json_dumps
+    from local_ai_hub.verified_execution import EXECUTION_KEY, EVIDENCE_TYPES, expand_declared_inventory, normalize_execution
+
+    state_store = AgentStateStore(database)
+    state_store._ensure_schema()
+    with closing(sqlite3.connect(database, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("Agent State failed integrity check before VEE contract migration")
+        con.row_factory = sqlite3.Row
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        if "agent_tasks_projection" not in tables:
+            if con.execute("SELECT 1 FROM agent_events WHERE kind LIKE 'task.%' LIMIT 1").fetchone():
+                raise RuntimeError("task event history lacks its projection during VEE migration")
+            return
+        required = {"task_id", "status", "owner", "lease_id", "contract", "context", "checkpoint",
+                    "receipts", "heartbeat_expires_at", "created_at", "updated_at"}
+        if not required.issubset(set(_table_columns(con, "agent_tasks_projection"))):
+            raise RuntimeError("unsupported task projection for VEE contract migration")
+        task_rows = list(con.execute(
+            "SELECT task_id,status,owner,lease_id,contract,context,checkpoint,receipts,heartbeat_expires_at,created_at,updated_at "
+            "FROM agent_tasks_projection ORDER BY task_id"
+        ).fetchall())
+        projected_ids = {str(row["task_id"]) for row in task_rows}
+        creation_events = con.execute(
+            "SELECT stream_id,seq,event_id,payload FROM agent_events WHERE kind='task.created' ORDER BY stream_id"
+        ).fetchall() if "agent_events" in tables else []
+        restored_ids: set[str] = set()
+        for event in creation_events:
+            stream_id = str(event["stream_id"])
+            if not stream_id.startswith("task:"):
+                raise RuntimeError("task creation event has an invalid stream identity")
+            task_id = stream_id[5:]
+            if task_id in projected_ids:
+                continue
+            stream_events = con.execute(
+                "SELECT seq,kind FROM agent_events WHERE stream_id=? ORDER BY seq LIMIT 2", (stream_id,),
+            ).fetchall()
+            if len(stream_events) != 1 or event["seq"] != 1 or stream_events[0][1] != "task.created":
+                raise RuntimeError(
+                    f"task {task_id} has event history without a projection; restore its projection before update"
+                )
+            try:
+                event_state = TaskState.from_dict(json.loads(event["payload"]))
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"creation-only task state is malformed for {task_id}") from exc
+            if (event_state.task_id != task_id or event_state.status.value != "planned" or event_state.lease_id
+                    or event_state.verification_receipts or event_state.heartbeat_expires_at != 0
+                    or event_state.checkpoint.state_data.get("worktree") is not None):
+                raise RuntimeError(f"creation-only task state cannot be safely restored for {task_id}")
+            context = event_state.context
+            task_rows.append({
+                "task_id": task_id, "status": event_state.status.value, "owner": event_state.owner,
+                "lease_id": event_state.lease_id, "contract": json_dumps(event_state.contract.to_dict()),
+                "context": json_dumps({"repository_id": context.repository_id, "clone_id": context.clone_id,
+                    "worktree_id": context.worktree_id, "branch": context.branch, "task_id": context.task_id,
+                    "session_id": context.session_id}),
+                "checkpoint": json_dumps(event_state.checkpoint.to_dict()), "receipts": "{}",
+                "heartbeat_expires_at": event_state.heartbeat_expires_at,
+                "created_at": event_state.created_at, "updated_at": event_state.updated_at,
+                "_restore_projection": True,
+            })
+            restored_ids.add(task_id)
+        if "agent_events" in tables:
+            event_task_ids = {str(row[0])[5:] for row in con.execute(
+                "SELECT DISTINCT stream_id FROM agent_events WHERE substr(stream_id,1,5)='task:'"
+            )}
+            if event_task_ids - projected_ids - restored_ids:
+                task_id = sorted(event_task_ids - projected_ids - restored_ids)[0]
+                raise RuntimeError(f"task {task_id} has event history without a safe creation-only projection")
+        prepared: list[dict[str, Any]] = []
+        for row in task_rows:
+            try:
+                contract = json.loads(row["contract"])
+                checkpoint = json.loads(row["checkpoint"])
+                receipt_map = json.loads(row["receipts"])
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"task data is malformed for {row['task_id']}") from exc
+            if (not isinstance(contract, dict) or not isinstance(checkpoint, dict)
+                    or not isinstance(receipt_map, dict) or any(
+                        type(key) is not str or type(value) is not str for key, value in receipt_map.items()
+                    )):
+                raise RuntimeError(f"task data is noncanonical for {row['task_id']}")
+            original_contract = contract
+            if "title" in contract:
+                if "goal" in contract:
+                    raise RuntimeError(f"task contract has conflicting title and goal for {row['task_id']}")
+                contract = {**contract, "goal": contract["title"]}
+                del contract["title"]
+            try:
+                contract = GoalContract.from_dict(contract).to_dict()
+            except (TypeError, ValueError, KeyError) as exc:
+                raise RuntimeError(f"task contract cannot be canonicalized for {row['task_id']}: {exc}") from exc
+            changed_contract = contract != original_contract
+            if set(checkpoint) != {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}:
+                raise RuntimeError(f"task checkpoint is noncanonical for {row['task_id']}")
+            state_data = checkpoint["state_data"]
+            if not isinstance(state_data, dict) or type(checkpoint["blockers"]) is not list:
+                raise RuntimeError(f"task checkpoint is malformed for {row['task_id']}")
+
+            criteria = contract.get("acceptance_criteria", [])
+            requires_recontract = False
+            if type(criteria) is not list or any(type(item) is not str or not item.strip() for item in criteria):
+                raise RuntimeError(f"task criteria are malformed for {row['task_id']}")
+            profile = contract.get("slo_profile", {})
+            if type(profile) is not dict:
+                raise RuntimeError(f"task contract profile is malformed for {row['task_id']}")
+            if criteria:
+                original_profile = dict(profile)
+                raw_config = profile.get(EXECUTION_KEY, {})
+                if type(raw_config) is not dict:
+                    raise RuntimeError(f"task VEE contract is malformed for {row['task_id']}")
+                try:
+                    expanded_criteria, expanded_config = expand_declared_inventory(tuple(criteria), raw_config)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(f"task VEE inventory cannot be migrated for {row['task_id']}: {exc}") from exc
+                units = expanded_config.get("units", {})
+                if type(units) is not dict:
+                    raise RuntimeError(f"task VEE units are malformed for {row['task_id']}")
+                inventory = expanded_config.get("inventory")
+                if isinstance(inventory, dict):
+                    checks = inventory.get("checks")
+                    if type(checks) is not list:
+                        raise RuntimeError(f"task VEE inventory checks are malformed for {row['task_id']}")
+                    for check in checks:
+                        if type(check) is not dict:
+                            raise RuntimeError(f"task VEE inventory check is malformed for {row['task_id']}")
+                        if check.get("evidence_type") not in EVIDENCE_TYPES:
+                            check["evidence_type"] = "source_review"
+                            requires_recontract = True
+                for criterion in expanded_criteria:
+                    metadata = units.setdefault(criterion, {})
+                    if type(metadata) is not dict:
+                        raise RuntimeError(f"task VEE unit is malformed for {row['task_id']}: {criterion}")
+                    if metadata.get("evidence_type") not in EVIDENCE_TYPES:
+                        # Placeholder cannot pass completion: the migration marker requires an explicit recontract.
+                        metadata["evidence_type"] = "source_review"
+                        requires_recontract = True
+                expanded_config["units"] = units
+                expanded_config["version"] = 1
+                try:
+                    normalized = normalize_execution(expanded_criteria, expanded_config)
+                    updated_contract = GoalContract.from_dict({
+                        **contract,
+                        "acceptance_criteria": list(expanded_criteria),
+                        "slo_profile": {**original_profile, EXECUTION_KEY: normalized},
+                    }).to_dict()
+                except (TypeError, ValueError, KeyError) as exc:
+                    raise RuntimeError(f"task contract cannot be migrated for {row['task_id']}: {exc}") from exc
+                changed_contract = changed_contract or updated_contract != contract
+                contract = updated_contract
+            else:
+                # Empty legacy goals remain visible but cannot satisfy the VEE completion gate.
+                requires_recontract = True
+
+            if changed_contract or requires_recontract:
+                revision = state_data.get("contract_revision", 1)
+                history = state_data.get("contract_history", [])
+                if type(revision) is not int or revision < 1 or type(history) is not list or len(history) >= 100:
+                    raise RuntimeError(f"task contract history is malformed or full for {row['task_id']}")
+                if not state_data.get("vee_migration", {}).get("requires_recontract", False):
+                    history = [*history, {
+                        "revision": revision, "contract": json.loads(row["contract"]),
+                        "receipt_ids": dict(receipt_map), "recorded_at": time.time(),
+                        "reason": "VEE update migration canonicalized the task contract",
+                    }]
+                    state_data["contract_history"] = history
+                    state_data["contract_revision"] = revision + 1
+                    if requires_recontract:
+                        state_data["vee_migration"] = {"version": 1, "requires_recontract": True}
+                        checkpoint["blockers"] = list(dict.fromkeys((*checkpoint["blockers"], "vee_migration_review_required")))
+                    changed_contract = True
+            checkpoint["state_data"] = state_data
+            prepared.append({
+                "task_id": str(row["task_id"]), "status": str(row["status"]),
+                "owner": str(row["owner"]), "lease_id": str(row["lease_id"]),
+                "contract": contract, "checkpoint": checkpoint, "receipts": receipt_map,
+                "context": row["context"], "created_at": float(row["created_at"]),
+                "heartbeat": float(row["heartbeat_expires_at"]), "updated_at": float(row["updated_at"]),
+                "changed_contract": changed_contract,
+                "_restore_projection": bool(row["_restore_projection"]) if isinstance(row, dict) else False,
+            })
+
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            for task in prepared:
+                task_id = task["task_id"]
+                if task.get("_restore_projection"):
+                    con.execute(
+                        "INSERT INTO agent_tasks_projection (task_id,status,owner,lease_id,contract,context,checkpoint,"
+                        "receipts,heartbeat_expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (task_id, task["status"], task["owner"], task["lease_id"], json_dumps(task["contract"]),
+                         task["context"], json_dumps(task["checkpoint"]), "{}", task["heartbeat"],
+                         task["created_at"], task["updated_at"]),
+                    )
+                receipt_rows = con.execute(
+                    "SELECT receipt_id FROM agent_verification_receipts WHERE task_id=? ORDER BY receipt_id"
+                    if "agent_verification_receipts" in tables else "SELECT '' WHERE 0",
+                    (task_id,) if "agent_verification_receipts" in tables else (),
+                ).fetchall()
+                receipt_ids = [str(item[0]) for item in receipt_rows]
+                was_completed = task["status"] == "completed"
+                status = "active" if was_completed else task["status"]
+                owner = "" if was_completed else task["owner"]
+                lease_id = "" if was_completed else task["lease_id"]
+                heartbeat = 0.0 if was_completed else task["heartbeat"]
+                now = max(time.time(), task["updated_at"])
+                con.execute(
+                    "UPDATE agent_tasks_projection SET status=?,owner=?,lease_id=?,contract=?,checkpoint=?,"
+                    "receipts='{}',heartbeat_expires_at=?,updated_at=? WHERE task_id=?",
+                    (status, owner, lease_id, json_dumps(task["contract"]), json_dumps(task["checkpoint"]),
+                     heartbeat, now, task_id),
+                )
+                if "agent_verification_receipts" in tables:
+                    con.execute("DELETE FROM agent_verification_receipts WHERE task_id=?", (task_id,))
+                creation_events = con.execute(
+                    "SELECT seq,event_id,kind,payload FROM agent_events WHERE stream_id=? ORDER BY seq LIMIT 2",
+                    (f"task:{task_id}",),
+                ).fetchall() if "agent_events" in tables else []
+                if (len(creation_events) == 1 and creation_events[0][0] == 1
+                        and creation_events[0][2] == "task.created"):
+                    try:
+                        creation_payload = json.loads(creation_events[0][3])
+                    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                        raise RuntimeError(f"creation event is malformed for {task_id}") from exc
+                    if not isinstance(creation_payload, dict) or creation_payload.get("task_id") != task_id:
+                        raise RuntimeError(f"creation event identity is malformed for {task_id}")
+                    creation_payload.update({
+                        "status": status, "owner": owner, "lease_id": lease_id,
+                        "contract": task["contract"], "checkpoint": task["checkpoint"],
+                        "verification_receipts": {}, "updated_at": now,
+                        "heartbeat_expires_at": heartbeat,
+                    })
+                    TaskState.from_dict(creation_payload)
+                    changed = con.execute(
+                        "UPDATE agent_events SET payload=? WHERE stream_id=? AND seq=1 AND event_id=? AND payload=?",
+                        (json_dumps(creation_payload), f"task:{task_id}", creation_events[0][1], creation_events[0][3]),
+                    )
+                    if changed.rowcount != 1:
+                        raise RuntimeError(f"creation event changed during VEE migration for {task_id}")
+                if task["changed_contract"]:
+                    event = AgentEvent.create(
+                        stream_id=f"task:{task_id}", kind="task.contract_revised",
+                        payload={"task_id": task_id,
+                                 "contract_revision": task["checkpoint"]["state_data"].get("contract_revision", 1),
+                                 "acceptance_criteria": task["contract"].get("acceptance_criteria", []),
+                                 "contract": task["contract"], "reason": "VEE update migration",
+                                 "migration_review_required": task["checkpoint"]["state_data"].get("vee_migration", {}).get("requires_recontract", False)},
+                        idempotency_key=f"vee_migration_18_contract_{hashlib.sha256(task_id.encode()).hexdigest()}",
+                        actor="local-ai-hub-updater",
+                    )
+                    appended = state_store.append_in_transaction(con, event, strict_idempotency=True)
+                    if appended.error or appended.event is None:
+                        raise RuntimeError(appended.error or f"task contract migration event failed for {task_id}")
+                if receipt_ids or task["receipts"] or was_completed:
+                    digest = hashlib.sha256(json.dumps(sorted(set(receipt_ids) | set(task["receipts"].values())),
+                                                    separators=(",", ":")).encode()).hexdigest()
+                    event = AgentEvent.create(
+                        stream_id=f"task:{task_id}", kind="task.receipts_invalidated",
+                        payload={"reason": "vee_update_invalidated_historical_receipts",
+                                 "invalidated_count": len(set(receipt_ids) | set(task["receipts"].values())),
+                                 "invalidated_receipts_sha256": digest, "from_status": task["status"],
+                                 "to_status": status},
+                        idempotency_key=f"vee_migration_18_receipts_{hashlib.sha256(task_id.encode()).hexdigest()}",
+                        actor="local-ai-hub-updater",
+                    )
+                    appended = state_store.append_in_transaction(con, event, strict_idempotency=True)
+                    if appended.error or appended.event is None:
+                        raise RuntimeError(appended.error or f"task receipt invalidation event failed for {task_id}")
+            if "agent_verification_receipts" in tables and con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise RuntimeError("Agent State failed integrity check during VEE contract migration")
+            con.commit()
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
+
+
+def _vee_contracts_18(state: Path) -> bool:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm", "-journal"))
+    try:
+        from local_ai_hub.agent_task_models import GoalContract
+
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)) as con:
+>>>>>>> origin/feat/verified-execution-engine
             if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 return False
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "agent_tasks_projection" not in tables:
                 return True
+<<<<<<< HEAD
             for (raw,) in con.execute("SELECT checkpoint FROM agent_tasks_projection"):
                 try:
                     checkpoint = json.loads(raw or "{}")
@@ -793,6 +1946,278 @@ def _migrate_task_scopes_12_to_13(state: Path) -> None:
     if not _git_change_ledger_schema_v14(state):
         raise RuntimeError("Git change ledger schema failed verification after state 13->14 migration")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            rows = con.execute("SELECT contract,checkpoint FROM agent_tasks_projection").fetchall()
+            for contract_raw, checkpoint_raw in rows:
+                contract, checkpoint = json.loads(contract_raw), json.loads(checkpoint_raw)
+                if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get("state_data"), dict):
+                    return False
+                GoalContract.from_dict(contract)
+                if contract.get("acceptance_criteria") and "verified_execution" not in contract.get("slo_profile", {}):
+                    if not checkpoint["state_data"].get("vee_migration", {}).get("requires_recontract"):
+                        return False
+            return True
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, json.JSONDecodeError):
+        return False
+
+
+def _migrate_vee_contract_state_17_to_18(state: Path) -> None:
+    _migrate_vee_contracts_17_to_18(state)
+    if not _vee_contracts_18(state):
+        raise RuntimeError("VEE contract migration failed verification")
+
+
+def _state_schema_v17(state: Path) -> bool:
+    return _state_schema_v16(state) and _verified_execution_receipts_17(state, migrate=False)
+
+
+def _state_schema_v18(state: Path) -> bool:
+    return _state_schema_v17(state) and _vee_contracts_18(state)
+
+
+def _blackboard_json_state_v19(state: Path) -> bool:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        return not any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm"))
+    if not database.is_file() or database.is_symlink():
+        return False
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            return False
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )}
+        if "agent_blackboard" not in tables:
+            return True
+        if _sqlite_table_shape(con, "main", "agent_blackboard") != _BOARD_SHAPE:
+            return False
+        for content, vector_clock in con.execute(
+            "SELECT content, vector_clock FROM agent_blackboard"
+        ):
+            if type(content) is not str or type(vector_clock) is not str:
+                return False
+            try:
+                json.loads(content)
+                clock = json.loads(vector_clock)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return False
+            if (not isinstance(clock, dict)
+                    or any(type(key) is not str or type(value) is not int or value < 0
+                           for key, value in clock.items())):
+                return False
+        return True
+
+
+def _migrate_blackboard_json_18_to_19(state: Path) -> None:
+    database = state / "agent_state.sqlite"
+    if not database.exists():
+        if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm")):
+            raise RuntimeError("blackboard database sidecar exists without its database; restore the updater backup")
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("blackboard database path is invalid; restore the updater backup")
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("agent state database failed integrity check before blackboard migration")
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )}
+        if "agent_blackboard" not in tables:
+            return
+        if _sqlite_table_shape(con, "main", "agent_blackboard") != _BOARD_SHAPE:
+            raise RuntimeError("unsupported blackboard schema for state 18->19 migration; restore the updater backup")
+        rows = con.execute(
+            "SELECT board_id, section, content, vector_clock FROM agent_blackboard"
+        ).fetchall()
+        updates: list[tuple[str, str, str, str]] = []
+        for board_id, section, content, vector_clock in rows:
+            if type(content) is not str or type(vector_clock) is not str:
+                raise RuntimeError(
+                    "blackboard content or vector clock is not text; restore the updater backup and repair the row offline"
+                )
+            original_content = content
+            try:
+                json.loads(content)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                content = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+            try:
+                clock = json.loads(vector_clock)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise RuntimeError(
+                    "blackboard vector clock has invalid JSON; restore the updater backup and repair the row offline"
+                ) from exc
+            if (not isinstance(clock, dict)
+                    or any(type(key) is not str or type(value) is not int or value < 0
+                           for key, value in clock.items())):
+                raise RuntimeError(
+                    "blackboard vector clock has an unsupported shape; restore the updater backup and repair the row offline"
+                )
+            if content != original_content:
+                updates.append((str(board_id), str(section), str(original_content), str(content)))
+
+        if updates:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                for board_id, section, before, after in updates:
+                    result = con.execute(
+                        "UPDATE agent_blackboard SET content=? WHERE board_id=? AND section=? AND content=?",
+                        (after, board_id, section, before),
+                    )
+                    if result.rowcount != 1:
+                        raise RuntimeError("blackboard content changed during state 18->19 migration")
+                for content, vector_clock in con.execute(
+                    "SELECT content, vector_clock FROM agent_blackboard"
+                ):
+                    try:
+                        json.loads(content)
+                        json.loads(vector_clock)
+                    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                        raise RuntimeError("blackboard JSON migration failed verification") from exc
+                if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise RuntimeError("blackboard JSON migration failed verification")
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+
+
+def _state_schema_v19(state: Path) -> bool:
+    return _state_schema_v18(state) and _blackboard_json_state_v19(state)
+
+
+def _preprocess_phase_state_v20(state: Path) -> bool:
+    database = state / "preprocess.sqlite3"
+    if _is_link(database):
+        return False
+    if not database.exists():
+        return not any(
+            _is_link(state / f"{database.name}{suffix}")
+            or (state / f"{database.name}{suffix}").exists()
+            for suffix in ("-wal", "-shm")
+        )
+    if not database.is_file():
+        return False
+    uri = database.resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                return False
+            tables = {str(row[0]) for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )}
+            if "projects" not in tables:
+                return True
+            columns = {str(row[1]) for row in con.execute('PRAGMA table_info("projects")')}
+            if not {"root", "phase"}.issubset(columns):
+                return False
+            return con.execute("SELECT 1 FROM projects WHERE phase='serena' LIMIT 1").fetchone() is None
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def _state_schema_v20(state: Path) -> bool:
+    return _state_schema_v19(state) and _preprocess_phase_state_v20(state)
+
+
+def _migrate_preprocess_phase_19_to_20(state: Path) -> None:
+    database = state / "preprocess.sqlite3"
+    if _is_link(database):
+        raise RuntimeError("preprocessing database path is not a regular database file")
+    if not database.exists():
+        if any(
+            _is_link(state / f"{database.name}{suffix}")
+            or (state / f"{database.name}{suffix}").exists()
+            for suffix in ("-wal", "-shm")
+        ):
+            raise RuntimeError("preprocessing database sidecar exists without its database")
+        return
+    if not database.is_file():
+        raise RuntimeError("preprocessing database path is not a regular database file")
+    if any(_is_link(state / f"{database.name}{suffix}") for suffix in ("-wal", "-shm")):
+        raise RuntimeError("preprocessing database sidecar must not be a link")
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("preprocessing database failed integrity check before phase migration")
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        if "projects" not in tables:
+            return
+        columns = {str(row[1]) for row in con.execute('PRAGMA table_info("projects")')}
+        if not {"root", "phase"}.issubset(columns):
+            raise RuntimeError("unsupported projects schema for state 19->20 migration")
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            con.execute("UPDATE projects SET phase='lexical' WHERE phase='serena'")
+            if con.execute("SELECT 1 FROM projects WHERE phase='serena' LIMIT 1").fetchone() is not None:
+                raise RuntimeError("retired preprocessing phase remains after state 19->20 migration")
+            if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError("preprocessing phase migration failed database integrity check")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+
+
+def _migrate_preprocess_phase_19_to_20_checked(state: Path) -> None:
+    _migrate_preprocess_phase_19_to_20(state)
+    if not _state_schema_v20(state):
+        raise RuntimeError("preprocessing phase migration failed verification")
+
+
+def _migrate_preprocess_schema_13_to_14(state: Path) -> None:
+    database = state / "preprocess.sqlite3"
+    if not database.exists():
+        if any((state / f"{database.name}{suffix}").exists() for suffix in ("-wal", "-shm")):
+            raise RuntimeError("preprocessing database sidecar exists without its database")
+        return
+    if not database.is_file() or database.is_symlink():
+        raise RuntimeError("preprocessing database path is not a regular database file")
+    uri = database.resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15.0)) as con:
+        con.execute("PRAGMA busy_timeout=15000")
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("preprocessing database failed integrity check")
+        tables = {str(row[0]) for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        if "projects" in tables:
+            columns = {str(row[1]) for row in con.execute('PRAGMA table_info("projects")')}
+            if "last_error" not in columns:
+                raise RuntimeError("unsupported projects schema for state 13->14 migration")
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                con.execute(
+                    "UPDATE projects SET last_error=? WHERE last_error='embedding_space_rebuild_required'",
+                    (_EMBEDDING_SPACE_RECOVERY_MESSAGE,),
+                )
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+        if "file_refs" in tables:
+            from local_ai_hub.preprocess import _ensure_file_refs_revision_tracking
+
+            _ensure_file_refs_revision_tracking(con, allow_create=True)
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("preprocessing database failed integrity check after 13->14 migration")
+
+
+def _migrate_preprocess_schema_13_to_14_checked(state: Path) -> None:
+    _migrate_preprocess_schema_13_to_14(state)
+    if not _state_schema_v14(state):
+        raise RuntimeError("preprocessing error migration failed verification")
+
+
+def _migrate_problem_dispositions_12_to_13_checked(state: Path) -> None:
+    _migrate_problem_dispositions_12_to_13(state)
+    if not _state_schema_v13(state):
+        raise RuntimeError("execution problem disposition migration failed verification")
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def _migrate_agent_schema_6_to_7(state: Path) -> None:
@@ -814,12 +2239,43 @@ def _migrate_agent_schema_6_to_7(state: Path) -> None:
 
             embeddings = _table_signature(con, "agent_memory_embeddings") if "agent_memory_embeddings" in tables else None
             if embeddings == _EMBEDDINGS_V5:
-                for definition in (
-                    "embedding_space_id TEXT NOT NULL DEFAULT ''",
-                    "model_name TEXT NOT NULL DEFAULT ''",
-                    "dimension INTEGER NOT NULL DEFAULT 0",
-                ):
-                    con.execute(f"ALTER TABLE agent_memory_embeddings ADD COLUMN {definition}")
+                extra_objects = con.execute(
+                    "SELECT type,name FROM sqlite_master WHERE tbl_name='agent_memory_embeddings' "
+                    "AND name NOT LIKE 'sqlite_%' AND type!='table'"
+                ).fetchall()
+                if extra_objects:
+                    raise RuntimeError("unsupported agent_memory_embeddings indexes or triggers for state 6->7 migration")
+                con.execute("""CREATE TABLE agent_memory_embeddings__state_v7 (
+                    record_id TEXT PRIMARY KEY,
+                    embedding TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    embedding_space_id TEXT NOT NULL DEFAULT '',
+                    model_name TEXT NOT NULL DEFAULT '',
+                    dimension INTEGER NOT NULL DEFAULT 0
+                );""")
+                con.execute("""INSERT INTO agent_memory_embeddings__state_v7
+                    (record_id, embedding, created_at)
+                    SELECT record_id, embedding, created_at FROM agent_memory_embeddings""")
+                before_rows = int(con.execute("SELECT COUNT(*) FROM agent_memory_embeddings").fetchone()[0])
+                after_rows = int(con.execute(
+                    "SELECT COUNT(*) FROM agent_memory_embeddings__state_v7"
+                ).fetchone()[0])
+                if before_rows != after_rows:
+                    raise RuntimeError("agent memory embeddings changed during state 6->7 migration")
+                con.execute("DROP TABLE agent_memory_embeddings")
+                con.execute("""CREATE TABLE agent_memory_embeddings (
+                                record_id TEXT PRIMARY KEY,
+                                embedding TEXT NOT NULL,
+                                created_at REAL NOT NULL,
+                                embedding_space_id TEXT NOT NULL DEFAULT '',
+                                model_name TEXT NOT NULL DEFAULT '',
+                                dimension INTEGER NOT NULL DEFAULT 0
+                            )""")
+                con.execute("""INSERT INTO agent_memory_embeddings
+                    (record_id, embedding, created_at, embedding_space_id, model_name, dimension)
+                    SELECT record_id, embedding, created_at, embedding_space_id, model_name, dimension
+                    FROM agent_memory_embeddings__state_v7""")
+                con.execute("DROP TABLE agent_memory_embeddings__state_v7")
             elif embeddings is not None and embeddings != _EMBEDDINGS_V7:
                 raise RuntimeError("unsupported agent_memory_embeddings schema for state 6->7 migration")
             con.commit()
@@ -958,6 +2414,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(9, 10, _migrate_laya_telemetry_9_to_10, _state_schema_v10),
     StateMigration(10, 11, _migrate_incident_placeholder_10_to_11, _state_schema_v11),
 <<<<<<< HEAD
+<<<<<<< HEAD
     StateMigration(11, 12, _migrate_task_scopes_11_to_12, _state_schema_v12),
     StateMigration(12, 13, _migrate_task_scopes_12_to_13, _state_schema_v13),
 =======
@@ -967,6 +2424,17 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(14, 15, _migrate_change_snapshot_sessions_14_to_15, _state_schema_v15),
     StateMigration(15, 16, _migrate_git_commit_journal_15_to_16, _state_schema_v16),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    StateMigration(11, 12, _migrate_work_order_receipts_11_to_12, _state_schema_v12),
+    StateMigration(12, 13, _migrate_problem_dispositions_12_to_13_checked, _state_schema_v13),
+    StateMigration(13, 14, _migrate_preprocess_schema_13_to_14_checked, _state_schema_v14),
+    StateMigration(14, 15, _migrate_legacy_durable_paths_14_to_15, _state_schema_v15),
+    StateMigration(15, 16, _migrate_laya_candidate_hashes_15_to_16, _state_schema_v16),
+    StateMigration(16, 17, _migrate_verified_execution_receipts_16_to_17, _state_schema_v17),
+    StateMigration(17, 18, _migrate_vee_contract_state_17_to_18, _state_schema_v18),
+    StateMigration(18, 19, _migrate_blackboard_json_18_to_19, _state_schema_v19),
+    StateMigration(19, 20, _migrate_preprocess_phase_19_to_20_checked, _state_schema_v20),
+>>>>>>> origin/feat/verified-execution-engine
 )
 
 
@@ -1265,6 +2733,7 @@ def _apply_chain(
         stage_work = stage / "work"
         shutil.copytree(backup, stage_work, symlinks=False)
         (stage_work / "manifest.json").unlink(missing_ok=True)
+        _move_legacy_agent_state(stage_work)
 
         step_version = current
         for migration in migrations:
@@ -1311,26 +2780,6 @@ def _apply_chain(
 
 
 
-def _apply_chain_in_place(
-    state_dir: Path,
-    migrations: tuple[StateMigration, ...],
-    current: int,
-) -> list[str]:
-    """Apply an explicitly unbacked operator migration without copying the state tree."""
-    for migration in migrations:
-        if migration.source_version != current or migration.target_version != current + 1:
-            raise ValueError("state migrations must be consecutive N-to-N+1 steps")
-        migration.migrate(state_dir)
-        if migration.verify(state_dir) is not True:
-            raise ValueError(f"state migration verification failed for {current}->{current + 1}")
-        write_state_version(state_dir, version=current + 1, migrated_from=current)
-        _reject_links(state_dir)
-        if migration.verify(state_dir) is not True:
-            raise ValueError(f"state migration post-marker verification failed for {current}->{current + 1}")
-        current += 1
-    return []
-
-
 def inspect_state_migration_path(
     state_dir: Path | str,
     *,
@@ -1361,9 +2810,16 @@ def inspect_state_migration_path(
             current = 6
         else:
             return {"status": "initialize", "version": target_version, "backups": []}
+    _reject_retired_memory_tenant_state(root)
     if current > target_version:
         raise RuntimeError(f"state version {current} is newer than supported version {target_version}; state unchanged")
     if current == target_version:
+        remaining = sorted(name for name in _LEGACY_DURABLE_PATHS if (root / name).exists())
+        if remaining:
+            raise RuntimeError(
+                f"state version {current} still contains unmigrated durable databases {remaining}; "
+                "run the supported offline update migration or follow docs/INSTALLER_RECOVERY.md"
+            )
         return {"status": "current", "version": current, "backups": []}
     by_source: dict[int, StateMigration] = {}
     for migration in migrations:
@@ -1386,7 +2842,6 @@ def run_state_migrations(
     migrations: tuple[StateMigration, ...] = MIGRATIONS,
     target_version: int = CURRENT_STATE_VERSION,
     backup_current: bool = False,
-    create_backup: bool = True,
 ) -> dict[str, object]:
     root = Path(state_dir)
     plan = inspect_state_migration_path(root, migrations=migrations, target_version=target_version)
@@ -1409,18 +2864,14 @@ def run_state_migrations(
         return {**result, "backups": []}
     current = int(plan["version"])
     if plan["status"] == "current":
-        backups = [str(_make_backup(root, current))] if backup_current and create_backup else []
+        backups = [str(_make_backup(root, current))] if backup_current else []
         return {"status": "current", "version": current, "backups": backups}
     by_source: dict[int, StateMigration] = {}
     for migration in migrations:
         by_source[migration.source_version] = migration
     steps = tuple(by_source[version] for version in range(current, target_version))
-    if create_backup:
-        backup, cleanup_warnings = _apply_chain(root, steps, current)
-        backups = [str(backup)]
-    else:
-        cleanup_warnings = _apply_chain_in_place(root, steps, current)
-        backups = []
+    backup, cleanup_warnings = _apply_chain(root, steps, current)
+    backups = [str(backup)]
     return {
         "status": "migrated",
         "version": target_version,

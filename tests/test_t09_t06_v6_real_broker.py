@@ -36,6 +36,7 @@ def test_v6_real_broker_project_receipt_and_generic_replay_rejection(
     config_path = tmp_path / "hub.toml"
     config_path.write_text(
 <<<<<<< HEAD
+<<<<<<< HEAD
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
@@ -43,13 +44,23 @@ def test_v6_real_broker_project_receipt_and_generic_replay_rejection(
         '[local_ai_hub]\nconfig_schema_version = 1\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"),
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        ('[local_ai_hub]\nconfig_schema_version = 1\n\n' + (f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n")),
+>>>>>>> origin/feat/verified-execution-engine
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
     try:
         task_id = "t09-v6-project-positive"
         app.agent_tasks.create(
-            GoalContract(goal="verify project alias", acceptance_criteria=("test",)),
+            GoalContract(
+                goal="verify project alias",
+                acceptance_criteria=("test",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "test": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(task_id=task_id, repository_id=str(repo)),
             task_id=task_id,
             actor="agent",
@@ -110,7 +121,13 @@ def test_v6_real_broker_project_receipt_and_generic_replay_rejection(
 
         rejected_task_id = "t09-v6-generic-replay"
         app.agent_tasks.create(
-            GoalContract(goal="reject generic proof for configured project rule", acceptance_criteria=("test",)),
+            GoalContract(
+                goal="reject generic proof for configured project rule",
+                acceptance_criteria=("test",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "test": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(task_id=rejected_task_id, repository_id=str(repo)),
             task_id=rejected_task_id,
             actor="agent",

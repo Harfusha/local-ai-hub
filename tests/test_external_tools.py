@@ -200,6 +200,7 @@ def _server(tmp_path: Path) -> Path:
 def test_stdio_mcp_filters_args_and_recovers_after_timeout(tmp_path: Path):
     script = _server(tmp_path)
     client = MCPStdioClient([sys.executable, str(script)], startup_timeout=2, call_timeout=1)
+    reader_threads = ()
     try:
         assert "echo" in client.tool_names()
         response = client.call_tool("echo", {"value": "ok", "ignored": 7})
@@ -211,7 +212,34 @@ def test_stdio_mcp_filters_args_and_recovers_after_timeout(tmp_path: Path):
         response = client.call_tool("echo", {"value": "again"})
         assert response["result"]["args"] == {"value": "again"}
     finally:
+        reader_threads = client._reader_threads
         client.close()
+    assert all(not thread.is_alive() for thread in reader_threads)
+
+
+def test_stdio_cleanup_does_not_close_stream_while_reader_is_alive():
+    class Stream:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class Reader:
+        def join(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return True
+
+    stdout, stderr = Stream(), Stream()
+    proc = SimpleNamespace(stdin=None, stdout=stdout, stderr=stderr, poll=lambda: 0, wait=lambda timeout: 0)
+
+    MCPStdioClient._cleanup_process(
+        proc, (Reader(),), external_tools.queue.Queue(), external_tools.deque(maxlen=1)
+    )
+
+    assert not stdout.closed
+    assert not stderr.closed
 
 
 def test_mcp_stdio_soft_timeout_does_not_kill_process(tmp_path: Path):
@@ -550,11 +578,11 @@ def test_code_intelligence_timeouts_and_session_pool_defaults(tmp_path: Path):
     assert intel.get("max_sessions_per_backend") == 2
 
     # Test validation of soft_timeout_seconds
-    valid_cfg = {"code_intelligence": {"soft_timeout_seconds": 5.0}}
+    valid_cfg = {"local_ai_hub": {"config_schema_version": 1}, "code_intelligence": {"soft_timeout_seconds": 5.0}}
     validate_config(valid_cfg)
 
     with pytest.raises(ConfigError):
-        validate_config({"code_intelligence": {"soft_timeout_seconds": -1}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "code_intelligence": {"soft_timeout_seconds": -1}})
 
 
 def test_query_serena_soft_timeout_fallback_to_code_index(tmp_path: Path, monkeypatch):

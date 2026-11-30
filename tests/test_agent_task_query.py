@@ -20,9 +20,19 @@ def store(tmp_path: Path) -> TaskStore:
     return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
 
 
+def _contract(goal: str, criterion: str = "query") -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=(criterion,),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": "test"},
+        }}},
+    )
+
+
 def _create(store: TaskStore, task_id: str, goal: str) -> None:
     store.create(
-        GoalContract(goal=goal),
+        _contract(goal),
         ScopeContext(repository_id="repo-1", branch="main", task_id=task_id),
         task_id=task_id,
     )
@@ -177,7 +187,15 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
     assert rootless["success"] is False
     assert rootless["error_code"] == "root_required"
     created = client.create_task(
-        {"goal": "goal-needle", "acceptance_criteria": ["criterion-needle"]}, task_id="query-match", root=root
+        {
+            "goal": "goal-needle",
+            "acceptance_criteria": ["criterion-needle"],
+            "slo_profile": {"verified_execution": {"version": 1, "units": {
+                "criterion-needle": {"evidence_type": "test"},
+            }}},
+        },
+        task_id="query-match",
+        root=root,
     )
     assert created["success"], created
     checkpoint = client.post("/api/agent-state/tasks", {
@@ -191,6 +209,7 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
             "affected_paths": ["path-needle"],
             "blockers": ["blocker-needle"],
         },
+<<<<<<< HEAD
 <<<<<<< HEAD
     })
     assert checkpoint["success"], checkpoint
@@ -213,13 +232,28 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
     })["success"]
     other = client.create_task({"goal": "Newest unrelated task"}, task_id="query-other", root=root)
     assert other["success"], other
+=======
+    })["success"]
+    assert client.create_task({
+        "goal": "Newest unrelated task",
+        "acceptance_criteria": ["task list"],
+        "slo_profile": {"verified_execution": {"version": 1, "units": {
+            "task list": {"evidence_type": "test"},
+        }}},
+    }, task_id="query-other", root=root)["success"]
+>>>>>>> origin/feat/verified-execution-engine
     repository_id = resolve_project_context(
         root, configured_state_dir(app.config)
     ).coordination_id
 >>>>>>> origin/feat/native-desktop-hub
     app.agent_tasks.create(
+<<<<<<< HEAD
         GoalContract(goal="Owner-only task"),
         ScopeContext(repository_id=created["task"]["context"]["repository_id"], session_id="session-query-owner"),
+=======
+        _contract("Owner-only task", "owner"),
+        ScopeContext(repository_id=repository_id, session_id="session-query-owner"),
+>>>>>>> origin/feat/verified-execution-engine
         task_id="query-owner",
         actor="distinct-owner",
         repo_root=root,
@@ -276,12 +310,11 @@ def test_rootless_task_get_never_reads_global_inventory(live_api, monkeypatch) -
 
 
 def test_http_task_query_skips_stale_matches_before_page_limit(live_api) -> None:
-    from local_ai_hub.agent_tasks import GoalContract
     from local_ai_hub.sqlite_support import connect_sqlite
 
     app, _client = live_api
-    stale = app.agent_tasks.create(GoalContract(goal="page-needle stale"), ScopeContext(), task_id="stale-match")
-    fresh = app.agent_tasks.create(GoalContract(goal="page-needle fresh"), ScopeContext(), task_id="fresh-match")
+    stale = app.agent_tasks.create(_contract("page-needle stale"), ScopeContext(), task_id="stale-match")
+    fresh = app.agent_tasks.create(_contract("page-needle fresh"), ScopeContext(), task_id="fresh-match")
     with closing(connect_sqlite(app.agent_state.db_path)) as con:
         con.execute(
             "UPDATE agent_tasks_projection SET heartbeat_expires_at=?, updated_at=? WHERE task_id=?",

@@ -71,7 +71,13 @@ def running_http_hub(tmp_path):
     )
     app = LocalAIApp(str(config_path))
     app.agent_tasks.create(
-        GoalContract(goal="HTTP route acceptance"),
+        GoalContract(
+            goal="HTTP route acceptance",
+            acceptance_criteria=("route behavior",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "route behavior": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(
             repository_id=str(tmp_path),
             task_id="task-31",
@@ -1093,7 +1099,7 @@ def test_http_get_affected_tests_forwards_root_and_repeated_paths(
     monkeypatch.setattr(app.services, "affected_tests", affected_tests)
     url = (
         f"{base_url}/api/repo/affected_tests?root={quote(str(tmp_path))}"
-        "&path=src%2Fhttp_server.py&path=tests%2Ftest_routes.py"
+            "&paths=src%2Fhttp_server.py&paths=tests%2Ftest_routes.py"
     )
     request = urllib_request.Request(
         url, headers={}, method="GET"
@@ -1106,7 +1112,7 @@ def test_http_get_affected_tests_forwards_root_and_repeated_paths(
     assert request.get_method() == "GET"
     assert url == (
         f"{base_url}/api/repo/affected_tests?root={quote(str(tmp_path))}"
-        "&path=src%2Fhttp_server.py&path=tests%2Ftest_routes.py"
+        "&paths=src%2Fhttp_server.py&paths=tests%2Ftest_routes.py"
     )
     assert status == 200
     assert calls == [(str(tmp_path), ["src/http_server.py", "tests/test_routes.py"])]

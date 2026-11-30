@@ -120,6 +120,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from local_ai_hub.config import load_config as load_hub_config  # noqa: E402
+from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from tools.config_migrations import run_config_migrations  # noqa: E402
 from tools.embedding_reset import (  # noqa: E402
     apply_embedding_reset, clear_embedding_payloads, discard_embedding_reset_backup,
@@ -355,6 +356,7 @@ def copy_install_tree(
     return success
 
 
+<<<<<<< HEAD
 def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dict[str, Any]:
     """Run the one-time project cutover, ordered state migrations, and v8 vector reset."""
     project_migration: dict[str, Any] | None = None
@@ -373,10 +375,16 @@ def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dic
     result = run_state_migrations(state_dir, create_backup=create_backup)
     if project_migration is not None:
         result["project_state_migration"] = project_migration
+=======
+def migrate_release_state(state_dir: Path, *, config: dict[str, Any]) -> dict[str, Any]:
+    """Run ordered state migrations and the v8 vector reset for installer paths."""
+    result = run_state_migrations(state_dir)
+>>>>>>> origin/feat/verified-execution-engine
     version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     if version_parts(version) >= (8, 0, 0):
-        needs_reset_backup = create_backup and result.get("status") != "initialize"
-        reset = apply_embedding_reset(state_dir, create_backup=needs_reset_backup)
+        reset = apply_embedding_reset(
+            state_dir, index_fingerprint=rag_index_fingerprint(config),
+        )
         result["embedding_reset"] = reset["status"]
         result["embedding_reset_backup"] = reset.get("backup")
         for state_backup in result.get("backups", []):
@@ -2307,7 +2315,7 @@ def generate_provider_plugin_skills() -> None:
         bundle = SOURCE_ROOT / "plugins" / provider / "local-ai-hub" / "skills"
         for skill in skills:
             source = SOURCE_ROOT / "skills" / skill
-            if not source.is_dir() and skill == "local-ai-orchestrator":
+            if skill == "local-ai-orchestrator" and not (source / "SKILL.md").is_file():
                 source = SOURCE_ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / skill
             target = bundle / skill
             if not source.is_dir():
@@ -2552,6 +2560,7 @@ def _remove_duplicate_antigravity_hooks(path: Path, backup_enabled: bool) -> boo
     # Recognize the previous exact Hub-owned hook shape so it can be safely
     # removed when the native plugin becomes active after this upgrade.
 <<<<<<< HEAD
+<<<<<<< HEAD
     for runner in (f'"{current_runner}"', current_runner, legacy_runner):
         config = _antigravity_hook_config(runner)
         config["PostToolUse"][0]["matcher"] = "edit_file|write_file"
@@ -2564,6 +2573,12 @@ def _remove_duplicate_antigravity_hooks(path: Path, backup_enabled: bool) -> boo
         legacy["PostToolUse"][0]["matcher"] = "edit_file|write_file"
         generated_configs.append(legacy)
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    for config in list(generated_configs):
+        legacy = json.loads(json.dumps(config))
+        legacy["PostToolUse"][0]["matcher"] = "edit_file|write_file"
+        generated_configs.append(legacy)
+>>>>>>> origin/feat/verified-execution-engine
     # Earlier releases emitted only the narrow PreToolUse policy.
     generated_configs.append({
         "enabled": True,
@@ -4265,6 +4280,7 @@ def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
 
 def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> None:
 <<<<<<< HEAD
+<<<<<<< HEAD
     if install_dir.resolve() == SOURCE_ROOT.resolve():
         sync_packaged_defaults()
     else:
@@ -4274,6 +4290,10 @@ def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena:
         sync_packaged_defaults(SOURCE_ROOT)
     elif (install_dir / "src" / "local_ai_hub").is_dir():
 >>>>>>> origin/feat/git-change-intelligence
+=======
+    sync_packaged_defaults()
+    if install_dir.resolve() != SOURCE_ROOT.resolve() and (install_dir / "defaults.toml").is_file():
+>>>>>>> origin/feat/verified-execution-engine
         sync_packaged_defaults(install_dir)
     write_all_generated(cfg, install_dir, hub_python, serena)
     if source_install:
@@ -5163,9 +5183,16 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
             # Generate-only must not fabricate a second installation or require
             # an installed checkout at the configured destination.
             write_all_generated(cfg, install_dir, hub_python)
+<<<<<<< HEAD
             # Generate-only supports a fresh output directory, not just an installed checkout.
             # Synchronize package defaults only when the actual package exists there.
             if (install_dir / "src" / "local_ai_hub").is_dir():
+=======
+            # Generate-only does not copy/install a source checkout. Only sync
+            # an actual existing installation; never require a fresh target to
+            # contain a repository defaults file.
+            if (install_dir / "defaults.toml").is_file():
+>>>>>>> origin/feat/verified-execution-engine
                 sync_packaged_defaults(install_dir)
         if not args.skip_agent_config and bool(cfg.get("setup", {}).get("install_agent_configs", True)):
             for manual_action in configure_agents(
@@ -5230,7 +5257,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     def migrate_state_after_swap() -> tuple[bool, str]:
         nonlocal migration_result, migration_error, embedding_reset_backup
         try:
-            migration_result = migrate_release_state(state_dir)
+            migration_result = migrate_release_state(state_dir, config=cfg)
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))
         except Exception as exc:

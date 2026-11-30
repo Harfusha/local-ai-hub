@@ -453,6 +453,6 @@ def test_eval_drift(tmp_path: Path):
         },
     }
     r3 = LocalAIServices.eval_drift(mock_self, payload3)
-    assert r3["success"] is True
+    assert r3["success"] is True, r3
     assert r3["status"] == "improved"
     assert r3["drift_delta"] == 0.3

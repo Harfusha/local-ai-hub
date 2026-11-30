@@ -115,6 +115,9 @@ def test_task_adoption_and_claim(tmp_path: Path):
         goal="Feature development",
         acceptance_criteria=("criterion_a",),
         scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "criterion_a": {"evidence_type": "source_review"},
+        }}},
     )
     task = store.create(
         contract,
@@ -259,6 +262,9 @@ def test_native_receipt_verification_integration(tmp_path: Path):
         goal="Test native receipt",
         acceptance_criteria=("unit_tests",),
         scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "unit_tests": {"evidence_type": "test"},
+        }}},
     )
     task = task_store.create(
         contract,

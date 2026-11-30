@@ -13,10 +13,14 @@ from pathlib import Path
 from typing import Any, Iterator
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 CURRENT_STATE_VERSION = 13
 =======
 CURRENT_STATE_VERSION = 16
 >>>>>>> origin/feat/git-change-intelligence
+=======
+CURRENT_STATE_VERSION = 20
+>>>>>>> origin/feat/verified-execution-engine
 STATE_VERSION_FILE = "state_version.json"
 BOOTSTRAP_STATE_ENTRIES = {
     STATE_VERSION_FILE,

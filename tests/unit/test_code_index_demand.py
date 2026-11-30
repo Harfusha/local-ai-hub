@@ -294,7 +294,7 @@ def test_code_index_allowed_paths_cache_reuses_and_invalidates_on_source_changes
         con.execute(
             "CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,size INTEGER,needs_hash INTEGER)"
         )
-        _ensure_file_refs_revision_tracking(con)
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         con.executemany(
             "INSERT INTO file_refs VALUES(?,?,?,?,0)",
             [(root_s, "pkg/a.py", "hash-a", 20), (root_s, "pkg/b.py", "hash-b", 20)],
@@ -396,7 +396,7 @@ def test_code_index_prunes_again_when_project_path_settings_change(tmp_path):
         con.execute(
             "CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,size INTEGER,needs_hash INTEGER)"
         )
-        _ensure_file_refs_revision_tracking(con)
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
         con.execute("INSERT INTO file_refs VALUES(?,?,?,?,0)", (root_s, "a.py", "hash-a", 20))
         con.commit()
 

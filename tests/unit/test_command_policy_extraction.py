@@ -17,9 +17,10 @@ from local_ai_hub.command_policy import (
 )
 from local_ai_hub.command_git import classify_git_command
 from local_ai_hub.command_validation import _validation_classification
-from local_ai_hub.command_broker import CommandBroker
+import local_ai_hub.command_broker as command_broker
 
 
+<<<<<<< HEAD
 def test_command_policy_lives_in_its_canonical_module():
     for name in (
         "READ_ONLY",
@@ -32,6 +33,15 @@ def test_command_policy_lives_in_its_canonical_module():
         "DANGEROUS_EXES",
     ):
         assert not hasattr(CommandBroker, name)
+=======
+def test_command_broker_does_not_export_legacy_policy_aliases():
+    names = (
+        "READ_ONLY", "READ_FILTERS", "VOLATILE_READS", "VALIDATORS",
+        "PURE_VALIDATORS", "KNOWN_PYTHON_MODULES", "MUTATING_WORDS", "DANGEROUS_EXES",
+    )
+    assert all(not hasattr(command_broker.CommandBroker, name) for name in names)
+    assert all(not hasattr(command_broker, name) for name in names)
+>>>>>>> origin/feat/verified-execution-engine
 
 
 def test_extracted_command_policy_retains_fail_closed_classification_sets():

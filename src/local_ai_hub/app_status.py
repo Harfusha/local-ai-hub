@@ -46,9 +46,8 @@ class AppStatusMixin:
         }
 
     def realtime_status(self, *, light: bool = False, scope: str = "process") -> dict[str, Any]:
-        scope = str(scope).strip().lower()
-        if scope not in {"process", "window"}:
-            scope = "process"
+        if type(scope) is not str or scope not in {"process", "window"}:
+            raise ValueError("scope must be 'process' or 'window'")
         now = time.monotonic()
         cache_key = f"{'light' if light else 'full'}:{scope}"
         cache_ttl = 5.0 if light else 1.5
@@ -156,10 +155,14 @@ class AppStatusMixin:
             vram_balancer_obj = getattr(self, "vram_balancer", None)
             benchmark_obj = getattr(self, "benchmark_runner", None)
 <<<<<<< HEAD
+<<<<<<< HEAD
             # The live endpoint is polled by the native desktop and MCP clients. Start
 =======
             # The live endpoint is polled by the desktop and MCP client. Start
 >>>>>>> origin/feat/git-change-intelligence
+=======
+            # The live endpoint is polled by desktop and MCP clients. Start
+>>>>>>> origin/feat/verified-execution-engine
             # its health-critical probes together so one slow store cannot make
             # the whole snapshot stale before runtime readiness is reported.
             core_probes = [
@@ -223,10 +226,14 @@ class AppStatusMixin:
                         "project": proj_name,
                     }
 <<<<<<< HEAD
+<<<<<<< HEAD
                     # The native desktop polls this compact projection. Keep its
 =======
                     # The desktop polls this compact projection. Keep its
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                    # Keep this compact projection's
+>>>>>>> origin/feat/verified-execution-engine
                     # progress and worktree identity fields, but not arbitrary
                     # project stats or lists of paths, in the frequent response.
                     for key in (
