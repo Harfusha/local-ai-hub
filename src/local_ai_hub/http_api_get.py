@@ -302,17 +302,29 @@ class HttpGetMixin:
                     if scope_val is None:
                         scope_val = services_module.AgentScope.GLOBAL
                     scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
-                    if scope_val is services_module.AgentScope.REPOSITORY:
+                    if scope_val in (
+                        services_module.AgentScope.REPOSITORY,
+                        services_module.AgentScope.TASK,
+                        services_module.AgentScope.BRANCH,
+                    ):
                         if not root_val:
-                            self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
+                            self._send(400, {"success": False, "error": "canonical memory requires root", "terminal": True, "retryable": False}); return
                         from .http_post_memory import _canonical_project_memory
                         try:
-                            records = _canonical_project_memory(str(root_val), record_id=rec_id)
+                            canonical_scope = (
+                                "repository" if scope_val is services_module.AgentScope.REPOSITORY
+                                else scope_val.value
+                            )
+                            records = _canonical_project_memory(
+                                str(root_val), record_id=rec_id, scope=canonical_scope,
+                                scope_id=str(scope_id_val or ""),
+                            )
                         except (OSError, ValueError, RepoPlanValidationError) as exc:
                             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
-                        if not records:
+                        if records:
+                            self._send(200, {"success": True, "record": records[0]}); return
+                        if scope_val is services_module.AgentScope.REPOSITORY:
                             self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
-                        self._send(200, {"success": True, "record": records[0]}); return
                     if scope_val is services_module.AgentScope.TASK:
                         task_id_val = scope_id_val
                     elif scope_val is services_module.AgentScope.SESSION:
@@ -382,7 +394,8 @@ class HttpGetMixin:
                     from .http_post_memory import _canonical_project_memory
                     try:
                         records = _canonical_project_memory(
-                            str(root_val), key=str(key_val or ""), query=str(query_val or ""), limit=limit_val,
+                            str(root_val), key=str(key_val or ""), query=str(query_val or ""),
+                            limit=limit_val, scope="repository",
                         )
                     except (OSError, ValueError, RepoPlanValidationError) as exc:
                         self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
@@ -413,7 +426,14 @@ class HttpGetMixin:
                 if root_val:
                     from .http_post_memory import _canonical_project_memory
                     try:
-                        serialized.extend(_canonical_project_memory(str(root_val), limit=limit_val))
+                        canonical_filters = [("repository", "")]
+                        if scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH):
+                            canonical_filters.append((scope_val.value, str(scope_id_val or "")))
+                        for canonical_scope, canonical_scope_id in canonical_filters:
+                            serialized.extend(_canonical_project_memory(
+                                str(root_val), key=str(key_val or ""), query=str(query_val or ""),
+                                limit=limit_val, scope=canonical_scope, scope_id=canonical_scope_id,
+                            ))
                     except (OSError, ValueError, RepoPlanValidationError) as exc:
                         self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
                 self._send(200, {"success": True, "records": serialized[:limit_val]}); return

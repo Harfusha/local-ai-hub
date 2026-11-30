@@ -33,6 +33,8 @@ except ImportError:  # pragma: no cover
 
 _logger = logging.getLogger(__name__)
 _MAX_GRAPH_EDGES = 1000
+_CANONICAL_PROJECT_MEMORY_KINDS = ("fact", "decision", "convention", "gotcha", "playbook")
+_CANONICAL_PROJECT_MEMORY_STATUSES = ("active", "confirmed", "stale", "quarantined", "superseded")
 
 _TASK_MEMORY_QUERY: ContextVar[tuple[Any, tuple[str, str], frozenset[str]] | None] = ContextVar(
     "agent_task_memory_query", default=None,
@@ -805,8 +807,7 @@ class MemoryStore:
         durable_kinds = (MemoryKind.FACT, MemoryKind.DECISION, MemoryKind.CONVENTION,
                          MemoryKind.GOTCHA, MemoryKind.PLAYBOOK)
         if target_record.scope is AgentScope.REPOSITORY and target_record.kind in durable_kinds:
-            if self._canonical_project_memory_root(target_record):
-                raise ValueError("repository memory must be published through canonical Git knowledge")
+            raise ValueError("durable repository memory must be published through canonical Git knowledge")
         if (
             effective_idempotency_key and target_record.scope in (AgentScope.TASK, AgentScope.BRANCH)
             and target_record.status in (MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED)
@@ -837,19 +838,6 @@ class MemoryStore:
             self._auto_link_record(saved_record, actor=actor)
         return saved_record
 
-    @staticmethod
-    def _canonical_project_memory_root(record: MemoryRecord) -> bool:
-        root = record.provenance.get("root")
-        if not isinstance(root, str) or not root:
-            return False
-        try:
-            from .repo_knowledge import RepoKnowledgeStore
-
-            RepoKnowledgeStore(root).manifest()
-            return True
-        except (OSError, ValueError):
-            return False
-
     def _publish_canonical_scoped_memory(self, record: MemoryRecord) -> str | None:
         """Publish durable task/branch facts to Git before updating the local projection."""
         if record.scope not in (AgentScope.TASK, AgentScope.BRANCH) or record.status not in (
@@ -873,7 +861,12 @@ class MemoryStore:
         from .repo_plan.storage import get_git_context
 
         repo = RepoKnowledgeStore(root)
-        manifest, _ = repo.manifest()
+        try:
+            manifest, _ = repo.manifest()
+        except FileNotFoundError as exc:
+            raise ValueError(
+                "A stable project identity must be bootstrapped before project memory operations"
+            ) from exc
         if record.provenance.get("repository_id") not in (None, manifest["project_id"]):
             raise ValueError("memory repository identity does not match the Git project")
         scope_id = record.scope_id
@@ -1207,7 +1200,7 @@ class MemoryStore:
         )
         if not current:
             raise KeyError(f"Memory record {record_id} not found")
-        if target_scope is AgentScope.REPOSITORY and self._canonical_project_memory_root(current):
+        if target_scope is AgentScope.REPOSITORY:
             raise ValueError("repository memory must be published through canonical Git knowledge")
 
         promoted = current.with_scope(target_scope, MemoryStatus.CONFIRMED)
@@ -1768,6 +1761,8 @@ class MemoryStore:
             "AND typeof(updated_at) IN ('integer', 'real') "
             "AND (expires_at IS NULL OR typeof(expires_at) IN ('integer', 'real')) "
             f"AND kind IN ({', '.join('?' for _ in MemoryKind)})"
+            f" AND NOT (scope IN (?, ?, ?) AND kind IN ({', '.join('?' for _ in _CANONICAL_PROJECT_MEMORY_KINDS)}) "
+            f"AND status IN ({', '.join('?' for _ in _CANONICAL_PROJECT_MEMORY_STATUSES)}))"
         )
         params: list[Any] = [
             MemoryStatus.ACTIVE.value,
@@ -1777,6 +1772,9 @@ class MemoryStore:
             MemoryStatus.CONFIRMED.value,
             *scope_params,
             *(kind.value for kind in MemoryKind),
+            AgentScope.REPOSITORY.value, AgentScope.TASK.value, AgentScope.BRANCH.value,
+            *_CANONICAL_PROJECT_MEMORY_KINDS,
+            *_CANONICAL_PROJECT_MEMORY_STATUSES,
         ]
         kinds = tuple(
             kind.value if hasattr(kind, "value") else str(kind).strip().lower()
@@ -1867,9 +1865,15 @@ class MemoryStore:
             "AND (evidence_ids IS NULL OR evidence_ids = '' OR "
             "json_type(CASE WHEN json_valid(evidence_ids) THEN evidence_ids ELSE 'null' END) = 'array') "
             "AND (provenance IS NULL OR provenance = '' OR "
-            "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE 'null' END) = 'object')"
+            "json_type(CASE WHEN json_valid(provenance) THEN provenance ELSE 'null' END) = 'object') "
+            f"AND NOT (scope IN (?, ?, ?) AND kind IN ({', '.join('?' for _ in _CANONICAL_PROJECT_MEMORY_KINDS)}) "
+            f"AND status IN ({', '.join('?' for _ in _CANONICAL_PROJECT_MEMORY_STATUSES)}))"
         )
-        params: list[Any] = []
+        params: list[Any] = [
+            AgentScope.REPOSITORY.value, AgentScope.TASK.value, AgentScope.BRANCH.value,
+            *_CANONICAL_PROJECT_MEMORY_KINDS,
+            *_CANONICAL_PROJECT_MEMORY_STATUSES,
+        ]
         scope_val: str | None = None
         task_id_val = str(task_id or "").strip()
         session_id_val = str(session_id or "").strip()

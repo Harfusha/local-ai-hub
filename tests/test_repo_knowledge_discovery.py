@@ -7,6 +7,20 @@ from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_knowledge_discovery import publish_file_card_candidate
 
 
+def _add_large_unrelated_catalog(root):
+    folder = root / ".local-ai-hub/knowledge/rules"
+    folder.mkdir(parents=True)
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    for index in range(129):
+        record_id = f"existing-{index:03d}"
+        record = {
+            "schema_version": 1, "project_id": project_id, "kind": "business_rule", "id": record_id,
+            "payload": {"title": record_id, "statement": "A reviewed project rule.", "layer": "intended"},
+            "provenance": {"origin_kind": "manual"}, "evidence": [], "relations": [],
+        }
+        (folder / f"{record_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
 def test_candidate_is_opt_in_source_bound_and_preserves_human_edit(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
@@ -43,6 +57,62 @@ def test_candidate_is_opt_in_source_bound_and_preserves_human_edit(tmp_path):
     new_card = {"evidence": [{"field": "side_effects", "value": "Paid order flag changed", "quote": "paid = False"}]}
     assert publish_file_card_candidate(config, str(root), "order.py", new_digest, new_card, "model") == "human_preserved"
     assert store.catalog()["records"][0]["record"]["payload"]["statement"] == "Human correction"
+
+
+def test_file_card_publication_is_not_blocked_by_large_unrelated_catalog(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".local-ai-hub").mkdir()
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }))
+    _add_large_unrelated_catalog(root)
+    source = root / "order.py"
+    source.write_bytes(b"paid = True\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    card = {"evidence": [{"field": "side_effects", "value": "Paid order flag", "quote": "paid = True"}]}
+    config = {"security": {"knowledge_auto_publish_roots": [str(root)]}}
+
+    result = publish_file_card_candidate(config, str(root), "order.py", digest, card, "model")
+
+    assert result == "published"
+
+
+def test_process_card_publication_is_not_blocked_by_large_unrelated_catalog(tmp_path):
+    from local_ai_hub.repo_knowledge_discovery import publish_process_card_candidate
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".local-ai-hub").mkdir()
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }))
+    _add_large_unrelated_catalog(root)
+    source = root / "order.py"
+    source.write_bytes(b"if not order.paid:\n    raise PaymentRequired()\nreturn reschedule(order)\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    flow = {
+        "entry": "payment",
+        "steps": [
+            {"id": "payment", "title": "Check payment", "kind": "decision"},
+            {"id": "reschedule", "title": "Reschedule order", "kind": "action"},
+            {"id": "reject", "title": "Reject unpaid order", "kind": "terminal"},
+        ],
+        "transitions": [
+            {"from": "payment", "to": "reschedule", "condition": "paid"},
+            {"from": "payment", "to": "reject", "condition": "unpaid"},
+        ],
+    }
+    card = {
+        "process_flow": flow,
+        "evidence": [{"field": "process_flow", "value": "Paid orders may be rescheduled",
+                      "quote": "if not order.paid:"}],
+    }
+    config = {"security": {"knowledge_auto_publish_roots": [str(root)]}}
+
+    result = publish_process_card_candidate(config, str(root), "order.py", digest, card, "model")
+
+    assert result == "published"
 
 
 def test_source_card_without_exact_quote_cannot_publish(tmp_path):

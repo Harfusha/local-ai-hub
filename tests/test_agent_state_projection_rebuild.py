@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import sqlite3
 import shutil
@@ -983,6 +984,82 @@ def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_
         text=True,
     ).stdout.strip() == initial_head
     assert subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--quiet"]).returncode == 0
+
+
+def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path: Path):
+    from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+    from local_ai_hub.project_identity import repository_snapshot_id
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    control = repo / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "5898d745-351f-4092-97e0-2edbfe70db28", "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(repo)
+    subprocess.run(["git", "-C", str(repo), "add", ".local-ai-hub"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "project identity"], check=True)
+
+    state = AgentStateStore(tmp_path / "state" / "agent_state.sqlite3")
+    tasks = TaskStore(state)
+    task = tasks.create(
+        GoalContract(goal="Resolve finding f-123456789012345678901234", acceptance_criteria=["Recheck current source"]),
+        ScopeContext(task_id="task-remediation-proof"), task_id="task-remediation-proof", repo_root=str(repo),
+    )
+    verifier = VerificationStore(state, task_store=tasks)
+    revision = "a" * 40
+    receipt = VerificationReceipt.create(
+        task.task_id, "Recheck current source", evidence_id="private-evidence",
+        command_id="private-command", owner="agent", repository_revision=revision, evidence_type="test",
+    )
+    verifier.record(receipt)
+    current = tasks.get(task.task_id, repo_root=str(repo))
+    assert current is not None
+    updated = replace(current, status=TaskStatus.COMPLETED)
+    tasks.verification_store = verifier
+    source_snapshot = repository_snapshot_id(repo)
+    tasks._publish_project_task_update(
+        current, updated,
+        AgentEvent.create(f"task:{task.task_id}", "task.transitioned", {"to_status": "completed"}, actor="agent"),
+        str(repo),
+    )
+
+    canonical = RepoKnowledgeStore(repo).get("task", task.task_id, verify_sources=False)["record"]
+    summary = canonical["payload"]["historical_verification"]
+    assert summary == [{
+        "criterion_digest": hashlib.sha256(b"Recheck current source").hexdigest(),
+        "revision_digest": hashlib.sha256(revision.encode()).hexdigest(),
+        "source_snapshot_digest": source_snapshot,
+        "evidence_type": "test", "reported_pass": True,
+    }]
+    serialized = json.dumps(canonical)
+    assert receipt.receipt_id not in serialized
+    assert "private-evidence" not in serialized and "private-command" not in serialized
+    assert canonical["payload"]["historical_verification"][0]["source_snapshot_digest"] == source_snapshot
+
+    waived = tasks.create(
+        GoalContract(goal="Waived task", acceptance_criteria=["Waived criterion"]),
+        ScopeContext(task_id="task-waived-proof"), task_id="task-waived-proof", repo_root=str(repo),
+    )
+    waived_current = tasks.get(waived.task_id, repo_root=str(repo))
+    assert waived_current is not None
+    waived_checkpoint = replace(
+        waived_current.checkpoint,
+        state_data={**waived_current.checkpoint.state_data, "completion_waiver": {"consent": True}},
+    )
+    waived_updated = replace(waived_current, status=TaskStatus.COMPLETED, checkpoint=waived_checkpoint)
+    tasks._publish_project_task_update(
+        waived_current, waived_updated,
+        AgentEvent.create(f"task:{waived.task_id}", "task.transitioned", {"to_status": "completed"}, actor="agent"),
+        str(repo),
+    )
+    waived_record = RepoKnowledgeStore(repo).get("task", waived.task_id, verify_sources=False)["record"]
+    assert "historical_verification" not in waived_record["payload"]
 
 
 def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_path: Path):

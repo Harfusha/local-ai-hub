@@ -573,6 +573,14 @@ class TaskMemoryMixin:
                         if incident.get("project_id") != manifest.get("project_id"):
                             continue
                         payload = incident.get("payload", {})
+                        expires_at = payload.get("expires_at")
+                        if expires_at is not None:
+                            try:
+                                expires_at = float(expires_at)
+                                if not math.isfinite(expires_at) or expires_at <= time.time():
+                                    continue
+                            except (TypeError, ValueError, OverflowError):
+                                continue
                         detail = str(payload.get("verified_fix") or payload.get("root_cause")
                                      or payload.get("redacted_message") or "").strip()
                         if not detail:
@@ -595,7 +603,7 @@ class TaskMemoryMixin:
                             "id": str(incident.get("id", "")), "origin": "git_incident",
                             "content": content, "source": "git_incident", "scope": "repository",
                             "scope_id": str(manifest.get("project_id", "")), "status": "active",
-                            "version": str(incident.get("provenance", {}).get("repository_revision", ""))[:128],
+                            "version": str(payload.get("state_revision") or incident.get("provenance", {}).get("repository_revision", ""))[:128],
                             "validity": {"updated_at": float(payload.get("updated_at", 0.0) or 0.0),
                                          "expires_at": payload.get("expires_at")},
                             "confidence": float(payload.get("confidence", 0.9)), "volatile": False,
@@ -604,7 +612,7 @@ class TaskMemoryMixin:
                         })
                         used_tokens += item_tokens
                 except (OSError, ValueError):
-                    pass
+                    warnings.append({"code": "negative_knowledge_unavailable"})
                 except Exception:
                     warnings.append({"code": "negative_knowledge_unavailable"})
             self._check_memory_deadline(deadline, cancelled)

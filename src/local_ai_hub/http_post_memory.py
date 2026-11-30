@@ -309,6 +309,38 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "error": "memory delete requires record_id", "terminal": True, "retryable": False}); return
         rec = self._get_bound_memory_record(payload, record_id_val)
         if not rec:
+            requested_scope = services_module._parse_memory_scope(payload.get("scope"))
+            requested_root = payload.get("root")
+            if requested_scope in (
+                services_module.AgentScope.REPOSITORY,
+                services_module.AgentScope.TASK,
+                services_module.AgentScope.BRANCH,
+            ) and requested_root:
+                project_identity = self._memory_project_identity(requested_root)
+                if project_identity is None:
+                    self._send(400, {"success": False, "error": "memory project identity could not be resolved", "terminal": True, "retryable": False}); return
+                root_val, _ = project_identity
+                scope_id_val = self._bound_memory_scope_id(
+                    requested_scope, payload.get("scope_id"), payload.get("task_id"),
+                )
+                try:
+                    canonical_records = _canonical_project_memory(
+                        str(root_val), record_id=record_id_val,
+                        scope=requested_scope.value, scope_id=str(scope_id_val or ""),
+                    )
+                except (OSError, ValueError, RepoPlanValidationError) as exc:
+                    self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+                if canonical_records:
+                    self._send(409, {
+                        "success": False,
+                        "error": (
+                            "repository memory must be changed through /api/repo/knowledge/manage"
+                            if requested_scope is services_module.AgentScope.REPOSITORY
+                            else "Git-backed task/branch memory cannot be deleted through the local memory API"
+                        ),
+                        "terminal": True,
+                        "retryable": False,
+                    }); return
             if not payload.get("scope") and getattr(services_module.APP, "agent_memory", None) and getattr(services_module.APP.agent_memory, "state_store", None) and services_module.APP.agent_memory.state_store.db_path.exists():
                 try:
                     con = services_module.connect_sqlite(services_module.APP.agent_memory.state_store.db_path, timeout_seconds=5.0, read_only=True)
