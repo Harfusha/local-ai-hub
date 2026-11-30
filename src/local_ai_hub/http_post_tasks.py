@@ -2,6 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from .agent_task_models import ConcurrentTaskUpdateError
+
+
+def _task_conflict_body(exc: ConcurrentTaskUpdateError) -> dict[str, Any]:
+    message = str(exc)
+    code = "task_binding_conflict" if any(word in message for word in ("binding", "root", "owner")) else "task_revision_conflict"
+    return {"success": False, "error": message, "error_code": code, "terminal": True, "retryable": False}
+
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -189,7 +197,9 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 "retryable": False,
             }); return
     if action == "create":
-        from .repo_plan.schema_validation import RepoPlanError
+        from .repo_plan.schema_validation import (
+            RepoPlanConflictError, RepoPlanError, RepoPlanValidationError,
+        )
 
         declared_repo_root = str(payload.get("repo_root", "")).strip()
         if declared_repo_root and declared_repo_root != request_root:
@@ -243,8 +253,19 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 response_budget_tokens=payload.get("response_budget_tokens"),
                 **({"_handoff_resume": payload["handoff_resume"]} if "handoff_resume" in payload else {}),
             )
+        except RepoPlanConflictError as exc:
+            self._send(409, {
+                "success": False, "error": str(exc), "terminal": True, "retryable": False,
+            }); return
+        except RepoPlanValidationError as exc:
+            if "handoff_resume" in payload:
+                self._send(409, {"success": False, "error": "Handoff adoption could not be verified",
+                                 "terminal": True, "retryable": False}); return
+            self._send(400, {
+                "success": False, "error": str(exc), "terminal": True, "retryable": False,
+            }); return
         except RepoPlanError:
-            self._send(409, {"success": False, "error": "Handoff adoption could not be verified",
+            self._send(409, {"success": False, "error": "Canonical project task publication failed",
                              "terminal": True, "retryable": False}); return
         except services_module.CheckpointResponseBudgetError as exc:
             self._send(413, {
@@ -308,8 +329,13 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 idempotency_key=idempotency_key,
                 checkpoint=checkpoint,
                 response_budget_tokens=payload.get("response_budget_tokens"),
+                expected_binding=payload.get("expected_binding"),
+                expected_root=payload.get("expected_root"),
+                expected_criteria=payload.get("expected_criteria"),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, _task_conflict_body(exc)); return
         except services_module.CheckpointResponseBudgetError as exc:
             self._send(413, {
                 "success": False, "error": str(exc), "terminal": True, "retryable": False,
@@ -451,8 +477,14 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 response_budget_tokens=payload.get("response_budget_tokens"),
                 actor=actor,
                 idempotency_key=idempotency_key,
+                expected_revision=payload.get("expected_revision"),
+                expected_binding=payload.get("expected_binding"),
+                expected_root=payload.get("expected_root"),
+                expected_criteria=payload.get("expected_criteria"),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, _task_conflict_body(exc)); return
         except KeyError as exc:
             self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except services_module.CheckpointResponseBudgetError as exc:
@@ -502,8 +534,13 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 actor=actor,
                 idempotency_key=idempotency_key,
                 response_budget_tokens=payload.get("response_budget_tokens"),
+                expected_binding=payload.get("expected_binding"),
+                expected_root=payload.get("expected_root"),
+                expected_criteria=payload.get("expected_criteria"),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, _task_conflict_body(exc)); return
         except KeyError as exc:
             self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except services_module.CheckpointResponseBudgetError as exc:

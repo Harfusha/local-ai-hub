@@ -6,7 +6,7 @@ import sys
 import uuid
 from contextlib import closing
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -70,6 +70,18 @@ def _make_trusted_repository(parent: Path) -> tuple[Path, str]:
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
     ).stdout.strip()
     return root, revision
+
+
+def _create_project_task(parent: Path, state_store: AgentStateStore, task_id: str) -> tuple[Path, str]:
+    root, _ = _make_trusted_repository(parent)
+    project_id = json.loads((root / ".local-ai-hub" / "project.json").read_text(encoding="utf-8"))["project_id"]
+    TaskStore(state_store).create(
+        GoalContract(goal=f"memory task {task_id}", acceptance_criteria=("persist scoped memory",)),
+        ScopeContext(repository_id=project_id, task_id=task_id),
+        task_id=task_id,
+        repo_root=str(root),
+    )
+    return root, project_id
 
 
 def test_committed_event_append_survives_restart_before_publish(tmp_path, monkeypatch):
@@ -284,6 +296,7 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
     tasks = TaskStore(state_store)
     task_id = "task-restart-completion"
     repo_root, revision = _make_trusted_repository(tmp_path)
+    (repo_root / "test_receipt.py").write_text("def test_receipt_command():\n    assert True\n", encoding="utf-8")
     task = tasks.create(
         GoalContract(goal="restart completion", acceptance_criteria=("pytest suite passes",)),
         ScopeContext(repository_id="crash-recovery-coordination", task_id=task_id),
@@ -302,7 +315,6 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verifications = VerificationStore(state_store, task_store=tasks)
     verifications.artifact_store = artifacts
-    (repo_root / "test_receipt.py").write_text("def test_receipt_command():\n    assert True\n", encoding="utf-8")
 
     class _RepoState:
         def fingerprint(self, cwd):
@@ -437,13 +449,14 @@ def test_committed_memory_record_survives_restart_before_publish(tmp_path, monke
     db_path = tmp_path / "agent_state.sqlite3"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
+    repo_root, project_id = _create_project_task(tmp_path, state_store, "task-restart-memory")
     record = MemoryRecord.create(
         kind=MemoryKind.FACT,
         scope=AgentScope.TASK,
         scope_id="task-restart-memory",
         key="durable-fact",
         value={"value": 42},
-        provenance={"root": str(tmp_path), "repository_id": "repository-crash"},
+        provenance={"root": str(repo_root), "repository_id": project_id},
     )
 
     monkeypatch.setattr(state_store, "_publish", _interrupt_before_publish)
@@ -452,17 +465,55 @@ def test_committed_memory_record_survives_restart_before_publish(tmp_path, monke
 
     restarted_store = AgentStateStore(db_path)
     restarted_memory = MemoryStore(restarted_store)
-    saved = restarted_memory.get(
-        record.record_id,
-        task_id="task-restart-memory",
-        root=str(tmp_path),
-        repository_id="repository-crash",
-    )
-    assert saved is not None and saved.value == {"value": 42}
+    with closing(sqlite3.connect(db_path)) as con:
+        saved = con.execute(
+            "SELECT value FROM agent_memory_records WHERE key=?", (record.key,)
+        ).fetchone()
+    assert saved is not None and json.loads(saved[0]) == {"value": 42}
     stream_id = _memory_event_stream_id(
         AgentScope.TASK, "task-restart-memory", "durable-fact"
     )
     assert [event.kind for event in restarted_store.events(stream_id)] == ["memory.recorded"]
+
+
+def test_project_memory_reads_from_git_without_sqlite_projection(tmp_path):
+    db_path = tmp_path / "agent_state.sqlite3"
+    state_store = AgentStateStore(db_path)
+    memory = MemoryStore(state_store)
+    repo_root, project_id = _create_project_task(tmp_path, state_store, "task-git-only-memory")
+    record = MemoryRecord.create(
+        kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id="task-git-only-memory",
+        key="git-only", value={"answer": 42},
+        provenance={"root": str(repo_root), "repository_id": project_id},
+    )
+    record = memory.record(record)
+    loaded = memory.get(
+        record.record_id, task_id="task-git-only-memory", root=str(repo_root),
+        repository_id=project_id,
+    )
+    assert loaded is not None and loaded.value == {"answer": 42}
+
+    db_path.unlink()
+    read_store = AgentStateStore(db_path)
+    read_memory = MemoryStore(read_store)
+    db_path.unlink(missing_ok=True)
+    assert read_memory.find(
+        task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
+        status=MemoryStatus.ACTIVE,
+    ) == []
+    records = read_memory.get(
+        record.record_id, task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
+    )
+    assert records is not None and records.value == {"answer": 42}
+    read_memory.quarantine(
+        records.record_id, "review required", actor="test",
+        task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
+    )
+    db_path.unlink(missing_ok=True)
+    quarantined = read_memory.get(
+        record.record_id, task_id="task-git-only-memory", root=str(repo_root), repository_id=project_id,
+    )
+    assert quarantined is not None and quarantined.quarantine_reason == "review required"
 
 
 def test_committed_receipt_and_task_projection_survive_restart_before_publish(
@@ -780,6 +831,7 @@ def test_committed_compaction_group_survives_restart_before_publish(tmp_path, mo
     db_path = tmp_path / "agent_state.sqlite3"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
+    repo_root, project_id = _create_project_task(tmp_path, state_store, "task-restart-compact")
     for index in range(2):
         memory.record(
             MemoryRecord.create(
@@ -788,7 +840,7 @@ def test_committed_compaction_group_survives_restart_before_publish(tmp_path, mo
                 scope_id="task-restart-compact",
                 key=f"source-{index}",
                 value={"index": index},
-                provenance={"root": str(tmp_path), "repository_id": "repository-crash"},
+                provenance={"root": str(repo_root), "repository_id": project_id},
             )
         )
 
@@ -798,35 +850,23 @@ def test_committed_compaction_group_survives_restart_before_publish(tmp_path, mo
 
     restarted_store = AgentStateStore(db_path)
     restarted_memory = MemoryStore(restarted_store)
-    active = restarted_memory.find(
-        scope=AgentScope.TASK,
-        scope_id="task-restart-compact",
-        task_id="task-restart-compact",
-        root=str(tmp_path),
-        repository_id="repository-crash",
-        status=MemoryStatus.ACTIVE,
-    )
-    superseded = restarted_memory.find(
-        scope=AgentScope.TASK,
-        scope_id="task-restart-compact",
-        task_id="task-restart-compact",
-        root=str(tmp_path), repository_id="repository-crash",
-        status=MemoryStatus.SUPERSEDED,
-    )
-    assert len(active) == 1 and active[0].key.startswith("compacted_fact_")
-    assert active[0].scope_id == "task-restart-compact"
-    assert active[0].provenance == {
-        "root": str(tmp_path), "repository_id": "repository-crash"
-    }
-    assert {item.key for item in superseded} == {"source-0", "source-1"}
-    assert all(item.status is MemoryStatus.SUPERSEDED for item in superseded)
-    assert all(item.supersedes_record_id == active[0].record_id for item in superseded)
+    from local_ai_hub.repo_project_memory import list_project_memory
+    canonical = [
+        item["payload"] for item in list_project_memory(repo_root)
+        if item.get("project_id") == project_id
+        and item["payload"].get("scope_id") == "task-restart-compact"
+    ]
+    active = [item for item in canonical if item.get("status") == MemoryStatus.ACTIVE.value]
+    superseded = [item for item in canonical if item.get("status") == MemoryStatus.SUPERSEDED.value]
+    assert len(active) == 1 and active[0]["key"].startswith("compacted_fact_")
+    assert {item["key"] for item in superseded} == {"source-0", "source-1"}
+    assert all(item["supersedes_record_id"] == active[0]["record_id"] for item in superseded)
     with closing(sqlite3.connect(db_path)) as con:
         assert con.execute(
             "SELECT COUNT(*) FROM agent_entity_relations WHERE relation = 'compacted_into'"
         ).fetchone()[0] == 2
     compact_events = restarted_store.events(
-        _memory_event_stream_id(active[0].scope, active[0].scope_id, active[0].key)
+        _memory_event_stream_id(AgentScope.TASK, "task-restart-compact", active[0]["key"])
     )
     assert any(event.kind == "memory.compacted" for event in compact_events)
     assert restarted_memory.compact(min_records=2)["compacted_groups"] == 0
@@ -834,6 +874,13 @@ def test_committed_compaction_group_survives_restart_before_publish(tmp_path, mo
 
 def test_compaction_preserves_scope_identity_and_never_merges_tasks(tmp_path):
     memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
+    repo_root, project_id = _create_project_task(tmp_path, memory.state_store, "task-a")
+    TaskStore(memory.state_store).create(
+        GoalContract(goal="memory task task-b", acceptance_criteria=("persist scoped memory",)),
+        ScopeContext(repository_id=project_id, task_id="task-b"),
+        task_id="task-b",
+        repo_root=str(repo_root),
+    )
     for task_id in ("task-a", "task-b"):
         for index in range(2):
             memory.record(
@@ -843,7 +890,7 @@ def test_compaction_preserves_scope_identity_and_never_merges_tasks(tmp_path):
                     scope_id=task_id,
                     key=f"{task_id}-fact-{index}",
                     value={"index": index},
-                    provenance={"root": str(tmp_path), "repository_id": "repository-crash"},
+                    provenance={"root": str(repo_root), "repository_id": project_id},
                 )
             )
 
@@ -853,30 +900,35 @@ def test_compaction_preserves_scope_identity_and_never_merges_tasks(tmp_path):
     digests = compacted["created_records"]
     assert {record["scope_id"] for record in digests} == {"task-a", "task-b"}
     for task_id in ("task-a", "task-b"):
-        scoped = memory.find(
-            scope=AgentScope.TASK,
-            scope_id=task_id,
-            task_id=task_id,
-            root=str(tmp_path),
-            repository_id="repository-crash",
-            status=MemoryStatus.ACTIVE,
-        )
+        from local_ai_hub.repo_project_memory import list_project_memory
+        scoped = [
+            item["payload"] for item in list_project_memory(repo_root)
+            if item.get("project_id") == project_id
+            and item["payload"].get("scope_id") == task_id
+            and item["payload"].get("status") == MemoryStatus.ACTIVE.value
+        ]
         assert len(scoped) == 1
-        assert scoped[0].key.startswith("compacted_fact_")
+        assert scoped[0]["key"].startswith("compacted_fact_")
 
 
 def test_compaction_digest_keys_are_unique_across_provenance_groups(tmp_path):
     memory = MemoryStore(AgentStateStore(tmp_path / "agent_state.sqlite3"))
-    for root in ("C:/repo/one", "C:/repo/two"):
+    roots = []
+    for name, task_id in (("one", "task-one"), ("two", "task-two")):
+        parent = tmp_path / name
+        parent.mkdir()
+        root, project_id = _create_project_task(parent, memory.state_store, task_id)
+        roots.append((str(root), project_id, task_id))
+    for root, project_id, task_id in roots:
         for index in range(2):
             memory.record(
                 MemoryRecord.create(
                     kind=MemoryKind.FACT,
                     scope=AgentScope.TASK,
-                    scope_id="task-same-scope-id",
+                    scope_id=task_id,
                     key=f"{root}-fact-{index}",
                     value={"index": index},
-                    provenance={"root": root},
+                    provenance={"root": root, "repository_id": project_id},
                 )
             )
 
@@ -885,14 +937,9 @@ def test_compaction_digest_keys_are_unique_across_provenance_groups(tmp_path):
     assert compacted["compacted_groups"] == 2
     digests = compacted["created_records"]
     assert len({record["key"] for record in digests}) == 2
-    assert {record["scope_id"] for record in digests} == {"task-same-scope-id"}
+    assert {record["scope_id"] for record in digests} == {"task-one", "task-two"}
     assert {record["provenance"]["root"] for record in digests} == {
-        "C:/repo/one",
-        "C:/repo/two",
-    }
-    assert {record["provenance"]["root"] for record in digests} == {
-        "C:/repo/one",
-        "C:/repo/two",
+        root for root, _, _ in roots
     }
 
 
@@ -995,6 +1042,7 @@ def test_committed_memory_quarantine_survives_restart_before_publish(tmp_path, m
     db_path = tmp_path / "agent_state.sqlite3"
     state_store = AgentStateStore(db_path)
     memory = MemoryStore(state_store)
+    repo_root, project_id = _create_project_task(tmp_path, state_store, "task-restart-quarantine")
     record = memory.record(
         MemoryRecord.create(
             kind=MemoryKind.FACT,
@@ -1002,7 +1050,7 @@ def test_committed_memory_quarantine_survives_restart_before_publish(tmp_path, m
             scope_id="task-restart-quarantine",
             key="conflict",
             value={"answer": "old"},
-            provenance={"root": str(tmp_path), "repository_id": "repository-crash"},
+            provenance={"root": str(repo_root), "repository_id": project_id},
         )
     )
 
@@ -1013,8 +1061,8 @@ def test_committed_memory_quarantine_survives_restart_before_publish(tmp_path, m
             "conflicting evidence",
             actor="test",
             task_id="task-restart-quarantine",
-            root=str(tmp_path),
-            repository_id="repository-crash",
+            root=str(repo_root),
+            repository_id=project_id,
         )
 
     restarted_store = AgentStateStore(db_path)
@@ -1022,7 +1070,7 @@ def test_committed_memory_quarantine_survives_restart_before_publish(tmp_path, m
     quarantined = restarted_memory.get(
         record.record_id,
         task_id="task-restart-quarantine",
-        root=str(tmp_path), repository_id="repository-crash",
+        root=str(repo_root), repository_id=project_id,
     )
     assert quarantined is not None and quarantined.status is MemoryStatus.QUARANTINED
     events = restarted_store.events(

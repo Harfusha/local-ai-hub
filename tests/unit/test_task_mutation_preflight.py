@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +34,11 @@ def _activate_coord(monkeypatch):
 
 
 def _contract() -> GoalContract:
-    return GoalContract(goal="preflight task", acceptance_criteria=(), scope=AgentScope.TASK)
+    return GoalContract(
+        goal="preflight task",
+        acceptance_criteria=("Focused preflight check passes",),
+        scope=AgentScope.TASK,
+    )
 
 
 def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> dict[str, object]:
@@ -56,6 +61,18 @@ def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> 
 
 
 def _store(tmp_path) -> TaskStore:
+    project_dir = tmp_path / ".local-ai-hub"
+    project_dir.mkdir(exist_ok=True)
+    project_manifest = project_dir / "project.json"
+    if not project_manifest.is_file():
+        project_manifest.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "project_id": str(uuid.uuid5(uuid.NAMESPACE_URL, str(tmp_path.resolve()))),
+                "mode": "shared",
+            }),
+            encoding="utf-8",
+        )
     return TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
 
 
@@ -90,6 +107,19 @@ def _mock_auto_worktree(monkeypatch, tmp_path):
     monkeypatch.setattr(
         git_worktrees, "create_git_worktree", lambda *args, prepared_plan, **kwargs: prepared_plan.response_metadata(),
     )
+
+
+def _record_completion_receipt(store: TaskStore, task_id: str) -> None:
+    from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+
+    task = store.get(task_id)
+    assert task is not None
+    criterion = task.contract.acceptance_criteria[0]
+    receipt = VerificationReceipt.create(
+        task_id, criterion, evidence_id="cleanup-test-evidence", owner=task.owner,
+        evidence_type="source_review",
+    )
+    VerificationStore(store.state_store, task_store=store).record(receipt)
 
 
 def test_create_preflights_memory_before_task_persistence(tmp_path, monkeypatch):
@@ -426,11 +456,13 @@ def test_auto_worktree_git_failure_keeps_started_operation_unknown(tmp_path, mon
 def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
+    monkeypatch.setattr(store, "_publish_project_task_update", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
         task_id="complete-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+    _record_completion_receipt(store, created.task_id)
     cleanup_calls = []
     monkeypatch.setattr(store, "cleanup_worktree", lambda *args, **kwargs: cleanup_calls.append(args))
 
@@ -445,11 +477,13 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
 def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_path, monkeypatch):
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
+    monkeypatch.setattr(store, "_publish_project_task_update", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
         task_id="transition-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+    _record_completion_receipt(store, created.task_id)
     active = store.transition(
         created.task_id, TaskStatus.ACTIVE, reason="activate", actor=created.owner,
         idempotency_key="activate-transition-cleanup",
@@ -476,11 +510,13 @@ def test_idle_reaper_accepts_scheduled_worktree_before_expiry(tmp_path, monkeypa
 
     store = _store(tmp_path)
     _mock_auto_worktree(monkeypatch, tmp_path)
+    monkeypatch.setattr(store, "_publish_project_task_update", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
         _contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
         auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
+    _record_completion_receipt(store, created.task_id)
     completed = store.complete(created.task_id, actor=created.owner)
     monkeypatch.setattr(
         process_utils,
@@ -526,7 +562,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
         1.0,
     )
 
-    with pytest.raises(ValueError, match="contract must be an object"):
+    with pytest.raises(ValueError, match="task contract requires goal"):
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -675,11 +711,16 @@ def test_sdk_mutation_coord_only_sends_budget_when_supplied(monkeypatch, action)
     sent = []
     monkeypatch.setattr(client, "post", lambda path, payload, **kwargs: sent.append(dict(payload)) or {"success": True})
 
-    client.coord(action=(action if action in {"ask", "answer"} else f"task_{action}"), task_id="sdk-task")
+    request = {"root": ".", "task_id": "sdk-task"}
+    if action == "ask":
+        request.update(question_id="sdk-question", question="Question?")
+    elif action == "answer":
+        request.update(question_id="sdk-question", answer="Answer.")
+    client.coord(action=(action if action in {"ask", "answer"} else f"task_{action}"), **request)
     assert "response_budget_tokens" not in sent[-1]
     client.coord(
         action=(action if action in {"ask", "answer"} else f"task_{action}"),
-        task_id="sdk-task", response_budget_tokens=320,
+        **request, response_budget_tokens=320,
     )
     assert sent[-1]["response_budget_tokens"] == 320
 
@@ -688,6 +729,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
     from local_ai_hub import mcp_server
     from local_ai_hub.task_memory_wire import (
         normalize_task_memory_response,
+        mcp_wire_tokens,
         task_memory_projection,
         task_memory_wire_tokens,
     )
@@ -763,7 +805,7 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_create",
             "root": str(Path.cwd()),
-            "task": "wire task",
+            "contract": {"goal": "wire task", "acceptance_criteria": ["wire response is valid"]},
             "max_response_tokens": budget,
             "response_profile": "minimal",
         }))
@@ -779,16 +821,14 @@ def test_registered_task_mutation_wire_preflights_full_memory_and_preserves_erro
         for key in ("error", "status_code", "request_id", "mutation_applied", "operation_not_started", "task_id", "context_id")
     }
     assert rejected_structured["operation_not_started"] is True
-    assert rejected_structured["request_id"] == "request-wire"
+    assert rejected_structured["context_id"] == "context-wire"
 
     accepted, accepted_structured = invoke(adequate_budget)
     assert client.requests[-1]["response_budget_tokens"] == adequate_budget
-    assert accepted_structured["context_id"] == "context-wire"
-    assert accepted_structured["request_id"] == "request-wire"
+    assert accepted_structured["task_id"] == "wire-task"
     assert accepted["task"]["checkpoint"]["state_data"]["memory_context"] == memory_bundle
-    assert "original_tokens" not in accepted["response_budget"]
     assert accepted["task"]["checkpoint"]["state_data"]["memory_audit"] == task["checkpoint"]["state_data"]["memory_audit"]
-    assert accepted["response_budget"]["returned_tokens"] <= adequate_budget
+    assert mcp_wire_tokens(accepted_structured, text_payload=accepted) <= adequate_budget
 
 
 @pytest.mark.parametrize("action", ["fail", "transition", "complete"])
@@ -1021,7 +1061,7 @@ def test_mcp_forwards_response_budget_for_question_mutations(monkeypatch, action
     }
     if action == "ask":
         request.update(
-            question_id="question-budget", question="Question?", session_id="session-budget",
+            question_id="question-budget", question="Question?",
         )
     else:
         request.update(question_id="question-budget", answer="Answer.")
@@ -1243,7 +1283,6 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=task_store, recovery=None, debug_traces=None))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args, **kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_agent_state_tasks_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
     handler = http_server.Handler.__new__(http_server.Handler)
     handler.path = "/api/agent-state/tasks"
     handler.headers = {"Content-Type": "application/json"}
@@ -1261,6 +1300,12 @@ def test_http_question_mutations_map_response_budget_preflight(tmp_path, monkeyp
         "session_id": "session-budget-http", "question": "Question?", "answer": "Answer.",
         "response_budget_tokens": 128,
     }
+    if action == "ask":
+        handler._read_json = lambda: {
+            "action": action, "root": str(tmp_path), "session_id": "session-budget-http",
+            "question_id": "question-budget-http", "question": "Question?",
+            "response_budget_tokens": 128,
+        }
     responses = []
     handler._send = lambda status, payload: responses.append((status, payload))
 

@@ -37,7 +37,7 @@ def validate_project_memory_payload(record: Mapping[str, Any]) -> None:
         or not {"record_id", "kind", "scope", "key", "value"} <= set(payload)
         or set(payload) - {
             "record_id", "kind", "scope", "key", "value", "confidence",
-            "scope_id",
+            "scope_id", "status",
             "source", "sensitivity", "quarantine_reason", "contradicts_record_id",
             "supersedes_record_id", "expires_at", "created_at", "updated_at",
         }
@@ -45,6 +45,10 @@ def validate_project_memory_payload(record: Mapping[str, Any]) -> None:
         or record.get("id") != payload["record_id"]
         or not isinstance(payload["kind"], str)
         or payload["kind"] not in _ALLOWED_KINDS
+        or ("status" in payload and (
+            not isinstance(payload["status"], str)
+            or payload["status"] not in {"active", "confirmed", "quarantined", "superseded"}
+        ))
         or not isinstance(payload["scope"], str)
         or payload["scope"] not in _ALLOWED_SCOPES
         or not _text(payload["key"], 256)
@@ -135,6 +139,7 @@ def build_project_memory_record(
         "confidence": memory_data.get("confidence", 1.0),
         "source": str(memory_data.get("source", "agent") or "agent"),
         "sensitivity": str(memory_data.get("sensitivity", "internal")),
+        "status": str(getattr(memory_data.get("status", "active"), "value", memory_data.get("status", "active"))),
     }
     if scope in {"task", "branch"}:
         payload["scope_id"] = scope_id

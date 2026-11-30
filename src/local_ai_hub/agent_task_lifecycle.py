@@ -4,9 +4,11 @@ from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+import hashlib
 import sqlite3
 import tempfile
 import time
+import uuid
 from typing import Any
 
 from .agent_events import AgentEvent
@@ -328,6 +330,9 @@ class TaskLifecycleMixin:
         idempotency_key: str,
         checkpoint: TaskCheckpoint | None = None,
         response_budget_tokens: int | None = None,
+        expected_binding: Any = None,
+        expected_root: Any = None,
+        expected_criteria: Any = None,
         _allow_server_memory_refresh: bool = False,
         _expected_reap: tuple[str, TaskStatus, float, float] | None = None,
         _prepared_updated_at: float | None = None,
@@ -352,6 +357,14 @@ class TaskLifecycleMixin:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
+        validate_task_mutation_binding(
+            current,
+            actor=actor,
+            expected_binding=expected_binding if expected_binding is not None else _BINDING_UNSET,
+            expected_root=expected_root if expected_root is not None else _BINDING_UNSET,
+            expected_criteria=expected_criteria if expected_criteria is not None else _BINDING_UNSET,
+        )
         if _expected_completion_content is not None and (
             current.contract != _expected_completion_content[0]
             or current.context != _expected_completion_content[1]
@@ -548,6 +561,9 @@ class TaskLifecycleMixin:
         idempotency_key: str,
         response_budget_tokens: int | None = None,
         _operator_waiver: Mapping[str, Any] | None = None,
+        expected_binding: Any = None,
+        expected_root: Any = None,
+        expected_criteria: Any = None,
     ) -> TaskState:
         """Serialize a no-op retry with writers and validate its original operation."""
         def _read_retry() -> TaskState:
@@ -562,6 +578,14 @@ class TaskLifecycleMixin:
                     if not row:
                         raise KeyError(f"Task {task_id} not found")
                     persisted = self._row_to_state(row)
+                    from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
+                    validate_task_mutation_binding(
+                        persisted,
+                        actor=actor,
+                        expected_binding=expected_binding if expected_binding is not None else _BINDING_UNSET,
+                        expected_root=expected_root if expected_root is not None else _BINDING_UNSET,
+                        expected_criteria=expected_criteria if expected_criteria is not None else _BINDING_UNSET,
+                    )
                     if persisted.status != target:
                         raise ConcurrentTaskUpdateError(
                             f"Task {task_id} changed during transition; reload and retry"
@@ -601,6 +625,53 @@ class TaskLifecycleMixin:
         return retry_busy(_read_retry, retries=5, base_delay_seconds=0.02)
 
     def complete(
+        self,
+        task_id: str,
+        *,
+        reason: str = "completed by agent",
+        actor: str = "agent",
+        idempotency_key: str = "",
+        response_budget_tokens: int | None = None,
+        checkpoint: TaskCheckpoint | None = None,
+        _prepared_completion_updated_at: float | None = None,
+        _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
+        operator_waiver: Mapping[str, Any] | None = None,
+    ) -> TaskState:
+        from .work_fencing import FencingLeaseStore
+
+        fencing_store = FencingLeaseStore(
+            self.state_store.db_path.parent / "work_fencing.sqlite3"
+        )
+        owner_id = f"task-completion:{actor}:{uuid.uuid4().hex}"
+        work_id = f"task-completion:{hashlib.sha256(task_id.encode('utf-8')).hexdigest()}"
+        resource = self.state_store.db_path
+        paths = [f"agent-task-completion/{hashlib.sha256(task_id.encode('utf-8')).hexdigest()}"]
+        attempt = fencing_store.claim_attempt(
+            resource, work_id, owner_id, ttl_seconds=300,
+        )
+        try:
+            lease = fencing_store.acquire(
+                resource, owner_id, paths, ttl_seconds=300, attempt=attempt,
+            )
+            try:
+                with fencing_store.commit_guard(lease, paths):
+                    return self._complete(
+                        task_id,
+                        reason=reason,
+                        actor=actor,
+                        idempotency_key=idempotency_key,
+                        response_budget_tokens=response_budget_tokens,
+                        checkpoint=checkpoint,
+                        _prepared_completion_updated_at=_prepared_completion_updated_at,
+                        _expected_completion_content=_expected_completion_content,
+                        operator_waiver=operator_waiver,
+                    )
+            finally:
+                fencing_store.release(lease)
+        finally:
+            fencing_store.release_attempt(attempt)
+
+    def _complete(
         self,
         task_id: str,
         *,

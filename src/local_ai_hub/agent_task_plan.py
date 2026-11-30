@@ -791,10 +791,6 @@ class TaskPlanSyncMixin:
                 if event.idempotency_key else None
             )
             if replayed_event is None:
-                if expected_revision is not None and current.updated_at != expected_revision:
-                    raise ConcurrentTaskUpdateError(
-                        f"Task {current.task_id} checkpoint revision changed; reload and retry"
-                    )
                 self._publish_project_task_update(current, updated, event, root)
             binding = TaskBindingManager(root).get_binding(current.task_id)
             if binding is None and pending.exists():

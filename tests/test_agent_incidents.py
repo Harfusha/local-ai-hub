@@ -184,6 +184,45 @@ def test_capture_publishes_shared_project_incident_before_local_projection(
     assert published[0]["payload"]["verified_fix"] == "Added a bounded retry after SQLite busy errors"
 
 
+def test_resolve_refreshes_stale_project_incident_before_publishing(
+    store: IncidentStore, tmp_path: Path,
+):
+    import json
+    from local_ai_hub.repo_project_incidents import list_project_incidents
+
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub" / "agent-os").mkdir(parents=True)
+    (root / ".local-ai-hub" / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    incident = store.capture(failed_command_outcome("database is unavailable", root=str(root)))
+    assert incident is not None
+
+    stale_store = IncidentStore(AgentStateStore(tmp_path / "stale-state" / "agent_state.sqlite"))
+    stale_incident = stale_store.list_incidents(root=str(root))[0]
+    stale_capture_store = IncidentStore(AgentStateStore(tmp_path / "stale-capture-state" / "agent_state.sqlite"))
+    stale_capture_store.list_incidents(root=str(root))
+    store.resolve(
+        incident.incident_id,
+        verified_fix="Restored the database connection pool",
+        root_cause="Pool shutdown raced with an active request",
+        root=str(root),
+    )
+
+    reopened = stale_capture_store.capture(failed_command_outcome("database is unavailable", root=str(root)))
+    assert reopened is not None and reopened.resolved is False
+    assert reopened.root_cause == "Pool shutdown raced with an active request"
+
+    resolved = stale_store.resolve(
+        stale_incident.incident_id,
+        verified_fix="Added connection pool shutdown synchronization",
+        root=str(root),
+    )
+
+    assert resolved.root_cause == "Pool shutdown raced with an active request"
+    assert list_project_incidents(root)[0]["payload"]["root_cause"] == resolved.root_cause
+
+
 def test_ignored_incident_publishes_and_rebuilds_across_checkouts(
     store: IncidentStore, tmp_path: Path,
 ):

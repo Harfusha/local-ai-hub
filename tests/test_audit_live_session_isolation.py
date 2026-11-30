@@ -6,6 +6,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+import subprocess
 import threading
 import time
 from types import SimpleNamespace
@@ -19,13 +20,41 @@ from local_ai_hub import http_server, mcp_server
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.client import HubClient
 from local_ai_hub.command_broker import CommandBroker
+from local_ai_hub.process_utils import clean_git_env
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 @pytest.fixture
 def isolated_hub(tmp_path, monkeypatch):
     roots = [tmp_path / "repository-a", tmp_path / "repository-b"]
-    for root in roots:
+    project_ids = (
+        "7a80ee2d-f32a-43fc-9fc6-5f76121b18f4",
+        "cb6b3b0d-6d10-4c0f-a0de-4c32dc4c5485",
+    )
+    for root, project_id in zip(roots, project_ids, strict=True):
         root.mkdir()
+        subprocess.run(
+            ["git", "-C", str(root), "init"], check=True, capture_output=True,
+            text=True, timeout=15, env=clean_git_env(),
+        )
+        for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid")):
+            subprocess.run(
+                ["git", "-C", str(root), "config", key, value], check=True,
+                capture_output=True, text=True, timeout=15, env=clean_git_env(),
+            )
+        (root / "README.md").write_text("Fixture repository.\n", encoding="utf-8")
+        for args in (("add", "README.md"), ("commit", "-m", "initialize fixture repository")):
+            subprocess.run(
+                ["git", "-C", str(root), *args], check=True,
+                capture_output=True, text=True, timeout=15, env=clean_git_env(),
+            )
+        (root / ".git" / "info" / "exclude").write_text(
+            ".local-ai-hub/local/\n", encoding="utf-8",
+        )
+        RepoKnowledgeStore(root).bootstrap(
+            project_id, mode="shared", owner="fixture",
+            idempotency_key=f"fixture-bootstrap-{project_id}", authorize_write=lambda: True,
+        )
     config = tmp_path / "config.toml"
 
     def write_config(port):
@@ -86,10 +115,12 @@ def isolated_hub(tmp_path, monkeypatch):
     try:
         for index, root in enumerate(roots):
             payload = {
-                "root": str(root), "action": "create", "task_id": f"isolated-task-{index}",
-                "goal": "Isolated fixture task",
+                "root": str(root), "action": "create", "task_id": f"task_isolated_{index}",
                 "context": {"session_id": f"isolated-chat-{index}"},
-                "contract": {"goal": "Isolated fixture task", "acceptance_criteria": []},
+                "contract": {
+                    "goal": "Isolated fixture task",
+                    "acceptance_criteria": ["Keep task scope isolated to this repository and session."],
+                },
             }
             status, created = post("/api/agent-state/tasks", payload)
             assert status == 200 and created["success"] is True, created
@@ -109,13 +140,25 @@ def isolated_hub(tmp_path, monkeypatch):
         assert not app.close_report["failed"] and not app.close_report["pending"], app.close_report
 
 
+def test_invalid_project_task_contract_returns_validation_error(isolated_hub):
+    _, roots, post, _ = isolated_hub
+    status, result = post("/api/agent-state/tasks", {
+        "root": str(roots[0]), "action": "create", "task_id": "task_invalid_project_task",
+        "contract": {"goal": "Missing acceptance criteria", "acceptance_criteria": []},
+    })
+
+    assert status == 400
+    assert result["error"] == "Task contract requires at least one acceptance criterion"
+
+
 def _assert_unbound(result, own_root, foreign_root):
     assert result["success"] is True, result
     assert not result.get("task_id"), result
     assert "task_context" not in result, result
     serialized = json.dumps(result)
     assert str(foreign_root).replace("\\", "\\\\") not in serialized
-    assert "isolated-task-" not in serialized
+    foreign_task = "task_isolated_1" if foreign_root.name == "repository-b" else "task_isolated_0"
+    assert foreign_task not in serialized
     assert "ISOLATED:" in serialized, result
     assert own_root.name in serialized
 
@@ -191,7 +234,7 @@ def test_fresh_mcp_sessions_after_task_completion_keep_explicit_scope(isolated_h
     asyncio.run(parallel_sessions())
     for phase in ("verifying", "completed"):
         status, completed = post("/api/agent-state/tasks", {
-            "root": str(roots[0]), "action": "transition", "task_id": "isolated-task-0",
+            "root": str(roots[0]), "action": "transition", "task_id": "task_isolated_0",
             "status": phase, "reason": "isolated fixture work complete",
         })
         assert status == 200 and completed["success"] is True, completed
@@ -203,7 +246,7 @@ def test_fresh_mcp_sessions_after_task_completion_keep_explicit_scope(isolated_h
 def test_explicit_task_context_rejects_foreign_identity_before_retrieval(isolated_hub, wrong_field):
     _app, roots, post, retrievals = isolated_hub
     payload = {"root": str(roots[0]), "session_id": "isolated-chat-0",
-               "task_id": "isolated-task-0", "query": "explicit task", "mode": "adaptive"}
+               "task_id": "task_isolated_0", "query": "explicit task", "mode": "adaptive"}
     payload[wrong_field] = str(roots[1]) if wrong_field == "root" else "isolated-chat-1"
     payload.update(action="compile", token_budget=1024)
     status, result = post("/api/agent-state/context", payload)

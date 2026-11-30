@@ -245,6 +245,12 @@ def test_stale_checkpoint_client_cannot_overwrite_newer_checkpoint(tmp_path):
     stale_checkpoint = TaskCheckpoint(phase="stale-client")
 
     second_store.checkpoint(task.task_id, TaskCheckpoint(phase="newer-client"))
+    for invalid_revision in (True, "stale", float("nan")):
+        with pytest.raises(ValueError, match="expected_revision"):
+            first_store.checkpoint(
+                task.task_id, stale_checkpoint, expected_revision=invalid_revision,
+                idempotency_key="invalid-checkpoint-revision",
+            )
     with pytest.raises(ConcurrentTaskUpdateError, match="revision"):
         first_store.checkpoint(
             task.task_id, stale_checkpoint, expected_revision=task.updated_at,

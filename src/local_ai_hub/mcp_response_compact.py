@@ -428,4 +428,7 @@ def _compact(
     if profile == "dense" and isinstance(compacted, dict) and compacted.get("success") is True:
         for key in ("path_hint_usage", "token_efficiency", "workspace_cache", "engine", "scanned_files", "terms"):
             compacted.pop(key, None)
-    return services_module._normalize_deterministic(services_module.account_projection(raw_value, compacted))
+    projected = services_module.account_projection(raw_value, compacted)
+    if task_kind in {"coord", "task_memory"}:
+        services_module._restore_checkpoint_projection_fields(raw_value, projected)
+    return services_module._normalize_deterministic(projected)

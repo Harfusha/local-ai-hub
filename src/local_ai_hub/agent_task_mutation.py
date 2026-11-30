@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+import math
 import time
 from typing import Any
 import uuid
@@ -12,6 +13,7 @@ from .agent_task_models import (
     TaskCheckpoint,
     TaskState,
     TaskStatus,
+    ConcurrentTaskUpdateError,
     _canonical_repository_root,
     _preserve_checkpoint_memory_state,
     _task_scope_root,
@@ -31,6 +33,10 @@ class TaskMutationMixin:
         capture_files: bool = False,
         actor: str = "agent",
         idempotency_key: str = "",
+        expected_revision: float | None = None,
+        expected_binding: Any = None,
+        expected_root: Any = None,
+        expected_criteria: Any = None,
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
     ) -> TaskState:
@@ -43,13 +49,37 @@ class TaskMutationMixin:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        if expected_revision is not None:
+            if (
+                isinstance(expected_revision, bool)
+                or not isinstance(expected_revision, (int, float))
+                or (isinstance(expected_revision, float) and not math.isfinite(expected_revision))
+                or expected_revision < 0
+            ):
+                raise ValueError("expected_revision must be a finite nonnegative timestamp")
+            if current.updated_at != expected_revision:
+                replay = self.state_store.event_by_idempotency_key(
+                    f"task:{task_id}", idempotency_key
+                ) if idempotency_key else None
+                if replay is None:
+                    raise ConcurrentTaskUpdateError(
+                        f"Task {task_id} revision changed; reload and retry"
+                    )
+        from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
+        validate_task_mutation_binding(
+            current,
+            actor=actor,
+            expected_binding=expected_binding if expected_binding is not None else _BINDING_UNSET,
+            expected_root=expected_root if expected_root is not None else _BINDING_UNSET,
+            expected_criteria=expected_criteria if expected_criteria is not None else _BINDING_UNSET,
+        )
 
         checkpoint = _preserve_checkpoint_memory_state(
             current.checkpoint.state_data,
             checkpoint,
             allow_server_memory_refresh=_allow_server_memory_refresh,
         )
-        if not _allow_server_memory_refresh:
+        if not _allow_server_memory_refresh and "memory_audit" in checkpoint.state_data:
             self._validate_memory_audit(replace(current, checkpoint=checkpoint))
 
         return self._persist_checkpoint(
@@ -448,10 +478,21 @@ class TaskMutationMixin:
         actor: str = "agent",
         idempotency_key: str = "",
         response_budget_tokens: int | None = None,
+        expected_binding: Any = None,
+        expected_root: Any = None,
+        expected_criteria: Any = None,
     ) -> TaskState:
         current = self._task_for_mutation(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        from .verification_rules import _BINDING_UNSET, validate_task_mutation_binding
+        validate_task_mutation_binding(
+            current,
+            actor=actor,
+            expected_binding=expected_binding if expected_binding is not None else _BINDING_UNSET,
+            expected_root=expected_root if expected_root is not None else _BINDING_UNSET,
+            expected_criteria=expected_criteria if expected_criteria is not None else _BINDING_UNSET,
+        )
         resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
         if current.status == TaskStatus.ACTIVE and idempotency_key:
             return self._replay_same_status_transition(
@@ -461,6 +502,9 @@ class TaskMutationMixin:
                 actor=actor,
                 idempotency_key=resume_key,
                 response_budget_tokens=response_budget_tokens,
+                expected_binding=expected_binding,
+                expected_root=expected_root,
+                expected_criteria=expected_criteria,
             )
         state_data = dict(current.checkpoint.state_data)
         previous_audit = state_data.pop("memory_audit", None)
@@ -501,6 +545,9 @@ class TaskMutationMixin:
             idempotency_key=resume_key,
             checkpoint=resumed_checkpoint,
             response_budget_tokens=response_budget_tokens,
+            expected_binding=expected_binding,
+            expected_root=expected_root,
+            expected_criteria=expected_criteria,
             _allow_server_memory_refresh=True,
         )
 

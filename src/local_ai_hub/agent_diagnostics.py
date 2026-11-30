@@ -305,7 +305,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 else:
                     clean_records.append(entry)
             item = clean_records
-        if not enabled and key in {"heartbeat_expires_at", "state_data_omitted"}:
+        if not enabled and key == "heartbeat_expires_at":
             continue
         if not enabled and key == "lease_id" and (item == "" or item is None):
             continue

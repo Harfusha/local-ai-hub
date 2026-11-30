@@ -134,6 +134,7 @@ def test_fractional_explicit_budget_rejects_before_tool_execution(monkeypatch) -
 def test_registered_mcp_wire_budget_is_clamped(monkeypatch) -> None:
     monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
     monkeypatch.setattr(mcp_server, "_REUSE_VALUES", mcp_server.OrderedDict())
+    monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", True)
 
     content, structured = mcp_server._mcp_budget_payload(
         "local_ai_status",
