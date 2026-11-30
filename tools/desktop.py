@@ -72,6 +72,9 @@ VIEWS = {
     "GPU": "/api/hardware/gpu",
     "Audit": "/api/audit/tail",
 }
+
+_RAG_WORKSPACE_PAGE_MAX_LIMIT = 100
+_RAG_WORKSPACE_PAGE_MAX_OFFSET = 2_147_483_647
 SCOPED = frozenset({"Tasks", "Memory", "Incidents", "File leases"})
 MAINTENANCE = {
     "Optimize databases": ("/api/maintenance/optimize_db", {}),
@@ -151,8 +154,28 @@ class HubControl:
         finally:
             client.close()
 
-    def read(self, view: str, root: str = "", period: str = "process", *, after: int = 0) -> dict[str, Any]:
+    def read(
+        self,
+        view: str,
+        root: str = "",
+        period: str = "process",
+        *,
+        after: int = 0,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> dict[str, Any]:
         path = VIEWS[view]
+        if limit is not None or offset is not None:
+            if view != "Search workspaces":
+                raise ValueError("Paging is only supported for Search workspaces")
+            if (
+                type(limit) is not int
+                or not 1 <= limit <= _RAG_WORKSPACE_PAGE_MAX_LIMIT
+                or type(offset) is not int
+                or not 0 <= offset <= _RAG_WORKSPACE_PAGE_MAX_OFFSET
+            ):
+                raise ValueError("Invalid Search workspaces page")
+            path += "?" + urlencode({"limit": limit, "offset": offset})
         if period not in {"process", "window"}:
             raise ValueError("Invalid metrics period")
         if view == "Activity":

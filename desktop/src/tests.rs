@@ -552,12 +552,41 @@ fn project_config_patch_contains_only_changed_fields_and_revision() {
     let baseline = json!({
         "exclude_paths": ["build"],
         "force_include_paths": [],
-        "model_profile": "balanced"
+        "model_profile": "balanced",
+        "skip_phases": [],
+        "custom_extensions": [],
+        "binary_extensions": [],
+        "max_file_size_bytes": null
     });
-    let patch = project_config_update_patch(&baseline, "build\n.cache\n", "", "balanced");
-    assert_eq!(patch, json!({"exclude_paths":["build", ".cache"]}));
+    let patch = project_config_update_patch(
+        &baseline,
+        "build\n.cache\n",
+        "",
+        "balanced",
+        &[true, false, false],
+        ".md",
+        ".bin",
+        true,
+        2048,
+    );
     assert_eq!(
-        project_config_update_patch(&baseline, "build", "", "balanced"),
+        patch,
+        json!({"exclude_paths":["build", ".cache"], "skip_phases":["rag"],
+            "custom_extensions":{"text":[".md"],"binary":[".bin"]},
+            "file_limits":{"max_file_size_bytes":2048}})
+    );
+    assert_eq!(
+        project_config_update_patch(
+            &baseline,
+            "build",
+            "",
+            "balanced",
+            &[false; 3],
+            "",
+            "",
+            false,
+            1_048_576
+        ),
         json!({})
     );
     let request = project_config_update_request("C:/repo", "a".repeat(64).as_str(), patch);

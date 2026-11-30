@@ -16,6 +16,7 @@ def test_project_config_patch_preserves_other_fields_and_returns_new_revision(tm
     path = tmp_path / ".local-ai.toml"
     original = (
         '# project defaults\nmodel_profile = "balanced" # selected locally\n'
+        'skip_phases = [] # selected locally\n'
         'exclude_paths = [\n  # generated paths\n  "build",\n]\n'
         '# explicit verification command\n[commands.test]\n'
         'argv = ["python", "-m", "pytest"]\n'
@@ -26,12 +27,13 @@ def test_project_config_patch_preserves_other_fields_and_returns_new_revision(tm
     result = patch_project_config(
         tmp_path,
         expected_revision=hashlib.sha256(raw).hexdigest(),
-        patch={"model_profile": "high", "exclude_paths": ["build"]},
+        patch={"model_profile": "high", "exclude_paths": ["build"], "skip_phases": ["rag"]},
     )
 
     assert result["success"] is True
     assert result["revision"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert resolve_project_config(tmp_path).settings.model_profile == "high"
+    assert resolve_project_config(tmp_path).settings.skip_phases == ("rag",)
     assert resolve_project_config(tmp_path).settings.exclude_paths == ("build",)
     assert resolve_project_config(tmp_path).settings.commands["test"].argv == (
         "python", "-m", "pytest"
@@ -39,6 +41,7 @@ def test_project_config_patch_preserves_other_fields_and_returns_new_revision(tm
     updated = path.read_text(encoding="utf-8")
     assert "# project defaults" in updated
     assert "# selected locally" in updated
+    assert "skip_phases = [\"rag\"]" in updated
     assert "# generated paths" in updated
     assert "# explicit verification command" in updated
     assert 'argv = ["python", "-m", "pytest"]' in updated
@@ -58,10 +61,90 @@ def test_project_config_patch_rejects_stale_revision_without_overwrite(tmp_path)
     assert path.read_text(encoding="utf-8") == 'model_profile = "balanced"\n'
 
 
+def test_project_config_patch_updates_safe_nested_settings_and_preserves_comments(tmp_path):
+    path = tmp_path / ".local-ai.toml"
+    path.write_text(
+        '# project note\n'
+        '[custom_extensions]\n'
+        'text = [".special"] # keep text note\n'
+        'binary = [".blob"]\n'
+        '[file_limits]\n'
+        'max_file_size_bytes = 2048 # keep limit note\n'
+        '[commands.test]\n'
+        'argv = ["pytest"]\n',
+        encoding="utf-8",
+    )
+    raw = path.read_bytes()
+
+    result = patch_project_config(
+        tmp_path,
+        expected_revision=hashlib.sha256(raw).hexdigest(),
+        patch={
+            "custom_extensions": {"text": [".md"], "binary": [".asset"]},
+            "file_limits": {"max_file_size_bytes": None},
+        },
+    )
+
+    assert result["success"] is True
+    settings = resolve_project_config(tmp_path).settings
+    assert settings.text_extensions == (".md",)
+    assert settings.binary_extensions == (".asset",)
+    assert settings.max_file_size_bytes is None
+    updated = path.read_text(encoding="utf-8")
+    assert "# project note" in updated
+    assert "# keep text note" in updated
+    assert "# keep limit note" in updated
+    assert 'argv = ["pytest"]' in updated
+
+
+def test_project_config_patch_inserts_nested_settings_without_tables(tmp_path):
+    path = tmp_path / ".local-ai.toml"
+    path.write_text('[commands.test]\nargv = ["pytest"]\n', encoding="utf-8")
+
+    patch_project_config(
+        tmp_path,
+        expected_revision=hashlib.sha256(path.read_bytes()).hexdigest(),
+        patch={
+            "custom_extensions": {"text": [".md"], "binary": []},
+            "file_limits": {"max_file_size_bytes": 1024},
+        },
+    )
+
+    settings = resolve_project_config(tmp_path).settings
+    assert settings.text_extensions == (".md",)
+    assert settings.binary_extensions == ()
+    assert settings.max_file_size_bytes == 1024
+    assert 'argv = ["pytest"]' in path.read_text(encoding="utf-8")
+
+
+def test_project_config_patch_updates_inline_nested_settings_and_clears_limit(tmp_path):
+    path = tmp_path / ".local-ai.toml"
+    path.write_text(
+        'custom_extensions = { text = [".special"], binary = [] }\n'
+        'file_limits = { max_file_size_bytes = 2048 }\n',
+        encoding="utf-8",
+    )
+
+    patch_project_config(
+        tmp_path,
+        expected_revision=hashlib.sha256(path.read_bytes()).hexdigest(),
+        patch={
+            "custom_extensions": {"text": [".md"], "binary": [".asset"]},
+            "file_limits": {"max_file_size_bytes": None},
+        },
+    )
+
+    settings = resolve_project_config(tmp_path).settings
+    assert settings.text_extensions == (".md",)
+    assert settings.binary_extensions == (".asset",)
+    assert settings.max_file_size_bytes is None
+
+
 def test_project_config_patch_rejects_executable_fields_and_invalid_settings(tmp_path):
     for patch in (
         {"commands": {"test": ["powershell", "-Command", "..." ]}},
         {"exclude_paths": ["../outside"]},
+        {"skip_phases": ["unknown"]},
     ):
         with pytest.raises(ProjectConfigError):
             patch_project_config(tmp_path, expected_revision="missing", patch=patch)

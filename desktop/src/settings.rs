@@ -412,4 +412,35 @@ mod tests {
         );
         assert!(draft.patch().is_empty());
     }
+
+    #[test]
+    fn canonical_non_secret_settings_and_telemetry_provenance_are_exposed() {
+        let draft = Draft::from_response(&json!({
+            "success":true,
+            "config":{
+                "hardware":{"profile":"balanced"},
+                "preprocessing":{"enabled":true},
+                "code_intelligence":{"enabled":true,"serena_enabled":false},
+                "features":{"status":true,"repo":true,"tasks":true,"rag":true,
+                    "commands":true,"coord":true,"artifacts":true,"code_intelligence":true,
+                    "preprocessing":true,"subagents":true,"agent_os":true,"work_orchestrator":true}
+            },
+            "settings_provenance":{"revision":"a".repeat(64),"entries":[
+                {"key":"telemetry.mode","default":"minimal","effective":"off","source":"user config"},
+                {"key":"laya.api_key","default":"secret","effective":"secret","source":"user config"}
+            ]}
+        }));
+
+        assert_eq!(draft.original.len(), FLAGS.len() + 1);
+        assert_eq!(draft.original["hardware.profile"], "balanced");
+        assert_eq!(
+            draft
+                .provenance
+                .iter()
+                .map(|row| row.0.as_str())
+                .collect::<Vec<_>>(),
+            ["telemetry.mode"]
+        );
+        assert_eq!(draft.patch().len(), 0);
+    }
 }

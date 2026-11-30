@@ -937,6 +937,11 @@ def _toml_literal(value: Any) -> str:
         return repr(value)
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_toml_literal(item) for item in value) + "]"
+    if isinstance(value, dict) and all(isinstance(key, str) for key in value):
+        return "{ " + ", ".join(
+            f"{key if _KEY.fullmatch(key) else json.dumps(key)} = {_toml_literal(item)}"
+            for key, item in value.items()
+        ) + " }"
     raise ProjectConfigError("invalid_config")
 
 
@@ -984,33 +989,67 @@ def _toml_value_end(text: str, start: int) -> tuple[int, list[str]]:
     return len(text), comments
 
 
-def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
-    text = raw.decode("utf-8") if raw else ""
-    first_table = re.search(r"(?m)^[ \t]*\[", text)
-    top_level_end = first_table.start() if first_table else len(text)
+def _patch_toml_assignments(text: str, patch: dict[str, Any]) -> str:
     missing: list[str] = []
     for key, value in patch.items():
-        if value is None:
-            raise ProjectConfigError("invalid_patch")
-        match = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=[ \t]*", text[:top_level_end])
+        match = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=[ \t]*", text)
         if match is None:
-            missing.append(f"{key} = {_toml_literal(value)}\n")
+            if value is not None:
+                missing.append(f"{key} = {_toml_literal(value)}\n")
             continue
         start = match.end()
-        while start < top_level_end and text[start] in " \t":
+        while start < len(text) and text[start] in " \t":
             start += 1
         end, comments = _toml_value_end(text, start)
         while end > start and text[end - 1] in " \t\r":
             end -= 1
+        if value is None:
+            line_end = text.find("\n", end)
+            line_end = len(text) if line_end < 0 else line_end
+            trailing = text[end:line_end].strip()
+            if trailing.startswith("#"):
+                comments.append(trailing)
+            preserved = "".join(f"{comment}\n" for comment in comments)
+            next_line = line_end + (line_end < len(text))
+            text = text[:match.start()] + preserved + text[next_line:]
+            continue
         comment_text = "".join(f"{comment}\n" for comment in comments)
         literal = _toml_literal(value)
         text = text[:match.start()] + comment_text + text[match.start():start] + literal + text[end:]
-        top_level_end += len(comment_text) + len(literal) - (end - start)
     if missing:
-        first_table = re.search(r"(?m)^[ \t]*\[", text)
-        insertion = first_table.start() if first_table else len(text)
-        prefix = "" if insertion == 0 or text[:insertion].endswith("\n") else "\n"
-        text = text[:insertion] + prefix + "".join(missing) + text[insertion:]
+        prefix = "" if not text or text.endswith("\n") else "\n"
+        text += prefix + "".join(missing)
+    return text
+
+
+def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
+    text = raw.decode("utf-8") if raw else ""
+    root_patch: dict[str, Any] = {}
+    missing_tables: dict[str, dict[str, Any]] = {}
+    for key, value in patch.items():
+        if not isinstance(value, dict):
+            root_patch[key] = value
+            continue
+        table = re.search(rf"(?m)^[ \t]*\[{re.escape(key)}\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text)
+        if table:
+            next_table = re.search(r"(?m)^[ \t]*\[", text[table.end():])
+            end = table.end() + next_table.start() if next_table else len(text)
+            section = _patch_toml_assignments(text[table.end():end], value)
+            text = text[:table.end()] + section + text[end:]
+        else:
+            first_table = re.search(r"(?m)^[ \t]*\[", text)
+            top_level_end = first_table.start() if first_table else len(text)
+            assignment = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=", text[:top_level_end])
+            if assignment:
+                root_patch[key] = {nested_key: nested_value for nested_key, nested_value in value.items() if nested_value is not None}
+            else:
+                missing_tables[key] = value
+    first_table = re.search(r"(?m)^[ \t]*\[", text)
+    top_level_end = first_table.start() if first_table else len(text)
+    text = _patch_toml_assignments(text[:top_level_end], root_patch) + text[top_level_end:]
+    for table, values in missing_tables.items():
+        separator = "" if not text else ("" if text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n")
+        text += separator + f"[{table}]\n" + _patch_toml_assignments("", values)
     return text.encode("utf-8")
 
 
@@ -1034,7 +1073,7 @@ def patch_project_config(
             or (expected_revision != "missing" and not re.fullmatch(r"[0-9a-f]{64}", expected_revision))):
         raise ProjectConfigError("invalid_revision")
     if (not isinstance(patch, dict) or not patch
-            or set(patch) - {"exclude_paths", "force_include_paths", "model_profile"}):
+            or set(patch) - {"exclude_paths", "force_include_paths", "model_profile", "skip_phases", "custom_extensions", "file_limits"}):
         raise ProjectConfigError("invalid_patch")
     try:
         project_root = Path(root).expanduser().resolve(strict=True)

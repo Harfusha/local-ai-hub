@@ -3,8 +3,82 @@ from __future__ import annotations
 from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
 
+_RAG_WORKSPACE_PAGE_LIMIT = 100
+_RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647
+
 
 class HttpGetMixin:
+    @staticmethod
+    def _registered_rag_workspace_roots(workspaces: list[dict]) -> tuple[dict[str, str], bool]:
+        workspace_ids = [str(item.get("workspace", "")) for item in workspaces if item.get("workspace")]
+        if not workspace_ids:
+            return {}, True
+        preprocessor = getattr(services_module.APP, "preprocessor", None)
+        if preprocessor is None:
+            return {}, False
+        con = None
+        try:
+            con = preprocessor._connect()
+            placeholders = ",".join("?" for _ in workspace_ids)
+            rows = con.execute(
+                f"SELECT workspace, root FROM projects WHERE workspace IN ({placeholders})",
+                workspace_ids,
+            ).fetchall()
+            return {str(row["workspace"]): str(row["root"]) for row in rows}, True
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, services_module.sqlite3.Error):
+            return {}, False
+        finally:
+            if con is not None:
+                con.close()
+
+    def _identify_rag_workspaces(self, workspaces: list[dict]) -> list[dict]:
+        roots, registry_known = self._registered_rag_workspace_roots(workspaces)
+        identified = []
+        for item in workspaces:
+            workspace_id = str(item.get("workspace", ""))
+            row = {key: value for key, value in item.items() if key != "workspace"}
+            root = roots.get(workspace_id)
+            if root:
+                row["root"] = root
+                row["registration_status"] = "registered"
+            else:
+                row["registration_status"] = "unregistered" if registry_known else "unknown"
+            identified.append(row)
+        return identified
+
+    def _handle_get_rag_workspaces(self, query: dict[str, list[str]]) -> None:
+        if "limit" not in query and "offset" not in query:
+            self._send(200, {"success": True, "workspaces": services_module.APP.rag.list_workspaces()})
+            return
+        try:
+            if set(query) & {"limit", "offset"} != {"limit", "offset"}:
+                raise ValueError
+            limit_raw, offset_raw = query["limit"], query["offset"]
+            if len(limit_raw) != 1 or len(offset_raw) != 1:
+                raise ValueError
+            if not limit_raw[0].isascii() or not limit_raw[0].isdecimal():
+                raise ValueError
+            if not offset_raw[0].isascii() or not offset_raw[0].isdecimal():
+                raise ValueError
+            limit, offset = int(limit_raw[0]), int(offset_raw[0])
+            if not 1 <= limit <= _RAG_WORKSPACE_PAGE_LIMIT or offset > _RAG_WORKSPACE_MAX_OFFSET:
+                raise ValueError
+        except (KeyError, ValueError):
+            self._send(400, {
+                "success": False,
+                "error": "limit and offset must be single integers; limit must be 1..100 and offset 0..2147483647",
+                "error_code": "invalid_page",
+            })
+            return
+        workspaces, total = services_module.APP.rag.list_workspaces_page(limit, offset)
+        self._send(200, {
+            "success": True,
+            "workspaces": self._identify_rag_workspaces(workspaces),
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        })
+
     def do_GET(self) -> None:
         self._handler_execution_started = services_module.time.perf_counter()
         parsed = services_module.urlparse(self.path)
@@ -745,7 +819,7 @@ class HttpGetMixin:
                     result["terminal"] = session.get("state") in services_module.APP.debug_traces.TERMINAL_STATES
                 self._send(200, result); return
             if path == "/api/rag/workspaces":
-                self._send(200, {"success": True, "workspaces": services_module.APP.rag.list_workspaces()}); return
+                self._handle_get_rag_workspaces(query_params); return
             if path == "/api/leases":
                 root = (query.get("root") or [""])[0]
                 coordination_id = services_module._lease_coordination_id(root)

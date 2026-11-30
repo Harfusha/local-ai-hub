@@ -1,5 +1,7 @@
 use super::super::*;
 
+const WORKSPACE_REVIEW_LABEL: &str = "Review this page";
+
 fn ollama_inventory_status(snapshot: Option<&Value>) -> &'static str {
     match snapshot {
         None => "Model inventory has not been loaded. Refresh to check installed models.",
@@ -30,8 +32,211 @@ fn evaluation_result_select(ui: &mut egui::Ui, label: &str, value: &mut Option<b
         });
 }
 
+fn workspace_matches(item: &Value, query: &str, availability: &str) -> bool {
+    (availability.trim().is_empty() || workspace_status(item) == availability)
+        && (query.trim().is_empty()
+            || [
+                "root",
+                "repository_root",
+                "path",
+                "status",
+                "state",
+                "model",
+                "embedding_model",
+            ]
+            .iter()
+            .filter_map(|key| item[*key].as_str())
+            .any(|value| value.to_lowercase().contains(&query.trim().to_lowercase())))
+}
+
+fn workspace_status(item: &Value) -> &'static str {
+    if item["root"].as_str().is_none() {
+        match item["registration_status"].as_str() {
+            Some("unregistered") => return "unregistered",
+            Some("unknown") => return "unknown",
+            _ => {}
+        }
+    }
+    crate::records::workspace_availability(item)
+}
+
+fn workspace_root_label(item: &Value) -> &str {
+    item["root"]
+        .as_str()
+        .or_else(|| item["repository_root"].as_str())
+        .or_else(|| item["path"].as_str())
+        .unwrap_or(match item["registration_status"].as_str() {
+            Some("unregistered") => "Unregistered project (RAG index only)",
+            Some("unknown") => "Project root unknown",
+            _ => "Root not reported",
+        })
+}
+
+fn workspace_inventory_state(snapshot: Option<&Value>) -> &'static str {
+    match snapshot {
+        None => "not_loaded",
+        Some(data) if data["success"] == false => "unavailable",
+        Some(data) if data["success"] == true && data["workspaces"].is_array() => "loaded",
+        Some(_) => "unknown",
+    }
+}
+
+fn workspace_page_bounds(offset: usize, returned: usize, total: usize) -> (usize, usize) {
+    if returned == 0 || total == 0 {
+        (0, 0)
+    } else {
+        (offset + 1, (offset + returned).min(total))
+    }
+}
+
 impl Desktop {
     pub(super) fn models(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.current() == "Search workspaces" {
+            ui.heading("RAG search workspaces");
+            ui.small("Review the paged workspace inventory reported by the Hub. This page never changes or cleans up indexes.");
+            let inventory = self
+                .snapshot
+                .as_ref()
+                .filter(|_| self.snapshot_view == "Search workspaces")
+                .cloned();
+            match workspace_inventory_state(inventory.as_ref()) {
+                "not_loaded" => {
+                    ui.label("Workspace inventory has not been loaded. Refresh to check indexes.");
+                }
+                "unavailable" => {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        "Workspace inventory is unavailable. Check the Hub, then refresh.",
+                    );
+                }
+                "unknown" => {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Workspace inventory is unknown; the Hub returned no workspace list.",
+                    );
+                }
+                _ => {
+                    let data = inventory.as_ref().unwrap();
+                    let workspaces = data["workspaces"].as_array().unwrap();
+                    let total = data["total"].as_u64().map(|value| value as usize);
+                    if let Some(total) = total {
+                        let (first, last) = workspace_page_bounds(
+                            self.workspace_page_offset,
+                            workspaces.len(),
+                            total,
+                        );
+                        ui.label(format!("Showing {first}–{last} of {total} workspaces"));
+                    } else {
+                        ui.label(format!(
+                            "{} workspaces on this page; total unknown",
+                            workspaces.len()
+                        ));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label("Search this page");
+                        ui.text_edit_singleline(&mut self.filter)
+                            .labelled_by(label.id);
+                        egui::ComboBox::from_label("Project status")
+                            .selected_text(if self.workspace_availability_filter.is_empty() {
+                                "All reported states"
+                            } else {
+                                &self.workspace_availability_filter
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    ("", "All reported states"),
+                                    ("available", "Available"),
+                                    ("missing", "Missing"),
+                                    ("unverified", "Unverified"),
+                                    ("unknown", "Unknown"),
+                                    ("unregistered", "Unregistered"),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.workspace_availability_filter,
+                                        value.into(),
+                                        label,
+                                    );
+                                }
+                            });
+                        if ui.button(WORKSPACE_REVIEW_LABEL).clicked() {
+                            self.record_detail = crate::records::workspace_review(data);
+                        }
+                    });
+                    let query = self.filter.clone();
+                    let rows: Vec<_> = workspaces
+                        .iter()
+                        .filter(|item| {
+                            workspace_matches(item, &query, &self.workspace_availability_filter)
+                        })
+                        .collect();
+                    if rows.is_empty() {
+                        ui.label(if workspaces.is_empty() && total == Some(0) {
+                            "No RAG workspaces are reported."
+                        } else if workspaces.is_empty() {
+                            "No workspaces are returned on this page. Refresh to update the inventory."
+                        } else {
+                            "No workspaces match these filters."
+                        });
+                    } else {
+                        egui::Grid::new("rag-workspace-inventory")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("Project / root");
+                                ui.strong("Project status");
+                                ui.strong("Index status");
+                                ui.strong("Files");
+                                ui.strong("Chunks");
+                                ui.strong("Embedding model");
+                                ui.end_row();
+                                for item in &rows {
+                                    ui.label(workspace_root_label(item));
+                                    ui.label(workspace_status(item));
+                                    ui.label(
+                                        item["status"]
+                                            .as_str()
+                                            .or_else(|| item["state"].as_str())
+                                            .unwrap_or("Unknown"),
+                                    );
+                                    ui.label(crate::records::display(
+                                        item.get("files").unwrap_or(&item["documents"]),
+                                    ));
+                                    ui.label(crate::records::display(&item["chunks"]));
+                                    ui.label(
+                                        item["embedding_model"]
+                                            .as_str()
+                                            .or_else(|| item["model"].as_str())
+                                            .unwrap_or("Unknown"),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                    let page_offset = self.workspace_page_offset;
+                    let can_next =
+                        total.is_some_and(|total| page_offset + workspaces.len() < total);
+                    let mut page_change = None;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(page_offset > 0, egui::Button::new("Previous"))
+                            .clicked()
+                        {
+                            page_change = Some(page_offset.saturating_sub(100));
+                        }
+                        if ui
+                            .add_enabled(can_next, egui::Button::new("Next"))
+                            .clicked()
+                        {
+                            page_change = Some(page_offset + 100);
+                        }
+                    });
+                    if let Some(offset) = page_change {
+                        self.workspace_page_offset = offset;
+                        self.refresh(ctx);
+                    }
+                }
+            }
+            return;
+        }
         if self.current() == "Model configuration" {
             ui.heading("Configured model routes and providers");
             ui.small("These are redacted configuration values and model defaults. Hardware selection can change the active route; installed and resident models are shown separately.");
@@ -372,7 +577,10 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::ollama_inventory_status;
+    use super::{
+        ollama_inventory_status, workspace_inventory_state, workspace_matches,
+        workspace_page_bounds, workspace_root_label, workspace_status, WORKSPACE_REVIEW_LABEL,
+    };
     use serde_json::json;
 
     #[test]
@@ -388,5 +596,60 @@ mod tests {
         ))
         .contains("do not confirm availability"));
         assert!(ollama_inventory_status(Some(&json!({"success": true}))).contains("unknown"));
+    }
+
+    #[test]
+    fn rag_workspace_search_keeps_unknown_status_and_filters_reported_fields() {
+        let item = json!({"root":"/repo/alpha", "status":"indexed", "chunks":12});
+        assert_eq!(workspace_status(&item), "unverified");
+        assert!(workspace_matches(&item, "alpha", "unverified"));
+        assert!(!workspace_matches(&item, "beta", "unverified"));
+        assert!(!workspace_matches(&item, "alpha", "missing"));
+        assert_eq!(workspace_status(&json!({})), "unknown");
+        let unregistered = json!({"workspace":"private-id", "registration_status":"unregistered"});
+        assert_eq!(workspace_status(&unregistered), "unregistered");
+        assert_eq!(
+            workspace_root_label(&unregistered),
+            "Unregistered project (RAG index only)"
+        );
+        assert!(!workspace_matches(&unregistered, "private-id", ""));
+        let unknown = json!({"registration_status":"unknown"});
+        assert_eq!(workspace_root_label(&unknown), "Project root unknown");
+        let registered = json!({
+            "workspace":"project-abcdef123456",
+            "root":"/repo/project",
+            "registration_status":"registered"
+        });
+        assert_eq!(workspace_root_label(&registered), "/repo/project");
+        assert!(!workspace_root_label(&registered).contains("abcdef123456"));
+    }
+
+    #[test]
+    fn rag_workspace_page_requires_the_canonical_success_wrapper() {
+        assert_eq!(workspace_inventory_state(None), "not_loaded");
+        assert_eq!(
+            workspace_inventory_state(Some(&json!({"success": false}))),
+            "unavailable"
+        );
+        assert_eq!(
+            workspace_inventory_state(Some(&json!({"success": true, "workspaces": []}))),
+            "loaded"
+        );
+        assert_eq!(
+            workspace_inventory_state(Some(&json!({"workspaces": []}))),
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn rag_workspace_page_bounds_cover_empty_and_last_pages() {
+        assert_eq!(workspace_page_bounds(0, 0, 0), (0, 0));
+        assert_eq!(workspace_page_bounds(200, 0, 250), (0, 0));
+        assert_eq!(workspace_page_bounds(200, 50, 250), (201, 250));
+    }
+
+    #[test]
+    fn rag_workspace_review_label_discloses_page_scope() {
+        assert_eq!(WORKSPACE_REVIEW_LABEL, "Review this page");
     }
 }

@@ -18,6 +18,12 @@ fn approved_operation_fields(operation: &Value, values: &BTreeMap<String, Value>
     Value::Object(fields)
 }
 
+fn catalog_has_operation(catalog: &[Value], name: &str) -> bool {
+    catalog
+        .iter()
+        .any(|operation| operation["name"].as_str() == Some(name))
+}
+
 fn command_metrics(snapshot: &Value) -> Vec<(&'static str, String)> {
     let Some(stats) = snapshot.get("commands").and_then(Value::as_object) else {
         return Vec::new();
@@ -132,9 +138,18 @@ fn path_picker_label(kind: &str) -> Option<&'static str> {
 }
 
 impl Desktop {
-    pub(super) fn commands(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    pub(super) fn commands(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Commands" {
             ui.heading("Command broker activity");
+            if catalog_has_operation(&self.operator_catalog, "Supervisor status")
+                && ui.button("Read supervisor status").clicked()
+            {
+                self.run_operator_operation(
+                    ctx,
+                    "Supervisor status",
+                    Value::Object(Default::default()),
+                );
+            }
             let snapshot = self
                 .snapshot
                 .as_ref()
@@ -196,7 +211,7 @@ impl Desktop {
             self.worktrees(ui);
         }
         if self.current() == "Approved actions" {
-            self.approved_actions(ui, _ctx);
+            self.approved_actions(ui, ctx);
         }
     }
 
@@ -362,8 +377,8 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        approved_operation_fields, command_active_rows, command_blocked_reasons, command_metrics,
-        command_recent_rows, path_picker_label,
+        approved_operation_fields, catalog_has_operation, command_active_rows,
+        command_blocked_reasons, command_metrics, command_recent_rows, path_picker_label,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -433,6 +448,18 @@ mod tests {
             approved_operation_fields(&operation, &values),
             json!({"client": "codex"})
         );
+    }
+
+    #[test]
+    fn supervisor_status_shortcut_requires_the_fixed_catalog_entry() {
+        assert!(catalog_has_operation(
+            &[json!({"name": "Supervisor status"})],
+            "Supervisor status"
+        ));
+        assert!(!catalog_has_operation(
+            &[json!({"name": "Run command"})],
+            "Supervisor status"
+        ));
     }
 
     #[test]

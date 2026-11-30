@@ -319,6 +319,12 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
     (key, mutating)
 }
 
+fn workspace_page_request(mut request: Value, offset: usize) -> Value {
+    request["args"]["limit"] = json!(100);
+    request["args"]["offset"] = json!(offset);
+    request
+}
+
 fn identity_mismatch_status(label: &str) -> String {
     format!("{label} response could not be matched; outcome unknown.")
 }
@@ -340,11 +346,17 @@ struct Desktop {
     project_config_exclude_paths: String,
     project_config_force_include_paths: String,
     project_config_model_profile: String,
+    project_config_skip_phases: [bool; 3],
+    project_config_text_extensions: String,
+    project_config_binary_extensions: String,
+    project_config_max_file_size_enabled: bool,
+    project_config_max_file_size_bytes: u64,
     project_status_filter: String,
     project_sort: String,
     project_group_worktrees: bool,
     project_page: usize,
     workspace_availability_filter: String,
+    workspace_page_offset: usize,
     entity: String,
     reason: String,
     prompt: String,
@@ -568,11 +580,17 @@ impl Desktop {
             project_config_exclude_paths: String::new(),
             project_config_force_include_paths: String::new(),
             project_config_model_profile: "balanced".into(),
+            project_config_skip_phases: [false; 3],
+            project_config_text_extensions: String::new(),
+            project_config_binary_extensions: String::new(),
+            project_config_max_file_size_enabled: false,
+            project_config_max_file_size_bytes: 1_048_576,
             project_status_filter: "all".into(),
             project_sort: "priority".into(),
             project_group_worktrees: true,
             project_page: 0,
             workspace_availability_filter: String::new(),
+            workspace_page_offset: 0,
             entity: String::new(),
             reason: String::new(),
             prompt: String::new(),
@@ -1555,6 +1573,11 @@ impl Desktop {
         self.project_config_exclude_paths.clear();
         self.project_config_force_include_paths.clear();
         self.project_config_model_profile = "balanced".into();
+        self.project_config_skip_phases = [false; 3];
+        self.project_config_text_extensions.clear();
+        self.project_config_binary_extensions.clear();
+        self.project_config_max_file_size_enabled = false;
+        self.project_config_max_file_size_bytes = 1_048_576;
         self.clear_response();
         self.pending = None;
         self.entity.clear();
@@ -2036,6 +2059,9 @@ impl Desktop {
                 json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor}),
             ),
             "Activity" => self.current_read_request(),
+            "Search workspaces" => {
+                workspace_page_request(self.current_read_request(), self.workspace_page_offset)
+            }
             "Vision review" => {
                 self.status = "Choose an image and enter a prompt first.".into();
                 return;
@@ -2043,6 +2069,22 @@ impl Desktop {
             _ => self.current_read_request(),
         };
         self.submit(ctx, view.into(), data);
+    }
+}
+
+#[cfg(test)]
+mod workspace_paging_tests {
+    use super::workspace_page_request;
+    use crate::contracts::view_request;
+
+    #[test]
+    fn desktop_workspace_read_requests_a_bounded_stable_page() {
+        let request = workspace_page_request(view_request("Search workspaces", "", ""), 200);
+
+        assert_eq!(request["op"], "read");
+        assert_eq!(request["args"]["view"], "Search workspaces");
+        assert_eq!(request["args"]["limit"], 100);
+        assert_eq!(request["args"]["offset"], 200);
     }
 }
 #[cfg(test)]

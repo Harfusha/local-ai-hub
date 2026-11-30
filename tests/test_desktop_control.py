@@ -1293,6 +1293,67 @@ def test_desktop_bridge_forwards_activity_cursor():
     control.read.assert_called_once_with("Activity", "", "process", after=17)
 
 
+def test_search_workspace_read_forwards_a_bounded_page_to_http():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "workspaces": [], "total": 0}
+
+        desktop.HubControl().read("Search workspaces", limit=100, offset=200)
+
+        client.get.assert_called_once_with(
+            "/api/rag/workspaces?limit=100&offset=200",
+            timeout=15.0,
+            requires_heavy_work=False,
+        )
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("view", "limit", "offset"),
+    [
+        ("Search workspaces", 0, 0),
+        ("Search workspaces", 101, 0),
+        ("Search workspaces", 100, -1),
+        ("Search workspaces", 100, 2_147_483_648),
+        ("Search workspaces", 100, None),
+        ("Search workspaces", None, 0),
+        ("Search workspaces", True, 0),
+        ("Overview", 10, 0),
+    ],
+)
+def test_desktop_read_rejects_invalid_workspace_paging_before_transport(view, limit, offset):
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="Paging|page"):
+            desktop.HubControl().read(view, limit=limit, offset=offset)
+        factory.assert_not_called()
+
+
+def test_desktop_bridge_forwards_page_arguments_only_for_search_workspaces():
+    from tools.desktop_dispatch import dispatch as dispatch_bridge
+
+    bridge = MagicMock()
+    bridge.text_field.return_value = "Search workspaces"
+    control = MagicMock()
+    dispatch_bridge(
+        bridge,
+        control,
+        {"op": "read", "args": {"view": "Search workspaces", "limit": 100, "offset": 200}},
+    )
+    control.read.assert_called_once_with(
+        "Search workspaces", "", "process", after=0, limit=100, offset=200,
+    )
+
+    bridge.text_field.return_value = "Overview"
+    control.reset_mock()
+    dispatch_bridge(
+        bridge,
+        control,
+        {"op": "read", "args": {"view": "Overview", "limit": 100, "offset": 200}},
+    )
+    control.read.assert_called_once_with("Overview", "", "process", after=0)
+
+
 def test_archive_body_reads_bounded_chunks_and_rejects_short_file():
     raw = b"x" * 150_000
     body = desktop.BoundedArchiveBody(io.BytesIO(raw + b"ignored"), len(raw))
@@ -1684,11 +1745,15 @@ def test_project_config_update_requires_confirmation_and_sends_revision(tmp_path
     with patch.object(desktop, "checked_post", return_value=result) as post:
         assert desktop.dispatch(control, {"op": "project_config_update", "args": {
             "root": str(tmp_path), "expected_revision": "missing",
-            "patch": {"model_profile": "high"}, "confirmed": True,
+            "patch": {"model_profile": "high", "skip_phases": ["rag"],
+                      "custom_extensions": {"text": [".md"], "binary": []},
+                      "file_limits": {"max_file_size_bytes": 1024}}, "confirmed": True,
         }}) == result
     post.assert_called_once_with(control, "/api/project/config", {
         "root": str(tmp_path.resolve()), "expected_revision": "missing",
-        "patch": {"model_profile": "high"}, "confirmed": True,
+        "patch": {"model_profile": "high", "skip_phases": ["rag"],
+                  "custom_extensions": {"text": [".md"], "binary": []},
+                  "file_limits": {"max_file_size_bytes": 1024}}, "confirmed": True,
     })
 
     with patch.object(desktop, "checked_post") as post:

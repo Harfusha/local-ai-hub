@@ -293,16 +293,28 @@ mod tests {
         let mut app = app();
         let observed = |excluded: &str, revision: &str| {
             json!({"success":true,"config_revision":revision,
-            "settings":{"exclude_paths":[excluded],"force_include_paths":[],"model_profile":"balanced"}})
+            "settings":{"exclude_paths":[excluded],"force_include_paths":[],"model_profile":"balanced","skip_phases":[],
+                "custom_extensions":[".foo"],"binary_extensions":[".bar"],"max_file_size_bytes":131072}})
         };
         app.observe_project_settings(&observed("old", "r1"));
         assert!(!app.project_settings_dirty());
+        assert!(app.project_config_max_file_size_enabled);
+        assert_eq!(app.project_config_max_file_size_bytes, 131072);
         app.project_config_exclude_paths = "my-new-path".into();
+        app.project_config_skip_phases[2] = true;
+        app.project_config_text_extensions = ".new".into();
+        app.project_config_max_file_size_enabled = false;
         app.observe_project_settings(&observed("old", "r1"));
         assert_eq!(app.project_config_exclude_paths, "my-new-path");
+        assert_eq!(app.project_config_skip_phases, [false, false, true]);
+        assert_eq!(app.project_config_text_extensions, ".new");
+        assert!(!app.project_config_max_file_size_enabled);
         assert_eq!(app.project_config_revision, "r1");
         app.observe_project_settings(&observed("remote-change", "r2"));
         assert_eq!(app.project_config_exclude_paths, "my-new-path");
+        assert_eq!(app.project_config_skip_phases, [false, false, true]);
+        assert_eq!(app.project_config_text_extensions, ".new");
+        assert!(!app.project_config_max_file_size_enabled);
         assert!(app.project_config_revision.is_empty());
         app.observe_project_settings(&json!({"success":false}));
         assert!(app.project_settings_dirty());
@@ -745,9 +757,20 @@ impl CachedView {
 
 impl Desktop {
     fn project_form_value(&self) -> Value {
+        let skip_phases = ["rag", "call_graph", "modules"]
+            .iter()
+            .zip(&self.project_config_skip_phases)
+            .filter_map(|(phase, selected)| selected.then_some(*phase))
+            .collect::<Vec<_>>();
+        let text_extensions = project_config_lines(&self.project_config_text_extensions);
+        let binary_extensions = project_config_lines(&self.project_config_binary_extensions);
         json!({"exclude_paths":self.project_config_exclude_paths,
             "force_include_paths":self.project_config_force_include_paths,
-            "model_profile":self.project_config_model_profile})
+            "model_profile":self.project_config_model_profile,
+            "skip_phases":skip_phases,
+            "custom_extensions":{"text":text_extensions,"binary":binary_extensions},
+            "max_file_size_enabled":self.project_config_max_file_size_enabled,
+            "max_file_size_bytes":self.project_config_max_file_size_bytes})
     }
 
     pub(super) fn remember_draft_submission(&mut self, request_id: u64, payload: &Value) {
@@ -957,11 +980,28 @@ impl Desktop {
         };
         self.project_config_exclude_paths = lines("exclude_paths");
         self.project_config_force_include_paths = lines("force_include_paths");
+        self.project_config_text_extensions = lines("custom_extensions");
+        self.project_config_binary_extensions = lines("binary_extensions");
+        if let Some(max_file_size_bytes) = observed
+            .as_ref()
+            .and_then(|settings| settings["max_file_size_bytes"].as_u64())
+        {
+            self.project_config_max_file_size_enabled = true;
+            self.project_config_max_file_size_bytes = max_file_size_bytes;
+        } else {
+            self.project_config_max_file_size_enabled = false;
+        }
         self.project_config_model_profile = observed
             .as_ref()
             .and_then(|settings| settings["model_profile"].as_str())
             .unwrap_or("balanced")
             .into();
+        for (index, phase) in ["rag", "call_graph", "modules"].iter().enumerate() {
+            self.project_config_skip_phases[index] = observed
+                .as_ref()
+                .and_then(|settings| settings["skip_phases"].as_array())
+                .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(phase)));
+        }
         self.project_config_revision = revision.into();
         self.project_config_baseline = observed;
     }
@@ -1062,6 +1102,11 @@ impl Desktop {
                     &self.project_config_exclude_paths,
                     &self.project_config_force_include_paths,
                     &self.project_config_model_profile,
+                    &self.project_config_skip_phases,
+                    &self.project_config_text_extensions,
+                    &self.project_config_binary_extensions,
+                    self.project_config_max_file_size_enabled,
+                    self.project_config_max_file_size_bytes,
                 )
                 .as_object()
                 .is_some_and(|patch| !patch.is_empty())

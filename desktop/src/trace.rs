@@ -67,7 +67,20 @@ pub fn sanitize(value: &Value) -> Value {
                 .collect::<Map<_, _>>(),
         ),
         Value::Array(items) => Value::Array(items.iter().map(sanitize).collect()),
-        Value::String(text) => Value::String(sanitize_text(text)),
+        Value::String(text) => {
+            let trimmed = text.trim_start();
+            if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                if let Ok(parsed @ (Value::Object(_) | Value::Array(_))) =
+                    serde_json::from_str::<Value>(text)
+                {
+                    let safe = sanitize(&parsed);
+                    if safe != parsed {
+                        return Value::String(safe.to_string());
+                    }
+                }
+            }
+            Value::String(sanitize_text(text))
+        }
         _ => value.clone(),
     }
 }
@@ -220,5 +233,25 @@ mod tests {
         assert!(!sanitize(&json!("Authorization: Bearer example-secret"))
             .to_string()
             .contains("example-secret"));
+    }
+
+    #[test]
+    fn serialized_json_credentials_are_redacted_in_primary_text() {
+        let raw = json!(r#"{"apiKey":"example-secret","prompt":"review code"}"#);
+        let safe = sanitize(&raw);
+        let safe_json: Value = serde_json::from_str(safe.as_str().unwrap()).unwrap();
+        assert_eq!(safe_json["apiKey"], "[redacted]");
+        assert_eq!(safe_json["prompt"], "review code");
+        assert!(!safe.to_string().contains("example-secret"));
+        assert_eq!(
+            raw.as_str().unwrap(),
+            r#"{"apiKey":"example-secret","prompt":"review code"}"#
+        );
+    }
+
+    #[test]
+    fn ordinary_trace_text_is_preserved() {
+        let raw = json!("Ordinary trace output stays readable.");
+        assert_eq!(sanitize(&raw), raw);
     }
 }

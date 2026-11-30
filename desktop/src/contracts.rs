@@ -75,6 +75,11 @@ pub(super) fn project_config_update_patch(
     exclude_paths: &str,
     force_include_paths: &str,
     model_profile: &str,
+    skip_phases: &[bool; 3],
+    text_extensions: &str,
+    binary_extensions: &str,
+    max_file_size_enabled: bool,
+    max_file_size_bytes: u64,
 ) -> Value {
     let mut patch = serde_json::Map::new();
     let excludes = project_config_lines(exclude_paths);
@@ -87,6 +92,42 @@ pub(super) fn project_config_update_patch(
     }
     if baseline["model_profile"].as_str() != Some(model_profile) {
         patch.insert("model_profile".into(), json!(model_profile));
+    }
+    let phases = ["rag", "call_graph", "modules"];
+    let selected = phases
+        .iter()
+        .zip(skip_phases)
+        .filter_map(|(phase, selected)| selected.then_some(*phase))
+        .collect::<Vec<_>>();
+    let phase_changed = baseline["skip_phases"]
+        .as_array()
+        .map_or(!selected.is_empty(), |values| {
+            values.iter().filter_map(Value::as_str).collect::<Vec<_>>() != selected
+        });
+    if phase_changed {
+        patch.insert("skip_phases".into(), json!(selected));
+    }
+    let text_extensions = project_config_lines(text_extensions);
+    let binary_extensions = project_config_lines(binary_extensions);
+    if baseline["custom_extensions"] != json!(text_extensions)
+        || baseline["binary_extensions"] != json!(binary_extensions)
+    {
+        patch.insert(
+            "custom_extensions".into(),
+            json!({
+                "text": text_extensions,
+                "binary": binary_extensions
+            }),
+        );
+    }
+    let saved_max_file_size = baseline["max_file_size_bytes"].as_u64();
+    if max_file_size_enabled && saved_max_file_size != Some(max_file_size_bytes) {
+        patch.insert(
+            "file_limits".into(),
+            json!({"max_file_size_bytes":max_file_size_bytes}),
+        );
+    } else if !max_file_size_enabled && saved_max_file_size.is_some() {
+        patch.insert("file_limits".into(), json!({"max_file_size_bytes":null}));
     }
     Value::Object(patch)
 }

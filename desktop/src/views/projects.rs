@@ -44,11 +44,38 @@ impl Desktop {
                             );
                         }
                     });
+                ui.label("Skip phases");
+                for (index, phase) in ["rag", "call_graph", "modules"].iter().enumerate() {
+                    ui.checkbox(&mut self.project_config_skip_phases[index], *phase);
+                }
+                let label = ui.label("Text extensions, one suffix per line");
+                ui.text_edit_multiline(&mut self.project_config_text_extensions)
+                    .labelled_by(label.id);
+                let label = ui.label("Binary extensions, one suffix per line");
+                ui.text_edit_multiline(&mut self.project_config_binary_extensions)
+                    .labelled_by(label.id);
+                ui.checkbox(
+                    &mut self.project_config_max_file_size_enabled,
+                    "Limit maximum file size",
+                );
+                if self.project_config_max_file_size_enabled {
+                    let label = ui.label("Maximum file size (bytes)");
+                    ui.add(
+                        egui::DragValue::new(&mut self.project_config_max_file_size_bytes)
+                            .range(1..=u64::MAX),
+                    )
+                    .labelled_by(label.id);
+                }
                 let patch = project_config_update_patch(
                     &baseline,
                     &self.project_config_exclude_paths,
                     &self.project_config_force_include_paths,
                     &self.project_config_model_profile,
+                    &self.project_config_skip_phases,
+                    &self.project_config_text_extensions,
+                    &self.project_config_binary_extensions,
+                    self.project_config_max_file_size_enabled,
+                    self.project_config_max_file_size_bytes,
                 );
                 if ui
                     .add_enabled(

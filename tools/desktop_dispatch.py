@@ -237,8 +237,14 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
     if op == "probe":
         return {"online": control.online()}
     if op == "read":
-        return control.read(bridge.text_field(args, "view", 100), args.get("root", ""), args.get("period", "process"),
-                            after=args.get("after", 0))
+        view = bridge.text_field(args, "view", 100)
+        page_args = (
+            {key: args[key] for key in ("limit", "offset") if key in args}
+            if view == "Search workspaces"
+            else {}
+        )
+        return control.read(view, args.get("root", ""), args.get("period", "process"),
+                            after=args.get("after", 0), **page_args)
     if op == "lifecycle":
         action = bridge.text_field(args, "action", 20)
         if action != "start" and args.get("confirmed") is not True:
