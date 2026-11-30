@@ -2039,3 +2039,82 @@ Poznámka k předchozím důkazům: dne 2026-11-26 proběhl izolovaný běh skut
 Gemmy s Code Mode a výsledkem Hub repository search (`req_e988cc7121ac`). Tento
 historický běh neprokazuje aktuální instalaci, 128k/Q4 KV, GPU fencing ani
 kompletní modelový lifecycle. Od té doby finální živá akceptace neproběhla.
+
+## Detailní předání: otevřené závislosti a důkazy
+
+Tento seznam rozvádí všech devět akceptačních kritérií výše uvedené specifikace
+a šest etap jejího implementačního plánu. Položka je otevřená, pokud k aktuální
+integrované verzi chybí důkaz; existující implementaci proto nejprve porovnat
+se zdrojem a testy, nikoli ji automaticky přepisovat.
+
+1. **Sjednocení zdrojů a checkoutů.** Tento commit je na větvi
+   `codex/opencode-max-integration-wip-2026-11-29`. Živá služba při posledním
+   ověření běžela z `C:\Users\Adam\.local-ai-hub` na `master`, který obsahoval
+   vlastní nezapsané změny. Před integrací znovu zjistit HEAD, status, diff,
+   původ a souběžné vlastníky obou checkoutů. Sloučit nebo převzít jednotlivé
+   změny s porozuměním jejich překryvům; zachovat tracked i untracked obsah.
+   Cílový master po integraci samostatně otestovat. Snapshot v této větvi ani
+   historický výsledek z jiného checkoutu neprokazuje nasazení.
+2. **Konkrétní checkpoint CAS.** Běžící master při posledním ověření očekával
+   číslo odvozené od `updated_at`, zatímco tento worktree používá SHA-256
+   checkpointu. Implementace musí zvolit jediný přesný kontrakt pro TaskStore,
+   HTTP, MCP, pipe a goal controller. Worktree controller nyní předává goal,
+   session, root a kritéria; ověřit, že je pipe i server skutečně vynucují při
+   samotné mutaci, včetně ownera a aktivního fence. Otestovat souběžné i stale
+   zápisy, opakovaný idempotency key, heartbeat mezi čtením a zápisem, ztracenou
+   odpověď a restart jiného procesu. Číselná revize se při předchozím průchodu
+   přes klientské `structuredContent` zaokrouhlila; nezakládat CAS na hodnotě,
+   jejíž přesnost transport nezaručuje. Pokud task zápis prošel a synchronizace
+   plánu selhala, respektovat `mutation_applied` a stav nejprve reconciliovat.
+3. **MCP a profil.** Ověřit generování podle živé capability schema a aktivního
+   profilu, vyloučení zakázaných akcí a rozsah nástrojů s oprávněním hostitele.
+   Porovnat skutečnou registraci JSON/JSONC a pluginů, nainstalovaný izolovaný
+   profil, důvěru, připojení a viditelnost v reálném klientu. Ověřit preview,
+   vlastníky položek, konflikt/malformed vstup, odstranění a přesný rollback.
+   Předchozí globální `mcp list` ani `generated/opencode-mcp.json` samy
+   nedokazují instalaci spravovaného profilu. Nepovolovat plugin automaticky.
+4. **Spolehlivost pipe.** Některé dřívější opakované AppContainer E2E běhy po
+   `tools/list` skončily timeoutem nebo `socket hang up`; následné izolované
+   běhy prošly. Izolovat příčinu, prověřit více následných sezení, přerušení,
+   limity zpráv, timeout, autentizaci klienta, impersonaci a cleanup. Prokázat
+   skutečný production handler a správný projektový root; fixture callback,
+   připnutý root Hubu ani jediný úspěšný běh nedokazují celkovou spolehlivost.
+5. **Session a receipts.** Prokázat create/bind, pause, checkpoint, resume,
+   cancel, idempotenci, fence a cross-process recovery s opravdovou session.
+   Omezit příkazy na schválené aliasy, uložit request ID před spuštěním,
+   zabránit dvojímu spuštění při neznámém výsledku a prokázat trvalé receipts
+   v cílovém Hubu se správným projektem, revizí, task a session. Neúspěšné
+   ověření nesmí povolit completion; úspěšné musí projít skutečnou Hub gate.
+   Nedávat modelu ani Laya pravomoc měnit oprávnění nebo schvalovat receipts.
+   Sladit osm kritérií plánu a šest kritérií Agent OS task kontraktu podporovaným
+   API před `plan_bind_task`; nepřepisovat task storage ani nesnižovat kritéria.
+6. **Model a GPU.** Z čerstvé inventury a konfigurace zjistit skutečný model,
+   endpoint, cache a context. Prověřit všechny OpenCode modelové vstupy včetně
+   agentů/subagentů proti jedné Hub admission; explicitní výběr uživatele musí
+   mít přednost a skrytý cloud ani duplicitní lokální endpoint nesmí vzniknout.
+   Při skutečné inferenci zaznamenat efektivní context, KV cache, tokeny/s,
+   VRAM, identitu procesu a konkrétní admission receipt. Prokázat souběh,
+   přerušení, neznámý výsledek, smrt vlastníka a uvolnění lease; pokud kapacita
+   nebo ukončení nejsou potvrzené, ponechat blokaci. Nastavení 128k a Q4
+   samo o sobě není důkaz, že je server skutečně použil nebo že se vejde.
+7. **Workspace a produkční sandbox.** Dokončit použití omezeného workspace,
+   autorizované čtení a zápis, detekci reparse/junction změn a bezpečný export,
+   předání i aplikaci patchů při mezitím změněném zdroji. Neaplikovat ACL
+   stagingu přímo na uživatelův checkout. Zapojit skutečného volajícího
+   `SandboxSession`, identitu AppContaineru, omezený broker a Windows Job;
+   odstranit testovací závislost na `taskkill` teprve po důkazu úklidu pouze
+   vlastního stromu procesů. Prokázat blokování nepovolených souborů, inherited
+   secrets, host loopback, jiných TCP, DNS a HTTPS při funkčním interním IPC.
+   Zakázat automatické stahování katalogů a aktualizací ve spravovaném profilu.
+8. **Soukromí a stav.** Ověřit, že se prompty, transkripty a zdroj standardně
+   neukládají, secrets se neredukují jen v zobrazení a receipts nesou pouze
+   nutné omezené údaje. Odlišit skutečná oprávnění hostitele od návrhů modelu.
+   U všech diagnostik zachovat neznámý stav a konkrétní důvod místo tvrzení o
+   úspěchu. Prověřit veřejné příkazy obnovy a zachování konfigurace uživatele.
+9. **Závěrečné ověření a předání.** Spouštět cílené testy během změn; úplnou
+   sadu až po dokončení implementace podle výslovného pokynu uživatele a pravidel
+   repozitáře. Před aktivací získat aktuální výsledky reálné instalace, OpenCode
+   UI/CLI a repo toolu, modelu, lifecycle/receipts, GPU a sandboxu samostatně.
+   Uložit přesné příkazy, výsledky, identitu kandidáta a hranice důkazů. Teprve
+   po splnění všech kritérií ověřit a uzavřít Agent OS task i plán. Při chybějící
+   podmínce zachovat konkrétní blocker a launcher fail-closed.
