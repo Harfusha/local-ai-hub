@@ -1335,7 +1335,8 @@ class HubClient:
             "/api/agent-state/tasks": {"get", "list", "count"},
             "/api/agent-state/memory": {"get", "find"},
             "/api/agent-state/blackboard": {"get", "list"},
-            "/api/agent-state/incidents": {"find"},
+            "/api/agent-state/incidents": {"find", "inventory"},
+            "/api/work-orders": {"inventory"},
             "/api/agent-state/verification": {"completion"},
         }
         return action in read_actions.get(path, set())

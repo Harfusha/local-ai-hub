@@ -1,5 +1,6 @@
 # OpenCode integration (in progress)
 
+<<<<<<< HEAD
 ## Latest managed-runtime checkpoint (2026-11-30)
 
 - Isolated OpenCode 2.2.5 ran in the managed AppContainer with the configured
@@ -106,6 +107,8 @@
   race-safe workspace confinement still lack current receipts. Keep the
   launcher fail-closed. The full test suite was not run.
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 ## Continuation status (2026-11-27)
 
 - `opencode mcp list` reports `local-ai-hub` and `browser-mcp` connected. The
@@ -321,7 +324,7 @@ The source gateway now normalizes OpenAI-compatible assistant tool-call
 `arguments` strings into the object shape required by Ollama's native chat API;
 `python -m pytest tests/test_opencode_gateway.py -q` passes 9 tests. This fix is
 not installed in the active Hub: process 2444 runs from
-`C:\Users\Adam\.local-ai-hub`, and its `/api/chat/completions` route returned
+`%USERPROFILE%\.local-ai-hub`, and its `/api/chat/completions` route returned
 404 during a read-only probe. No real inference was started. A temporary
 `OPENCODE_CONFIG` file appeared in `opencode debug config`, but OpenCode 2.2.5
 `mcp list --standalone` still reported `No MCP servers configured`; its config
@@ -1393,7 +1396,7 @@ Prior isolated evidence does include a real Gemma 4 12B Code Mode `execute` call
 
 ### Existing profile upgrade and OpenCode V2 runtime retest — 2026-11-26
 
-The current user OpenCode config is `C:\Users\Adam\.config\opencode\opencode.json`. It contains the Hub plugin and `local-builder`, but its MCP servers contain only `scan2cad`; it has no Local AI Hub provider/default model and does not register the goal lifecycle plugin. The installed config file was not changed.
+The current user OpenCode config is `%USERPROFILE%\.config\opencode\opencode.json`. It contains the Hub plugin and `local-builder`, but its MCP servers contain only `scan2cad`; it has no Local AI Hub provider/default model and does not register the goal lifecycle plugin. The installed config file was not changed.
 
 Setup now refreshes exactly one existing Hub plugin entry in `opencode.json` through `sync_opencode_plugin_config`; this adds the current native MCP entry, goal plugin and Hub provider/model while preserving unrelated entries. It leaves JSONC and multiple-config cases untouched. The new regression test failed before this branch change and passed after it. `python -m pytest tests/test_setup.py -q` passes 110 tests; the preceding focused sandbox/gateway suite passes 167 tests with one platform skip, and the plugin/lifecycle Node suite passes 14/14.
 
@@ -1549,6 +1552,7 @@ Investigation of the OpenCode 2.2.5 binary and runtime identified the root cause
 - Managed setup defines OpenCode's `local-ai-hub` OpenAI-compatible provider at the configured Hub `/api` endpoint and disables OpenCode's auto-discovered Ollama provider. It registers only configured local model roles; Hub gateway validates the selected model against configured and installed inventory, then submits `/api/chat` through Hub policy and scheduler. Explicit model selection remains supported; client-supplied context overrides are rejected.
 - Fresh focused validation: `python -m pytest tests/test_opencode_gateway.py tests/test_setup.py -q` — **150 passed**. This covers isolated setup and mocked Hub routing; it does not prove the live profile, active Hub process, GPU admission, or real inference.
 - No service, OpenCode profile, model, or GPU state changed. Managed AppContainer launch remains fail-closed because OpenCode's internal local client/server transport is denied by strict ProcessContainer networking (`EACCES`).
+<<<<<<< HEAD
 
 ### Continuation checkpoint — 2026-11-29, lifecycle fencing and state migration
 
@@ -1570,3 +1574,5 @@ Investigation of the OpenCode 2.2.5 binary and runtime identified the root cause
 - The managed launcher remains fail-closed. Live coding quality, effective 128K context, Q4 KV use, task-bound receipts/completion, installed user profile, and full runtime acceptance remain open.
 - Workspace transfer conflicts now force launcher exit code 2. Copyback leaves user-edited source untouched, removes generated config and pipe credentials, terminates/closes owned processes, and retains the staged workspace plus disposable AppContainer profile for manual recovery. The launcher prints the exact stage path and conflicting relative paths; operator must recover or delete retained artifacts manually.
 - Conflict and normal-copyback Windows regressions passed (**3 passed**): `test_managed_launcher_reports_and_retains_workspace_conflicts`, `test_managed_workspace_conflict_preserves_recovery_and_fails_closed`, and `test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files`. No full suite ran.
+=======
+>>>>>>> origin/feat/native-desktop-hub

@@ -66,8 +66,6 @@ class HttpAuthorizationMixin:
             or (path == "/api/mode" and not read_only)
         ):
             return "admin:read" if read_only else "admin:write"
-        if path in {"/", "/dashboard", "/api/metrics", "/api/status"}:
-            return "dashboard:read"
         return "api:read" if read_only else "api:write"
 
     def _loopback_client(self) -> bool:
@@ -108,18 +106,12 @@ class HttpAuthorizationMixin:
         if not hasattr(request_headers, "get"):
             request_headers = {}
         header = lambda name, default="": request_headers.get(name, default)
-        if (
-            header("X-LocalAI-Client", "") == "dashboard"
-            and str(header("Sec-Fetch-Site", "")).strip().lower() != "same-origin"
+        if header("X-LocalAI-Client", "") == "desktop" and (
+            header("Origin", "") or any(header(name, "") for name in (
+                "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"
+            ))
         ):
-            self._send(403, {"success": False, "error": "forbidden: dashboard requests must be same-origin"})
-            return False
-        if (
-            header("X-LocalAI-Client", "") == "dashboard"
-            and str(getattr(self, "command", "GET")).upper() not in {"GET", "HEAD"}
-            and not str(header("Origin", "")).strip()
-        ):
-            self._send(403, {"success": False, "error": "forbidden: dashboard mutation requires Origin"})
+            self._send(403, {"success": False, "error": "forbidden: native desktop control is not a browser API"})
             return False
         host_header = str(header("Host", "") or "").strip()
         host_port: int | None = None
@@ -433,6 +425,7 @@ class HttpAuthorizationMixin:
                     "reason", "fix", "status", "redacted_message", "value",
                     "tool_name", "key", "paths", "revision", "error_class",
                 },
+                "inventory": set(),
                 "find": {"key"},
             }
             retired = sorted(retired_by_action.get(action, set()).intersection(payload))
@@ -445,6 +438,7 @@ class HttpAuthorizationMixin:
                         "action", "root", "root_cause", "verified_fix", "message",
                         "operation_class", "exit_code", "state_revision", "evidence_ids", "affected_paths",
                     },
+                    "inventory": {"action", "root", "limit"},
                     "find": {"action", "root", "query", "limit"},
                 }[action]
                 unexpected = sorted(set(payload) - allowed_fields)
@@ -495,6 +489,13 @@ class HttpAuthorizationMixin:
                     scope_value = text(payload[field], field, maximum)
                     if not scope_value or scope_value != scope_value.strip() or "\x00" in scope_value:
                         raise services_module.RequestBodyError(f"{field} must be a canonical non-empty string")
+            elif action == "inventory":
+                bounded_integer(payload.get("limit", 100), "limit", 1, 100)
+                if "root" not in payload:
+                    raise services_module.RequestBodyError("root is required")
+                scope_value = text(payload["root"], "root", 4096)
+                if not scope_value or scope_value != scope_value.strip() or "\x00" in scope_value:
+                    raise services_module.RequestBodyError("root must be a canonical non-empty string")
 
         if path == "/api/embed":
             values = payload.get("texts", payload.get("input", []))
@@ -518,10 +519,54 @@ class HttpAuthorizationMixin:
                 breakdown = event.get("savings_breakdown", {})
                 if not isinstance(breakdown, dict) or len(breakdown) > 16:
                     raise services_module.RequestBodyError("savings_breakdown must be an object with at most 16 entries")
+        elif path == "/api/recovery-journal":
+            allowed = {"action", "state", "journal_action", "since_seconds", "limit", "offset", "sort", "descending"}
+            unexpected = sorted(set(payload) - allowed)
+            if unexpected:
+                raise services_module.RequestBodyError(
+                    f"unsupported recovery journal field(s): {', '.join(unexpected)}"
+                )
+            action = text(payload.get("action", ""), "action", 16)
+            if action != "inventory":
+                raise services_module.RequestBodyError("unsupported recovery journal action")
+            state = text(payload.get("state", ""), "state", 16)
+            if state not in {"", "running", "done", "failed", "abandoned"}:
+                raise services_module.RequestBodyError("invalid recovery journal state")
+            journal_action = text(payload.get("journal_action", ""), "journal_action", 128)
+            if journal_action != journal_action.strip() or "\x00" in journal_action:
+                raise services_module.RequestBodyError("journal_action must be canonical")
+            since_seconds = payload.get("since_seconds", 0)
+            bounded_integer(since_seconds, "since_seconds", 0, 2_592_000)
+            if since_seconds not in {0, 3600, 86400, 604800, 2592000}:
+                raise services_module.RequestBodyError("invalid recovery journal time filter")
+            bounded_integer(payload.get("limit", 50), "limit", 1, 100)
+            bounded_integer(payload.get("offset", 0), "offset", 0, (1 << 31) - 1)
+            sort = text(payload.get("sort", "updated_at"), "sort", 32)
+            if sort not in {"created_at", "updated_at", "state", "action"}:
+                raise services_module.RequestBodyError("invalid recovery journal sort")
+            if type(payload.get("descending", True)) is not bool:
+                raise services_module.RequestBodyError("descending must be boolean")
         elif path == "/api/work-orders":
             action = text(payload.get("action", "submit"), "action", 32).strip().lower().replace("-", "_")
-            if action not in {"submit", "status", "wait", "get", "cancel", "continue"}:
+            if action not in {"submit", "status", "wait", "get", "cancel", "continue", "inventory"}:
                 raise services_module.RequestBodyError("unsupported work-order action")
+            if action == "inventory":
+                allowed = {"action", "root", "status", "limit", "offset", "sort", "descending"}
+                unexpected = sorted(set(payload) - allowed)
+                if unexpected:
+                    raise services_module.RequestBodyError(f"unsupported work-order inventory field(s): {', '.join(unexpected)}")
+                required_text("root", maximum=4096)
+                if "status" in payload:
+                    status = text(payload["status"], "status", 32)
+                    if status != status.strip() or "\x00" in status:
+                        raise services_module.RequestBodyError("status must be a canonical string")
+                bounded_integer(payload.get("limit", 50), "limit", 1, 100)
+                bounded_integer(payload.get("offset", 0), "offset", 0, (1 << 31) - 1)
+                sort = text(payload.get("sort", "created_at"), "sort", 32)
+                if sort not in {"created_at", "updated_at", "state"}:
+                    raise services_module.RequestBodyError("invalid work-order sort")
+                if type(payload.get("descending", True)) is not bool:
+                    raise services_module.RequestBodyError("descending must be boolean")
             if action == "submit":
                 required_text("root", maximum=4096)
                 required_text("task", maximum=24000)

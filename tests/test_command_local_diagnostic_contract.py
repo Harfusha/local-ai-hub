@@ -382,7 +382,9 @@ def test_opt_in_fresh_command_dispatches_bounded_local_diagnostic(tmp_path, monk
 def test_opt_in_diagnostic_timeout_is_visible(tmp_path, monkeypatch):
     import json
     import threading
+    import time
     from types import SimpleNamespace
+    from local_ai_hub import command_run
     from local_ai_hub import services as services_module
     from local_ai_hub.app import LocalAIApp
     from test_work_orchestrator import init_repo
@@ -399,12 +401,16 @@ def test_opt_in_diagnostic_timeout_is_visible(tmp_path, monkeypatch):
     )
     app = LocalAIApp(str(config))
     try:
+        expired = False
+
         class ExpiredTimer:
             def __init__(self, interval, callback):
                 assert interval == 10.0
                 self.callback = callback
 
             def start(self):
+                nonlocal expired
+                expired = True
                 self.callback()
 
             def cancel(self):
@@ -413,6 +419,11 @@ def test_opt_in_diagnostic_timeout_is_visible(tmp_path, monkeypatch):
         threading_probe = SimpleNamespace(**vars(threading))
         threading_probe.Timer = ExpiredTimer
         monkeypatch.setattr(services_module, "threading", threading_probe)
+        monkeypatch.setattr(command_run, "time", SimpleNamespace(
+            monotonic=lambda: time.monotonic() + (10.0 if expired else 0.0),
+            perf_counter=time.perf_counter,
+            time=time.time,
+        ))
 
         def slow_reason(_args, *, cancel_event):
             assert cancel_event.is_set()

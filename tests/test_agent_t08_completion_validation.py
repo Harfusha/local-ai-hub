@@ -88,11 +88,22 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
             idempotency_key=f"{task_id}-receipt-context",
         )
     else:
+<<<<<<< HEAD
         tasks.checkpoint(
             task.task_id, checkpoint, actor="test",
             idempotency_key=f"{task_id}-receipt-context",
         )
         assert tasks.get(task.task_id).checkpoint.state_data["memory_audit_pending"] is True
+=======
+        # Work may be checkpointed before the memory audit is finished;
+        # completion must still reject the resulting pending audit below.
+        pending = tasks.checkpoint(
+            task.task_id, checkpoint, actor="test",
+            idempotency_key=f"{task_id}-receipt-context",
+        )
+        assert pending.checkpoint.state_data["memory_audit_pending"] is True
+        assert "memory_audit" not in pending.checkpoint.state_data
+>>>>>>> origin/feat/native-desktop-hub
     broker = CommandBroker(
         {
             "commands": {"enabled": True, "allow_read": True, "allow_validation": True},

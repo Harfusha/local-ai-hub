@@ -92,6 +92,7 @@ def test_mcp_plan_list_forwards_offset(monkeypatch, tmp_path):
     assert forwarded["offset"] == 4
 
 
+<<<<<<< HEAD
 def test_mcp_plan_get_marks_incomplete_spec_revisions_partial(monkeypatch, tmp_path):
     plan = {
         "id": "plan_incomplete",
@@ -153,6 +154,8 @@ def test_mcp_plan_get_marks_incomplete_spec_revisions_partial(monkeypatch, tmp_p
     assert result["plan"]["spec_refs"][0]["revision"]["content_sha256"] == "b" * 64
 
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 @pytest.mark.parametrize("value", [None, []])
 def test_mcp_plan_list_drops_host_acceptance_metadata(monkeypatch, tmp_path, value):
     forwarded = {}

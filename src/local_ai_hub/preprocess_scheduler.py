@@ -52,16 +52,6 @@ class PreprocessSchedulerMixin:
             except (TimeoutError, services_module._RetryablePreprocessingError):
                 # Slot bookkeeping is advisory; a busy writer must not stall selection.
                 pass
-        # Auto-recover projects paused by legacy embedding_space_rebuild_required (NEW-001)
-        with self._db_lock, services_module.closing(self._connect()) as con:
-            recovered_count = con.execute(
-                "UPDATE projects SET paused=0, status='queued', last_error=NULL, retry_after=0 "
-                "WHERE last_error='embedding_space_rebuild_required' AND paused=1"
-            ).rowcount
-            if recovered_count > 0:
-                con.commit()
-                services_module.logger.info("Auto-recovered %d projects paused by embedding_space_rebuild_required", recovered_count)
-
         with self._db_lock, services_module.closing(self._connect()) as con:
             rows = con.execute(
                 """SELECT * FROM projects

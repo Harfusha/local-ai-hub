@@ -2,15 +2,12 @@ from local_ai_hub.evidence_merge import (
     merge_overlapping_evidence,
     merge_overlapping_line_ranges,
 )
-from local_ai_hub.services import (
-    merge_overlapping_evidence as services_merge_overlapping_evidence,
-    merge_overlapping_line_ranges as services_merge_overlapping_line_ranges,
-)
+import local_ai_hub.services as services
 
 
-def test_service_imports_remain_compatibility_exports():
-    assert services_merge_overlapping_line_ranges([(1, 2)]) == [(1, 2)]
-    assert services_merge_overlapping_evidence([]) == []
+def test_evidence_helpers_live_only_in_their_canonical_module():
+    assert not hasattr(services, "merge_overlapping_evidence")
+    assert not hasattr(services, "merge_overlapping_line_ranges")
 
 
 def test_line_ranges_merge_overlap_adjacency_and_reversed_pairs():

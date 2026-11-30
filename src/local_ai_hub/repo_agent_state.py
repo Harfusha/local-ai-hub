@@ -178,6 +178,12 @@ def rebuild_agent_state_projection(
                     existing_scope = {}
                 existing_root = existing_scope.get("repo_root")
                 existing_project_id = existing_scope.get("project_id")
+<<<<<<< HEAD
+=======
+                if existing_root and existing_root != str(root) and existing_project_id != project_id:
+                    con.rollback()
+                    return {"success": False, "error": f"Task ID is already projected from another repository: {task_id}"}
+>>>>>>> origin/feat/native-desktop-hub
                 owned = con.execute(
                     "SELECT 1 FROM project_projection_meta.records WHERE repo_root=? AND record_kind='task' AND record_id=?",
                     (str(root), task_id),
@@ -187,7 +193,11 @@ def rebuild_agent_state_projection(
                     continue
                 if existing_root and existing_root != str(root) and existing_project_id != project_id:
                     con.rollback()
+<<<<<<< HEAD
                     return {"success": False, "error": f"Task ID is already projected from another repository: {task_id}"}
+=======
+                    return {"success": False, "error": f"Task ID belongs to live runtime state and cannot be overwritten: {task_id}"}
+>>>>>>> origin/feat/native-desktop-hub
                 if existing_root and existing_root != str(root):
                     existing_checkpoint["state_data"]["_agent_task_scope"]["repo_root"] = str(root)
                     existing_checkpoint["state_data"]["_agent_task_scope"]["worktree_id"] = worktree_id
@@ -409,7 +419,11 @@ def rebuild_agent_state_projection(
 
         # Remove stale projections only after the final local checkout owner
         # releases them; another checkout of this project may still need the row.
+<<<<<<< HEAD
         task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks if str(row.get("payload", {}).get("task_id")) not in skipped_tasks}
+=======
+        task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks}
+>>>>>>> origin/feat/native-desktop-hub
         memory_ids = {str(row.get("payload", {}).get("record_id")) for row in memory_records}
         incident_ids = {str(row.get("payload", {}).get("incident_id")) for row in incidents}
         current_ids = {"task": task_ids, "memory": memory_ids, "incident": incident_ids}
@@ -478,6 +492,32 @@ def rebuild_agent_state_projection(
     if skipped_tasks:
         result.update(partial=True, complete=False, skipped_task_ids=skipped_tasks)
     return result
+
+
+def ensure_agent_state_projection_current(
+    repo_root: Path | str, state_dir: Path | str,
+) -> dict[str, Any]:
+    """Refresh a checkout projection when its branch or HEAD changed."""
+    root = Path(repo_root).resolve(strict=True)
+    try:
+        generation = _projection_generation(root)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
+    metadata_db = Path(state_dir).resolve() / "agent_project_projection.sqlite"
+    try:
+        with closing(sqlite3.connect(str(metadata_db), timeout=2.0)) as con:
+            exists = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'"
+            ).fetchone()
+            if exists:
+                row = con.execute(
+                    "SELECT generation FROM snapshots WHERE repo_root=?", (str(root),)
+                ).fetchone()
+                if row and row[0] == json.dumps(generation, separators=(",", ":")):
+                    return {"success": True, "rebuilt": False, "repo_root": str(root)}
+    except sqlite3.Error as exc:
+        return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
+    return rebuild_agent_state_projection(root, state_dir)
 
 
 def ensure_agent_state_projection_current(

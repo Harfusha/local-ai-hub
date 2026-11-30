@@ -2345,10 +2345,10 @@ def test_snapshot_git_operations_use_configured_timeout(tmp_path: Path, monkeypa
         },
         repo_state=_RepoState(),
     )
-    timeouts = []
+    calls = []
 
     def fake_run(argv, **kwargs):
-        timeouts.append(kwargs.get("timeout"))
+        calls.append((tuple(argv), kwargs.get("timeout")))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(commands_module.subprocess, "run", fake_run)
@@ -2357,7 +2357,14 @@ def test_snapshot_git_operations_use_configured_timeout(tmp_path: Path, monkeypa
     result = broker.run("python -c \"print('ok')\"", str(tmp_path), force=True, snapshot=True)
 
     assert result["success"] is True
-    assert timeouts == [0.7, 0.7]
+    assert result["snapshot_taken"] is True
+    # Canonical incident lookup also probes Git, with its own bounded timeout.
+    # Assert both exact snapshot operations, their order and their timeouts.
+    assert calls[:2] == [
+        (("git", "rev-parse", "--is-inside-work-tree"), 0.7),
+        (("git", "ls-files", "--others", "--exclude-standard"), 0.7),
+    ]
+    assert calls[2:] == [(("git", "rev-parse", "--git-common-dir"), 1.5)]
 
 
 def test_successful_short_command_creates_auditable_verification_evidence(tmp_path: Path) -> None:

@@ -17,12 +17,24 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import pytest
 
 from local_ai_hub import http_server
+from local_ai_hub.agent_task_models import TaskScopeSnapshot
 from local_ai_hub.debug_traces import DebugTraceStore
 from local_ai_hub.telemetry import TelemetryStore
 
 
 _EVENT_TEST_ROOT = str(Path(__file__).resolve().parents[1])
 _EVENT_TEST_SESSION_ID = "event-session-t18-test"
+
+
+def _event_task_scope():
+    scope = TaskScopeSnapshot.capture(_EVENT_TEST_ROOT)
+    return {
+        "version": 4,
+        "project_id": scope.project_id,
+        "worktree_id": scope.worktree_id,
+        "repo_root": scope.root,
+        "snapshot_id": scope.snapshot_id,
+    }
 
 
 def _install_event_route_app(monkeypatch, agent_state, extra_config=None):
@@ -36,7 +48,7 @@ def _install_event_route_app(monkeypatch, agent_state, extra_config=None):
             ),
             checkpoint=SimpleNamespace(
                 state_data={
-                    "_agent_task_scope": {"version": 2, "repo_root": _EVENT_TEST_ROOT}
+                    "_agent_task_scope": _event_task_scope()
                 }
             ),
         )
@@ -49,7 +61,11 @@ def _install_event_route_app(monkeypatch, agent_state, extra_config=None):
         "APP",
         SimpleNamespace(
             agent_state=agent_state,
-            agent_tasks=agent_tasks,
+            agent_tasks=SimpleNamespace(
+                get=lambda task_id, *, repo_root: (
+                    agent_tasks.get(task_id) if repo_root == _EVENT_TEST_ROOT else None
+                )
+            ),
             config=config,
             logger=SimpleNamespace(
                 warning=lambda *args, **kwargs: None,
@@ -57,6 +73,7 @@ def _install_event_route_app(monkeypatch, agent_state, extra_config=None):
             ),
         ),
     )
+    return agent_tasks
 
 
 def _prepare_event_route(handler, path):
@@ -66,6 +83,33 @@ def _prepare_event_route(handler, path):
     handler.path = f"{parsed.path}?{urlencode(query)}"
     if not hasattr(handler, "headers"):
         handler.headers = {}
+
+
+@pytest.mark.parametrize("scope_field", ["project_id", "worktree_id", "snapshot_id"])
+def test_agent_event_list_rejects_task_from_other_scope_before_read(monkeypatch, scope_field):
+    state = SimpleNamespace(
+        enabled=True,
+        event_page=lambda *_args, **_kwargs: pytest.fail("foreign task events were read"),
+    )
+    tasks = _install_event_route_app(monkeypatch, state)
+    tasks["task-1"].checkpoint.state_data["_agent_task_scope"][scope_field] = "other-scope"
+    handler = http_server.Handler.__new__(http_server.Handler)
+    _prepare_event_route(handler, "/api/agent-state/events?stream_id=task:task-1")
+    handler.command = "GET"
+    handler._begin_trace = lambda path: None
+    handler._require_authorized = lambda: True
+    handler._authorization_succeeded = True
+    responses = []
+    handler._send = lambda status, data: responses.append((status, data))
+
+    handler.do_GET()
+
+    assert responses == [(404, {
+        "success": False,
+        "error": "task not found",
+        "terminal": True,
+        "retryable": False,
+    })]
 
 
 def test_telemetry_timeline_is_recent_and_cursor_pages_older_rows(tmp_path):
@@ -1004,6 +1048,15 @@ def test_agent_state_detail_reports_degraded_status_on_dependency_timeout(monkey
 
 def test_agent_state_detail_includes_contract_counts(monkeypatch):
     candidate_calls = []
+    incident_roots = []
+
+    def list_incidents(*, root):
+        incident_roots.append(root)
+        return [
+            SimpleNamespace(repository_key=http_server._incident_scope_key("repository", root)),
+            SimpleNamespace(repository_key=http_server._incident_scope_key("repository", root)),
+        ]
+
     monkeypatch.setattr(
         http_server,
         "APP",
@@ -1019,22 +1072,12 @@ def test_agent_state_detail_includes_contract_counts(monkeypatch):
                     context=SimpleNamespace(repository_id=_EVENT_TEST_ROOT, session_id="owner"),
                     checkpoint=SimpleNamespace(
                         state_data={
-                            "_agent_task_scope": {
-                                "version": 2,
-                                "repo_root": _EVENT_TEST_ROOT,
-                            }
+                            "_agent_task_scope": _event_task_scope()
                         }
                     ),
                 )]
             ),
-            agent_incidents=SimpleNamespace(list_incidents=lambda: [
-                SimpleNamespace(
-                    repository_key=http_server._incident_scope_key("repository", _EVENT_TEST_ROOT),
-                ),
-                SimpleNamespace(
-                    repository_key=http_server._incident_scope_key("repository", _EVENT_TEST_ROOT),
-                ),
-            ]),
+            agent_incidents=SimpleNamespace(list_incidents=list_incidents),
             agent_learning=SimpleNamespace(list_candidates=lambda: candidate_calls.append(True) or [object()]),
         ),
     )
@@ -1058,6 +1101,7 @@ def test_agent_state_detail_includes_contract_counts(monkeypatch):
     assert payload["tasks_count"] == 1
     assert payload["incidents_count"] == 2
     assert payload["candidates_count"] == 0
+    assert incident_roots == [_EVENT_TEST_ROOT]
     assert candidate_calls == []
 
 

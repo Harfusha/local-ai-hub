@@ -95,6 +95,7 @@ _RESPONSE_PROTECTED_KEYS = (
     *LIFECYCLE_PROTECTED_KEYS,
     "success", "status", "error", "status_code", "terminal", "retryable", "evidence_id", "evidence_ids",
     "semantic_quality", "review_consistency", "advisory_only", "quality_warning", "bypass_reason",
+    "review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded",
 )
 _IDENTIFIER_KEYS = {
     "operation_id", "job_id", "output_artifact_id",

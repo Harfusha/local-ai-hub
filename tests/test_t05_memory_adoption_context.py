@@ -22,8 +22,7 @@ def test_task_memory_snapshot_preserves_freshness_provenance_and_evidence(tmp_pa
     root.mkdir()
     record = MemoryRecord.create(
         kind=MemoryKind.FINDING,
-        scope=AgentScope.REPOSITORY,
-        scope_id=repository_memory_id(root, state),
+        scope=AgentScope.GLOBAL,
         key="verified-finding",
         value="keep the scoped lookup",
         status=MemoryStatus.CONFIRMED,
@@ -31,7 +30,7 @@ def test_task_memory_snapshot_preserves_freshness_provenance_and_evidence(tmp_pa
         evidence_ids=("ev-current-1",),
         repository_revision="rev-1",
         path_refs=("src/example.py",),
-        provenance={"root": str(root), "repository_id": repository_memory_id(root, state)},
+        provenance={},
     )
     memory._save_record(record)
     compiler = ContextCompiler(state, task_store=tasks, memory_store=memory)
@@ -55,8 +54,8 @@ def test_task_memory_snapshot_preserves_freshness_provenance_and_evidence(tmp_pa
     assert "tenant_key" not in snapshot
     item = snapshot["items"][0]
     assert item["id"] == record.record_id
-    assert item["scope"] == "repository"
-    assert item["scope_id"] == repository_memory_id(root, state)
+    assert item["scope"] == "global"
+    assert item["scope_id"] == ""
     assert item["validity"]["updated_at"] == record.updated_at
     assert item["provenance"]["repository_revision"] == "rev-1"
     assert item["provenance"]["evidence_ids"] == ["ev-current-1"]
@@ -103,13 +102,12 @@ def test_task_resume_recompiles_context_after_memory_becomes_stale(tmp_path: Pat
     root.mkdir()
     record = MemoryRecord.create(
         kind=MemoryKind.FACT,
-        scope=AgentScope.REPOSITORY,
-        scope_id=repository_memory_id(root, state),
+        scope=AgentScope.GLOBAL,
         key="temporary-fact",
         value="valid before recheck",
         status=MemoryStatus.CONFIRMED,
         source="user",
-        provenance={"root": str(root), "repository_id": repository_memory_id(root, state)},
+        provenance={},
     )
     memory._save_record(record)
     compiler = ContextCompiler(state, task_store=tasks, memory_store=memory)
@@ -211,8 +209,9 @@ def test_task_creation_shares_repository_memory_across_worktrees_and_isolates_id
     snapshot_b = task_b.checkpoint.state_data["memory_context"]
     ids_a = {item["id"] for item in snapshot_a["items"]}
     ids_b = {item["id"] for item in snapshot_b["items"]}
-    assert ids_a == {records["repo"].record_id, records["worktree_a"].record_id}
-    assert ids_b == {records["repo"].record_id, records["worktree_b"].record_id}
+    assert ids_a == {records["worktree_a"].record_id}
+    assert ids_b == {records["worktree_b"].record_id}
+    assert records["repo"].record_id not in ids_a | ids_b
     assert records["foreign_repository"].record_id not in ids_a | ids_b
-    assert {item["scope"] for item in snapshot_a["items"]} == {"repository", "worktree"}
-    assert {item["scope"] for item in snapshot_b["items"]} == {"repository", "worktree"}
+    assert {item["scope"] for item in snapshot_a["items"]} == {"worktree"}
+    assert {item["scope"] for item in snapshot_b["items"]} == {"worktree"}

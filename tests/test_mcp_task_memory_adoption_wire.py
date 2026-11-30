@@ -438,10 +438,15 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     else:
         assert payload["request_id"] == calls[-1]["request_id"]
     assert payload["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
+    assert payload["response_budget"]["returned_tokens"] > 0
     if detailed_diagnostics:
         assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
     else:
+<<<<<<< HEAD
         assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
+=======
+        assert "original_tokens" not in payload["response_budget"]
+>>>>>>> origin/feat/native-desktop-hub
     assert tasks.get(TASK_ID).checkpoint.state_data["memory_audit"] == audit
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 3
     assert calls[-1]["body"]["response_budget_tokens"] == 3200
@@ -534,6 +539,10 @@ def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, mon
     expected, _, results = _round_trip(tmp_path, [
         {"action": "task_create", "contract": {"goal": "wire task"}}], monkeypatch)
     payload = results[0].structuredContent
+<<<<<<< HEAD
+=======
+    assert payload["response_budget"]["requested_tokens"] == 3200
+>>>>>>> origin/feat/native-desktop-hub
     assert payload["response_budget"]["returned_tokens"] <= 3200
     assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
@@ -556,7 +565,11 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
         if detailed_diagnostics:
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
         else:
+<<<<<<< HEAD
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
+=======
+            assert "original_tokens" not in payload["response_budget"]
+>>>>>>> origin/feat/native-desktop-hub
     if profile == "delta":
         assert "delta" in results[1].structuredContent
 
@@ -663,6 +676,10 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 128
     assert structured["response_budget"]["rejected"] is True
+<<<<<<< HEAD
+=======
+    assert structured["response_budget"]["requested_tokens"] == 128
+>>>>>>> origin/feat/native-desktop-hub
     assert structured["response_budget"]["returned_tokens"] <= 128
 
 

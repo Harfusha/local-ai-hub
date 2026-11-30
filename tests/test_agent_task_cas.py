@@ -528,6 +528,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
         "expected_criteria": list(criteria), "expected_revision": task.updated_at,
         "idempotency_key": "bound-checkpoint-write",
     }
+<<<<<<< HEAD
     handle_agent_state_tasks(handler, {
         "action": "checkpoint", "root": root, "task_id": task.task_id,
         "checkpoint": checkpoint.to_dict(), "expected_revision": task.updated_at,
@@ -542,6 +543,8 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
     missing_checkpoint_key = {**checkpoint_payload, "idempotency_key": ""}
     handle_agent_state_tasks(handler, missing_checkpoint_key)
     assert handler.response[0] == 409
+=======
+>>>>>>> origin/feat/native-desktop-hub
     handle_agent_state_tasks(handler, checkpoint_payload)
     assert handler.response[0] == 200
     handle_agent_state_tasks(handler, checkpoint_payload)
@@ -575,6 +578,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
         "expected_criteria": list(criteria),
         "idempotency_key": "http-resume-bound-session",
     }
+<<<<<<< HEAD
     handle_agent_state_tasks(handler, {
         "action": "resume", "root": root, "task_id": task.task_id,
         "idempotency_key": "http-resume-missing-binding",
@@ -583,6 +587,8 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
     assert tasks.get(task.task_id).status is TaskStatus.WAITING
     handle_agent_state_tasks(handler, {**resume_payload, "idempotency_key": ""})
     assert handler.response[0] == 409
+=======
+>>>>>>> origin/feat/native-desktop-hub
     handler.response = None
     handle_agent_state_tasks(handler, {**resume_payload, "expected_root": str(tmp_path.parent)})
     assert handler.response[0] == 409
@@ -645,11 +651,15 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
         "task_id": task.task_id,
         "status": "cancelled",
         "reason": "cancelled by OpenCode goal command",
+<<<<<<< HEAD
         "expected_root": root,
+=======
+>>>>>>> origin/feat/native-desktop-hub
         "idempotency_key": "goal-cancel-http-test",
         "expected_binding": {"goal": goal, "session_id": "wrong-session"},
         "expected_criteria": list(criteria),
     }
+<<<<<<< HEAD
     unbound_payload = {
         key: value for key, value in payload.items()
         if key not in {"expected_binding", "expected_criteria"}
@@ -665,6 +675,8 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
     handle_agent_state_tasks(handler, unkeyed_payload)
     assert handler.response[0] == 409
     assert tasks.get(task.task_id).status is TaskStatus.PLANNED
+=======
+>>>>>>> origin/feat/native-desktop-hub
     handle_agent_state_tasks(handler, payload)
     assert handler.response[0] == 409
     assert handler.response[1]["error_code"] == "task_binding_conflict"

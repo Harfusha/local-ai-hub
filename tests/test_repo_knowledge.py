@@ -320,6 +320,73 @@ def test_portable_task_handoff_uses_fresh_attempt_without_local_state(tmp_path):
         build_task_handoff(store, {**task, "checkpoint": {**task["checkpoint"], "affected_paths": ["../outside"]}})
 
 
+@pytest.mark.parametrize("existing_policy_copies", [0, 1, 2])
+@pytest.mark.parametrize("edit_constraints", [False, True], ids=["unchanged", "user-edited"])
+def test_handoff_resume_policy_stays_unique_through_reexports(tmp_path, existing_policy_copies, edit_constraints):
+    from local_ai_hub.repo_task_handoff import (
+        build_task_handoff, preview_handoff_resume, validate_resume_creation,
+    )
+
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    policy = (
+        "Revalidate current source, requirements and all acceptance criteria; "
+        "no historical receipt is valid for this attempt."
+    )
+    # Repeated user constraints are still caller-owned content. Only the exact
+    # synthetic resume policy may be deduplicated, keeping its first position.
+    initial_constraints = ["Preserve the public API", *([policy] * existing_policy_copies),
+                           "Keep existing data", "Preserve the public API"]
+    expected = ["Preserve the public API", *([policy] if existing_policy_copies else []),
+                "Keep existing data", "Preserve the public API"]
+    if not existing_policy_copies:
+        expected.append(policy)
+    task = {
+        "task_id": "original-task", "repo_root": str(root), "status": "blocked",
+        "contract": {"goal": "Continue the implementation", "constraints": initial_constraints},
+        "checkpoint": {},
+    }
+    record = build_task_handoff(store, task)
+    _save(store, record, key="original-handoff")
+    handoff_id = record["id"]
+
+    for cycle in range(3):
+        before = store.get("handoff", handoff_id, verify_sources=False)
+        preview = preview_handoff_resume(store, handoff_id)
+        assert preview["resume_allowed"] is True
+        assert preview["contract"]["constraints"] == expected
+        assert preview["contract"]["constraints"].count(policy) == 1
+        assert store.get("handoff", handoff_id, verify_sources=False) == before
+        if cycle == 2:
+            break
+
+        attempt_id = f"resumed-attempt-{cycle}"
+        lineage = validate_resume_creation({
+            "root": str(root), "repo_root": str(root), "task_id": attempt_id,
+            "contract": preview["contract"],
+            "handoff_resume": {"handoff_id": handoff_id, "revision": preview["revision"],
+                               "preview_digest": preview["preview_digest"]},
+        })
+        # Cover the ordinary round trip and a real constraint edit, which
+        # prevents the exporter's unchanged-contract shortcut.
+        if edit_constraints:
+            expected = [*expected, f"Retain the requirement discovered in attempt {cycle}"]
+        resumed = {
+            "task_id": attempt_id, "repo_root": str(root), "status": "planned",
+            "contract": {**preview["contract"], "constraints": expected},
+            "checkpoint": {"state_data": {"_portable_attempt": lineage}},
+        }
+        exported = build_task_handoff(store, resumed)
+        assert exported["id"] == handoff_id
+        expected_export = expected if edit_constraints else before["record"]["payload"]["contract"]["constraints"]
+        assert exported["payload"]["contract"]["constraints"] == expected_export
+        assert exported["payload"]["previous_attempt"] == {
+            "attempt_id": attempt_id, "parent_revision": preview["revision"],
+        }
+        _save(store, exported, expected=preview["revision"], key=f"reexport-{cycle}")
+
+
 def test_knowledge_query_operation_contract_agrees_with_service(tmp_path):
     from local_ai_hub.operation_contracts import operation_input_schema, validate_operation_arguments
     from local_ai_hub.http_route_registry import select_http_routes

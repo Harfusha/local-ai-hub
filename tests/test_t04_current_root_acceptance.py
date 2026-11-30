@@ -26,6 +26,7 @@ def _live_api_resources(tmp_path, monkeypatch):
     try:
         config = tmp_path / "config.toml"
         config.write_text(
+            '[local_ai_hub]\nconfig_schema_version = 1\n\n'
             f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
             f'state_dir = "{(tmp_path / "state").as_posix()}"\n',
             encoding="utf-8",
@@ -74,23 +75,31 @@ def test_resolve_imports_get_and_post_share_auto_default(live_api):
     assert calls == [(root, ["Thing"], "auto"), (root, ["Thing"], "auto")]
 
 
-def test_unsupported_chat_completions_rejects_valid_payload(live_api):
+def test_chat_completions_rejects_unconfigured_model(live_api):
     _app, client = live_api
-    result = client.post("/api/chat/completions", {"messages": [{"role": "user", "content": "hello"}]})
+    result = client.post("/api/chat/completions", {
+        "model": "not-configured",
+        "messages": [{"role": "user", "content": "hello"}],
+    })
     assert result["success"] is False
-    assert result["status_code"] == 404
-    assert "messages" not in result["error"]
+    assert result["status_code"] == 400
+    assert "model" in result["error"]
 
 
-@pytest.mark.parametrize("messages", ["not-a-list", [], [{}] * 129])
-def test_unsupported_chat_completions_invalid_payloads_reach_404(live_api, messages):
-    _app, client = live_api
-    result = client.post("/api/chat/completions", {"messages": messages})
+@pytest.mark.parametrize("messages", ["not-a-list", [], [{}] * 513])
+def test_chat_completions_rejects_invalid_messages(live_api, messages):
+    app, client = live_api
+    app.config["models"]["general"] = "qwen2.5-coder:7b"
+    result = client.post("/api/chat/completions", {
+        "model": "qwen2.5-coder:7b",
+        "messages": messages,
+    })
     assert result["success"] is False
-    assert result["status_code"] == 404
+    assert result["status_code"] == 400
+    assert "messages" in result["error"]
 
 
-def test_unsupported_chat_completions_rejects_large_declared_body_before_reading(live_api):
+def test_chat_completions_rejects_oversized_declared_body_before_reading(live_api):
     _app, client = live_api
     target = urlsplit(client.base_url)
     assert target.hostname is not None
@@ -100,10 +109,10 @@ def test_unsupported_chat_completions_rejects_large_declared_body_before_reading
     try:
         connection.putrequest("POST", "/api/chat/completions")
         connection.putheader("Content-Type", "application/json")
-        connection.putheader("Content-Length", "1000001")
+        connection.putheader("Content-Length", str(16 * 1024 * 1024 + 1))
         connection.endheaders()
         response = connection.getresponse()
-        assert response.status == 404
+        assert response.status == 413
         response.read()
     finally:
         connection.close()
@@ -114,6 +123,7 @@ def test_client_list_tasks_serializes_query_and_preserves_positional_args(tmp_pa
 
     config = tmp_path / "config.toml"
     config.write_text(
+        "[local_ai_hub]\nconfig_schema_version=1\n\n"
         f"[server]\nport=39123\nstate_dir='{(tmp_path / 'state').as_posix()}'\n",
         encoding="utf-8",
     )

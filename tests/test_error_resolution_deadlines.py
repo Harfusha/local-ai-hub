@@ -4,7 +4,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-from local_ai_hub import telemetry
+from local_ai_hub import telemetry, telemetry_writer
 
 
 def test_resolution_deadline_rolls_back_an_already_updated_error(tmp_path, monkeypatch):
@@ -16,14 +16,14 @@ def test_resolution_deadline_rolls_back_an_already_updated_error(tmp_path, monke
             con.execute("CREATE TRIGGER delay_resolution AFTER UPDATE OF success ON events "
                         "BEGIN SELECT resolution_delay(); END")
             con.commit()
-        connect = telemetry.connect_sqlite
+        connect = telemetry_writer.connect_sqlite
 
         def slow_resolution_connection(*args, **kwargs):
             con = connect(*args, **kwargs)
             con.create_function("resolution_delay", 0, lambda: time.sleep(0.08))
             return con
 
-        monkeypatch.setattr(telemetry, "connect_sqlite", slow_resolution_connection)
+        monkeypatch.setattr(telemetry_writer, "connect_sqlite", slow_resolution_connection)
         result = store.resolve_errors(timeout_seconds=0.03)
         assert result["success"] is False
         assert result["retryable"] is True

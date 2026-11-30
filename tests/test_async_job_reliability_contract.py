@@ -92,7 +92,7 @@ def _cancel_delayed_dispatch(manager: AsyncJobManager, job_id: str) -> None:
 
 def test_retention_indexes_are_added_to_an_existing_queue(manager_factory) -> None:
     manager = manager_factory(lambda *_: {"success": True})
-    index_names = {"idx_async_jobs_terminal_expiry", "idx_async_jobs_tombstone_purge"}
+    index_names = {"idx_async_jobs_terminal_expiry", "idx_async_jobs_tombstone_purge", "idx_async_jobs_root_created"}
     now = time.time()
     with closing(manager._connect()) as con:
         for name in index_names:
@@ -1113,6 +1113,33 @@ def test_async_job_status_maps_missing_and_expired_results(
     assert sent[0][0] == expected_status
     assert sent[0][1]["status_code"] == expected_status
     assert sent[0][1]["terminal"] is True
+
+
+def test_async_job_inventory_http_action_forwards_root_and_filters(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import http_server
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+    response = {"success": True, "async_jobs": [], "has_more": False, "next_offset": None, "total": 0}
+    handler = object.__new__(http_server.Handler)
+    handler.headers = {}
+    sent: list[tuple[int, Any]] = []
+    handler._send = lambda status, payload: sent.append((status, payload))
+    jobs = SimpleNamespace(inventory=lambda root, **kwargs: calls.append((root, kwargs)) or response)
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=jobs))
+
+    handler._handle_post_async_jobs({
+        "action": "inventory", "root": "C:/repo", "state": "failed", "job_action": "reason",
+        "since_seconds": 86400, "limit": 25, "offset": 50,
+        "sort": "updated_at", "descending": False,
+    })
+
+    assert calls == [("C:/repo", {
+        "state": "failed", "action": "reason", "since_seconds": 86400,
+        "limit": 25, "offset": 50, "sort": "updated_at", "descending": False,
+    })]
+    assert sent == [(200, response)]
 
 
 def test_async_job_submit_maps_retryable_queue_rejection_to_429(monkeypatch) -> None:

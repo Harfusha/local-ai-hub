@@ -123,15 +123,6 @@ def test_trace_store_purge_removes_all_sessions_and_events(tmp_path):
     assert store.stats()["events"] == 0
 
 
-def test_dashboard_warns_before_capture_and_exposes_purge_and_redacted_export():
-    from local_ai_hub.dashboard import DASHBOARD_HTML
-
-    assert "window.confirm(" in DASHBOARD_HTML
-    assert "detailedTelemetryToggle" in DASHBOARD_HTML
-    assert "purgeDebugTracesBtn" in DASHBOARD_HTML
-    assert "data-trace-export" in DASHBOARD_HTML
-
-
 def test_debug_trace_export_http_is_bounded_and_redacted(tmp_path, monkeypatch):
     store = DebugTraceStore(_config(tmp_path))
     trace_id = store.start(kind="api_request", action="/api/reason")
@@ -435,6 +426,20 @@ def test_trace_detail_since_seq_and_list_filters_are_bounded(tmp_path):
     assert listed["items"][0]["trace_id"] == second
 
 
+def test_trace_list_filters_exact_request_id(tmp_path):
+    store = DebugTraceStore(_config(tmp_path))
+    matching = store.start(kind="api_request", action="/api/reason")
+    other = store.start(kind="api_request", action="/api/complete")
+    store.link(matching, request_id="req-match")
+    store.link(other, request_id="req-other")
+
+    listed = store.list(request_id="req-match")
+
+    assert listed["total"] == 1
+    assert [item["trace_id"] for item in listed["items"]] == [matching]
+    assert listed["items"][0]["request_id"] == "req-match"
+
+
 def test_trace_detail_pages_in_sequence_order_with_stable_cursor(tmp_path):
     from local_ai_hub.json_utils import dumps as json_dumps
 
@@ -598,6 +603,57 @@ def test_debug_trace_list_route_handles_sqlite_oversized_offset(tmp_path, monkey
     )]
 
 
+def test_debug_trace_list_route_filters_request_id(tmp_path, monkeypatch):
+    store = DebugTraceStore(_config(tmp_path))
+    matching = store.start(kind="api_request", action="/api/reason")
+    other = store.start(kind="api_request", action="/api/complete")
+    store.link(matching, request_id="req-match")
+    store.link(other, request_id="req-other")
+    app = type("App", (), {"debug_traces": store, "config": {"telemetry": {"mode": "full"}}})()
+    monkeypatch.setattr(http_server, "APP", app)
+
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = "/api/debug-traces?request_id=req-match"
+    handler.headers = {}
+    handler.command = "GET"
+    handler._begin_trace = lambda path: None
+    handler._require_authorized = lambda: True
+    handler._authorization_succeeded = True
+    handler._authorize_admin_action = lambda action: action == "debug_traces.list"
+    handler._reconcile_debug_trace = lambda item: None
+    responses = []
+    handler._send = lambda status, data: responses.append((status, data))
+
+    handler.do_GET()
+
+    assert responses[0][0] == 200
+    assert responses[0][1]["total"] == 1
+    assert [item["trace_id"] for item in responses[0][1]["items"]] == [matching]
+
+
+def test_debug_trace_list_route_rejects_oversized_request_id(tmp_path, monkeypatch):
+    store = DebugTraceStore(_config(tmp_path))
+    app = type("App", (), {"debug_traces": store, "config": {"telemetry": {"mode": "full"}}})()
+    monkeypatch.setattr(http_server, "APP", app)
+
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = "/api/debug-traces?request_id=" + "x" * 161
+    handler.headers = {}
+    handler.command = "GET"
+    handler._begin_trace = lambda path: None
+    handler._require_authorized = lambda: True
+    handler._authorization_succeeded = True
+    handler._authorize_admin_action = lambda action: action == "debug_traces.list"
+    responses = []
+    handler._send = lambda status, data: responses.append((status, data))
+
+    handler.do_GET()
+
+    assert responses[0][0] == 400
+    assert responses[0][1]["terminal"] is True
+    assert responses[0][1]["retryable"] is False
+
+
 @pytest.mark.parametrize("since_seq", [2**63 - 1, 2**63, 2**100])
 def test_trace_detail_clamps_forward_cursor_to_sqlite_integer_range(tmp_path, since_seq):
     store = DebugTraceStore(_config(tmp_path))
@@ -704,20 +760,6 @@ def test_recover_incomplete_traces_marks_previous_processes_interrupted(tmp_path
     assert store.detail(queued)["session"]["state"] == "failed"
     assert store.detail(running)["session"]["error"] == "hub restarted"
     assert store.detail(running)["terminal"] is True
-
-
-def test_dashboard_and_favicon_are_monitor_paths():
-    from local_ai_hub.http_server import MONITOR_PATHS
-    from local_ai_hub.dashboard import DASHBOARD_HTML
-
-    assert "/dashboard" in MONITOR_PATHS
-    assert "/favicon.ico" in MONITOR_PATHS
-    assert 'id="tracePrivacyNotice"' in DASHBOARD_HTML
-    assert "Detailed capture is off by default" in DASHBOARD_HTML
-    assert "Full inputs and outputs are captured only when enabled" in DASHBOARD_HTML
-    assert "with local access only and a separate local retention policy" in DASHBOARD_HTML
-    assert "data-trace-reveal" not in DASHBOARD_HTML
-    assert "Obsah zkrácen limitem trace úložiště" in DASHBOARD_HTML
 
 
 def test_event_count_and_session_text_caps_evict_whole_trace(tmp_path):
@@ -1249,3 +1291,10 @@ def test_trace_detail_clamps_forward_cursor_without_replaying_events(tmp_path, s
     assert detail["first_retained_seq"] == 1
     assert detail["next_seq"] == min(since_seq, 2**63 - 1)
     assert detail["events"] == []
+
+
+def test_removed_browser_paths_are_not_monitor_paths():
+    from local_ai_hub.http_server import MONITOR_PATHS
+
+    assert "/dashboard" not in MONITOR_PATHS
+    assert "/favicon.ico" not in MONITOR_PATHS

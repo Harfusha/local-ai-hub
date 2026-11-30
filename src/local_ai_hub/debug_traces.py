@@ -138,7 +138,7 @@ _TRACE_DETAIL_MAX_BYTES = 128 * 1024 * 1024
 
 
 class DebugTraceStore:
-    """Bounded, dashboard-only execution traces kept apart from telemetry."""
+    """Bounded, desktop-only execution traces kept apart from telemetry."""
 
     TERMINAL_STATES = {"done", "failed", "cancelled", "expired"}
     JSON_FIELDS = {"request", "effective_payload", "response"}
@@ -1141,23 +1141,41 @@ class DebugTraceStore:
     def list(
         self,
         *,
+        request_id: str = "",
         kind: str = "",
         state: str = "",
         agent: str = "",
         model: str = "",
         action: str = "",
         min_duration_ms: int = 0,
+        query: str = "",
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
         limit = min(self.max_list_limit, max(1, int(limit)))
         offset = max(0, int(offset))
         min_duration_ms = min(86_400_000, max(0, int(min_duration_ms)))
+        if not isinstance(query, str) or len(query) > 160 or "\x00" in query:
+            return {"success": False, "error": "trace query must be a string of at most 160 characters", "terminal": True, "retryable": False}
+        query = query.strip()
         where: list[str] = []
         values: list[Any] = []
-        for column, value in (("kind", kind), ("state", state), ("agent", agent), ("model", model), ("action", action)):
+        for column, value in (("request_id", request_id), ("kind", kind), ("state", state), ("agent", agent), ("model", model), ("action", action)):
             if value:
                 where.append(f"{column}=?"); values.append(str(value))
+        if query:
+            project_source = """COALESCE(
+                NULLIF(TRIM((SELECT chunk_text FROM trace_content_chunks c WHERE c.trace_id=traces.trace_id AND c.content_field='project_label' AND c.event_seq=0 AND c.chunk_index=0)), ''),
+                CASE WHEN json_valid(request_json) THEN COALESCE(NULLIF(TRIM(json_extract(request_json, '$.project')), ''), NULLIF(TRIM(json_extract(request_json, '$.workspace')), ''), NULLIF(TRIM(json_extract(request_json, '$.root')), ''), NULLIF(TRIM(json_extract(request_json, '$.repo_root')), '')) END,
+                CASE WHEN json_valid(effective_payload_json) THEN COALESCE(NULLIF(TRIM(json_extract(effective_payload_json, '$.project')), ''), NULLIF(TRIM(json_extract(effective_payload_json, '$.workspace')), ''), NULLIF(TRIM(json_extract(effective_payload_json, '$.root')), ''), NULLIF(TRIM(json_extract(effective_payload_json, '$.repo_root')), '')) END,
+                ''
+            )"""
+            fields = (
+                "trace_id", "request_id", "kind", "agent", "model", "action", "source", "error",
+                f"_trace_compact_project({project_source})",
+            )
+            where.append("(" + " OR ".join(f"instr(lower(COALESCE({field}, '')), lower(?)) > 0" for field in fields) + ")")
+            values.extend([query] * len(fields))
         duration_sql = "MAX(0, CAST((COALESCE(NULLIF(finished_at, 0), updated_at) - created_at) * 1000 AS INTEGER))"
         if min_duration_ms:
             where.append(f"{duration_sql}>=?"); values.append(min_duration_ms)
@@ -1165,6 +1183,7 @@ class DebugTraceStore:
         try:
             with closing(self._connect()) as con:
                 con.row_factory = sqlite3.Row
+                con.create_function("_trace_compact_project", 1, _compact_project_label, deterministic=True)
                 total = int(con.execute(f"SELECT COUNT(*) FROM traces{clause}", values).fetchone()[0])
                 if offset >= total:
                     # Past-end pages are empty; avoid binding oversized offsets to SQLite.

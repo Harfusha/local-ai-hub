@@ -8,12 +8,17 @@ import types
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 import tools
 import tools.hubctl as hubctl
 import pytest
+<<<<<<< HEAD
 from local_ai_hub.repo_agent_state import ensure_agent_os_layout
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_tasks import build_project_task_record
+=======
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def _invoke(monkeypatch, *args: str) -> int:
@@ -29,6 +34,7 @@ def test_hubctl_status_dispatch_reports_offline(monkeypatch, capsys):
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
 
 
+<<<<<<< HEAD
 def test_hubctl_plans_reports_transport_failure_instead_of_empty_plan_list(monkeypatch, capsys, tmp_path):
     class OfflineClient:
         def list_plans(self, **_kwargs):
@@ -64,6 +70,8 @@ def test_hubctl_plan_get_preserves_transport_failure_as_json(monkeypatch, capsys
     assert json.loads(capsys.readouterr().out) == failure
 
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 def test_hubctl_rejects_removed_legacy_migration_flags(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [
         "hubctl.py", "knowledge", "catalog", "--root", str(Path.cwd()),
@@ -77,6 +85,7 @@ def test_hubctl_rejects_removed_legacy_migration_flags(monkeypatch, capsys):
     assert "unrecognized arguments" in capsys.readouterr().err
 
 
+<<<<<<< HEAD
 @pytest.mark.parametrize("removed_command", ["legacy-memory-batch", "legacy-incident-batch"])
 def test_hubctl_rejects_removed_legacy_batch_commands(monkeypatch, capsys, removed_command):
     monkeypatch.setattr(sys, "argv", [
@@ -154,6 +163,8 @@ def test_hubctl_projection_rebuild_publishes_canonical_task_to_sqlite(monkeypatc
     ).stdout.strip() == initial_head
 
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 def test_hubctl_start_dispatch_calls_start_and_reports_result(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(hubctl, "start", lambda: calls.append("start") or True)
@@ -196,14 +207,10 @@ def test_hubctl_watch_dispatch_calls_monitor_and_returns_status(monkeypatch):
     assert Path(calls[0][1]) == hubctl.ROOT / "tools" / "monitor.py"
 
 
-def test_hubctl_dashboard_dispatch_prints_client_url(monkeypatch, capsys):
-    class Client:
-        base_url = "http://127.0.0.1:11436"
-
-    monkeypatch.setattr(hubctl, "client", lambda: Client())
-
-    assert _invoke(monkeypatch, "dashboard") == 0
-    assert capsys.readouterr().out.strip() == "http://127.0.0.1:11436/dashboard"
+def test_hubctl_rejects_retired_dashboard_action(monkeypatch):
+    with pytest.raises(SystemExit) as exc:
+        _invoke(monkeypatch, "dashboard")
+    assert exc.value.code == 2
 
 
 def test_hubctl_service_status_dispatch_reads_status_file(monkeypatch, tmp_path, capsys):

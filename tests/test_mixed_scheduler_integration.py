@@ -470,6 +470,7 @@ def test_capacity_deferred_model_does_not_block_admitted_active_model_job(tmp_pa
     with scheduler._cond:
         scheduler._gpu_prepare_in_progress = True
         scheduler._active_model = "resident"
+        scheduler._model_vram_bytes["resident"] = 4 * 1024**3
         scheduler._model_vram_bytes["too-large"] = 9 * 1024**3
         scheduler._pending.extend([deferred, admitted])
         scheduler._job_id = 2

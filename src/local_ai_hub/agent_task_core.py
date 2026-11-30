@@ -583,6 +583,7 @@ class TaskCoreMixin:
         *,
         offset: int = 0,
         repo_root: str | None = None,
+        include_counts: bool = False,
     ) -> TaskPage:
         if not self._db_path_available():
             return TaskPage()
@@ -624,8 +625,29 @@ class TaskCoreMixin:
             normalized_fields = tuple(self._normalize_search_text(value) for value in fields)
             return all(any(term in value for value in normalized_fields) for term in query_terms)
 
-        def _fetch_tasks() -> tuple[list[Any], bool]:
+        def _fetch_tasks() -> tuple[list[Any], bool, tuple[int, int] | None]:
             with closing(connect_sqlite(self.state_store.db_path)) as con:
+                counts = None
+                if include_counts:
+                    con.execute("BEGIN")
+                    scope_clauses: list[str] = []
+                    scope_params: list[Any] = []
+                    if canonical_root is not None:
+                        scope_clauses.append(
+                            "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
+                            "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
+                            "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
+                            "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?) "
+                            "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
+                        )
+                        scope_params.extend((canonical_project_id, canonical_worktree_id, canonical_snapshot_id))
+                    scope_where = (" WHERE " + " AND ".join(scope_clauses)) if scope_clauses else ""
+                    row = con.execute(
+                        "SELECT COUNT(1), COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) "
+                        f"FROM agent_tasks_projection{scope_where}",
+                        [TaskStatus.ACTIVE.value, *scope_params],
+                    ).fetchone()
+                    counts = (int(row[0]), int(row[1])) if row else (0, 0)
                 where_clauses: list[str] = []
                 params: list[Any] = []
                 if status is not None:
@@ -668,7 +690,7 @@ class TaskCoreMixin:
                 """
                 if not query_terms:
                     cur = con.execute(sql + " LIMIT ? OFFSET ?", (*params, page_size, page_offset))
-                    return cur.fetchall(), False
+                    return cur.fetchall(), False, counts
 
                 scan_count = con.execute(
                     f"SELECT COUNT(1) FROM agent_tasks_projection {scan_where_sql}", scan_params
@@ -702,12 +724,16 @@ class TaskCoreMixin:
                             continue
                         matched.append(row)
                         if len(matched) >= page_size:
-                            return matched, False
-                return matched, query_truncated
+                            return matched, False, counts
+                return matched, query_truncated, counts
 
-        rows, query_truncated = retry_busy(_fetch_tasks, retries=5, base_delay_seconds=0.02)
+        rows, query_truncated, counts = retry_busy(_fetch_tasks, retries=5, base_delay_seconds=0.02)
         tasks = [self._row_to_state(row) for row in rows]
-        return TaskPage(tuple(tasks[:page_size]), query_truncated=query_truncated)
+        return TaskPage(
+            tuple(tasks[:page_size]), query_truncated=query_truncated,
+            total_count=counts[0] if counts is not None else None,
+            active_count=counts[1] if counts is not None else None,
+        )
 
     def count(self, status: TaskStatus | None = None, *, include_stale: bool = True, repo_root: str | None = None) -> int:
         if not self._db_path_available():

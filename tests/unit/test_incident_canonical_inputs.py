@@ -318,3 +318,20 @@ def test_http_incident_find_requires_exact_scope_and_bounded_inputs():
         except http_server.RequestBodyError:
             continue
         raise AssertionError(f"invalid incident find payload was accepted: {payload}")
+
+
+def test_http_incident_list_has_exact_scope_and_no_search_query():
+    valid = {"action": "inventory", "root": ".", "limit": 25}
+    http_server.Handler._validate_payload("/api/agent-state/incidents", valid)
+    for payload in (
+        {**valid, "query": "timeout"},
+        {key: value for key, value in valid.items() if key != "root"},
+        {**valid, "root": "repo\x00bad"},
+        {**valid, "limit": True},
+        {**valid, "limit": 101},
+    ):
+        try:
+            http_server.Handler._validate_payload("/api/agent-state/incidents", payload)
+        except http_server.RequestBodyError:
+            continue
+        raise AssertionError(f"invalid incident list payload was accepted: {payload}")

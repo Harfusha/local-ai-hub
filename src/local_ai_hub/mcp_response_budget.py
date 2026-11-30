@@ -554,13 +554,17 @@ def _validate_context_pack_inputs(
             return services_module._context_input_error(f"{name} must be integer")
         if value < 0:
             return services_module._context_input_error(f"{name} must be non-negative")
+<<<<<<< HEAD
+=======
+    if max_tokens and token_budget and max_tokens != token_budget:
+        return services_module._context_input_error("max_tokens and token_budget must match")
+>>>>>>> origin/feat/native-desktop-hub
     if not isinstance(include_diagnostics, bool):
         return services_module._context_input_error("include_diagnostics must be boolean")
     guarded_requested = (
         guarded or bool(task_id.strip()) or bool(phase.strip()) or bool(session_id.strip())
         or bool(str(clone_id).strip()) or bool(str(worktree_id).strip()) or bool(str(branch).strip())
         or bool(str(repository_id).strip()) or bool(str(repository_revision).strip()) or include_diagnostics
-        or changed_paths is not None or focus is not None
     )
     guarded_only_values = (
         focus is not None or bool(preload_profile) or changed_paths is not None or base != "HEAD"

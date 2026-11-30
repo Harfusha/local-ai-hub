@@ -94,7 +94,7 @@ def test_rag_index_failure_http_status_matches_retryability() -> None:
 
 
 def test_mcp_rag_search_clamps_top_k_and_uses_root_workspace_default(monkeypatch: Any, tmp_path: Any) -> None:
-    response = {"success": True, "results": [{"path": "guide.md", "score": 0.91, "text": "match"}]}
+    response = {"success": True, "results": [{"path": "guide.md", "text": "match"}]}
     backend = _Backend(response)
     _enable_rag(monkeypatch, backend)
 
@@ -110,6 +110,7 @@ def test_mcp_rag_search_clamps_top_k_and_uses_root_workspace_default(monkeypatch
     ]
     _assert_response_fields(result, response)
     assert result["success"] is True
+    assert "score" not in result["results"][0]
 
 
 def test_mcp_rag_list_returns_available_workspace_records(monkeypatch: Any) -> None:

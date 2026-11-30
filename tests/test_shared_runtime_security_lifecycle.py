@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import subprocess
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import http_server, process_utils
+from local_ai_hub import http_post_agent_state, http_server, process_utils
 
 
 def _handler(headers: dict[str, str], *, method: str = "GET", path: str = "/api/status"):
@@ -1472,13 +1473,13 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
     list_calls = []
     count_calls = []
 
-    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None):
+    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False):
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
-            "repo_root": repo_root,
+            "repo_root": repo_root, "include_counts": include_counts,
         })
-        return http_server.TaskPage()
+        return http_server.TaskPage(total_count=0, active_count=0)
 
     def count_tasks(status=None, **kwargs):
         count_calls.append(status)
@@ -1510,9 +1511,9 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
     assert list_calls == [{
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
-        "repo_root": canonical_root,
+        "repo_root": canonical_root, "include_counts": True,
     }]
-    assert count_calls == [None, http_server.TaskStatus.ACTIVE, None, http_server.TaskStatus.ACTIVE]
+    assert count_calls == [None, http_server.TaskStatus.ACTIVE]
     assert responses[0][1]["total_count"] == 0
     assert responses[0][1]["active_count"] == 0
     assert responses[0][1]["offset"] == 3
@@ -1986,7 +1987,8 @@ def test_config_route_exposes_file_labels_without_host_paths(monkeypatch, tmp_pa
     override_path = tmp_path / "private" / "runtime-overrides.toml"
     app = SimpleNamespace(
         config={
-            "security": {},
+            "security": {"api_token": "model-view-secret-fixture"},
+            "models": {"general": "local-7b"},
             "_config_path": str(config_path),
             "_runtime_override_path": str(override_path),
         },
@@ -1996,24 +1998,67 @@ def test_config_route_exposes_file_labels_without_host_paths(monkeypatch, tmp_pa
 
     assert responses[0][0] == 200
     payload = responses[0][1]
-    assert "api_token" not in payload["config"]["security"]
+    assert payload["config"]["security"]["api_token"] == "[REDACTED]"
+    assert payload["config"]["models"]["general"] == "local-7b"
+    assert "model-view-secret-fixture" not in str(payload)
     assert payload["config_path"] == "hub.toml"
     assert payload["runtime_override_path"] == "runtime-overrides.toml"
     assert str(tmp_path) not in str(payload)
+    assert payload["settings_provenance"] == {"available": False, "entries": []}
+
+
+def test_config_route_reports_safe_setting_defaults_effective_values_and_sources(monkeypatch, tmp_path):
+    from local_ai_hub import http_server
+
+    defaults = tmp_path / "defaults.toml"
+    user = tmp_path / "hub.toml"
+    runtime = tmp_path / "runtime.toml"
+    defaults.write_text(
+        '[hardware]\nprofile = "auto"\n[features]\ntasks = true\n'
+        '[telemetry]\nmode = "minimal"\n', encoding="utf-8",
+    )
+    user.write_text('[features]\ntasks = false\n', encoding="utf-8")
+    runtime.write_text('[hardware]\nprofile = "high"\n', encoding="utf-8")
+    app = SimpleNamespace(config={
+        "hardware": {"profile": "high"},
+        "features": {"tasks": False},
+        "telemetry": {"mode": "minimal"},
+        "_defaults_path": str(defaults), "_config_path": str(user),
+        "_runtime_override_path": str(runtime),
+    }, recovery=None)
+    responses = _dispatch_get(monkeypatch, "/api/config", app)
+
+    assert responses[0][0] == 200
+    entries = {row["key"]: row for row in responses[0][1]["settings_provenance"]["entries"]}
+    assert entries["hardware.profile"] == {
+        "key": "hardware.profile", "default": "auto", "effective": "high",
+        "source": "runtime overrides",
+    }
+    assert entries["features.tasks"] == {
+        "key": "features.tasks", "default": True, "effective": False,
+        "source": "user config",
+    }
+    assert entries["telemetry.mode"]["source"] == "defaults"
+    assert len(responses[0][1]["settings_provenance"]["revision"]) == 64
+    assert responses[0][1]["config"]["_defaults_path"] == "defaults.toml"
+    assert app.config["_defaults_path"] == str(defaults)
+    assert str(tmp_path) not in str(responses[0][1])
 
 
 def test_config_update_reset_exposes_file_label_without_host_path(monkeypatch, tmp_path):
     app = SimpleNamespace(
         config={
             "security": {},
-            "features": {"dashboard": True},
+            "features": {"status": True},
             "_config_path": str(tmp_path / "hub.toml"),
         },
         recovery=None,
     )
     override_path = tmp_path / "private" / "runtime-overrides.toml"
     monkeypatch.setattr(http_server, "save_runtime_overrides", lambda *args, **kwargs: override_path)
-    responses = _dispatch_post(monkeypatch, "/api/config/update", {"action": "reset"}, app)
+    responses = _dispatch_post(monkeypatch, "/api/config/update", {
+        "action": "reset", "expected_revision": hashlib.sha256(b"").hexdigest(),
+    }, app)
 
     assert responses[0][0] == 200
     assert responses[0][1]["runtime_override_path"] == "runtime-overrides.toml"
@@ -2036,7 +2081,7 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     responses = _dispatch_post(
         monkeypatch,
         "/api/config/update",
-        {"settings": {"features.dashboard": False}},
+        {"settings": {"features.status": False}, "expected_revision": hashlib.sha256(b"").hexdigest()},
         app,
     )
 
@@ -2047,6 +2092,42 @@ def test_config_update_error_does_not_disclose_host_path(monkeypatch, tmp_path):
     assert private_path not in str(log_calls)
     assert log_calls[0][0][0] == "config update rejected stage=%s error_type=%s"
     assert log_calls[0][0][-1] == "OSError"
+
+
+def test_config_update_reports_stale_revision_as_retryable_conflict(monkeypatch, tmp_path):
+    app = SimpleNamespace(
+        config={"security": {}, "_config_path": str(tmp_path / "hub.toml")},
+        recovery=None,
+    )
+    monkeypatch.setattr(
+        http_server, "save_runtime_overrides",
+        lambda *args, **kwargs: (_ for _ in ()).throw(http_server.RuntimeOverrideConflict("private path")),
+    )
+    response = _dispatch_post(monkeypatch, "/api/config/update", {
+        "settings": {"features.status": False},
+        "expected_revision": hashlib.sha256(b"").hexdigest(),
+    }, app)[0]
+
+    assert response[0] == 409
+    assert response[1]["error_code"] == "revision_conflict"
+    assert response[1]["terminal"] is False
+    assert response[1]["retryable"] is True
+    assert "private path" not in str(response[1])
+
+
+def test_config_update_rejects_malformed_revision(monkeypatch, tmp_path):
+    app = SimpleNamespace(config={"security": {}, "_config_path": str(tmp_path / "hub.toml")}, recovery=None)
+    writes = []
+    monkeypatch.setattr(http_server, "save_runtime_overrides", lambda *args, **kwargs: writes.append(args))
+
+    response = _dispatch_post(monkeypatch, "/api/config/update", {
+        "settings": {"features.status": False},
+        "expected_revision": "not-a-revision",
+    }, app)[0]
+
+    assert response[0] == 400
+    assert response[1]["error_code"] == "revision_invalid"
+    assert writes == []
 
 
 @pytest.mark.parametrize(("path", "expected_status"), [
@@ -2202,13 +2283,9 @@ def test_authenticated_learning_route_dispatches_candidate_mutation(monkeypatch)
 
 
 def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatch, tmp_path):
-    token = "incident-token-long"
     calls = []
     incidents = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
-        find_negative_knowledge=lambda query, limit, *, root: calls.append(
-            (query, limit, root)
-        ) or [],
     )
     app = SimpleNamespace(
         config={
@@ -2218,6 +2295,11 @@ def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatc
         },
         agent_incidents=incidents,
         recovery=None,
+    )
+    monkeypatch.setattr(
+        http_post_agent_state,
+        "_canonical_project_incidents",
+        lambda root, query="", limit=100: calls.append((query, limit, root)) or [],
     )
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     responses = _dispatch_post(
@@ -2229,8 +2311,7 @@ def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatc
     )
 
     assert responses[0][0] == 200
-    assert calls and calls[0][0] == "TimeoutError"
-    assert calls[0] == ("TimeoutError", 100, str(tmp_path.resolve()))
+    assert calls == [("TimeoutError", 100, str(tmp_path.resolve()))]
 
 
 def test_debug_trace_keeps_user_facing_error_but_not_internal_exception_text(monkeypatch):

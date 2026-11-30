@@ -322,13 +322,15 @@ def test_caller_pagination_fields_are_preserved_in_both_output_modes(enabled):
     assert project_agent_response(distinct, enabled=enabled)["observed_match_count"] == 20
 
 
-def test_wire_budget_is_hidden_when_diagnostics_are_disabled():
+def test_wire_budget_is_preserved_without_diagnostic_details():
     from local_ai_hub.agent_diagnostics import project_agent_response
 
     result = {"response_budget": {"requested_tokens": 500, "returned_tokens": 100,
                                   "original_tokens": 2000, "truncated": True}}
     normal = project_agent_response(result, enabled=False)
-    assert "response_budget" not in normal
+    assert normal["response_budget"] == {
+        "requested_tokens": 500, "returned_tokens": 100, "truncated": True,
+    }
     diagnostics = project_agent_response(result, enabled=True)
     assert diagnostics["response_budget"] == result["response_budget"]
     assert diagnostics["truncated"] is True
@@ -388,8 +390,8 @@ def test_get_timeline_remains_a_gated_real_reader(monkeypatch, enabled):
     from types import SimpleNamespace
     from local_ai_hub import http_server
     calls = []
-    def timeline(limit, *, before_id=None):
-        calls.append((limit, before_id))
+    def timeline(limit, *, before_id=None, event_type=None):
+        calls.append((limit, before_id, event_type))
         return {"timeline": [{"id": 1}], "has_more": False}
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={},
         debug_traces=SimpleNamespace(enabled=enabled), services=SimpleNamespace(),
@@ -404,7 +406,7 @@ def test_get_timeline_remains_a_gated_real_reader(monkeypatch, enabled):
     handler.do_GET()
     assert len(responses) == 1
     assert responses[0][0] == (200 if enabled else 409)
-    assert calls == ([("7", "10")] if enabled else [])
+    assert calls == ([("7", "10", None)] if enabled else [])
     if enabled:
         assert responses[0][1]["timeline"] == [{"id": 1}]
 

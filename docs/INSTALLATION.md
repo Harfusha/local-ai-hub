@@ -8,7 +8,7 @@
 
 ## Local API security
 
-The Hub accepts loopback connections only and must bind to `127.0.0.1`. No Hub API token or bearer credential exists; loopback HTTP/MCP calls need no Hub credential. Non-loopback peers are rejected before routing. Same-origin checks protect dashboard mutations. Configured `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations. Retired token fields reject by presence. See [Security model](SECURITY_MODEL.md).
+The Hub accepts loopback connections only and must bind to `127.0.0.1`. No Hub API token or bearer credential exists; loopback HTTP/MCP calls need no Hub credential. Non-loopback peers are rejected before routing. Origin checks protect browser-originated mutation requests. Configured `allowed_roots`, command authorization, capabilities, approvals, leases, rate limits, and audit records continue to constrain operations. Retired token fields reject by presence. See [Security model](SECURITY_MODEL.md).
 
 ## Bootstrap & One-Command Setup
 
@@ -84,8 +84,8 @@ On Windows, the preferred persistent service identity is Task Scheduler task `Lo
 | Extra | Declared packages |
 | --- | --- |
 | `ast-index` | `tree-sitter-language-pack` |
-| `local-nlp` | `sentence-transformers` |
-| `intel-accelerators` | `sentence-transformers[openvino]`, `optimum-intel[openvino]`, `openvino` |
+| `local-nlp` | `sentence-transformers`, `transformers` |
+| `intel-accelerators` | `sentence-transformers[openvino]`, `optimum-intel[openvino]`, `openvino`, `transformers` |
 | `laya-runtime` | `laya`, `vegaml` (isolated runtime environment at tool-envs/laya) |
 | `token-economy` | `tiktoken`, `files-to-prompt`, `grep-ast` |
 | `performance` | `orjson`, `msgspec`, `Cython` |

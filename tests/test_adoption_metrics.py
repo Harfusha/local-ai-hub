@@ -119,7 +119,7 @@ def test_http_adoption_endpoint_returns_aggregates_only(tmp_path):
 
     state_dir = tmp_path / "state"
     cfg = tmp_path / "config.toml"
-    cfg.write_text(f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n', encoding="utf-8")
+    cfg.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n', encoding="utf-8")
     app = LocalAIApp(str(cfg))
     app.services.adoption_metrics.record("local_ai_repo", "search", "repository", "used")
     previous = http_server.APP
@@ -135,15 +135,6 @@ def test_http_adoption_endpoint_returns_aggregates_only(tmp_path):
         assert "events" not in json.dumps(payload).lower()
     finally:
         server.shutdown(); server.server_close(); http_server.APP = previous; app.close()
-
-
-def test_dashboard_does_not_poll_removed_adoption_panel():
-    from local_ai_hub import dashboard
-
-    html = dashboard.DASHBOARD_HTML
-    assert "refreshAdoption" not in html
-    assert "adoptionActions" not in html
-    assert "'/api/adoption'" not in html
 
 
 def test_removed_adoption_status_arguments_reject_before_fetch(monkeypatch):

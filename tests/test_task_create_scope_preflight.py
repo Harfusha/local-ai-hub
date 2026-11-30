@@ -12,8 +12,18 @@ def test_task_create_rejects_explicit_falsey_scope(scope):
     assert result[0] == 400
 
 
-@pytest.mark.parametrize("extra", [{}, {"scope": "task"}, {"scope": "repository"}])
-def test_task_create_accepts_omitted_or_canonical_scope(extra):
+def test_task_create_accepts_canonical_contract_without_legacy_scope():
     assert validate_operation_call("local_ai_coord", {
-        "action": "task_create", "root": "C:/fixture", "title": "test", **extra,
+        "action": "task_create", "root": "C:/fixture",
+        "contract": {"goal": "test", "acceptance_criteria": ["finish"]},
     }) is None
+
+
+@pytest.mark.parametrize("scope", ["task", "repository"])
+def test_task_create_rejects_legacy_scope_field(scope):
+    result = validate_operation_call("local_ai_coord", {
+        "action": "task_create", "root": "C:/fixture",
+        "contract": {"goal": "test", "acceptance_criteria": ["finish"]},
+        "scope": scope,
+    })
+    assert result is not None and result[0] == 400

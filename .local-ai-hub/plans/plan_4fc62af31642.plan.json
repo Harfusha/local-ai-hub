@@ -175,7 +175,11 @@
         "A committed completion can be read idempotently after an unknown response, without weakening receipt validation."
       ],
       "accountable_role": "primary_agent",
+<<<<<<< HEAD
       "blocker": "Fresh local_ai_status: gpu_admission_state=available but vram_pressure=unknown. Do not repeat model inference. Prior managed 8k acceptance smoke failed with Win32 (32, 'CreateFile'); source-only and isolated OpenCode/MCP tests do not localize this unreproduced failure. 128k/Q4 KV, model-driven task receipts, managed install/trust, and full sandbox acceptance remain unverified.",
+=======
+      "blocker": "OpenCode Python 282 passed, 2 skipped; Node 28/28; task fencing/reaper 17/17; Laya/provider/Codex/Antigravity 154 passed; release_check OK; diff-check clean. Fresh Hub status: gpu_admission_state=unknown, vram_pressure=unknown, active_model=qwen2.5-coder:7b-instruct-q4_K_M; separate GPU reservation status is free. Target Gemma admission remains unproven. Two old generated profile stages remain and policy rejected their deletion.",
+>>>>>>> origin/feat/native-desktop-hub
       "clarifications": [
         {
           "adoption": "adopted",
@@ -241,7 +245,11 @@
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
+<<<<<<< HEAD
       "next_action": "Trace the nonreproduced CreateFile failure with bounded diagnostics without model inference. Find a supported live VRAM-capacity evidence source; after capacity is confirmed, run one bounded managed Gemma smoke, then verify session-bound task receipts, 128k/Q4 KV runtime, installation/trust, and sandbox criteria. Keep launcher fail-closed until all gates pass.",
+=======
+      "next_action": "Use an exposed Hub admission path and require explicit safe admission for Gemma before one authorized OpenCode run. Keep launcher fail-closed while status is unknown. Resolve stale generated descriptors only through an allowed cleanup mechanism.",
+>>>>>>> origin/feat/native-desktop-hub
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
@@ -260,7 +268,11 @@
       ],
       "title": "Maximální bezpečná integrace Local AI Hub s OpenCode",
       "work_phase": "verification",
+<<<<<<< HEAD
       "work_status": "in_progress"
+=======
+      "work_status": "blocked"
+>>>>>>> origin/feat/native-desktop-hub
     }
   },
   "title": "Make applicable Local AI Hub endpoints default in Codex and Antigravity"

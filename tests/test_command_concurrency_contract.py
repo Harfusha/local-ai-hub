@@ -11,13 +11,14 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from command_module_patch import patch_split_command_module
 
 import local_ai_hub.command_broker as commands_module
-from local_ai_hub import command_daemon_process, command_execute, command_jobs
+from local_ai_hub import command_execute, command_jobs
 import local_ai_hub.process_utils as process_utils_module
 from local_ai_hub.command_broker import CommandBroker, CommandInvocation
 from local_ai_hub.process_utils import pid_alive
@@ -631,17 +632,21 @@ def test_pipe_reader_start_failure_kills_and_reaps_command(tmp_path, monkeypatch
     assert not pid_alive(child_pid)
 
 
-def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("stream_name", ["stdout", "stderr"])
+def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch, stream_name) -> None:
     broker = _broker(tmp_path)
     command = "python -m pytest -q"
     assert broker.classify(command)["cacheable"] is True
     script_path = tmp_path / "reader_error_at_eof.py"
     script_path.write_text(
+        "import sys\n"
         "print('PIPE_BEFORE_ERROR', flush=True)\n"
-        "print('PIPE_AFTER_ERROR', flush=True)\n",
+        "print('PIPE_AFTER_ERROR', flush=True)\n"
+        "print('STDERR_BEFORE_ERROR', file=sys.stderr, flush=True)\n"
+        "print('STDERR_AFTER_ERROR', file=sys.stderr, flush=True)\n",
         encoding="utf-8",
     )
-    real_popen = commands_module.subprocess.Popen
+    real_popen = subprocess.Popen
     spawned_pids: list[int] = []
 
     class ReadErrorAtEof:
@@ -654,7 +659,7 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch) -
             if line or self._raised:
                 return line
             self._raised = True
-            raise OSError("injected stdout pipe read failure")
+            raise OSError(f"injected {stream_name} pipe read failure")
 
         @property
         def closed(self):
@@ -663,21 +668,29 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch) -
         def close(self):
             self._stream.close()
 
-    def popen_with_stdout_read_error(*_args, **kwargs):
+    def popen_with_pipe_read_error(argv, **kwargs):
+        assert argv[1:] == ["-m", "pytest", "-q"]
         process = real_popen([sys.executable, str(script_path)], **kwargs)
         spawned_pids.append(process.pid)
-        if process.stdout is not None:
-            process.stdout = ReadErrorAtEof(process.stdout)
+        stream = getattr(process, stream_name)
+        assert stream is not None
+        setattr(process, stream_name, ReadErrorAtEof(stream))
         return process
 
-    monkeypatch.setattr(commands_module.subprocess, "Popen", popen_with_stdout_read_error)
+    # Scope injection to command execution. Replacing stdlib Popen also rewrites
+    # repository/provenance probes, whose communicate() uses different pipe APIs.
+    monkeypatch.setattr(command_execute, "subprocess", SimpleNamespace(
+        Popen=popen_with_pipe_read_error, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
+    ))
     result = broker.run(command, str(tmp_path), timeout=8)
 
     assert result["success"] is False
     assert result["output_capture_unconfirmed"] is True
     assert "PIPE_BEFORE_ERROR" in result["stdout"]
     assert "PIPE_AFTER_ERROR" in result["stdout"]
-    assert "stdout" in result["error"].lower()
+    assert "STDERR_BEFORE_ERROR" in result["stderr"]
+    assert "STDERR_AFTER_ERROR" in result["stderr"]
+    assert stream_name in result["error"].lower()
     assert result["cleanup_unconfirmed"] is False
 
     retry = broker.run(command, str(tmp_path), timeout=8)
@@ -1616,8 +1629,6 @@ def test_patch_apply_timeout_reports_unknown_state_without_claiming_rollback(tmp
 
 
 def test_patch_rollback_fingerprints_postapply_file_above_preimage_cap(tmp_path, monkeypatch) -> None:
-    import local_ai_hub.command_broker as commands_module
-
     _init_patch_repo(tmp_path, {"target.txt": "x\n"})
     target = tmp_path / "target.txt"
     broker = _broker(tmp_path)
@@ -1673,8 +1684,6 @@ def test_patch_scope_rejects_symlink_escape_without_touching_target(tmp_path) ->
 
 
 def test_early_preflight_does_not_acquire_rollback_guard(tmp_path, monkeypatch) -> None:
-    import local_ai_hub.command_broker as commands_module
-
     broker = _broker(tmp_path)
     monkeypatch.setattr(broker, "_unavailable_executable", lambda _command, _cwd: "missing-tool")
 

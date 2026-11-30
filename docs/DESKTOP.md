@@ -1,0 +1,106 @@
+# Native Local AI Hub desktop
+
+The Rust/egui desktop is a separate local operator application. The Hub continues to provide the existing Python service, HTTP and MCP APIs. Closing the desktop does not stop the Hub; use explicit Start, Stop or Restart controls. Reads never start the Hub implicitly.
+
+## Build and launch
+
+Install stable Rust and the platform OpenGL development/runtime libraries. On Ubuntu 22.04 CI installs libgl1-mesa-dev, libxkbcommon-dev, libxkbcommon-x11-0, libxkbcommon-x11-dev, libwayland-dev, libx11-dev, libxi-dev, libxcursor-dev and libxrandr-dev. Linux X11 installations also require the XKB X11 runtime (`libxkbcommon-x11-0` on Debian/Ubuntu) and working OpenGL/EGL drivers. Windows and macOS use the native platform renderer.
+
+```sh
+cargo build --manifest-path desktop/Cargo.toml --release --locked
+python tools/hubctl.py desktop
+```
+
+Only the `desktop` CLI command launches this application. There is no web fallback. A stopped Hub can be started from the desktop. Configure the existing Hub installation and Python executable in the app if automatic discovery is unsuitable.
+
+## Find your work
+
+The desktop has seven main sections in one sidebar: 204 px when expanded or 76 px in compact form. Narrow windows start with compact navigation, and the toolbar toggle can explicitly expand it even when the window is narrow. Frequently used views appear as tabs at the top of each section. **More views** opens the section's complete list of destinations, grouped by purpose; when one of those additional views is active, the menu shows its name.
+
+| Section | Main workflows |
+| --- | --- |
+| Home | Connection status, project entry points, unsaved work, current workload, activity and available telemetry |
+| Projects | Choose a repository, inspect project/worktree status and edit project configuration |
+| Work | Tasks, plans and the plan board; runs, verification, incidents, requests and coordination |
+| Knowledge | Search sources, edit supported declarations, review records and transfer task context |
+| Models | Configured routes, installed/loaded models, hardware, accelerators and benchmarks |
+| Diagnostics | Health, logs, recovery, storage, maintenance and exports |
+| Settings | Appearance, runtime preferences, activity mode, updates and client integrations |
+
+Use **Ctrl/Cmd+K** to search all views, **Ctrl/Cmd+L** to choose a project, **Ctrl/Cmd+F** to filter the current inventory, and **F5** to refresh the current view. In Tasks, **Ctrl/Cmd+F** focuses the project task search; **Enter** submits it. **Back / Forward** and **Alt+Left / Alt+Right** return through this project's visited views, restoring their filters, selected records and drafts. Task and run inventories retain their own server search, status and pagination. The centered project chooser starts with its path field focused and selected; paste a path and press **Enter**, use **Browse…**, or select a recent project. Typing alone does not change the active scope. The selector retains up to eight recent repository paths locally and keeps full paths available when names repeat.
+
+Projects, knowledge, settings, asynchronous jobs and other full workflows open in a dedicated **Workspace**. **Results** opens the last response, and **View result** highlights an operation that has returned new data. Projects, project settings and Knowledge place this secondary action beside Refresh; **Workspace** returns to the preserved form. Other full workflows retain the Workspace/Results tabs. Inventory filters stay visible above their records. **Expand workspace** gives longer controls the main content area; **Back to results** or **Escape** returns without discarding their text. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**.
+
+### Read the visual workspace
+
+The unified sidebar uses native vector icons and shows section names when expanded. Open Sans body text, semibold neutral headings and blue action accents establish a shared hierarchy across light, dark and system appearance. Cards, semantic status badges, aligned records and consistent spacing help distinguish actions from information. Status text remains visible alongside color.
+
+Home offers one primary action suited to the current state: continue a draft, choose a project, start the Hub, check the connection or open tasks. Project tools sit on the left and **At a glance** on the right in a wide workspace; narrow windows stack them. Entire tool cards and workload metrics are clickable, with keyboard focus outlines. At a glance shows the connection state, loaded workload counts and available latency observations. An empty latency history uses a compact explanation until actual samples arrive. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries; **Back to overview** returns to the entry screen.
+
+Comparison bars show recorded counts; capacity gauges require a valid reported percentage. Live curves retain missing samples as gaps, and a missing latest observation is labeled separately from the last reported value. Latency summaries describe only the loaded valid samples. No chart substitutes zero for unavailable data. Narrow windows stack panels, while larger windows show related metrics side by side.
+
+The plan board uses flat status columns with a distribution of the loaded tasks. Record details lead with the title, next steps and acceptance criteria; contextual facts and full-width repository paths follow, while identifiers and technical data remain secondary. Project cards show repository state and measured preprocessing progress; settings use distinct editing groups. The command palette, navigation history, drafts and technical record access remain available.
+
+Projects place **Open workspace**, **Settings**, and the project's other destinations directly on each card. Search, state filtering and sorting sit above the results; single-page results do not show unnecessary paging controls. **Indexing controls** contains global and selected-project maintenance, and **Indexing details** exposes the complete recorded metadata. Configuration leads with its save state and groups indexing scope, model/context and file handling. Revision checks and confirmation still apply to changed settings.
+
+**Models overview** groups inventories, routing, retrieval, benchmarks, machine capacity, agent runtime and efficiency into navigable cards. Its **Results** tab retains the recorded analytics. **Settings → Activity mode** shows the observed mode separately from a proposed choice; applying a choice uses the Hub's existing operation review.
+
+### Follow a request
+
+Open a trace from a request, run or trace inventory. **Overview**, **Output**, **Thinking**, **Tools**, **Input**, **Events** and **Raw** separate the recorded content. Local input, output and thinking are displayed as captured; an empty or uncaptured field is labeled explicitly. Thinking is shown only when the backend actually records it.
+
+**Input** keeps the original captured request separate from the effective model payload. New tool events do not replace the request with their arguments. If both payloads are identical, the content is shown once with an explicit explanation.
+
+Active traces update about once a second while the window is focused and no competing operation is running. **Pause live updates** freezes polling without losing the result. **Refresh trace** reads the selected trace again. A failed update preserves the last captured content and pauses automatic reads; it never retries a write. Late responses from a different trace, project or view do not replace the selected result.
+
+The event list deduplicates sequence numbers and keeps at most 500 events within a 2 MiB display buffer. Gaps, server truncation and omitted desktop events are visible. **Next event page** follows the returned forward cursor; a backward page opened through **Trace tools** instead offers **Older event page** and pauses live updates. **First event page** reloads the start of retained history. **Trace tools** retains explicit cursor controls, content paging, metrics and redacted export. Raw/local inspection and sanitized export remain distinct operations.
+
+### Understand a task
+
+**New task** is the first action above the inventory filters. It opens the full editor; **Close editor** returns to the inventory and **Resume task draft** restores unfinished work. The editor follows three steps: **Define the outcome**, **Set the acceptance criteria**, and **Add boundaries & context**. In a wide editor, outcome and acceptance occupy the main column while optional context sits on the right; narrow windows stack the steps. Identifiers and other administrative metadata stay secondary to the requested outcome and its checks.
+
+The task inventory uses whole-card selection, with the goal first, followed by reported status, owner, update time and an available next step or blocker. It displays two columns when space permits and one in compact windows. The search field submits on **Enter**; the state selector reloads immediately. **More filters → Filter loaded tasks** narrows only the current page and shows its active filter above the cards. Server search, local filtering and page size keep their separate meanings. **Contract** shows the next step, blockers, goal, criteria and scope. **Run history** shows recorded events with explicit paging and retention limits. **Verification** reports the completion gate and individual evidence; reported task status is separate from verified completion. Missing observations remain unknown.
+
+The task title and section controls stay together above the result, including in compact windows. **Edit contract** opens the full editor; **More actions** exposes task search, status transitions and the remaining controls. **Back to task list** reloads the normal inventory and retains edited fields. **Technical data** remains an explicit secondary view. Recorded trace/request links use the exact identities supplied by the Hub; no link is inferred from arbitrary event text.
+
+Read-only task inspection does not need a mutation confirmation. Contract revisions, state changes, failure and completion still require explicit confirmation and the applicable scope, revision and evidence checks.
+
+**Open task** from an asynchronous job or work order opens the recorded task directly, regardless of saved inventory filters. To connect a plan task to execution, select the clean plan task, choose **Choose execution task from Tasks**, select its execution task, then use **Link to plan task**. The confirmation retains the exact plan, task and observed revision. Existing unsaved work is preserved; a stale plan revision requires returning to the plan and reloading it.
+
+The plan board offers **All**, **Open**, **Blocked** and **Completed** filters. Depending on workspace width, it shows one, two or three status columns at a time. **Previous columns** and **Next columns** reveal the remaining columns, with the visible range shown above the board. The whole task card opens its record; **Compact cards** shortens cards while retaining a next step or blocker. Search matches words across task/plan titles, identifiers, descriptions, next steps, blockers and acceptance criteria. Counts describe the loaded inventory; any display limit is explicit. Completed and verified are separate observations. Cancelled tasks remain visible in All and do not appear as open work. **Clear filters** restores the loaded board without another server request.
+
+### Continue safely
+
+Home's **Continue working** cards and the status bar's **Unsaved work** button lead directly to edited plans, task contracts, project/Hub settings, knowledge records and new plan/task forms. **Resume** restores the original editor and selected identity. The list contains actual changed forms rather than inferred recent activity.
+
+Normal navigation, including task and trace links, preserves each view's selection and drafts in a bounded session cache. Dirty entries are retained; reaching the draft limit asks you to save or discard work before leaving the current view. Changing project or Hub installation, or closing the native window with unsaved work, offers **Keep working**, **Review drafts**, and an explicit discard action. Selecting the current project does not reset its forms. Drafts are kept only in the current window, not persisted across exits or crashes.
+
+Refreshing a task or project configuration preserves edited fields. Failed writes retain the text; revision conflicts require review and a fresh observation. A confirmed write clears only its exact submitted draft, including a cached form when you navigated away while it was saving. Text entered after submission stays unsaved. New plan/task forms have individual discard controls. Closing the GUI still leaves the Hub service running.
+
+The status bar's **Activity** button opens running operations and retained background results. Search and **All / Running / Needs attention / Completed** filters help locate a result; **Current workspace only** excludes earlier project or installation scopes. Cards distinguish successful operations, failures, unknown outcomes and responses with no reported outcome. Dismissing a result only removes it from this session's list. **Dismiss shown completed** removes only visible, explicitly successful results; it retains running work and uncertain outcomes. An unknown outcome is not automatically replayed.
+
+Failed requests and unknown outcomes also appear on the affected page, including Home, with a concise explanation and expandable details. **Reload current view** reads fresh state; it never repeats the failed write. Navigation preserves the scoped error until fresh state replaces it.
+
+Repository knowledge has **Browse**, **Declarations**, **Task handoffs**, and **Advanced** tabs. Browse starts with a compact search field (**Enter** to submit), **Browse all** and immediately readable results. Declarations follows **Write → Review → Save**; supported records use title, statement, kind and evidence-layer fields. **Advanced → Repository changes** retains revision/path comparison and impact operations. Switching a dirty declaration or choosing **New declaration** preserves the current text and preview until you choose **Keep editing** or **Discard and continue**. Confirmation rechecks the exact selected record and revision; catalog reordering does not change the target, and an unknown save outcome keeps its recovery context. Handoffs are selected by task goals and reviewed before publication or resumption; historical context never substitutes for current execution or verification evidence.
+
+## Portable build
+
+The Native desktop CI workflow builds locked Rust dependencies and produces portable ZIPs for Linux x64, Windows x64, macOS Intel and macOS Apple Silicon. Stable tagged releases require Windows Authenticode signing and a Developer ID-signed, notarized macOS app bundle; missing signing or notarization credentials fail the tag workflow. Configure these repository secrets: `WINDOWS_SIGNING_CERTIFICATE_PFX` (base64 PFX) and `WINDOWS_SIGNING_CERTIFICATE_PASSWORD`; `APPLE_SIGNING_CERTIFICATE_P12` (base64 PKCS#12), `APPLE_SIGNING_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. Those builds emit signer/notarization receipts bound to the exact release binaries. Linux remains checksum-verified and is not described as code-signed. Pull request and untagged CI artifacts are unsigned and cannot pass the release gate. Verify the archive and install it with `tools/install_desktop.py` using its documented required arguments (`python tools/install_desktop.py --help`). The installer uses version-specific binary paths and creates a per-user Windows Start Menu shortcut, Linux application entry, or macOS application bundle. Official macOS release installs use the verified notarized app archive. The service lifecycle remains separate. Uninstall removes only launcher entries owned by the same Hub installation. If an existing installation has the retired unversioned executable, update writes an atomic `pending` migration marker before removal and a `complete` marker after; rerunning update resumes pending cleanup or completion. A clean install writes no migration marker. Incomplete migration returns an installation error and stays visible in the update report, even though the versioned binary may already be installed; the Hub update remains independent. No launch fallback uses the retired path. For headless installs use `tools/setup.py --skip-desktop`; the `.desktop-disabled` marker prevents subsequent automatic downloads. To opt back in, remove this marker from the trusted installation and install the verified release asset manually. The previous versioned desktop process is not overwritten while running. A failed desktop download does not invalidate a successful independent service update; consult the desktop result in the update report.
+
+## Operation and privacy
+
+Select a repository for scoped operations. The typed CLI operation catalog supplies the relevant knowledge, client setup, generation, inventory and maintenance forms. Reads are bounded and do not implicitly start the Hub. Settings → Instruction compression stages candidates without changing sources, then reviews an exact manifest and shows the source and candidate before use. Apply and restore require a matching manifest digest, repository/staging scope, and explicit confirmation; they do not rerun inference. Direct compression `--apply` was removed. Trace detail supports event cursors, metrics, content pages and server-redacted export. Refresh views explicitly; the focused 30-second cycle performs a lightweight health probe on other views and adds a bounded in-session telemetry sample on Overview. Activity combines live service status and cursor events; optional one-second follow pauses when unfocused. Mutations use named, validated operations and confirmation. The local trace workspace displays captured content literally; server-redacted export keeps its separate sanitization contract.
+
+Models → Routing & configuration shows allowlisted values from the redacted Hub configuration: configured role defaults, provider/fallback preferences, and execution-profile settings. Hardware overlays may change the active route; installed and loaded inventories and live runtime profiles are separate views.
+
+Home's **At a glance** shows the connection state, active and queued work, and available request observations; **Performance & health** provides the detailed summaries. **Models → Hardware** opens a dedicated summary that leads with detected processor capacity, memory and graphics inventory. Live usage is secondary and appears only when the platform provider reports it. Detected accelerator identities are visible; **Reported hardware details** contains the bounded inventory and measurement descriptions, and **Technical data** retains the underlying response. **Models → Accelerators** also exposes the reported reservation state. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
+
+Instruction Compression uses the configured staging directory by default. An optional override is applied consistently to staging, review, apply, and restore; staging may create it beneath an existing non-link parent, while manifest operations require an existing non-link directory. The selected path is included in confirmations.
+
+Settings → **Preferences** edits the hardware profile and the supported preprocessing, code-intelligence and Hub feature switches with typed controls. Appearance offers system, light and dark themes. The view reports each available default, effective value and source without exposing host paths or secrets. Save writes only changed fields; reset removes runtime overrides. Save, telemetry changes and reset are bound to the loaded runtime-override revision and require a reload after a concurrent edit. Restart-required results are shown explicitly. Telemetry mode is a separate control because it can change sensitive-content retention.
+
+## Release status
+
+The current PR is a draft. See [parity and evidence](DESKTOP_PARITY.md) for gaps and verification requirements. Passing builds do not establish complete behavioral parity.
+
+The native desktop bridge CI also exercises a real loopback Hub HTTP server in an isolated temporary installation, with local model startup disabled. The test runs the actual one-shot JSON bridge subprocess and checks scoped statistics, reset isolation, and offline behavior after shutting down the server. It does not claim to test graphical interaction or managed service startup.

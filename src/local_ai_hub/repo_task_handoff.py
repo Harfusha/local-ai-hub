@@ -21,6 +21,10 @@ _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
 }
 _CHECKPOINT_FIELDS = {"phase", "next_action", "blockers", "affected_paths"}
+_RESUME_REVALIDATION_CONSTRAINT = (
+    "Revalidate current source, requirements and all acceptance criteria; "
+    "no historical receipt is valid for this attempt."
+)
 
 
 def _reject(message: str = "Invalid portable task handoff") -> RepoPlanValidationError:
@@ -373,8 +377,15 @@ def handoff_resume_contract(record: Mapping[str, Any]) -> dict[str, Any]:
     if checkpoint["blockers"]:
         guidance += "\nPrevious blockers: " + "; ".join(checkpoint["blockers"])
     contract["description"] = contract["description"] + guidance
-    contract["constraints"] = [*contract["constraints"],
-        "Revalidate current source, requirements and all acceptance criteria; no historical receipt is valid for this attempt."]
+    # Prior exports can already carry this policy. Preserve every user entry
+    # and its order while retaining only the first exact policy occurrence.
+    constraints = []
+    for constraint in contract["constraints"]:
+        if constraint != _RESUME_REVALIDATION_CONSTRAINT or constraint not in constraints:
+            constraints.append(constraint)
+    if _RESUME_REVALIDATION_CONSTRAINT not in constraints:
+        constraints.append(_RESUME_REVALIDATION_CONSTRAINT)
+    contract["constraints"] = constraints
     return GoalContract.from_dict(contract).to_dict()
 
 
@@ -452,6 +463,81 @@ def validate_resume_creation(payload: Mapping[str, Any]) -> dict[str, Any]:
         "handoff_id": selection["handoff_id"], "handoff_revision": item["revision"],
         "origin_task_id": origin, "attempt_id": payload["task_id"],
         "preview_digest": checked["preview_digest"],
+    }
+
+
+def preflight_task_handoffs(
+    store: RepoKnowledgeStore, tasks: list[Any], *, inventory_complete: bool = True,
+) -> dict[str, Any]:
+    """Classify a bounded, scoped task inventory without exporting its contents.
+
+    This is a read-only portability check. It neither grants publication
+    authority nor imports execution state, and a matching historical record
+    never establishes current verification or dependency freshness.
+    """
+    from .evidence import _evidence_path_under_root
+
+    if not isinstance(tasks, list) or len(tasks) > 64 or type(inventory_complete) is not bool:
+        raise _reject("Handoff preflight requires at most 64 tasks and an explicit inventory state")
+    epoch = store.read_epoch()
+    manifest, manifest_revision = store.manifest()
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for task in tasks:
+        # Do not echo malformed or foreign identities, goals, paths, exception
+        # details, leases, receipts or other private execution metadata.
+        row: dict[str, Any] = {"state": "blocked_invalid_or_out_of_scope"}
+        try:
+            if not isinstance(task, Mapping):
+                raise _reject()
+            record = build_task_handoff(store, task)
+            task_id = task["task_id"]
+            if task_id in seen:
+                rows.append({"state": "blocked_duplicate_task"})
+                continue
+            seen.add(task_id)
+            if task.get("lease_id") or task["status"] in {"active", "verifying"}:
+                rows.append({"state": "blocked_live_attempt"})
+                continue
+
+            relative = f".local-ai-hub/agent-os/handoffs/{record['id']}.json"
+            target = store.root / relative
+            if _evidence_path_under_root(str(store.root), relative, strict=False) != target:
+                raise _reject()
+            parent = target.parent
+            while parent != store.root:
+                if parent.exists() and not parent.is_dir():
+                    raise _reject()
+                parent = parent.parent
+            try:
+                existing = store.get("handoff", record["id"], verify_sources=False)
+            except FileNotFoundError:
+                # An unsafe/unreadable existing path is not an absent record.
+                if target.exists() or target.is_symlink():
+                    raise _reject()
+                existing = None
+            if existing is not None:
+                state = ("already_published" if existing["record"] == record
+                         else "blocked_existing_record_differs")
+            elif manifest["mode"] == "read_only":
+                state = "blocked_read_only"
+            else:
+                state = "review_required"
+            row = {
+                "state": state, "task_id": task_id, "handoff_id": record["id"],
+                "requires_revalidation": True,
+            }
+        except (OSError, ValueError, TypeError, RepoPlanValidationError, RecursionError):
+            pass
+        rows.append(row)
+    if store.manifest()[1] != manifest_revision:
+        raise _reject("Project changed during handoff preflight")
+    store.require_read_epoch(epoch)
+    return {
+        "success": True, "project_id": manifest["project_id"],
+        "records": rows, "complete": inventory_complete,
+        "canonical_cutover_supported": False, "runtime_state_imported": False,
+        "publication_requires_review": True, "authority": "historical_declaration",
     }
 
 

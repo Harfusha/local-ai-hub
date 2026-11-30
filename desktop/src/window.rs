@@ -1,0 +1,1667 @@
+use super::*;
+
+impl Desktop {
+    pub(super) fn render_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx_handle = ui.ctx().clone();
+        let ctx = &ctx_handle;
+        self.receive();
+        self.protect_window_close(ctx);
+        self.shell_shortcuts(ctx);
+        // Keyboard navigation never confirms a mutation implicitly.
+        if self.drafts.pending.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            if self.pending.take().is_some() {
+                self.status = "Operation cancelled before dispatch.".into();
+            } else if self.installation_open {
+                self.installation_open = false;
+            } else if self.shell.expanded_actions {
+                self.shell.expanded_actions = false;
+            } else {
+                self.detail = None;
+                self.record_detail = None;
+            }
+        }
+        if self.can_edit_context()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+        {
+            self.refresh(ctx);
+        }
+        self.dispatch_deferred_read_refresh(ctx);
+        // Only wake for health checks while focused, never continuously repaint an idle window.
+        let focused = ctx.input(|i| i.focused);
+        let follow_activity = self.current() == "Activity" && self.activity_follow;
+        let follow_agent_events = self.current() == "Agent event stream" && self.auto_live;
+        self.follow_selected_trace(ctx);
+        if (follow_activity || follow_agent_events)
+            && focused
+            && self.busy.is_none()
+            && self.pending.is_none()
+            && !self.installation_open
+        {
+            if self.last_live.elapsed() >= Duration::from_secs(1) {
+                if follow_activity {
+                    self.refresh(ctx);
+                } else {
+                    self.submit(ctx, "Agent event stream".into(), request("event_stream",
+                        json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor})));
+                }
+            } else {
+                ctx.request_repaint_after(
+                    Duration::from_secs(1).saturating_sub(self.last_live.elapsed()),
+                );
+            }
+        }
+        if self.auto_probe
+            && !follow_activity
+            && focused
+            && self.busy.is_none()
+            && self.pending.is_none()
+            && !self.installation_open
+        {
+            if self.last_probe.elapsed() >= Duration::from_secs(30) {
+                self.last_probe = Instant::now();
+                if self.current() == "Overview" {
+                    self.refresh(ctx);
+                } else {
+                    self.submit(ctx, "Check service".into(), request("probe", json!({})));
+                }
+            } else {
+                ctx.request_repaint_after(
+                    Duration::from_secs(30).saturating_sub(self.last_probe.elapsed()),
+                );
+            }
+        }
+        if self.auto_log
+            && self.current() == "Service health"
+            && !self.raw_view
+            && focused
+            && self.can_edit_context()
+        {
+            let interval = Duration::from_secs(5);
+            if self.last_log.elapsed() >= interval {
+                self.refresh(ctx);
+            } else {
+                ctx.request_repaint_after(interval.saturating_sub(self.last_log.elapsed()));
+            }
+        }
+        self.shell_toolbar(ui, ctx);
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill)
+                    .inner_margin(egui::Margin::symmetric(14, 5)),
+            )
+            .show(ui, |ui| {
+                let draft_count = self.draft_inventory().len();
+                ui.horizontal(|ui| {
+                    if draft_count > 0
+                        && ui
+                            .small_button(format!("Unsaved work ({draft_count})"))
+                            .clicked()
+                    {
+                        self.shell.drafts_open = true;
+                    }
+                    let activity_count = self.background_results.len() + self.operations.len();
+                    if ui
+                        .small_button(if activity_count == 0 {
+                            "Activity".into()
+                        } else {
+                            format!("Activity ({activity_count})")
+                        })
+                        .on_hover_text("Review running operations and retained results")
+                        .clicked()
+                    {
+                        self.shell.results_open = true;
+                    }
+                    if let Some(label) = &self.busy {
+                        // A short periodic probe must not start a continuous
+                        // animation/repaint loop on otherwise idle desktops.
+                        if label != "Check service" {
+                            ui.spinner();
+                        }
+                        ui.add(egui::Label::new(format!("{label} — running")).truncate());
+                    } else {
+                        let readable_status = if self.status.ends_with(": response received") {
+                            "Up to date"
+                        } else {
+                            &self.status
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(readable_status)
+                                    .size(11.5)
+                                    .color(theme::muted(ui)),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&self.status);
+                    }
+                });
+                if self.busy.is_some() {
+                    if let Some(progress) = self
+                        .transfer_progress
+                        .lock()
+                        .ok()
+                        .and_then(|progress| progress.values().next().cloned())
+                    {
+                        let direction = if progress.direction == "upload" {
+                            "Uploading archive"
+                        } else {
+                            "Downloading archive"
+                        };
+                        ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
+                            "{direction}: {} / {} bytes",
+                            progress.completed, progress.total
+                        )));
+                    }
+                }
+            });
+        let record_detail_bounds = ui.available_rect_before_wrap();
+        self.shell_navigation(ui, ctx);
+        let mut open_filtered_requests = false;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(if ctx.input(|i| i.content_rect().width() < 1000.0) { 14 } else { 24 }))
+            .show(ui, |ui| {
+            self.shell_page_heading(ui, ctx);
+            if self.current() == "Overview" && !self.raw_view {
+                egui::ScrollArea::vertical().id_salt("home_content").show(ui, |ui| {
+                    if let Some(error) = &self.response_error {
+                        if error.render(ui, self.can_edit_context()) { self.refresh(ctx); }
+                        ui.add_space(8.0);
+                    }
+                    self.home(ui, ctx);
+                });
+                return;
+            }
+            if needs_repository(self.current()) && self.repo.trim().is_empty() {
+                let short_window = ctx.input(|i| i.content_rect().height() < 650.0);
+                theme::card(ui).inner_margin(if short_window { 8 } else { 16 }).show(ui, |ui| {
+                    ui.heading("Choose a project to continue");
+                    ui.label("Select a repository to see its work and available actions.");
+                    if ui.button("Choose project…").clicked() { self.choose_repository(); }
+                });
+                return;
+            }
+            if let Some(error) = &self.response_error {
+                if error.render(ui, self.can_edit_context()) { self.refresh(ctx); }
+                ui.add_space(8.0);
+            }
+            if !self.raw_view && self.render_trace_workspace(ui, ctx) {
+                return;
+            }
+            let form_first = matches!(self.current(), "Projects" | "Knowledge" | "Settings" | "Project config" | "Models & search" | "Model configuration"
+                | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode"
+                | "Search workspaces" | "Project and diagnostics archives" | "Approved actions" | "Maintenance" | "Instruction compression" | "Updates" | "Async jobs" | "Work orders" | "Commands");
+            let workspace_key = egui::Id::unique(("workspace_panel", self.scope_id, self.current()));
+            let mut show_workspace = ctx.data_mut(|data| data.get_temp::<bool>(workspace_key)).unwrap_or(form_first);
+            if self.shell.open_plan_editor { self.shell.expanded_actions = true; }
+            if form_first && !self.shell.expanded_actions && !self.workspace_mode_in_heading() {
+                ui.horizontal_wrapped(|ui| {
+                    if theme::tab(ui, "Workspace", show_workspace).clicked() {
+                        show_workspace = true;
+                        self.raw_view = false;
+                    }
+                    if theme::tab(ui, "Results", !show_workspace).clicked() { show_workspace = false; }
+                    if !show_workspace {
+                        ui.small(if self.snapshot.is_some() { "Latest response in this workspace" } else { "No result loaded yet" });
+                    } else if self.snapshot.is_some() && self.snapshot_view != self.current() && self.snapshot_view != "Operator catalog" {
+                        theme::badge(ui, "Result ready", theme::accent(ui));
+                        if ui.small_button("View result").clicked() { show_workspace = false; }
+                    }
+                    if matches!(self.current(), "Async jobs" | "Work orders" | "Commands" | "Models & search") {
+                        let previous = self.metrics_period.clone();
+                        egui::ComboBox::from_label("Metrics period").selected_text(if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" }).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.metrics_period, "process".into(), "Since restart");
+                            ui.selectable_value(&mut self.metrics_period, "window".into(), "Last 30 days");
+                        });
+                        if self.metrics_period != previous { self.clear_response(); self.refresh(ctx); }
+                    }
+                });
+                ctx.data_mut(|data| data.insert_temp(workspace_key, show_workspace));
+                ui.add_space(10.0);
+            }
+            if self.shell.expanded_actions || (form_first && show_workspace && !self.raw_view) {
+                if self.shell.expanded_actions {
+                    ui.horizontal(|ui| {
+                        if theme::quiet_button(ui, "Back to results").clicked() { self.shell.expanded_actions = false; }
+                        ui.small("Your edits are kept · Escape returns to results");
+                    });
+                }
+                egui::ScrollArea::vertical().id_salt(("workspace_content", self.page, self.view))
+                    .auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add_enabled_ui(self.can_edit_context(), |ui| self.operations(ui, ctx));
+                    });
+                self.shell.open_plan_editor = false;
+                return;
+            }
+            let has_controls = !matches!(self.current(), "Models & search" | "Hardware" | "GPU" | "Model inventory" | "Resident inventory" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Session briefing" | "Plan board");
+            if !form_first && !self.is_task_result() && has_controls {
+                if self.current() == "Tasks" {
+                    ui.add_enabled_ui(self.can_edit_context(), |ui| self.operations(ui, ctx));
+                } else {
+                ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                    theme::card(ui).inner_margin(12).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            theme::section(ui, "ACTIONS");
+                            if ui.small_button("Expand workspace").on_hover_text("Open all controls with more room. Your result and edits are kept.").clicked() {
+                                self.shell.expanded_actions = true;
+                            }
+                            if matches!(self.current(), "Requests" | "Active requests" | "Async jobs" | "Work orders" | "Commands" | "Process sessions" | "Recent errors" | "Runtime health" | "Models & search" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture") {
+                                let previous = self.metrics_period.clone();
+                                egui::ComboBox::from_label("Metrics period").selected_text(if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.metrics_period, "process".into(), "Since restart");
+                                    ui.selectable_value(&mut self.metrics_period, "window".into(), "Last 30 days");
+                                });
+                                if self.metrics_period != previous { self.clear_response(); self.refresh(ctx); }
+                            }
+                        });
+                        let height = (ui.available_height() * 0.32).clamp(80.0, 180.0);
+                        egui::ScrollArea::vertical().id_salt(("view_controls", self.page, self.view))
+                            .max_height(height).auto_shrink([false, true]).show(ui, |ui| self.operations(ui, ctx));
+                    });
+                });
+                }
+            }
+            ui.add_space(8.0);
+            if !form_first && !has_controls && matches!(self.current(), "Models & search" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests") {
+                ui.horizontal_wrapped(|ui| {
+                    let previous = self.metrics_period.clone();
+                    egui::ComboBox::from_label("Metrics period").selected_text(if self.metrics_period == "process" { "Since restart" } else { "Last 30 days" }).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.metrics_period, "process".into(), "Since restart");
+                        ui.selectable_value(&mut self.metrics_period, "window".into(), "Last 30 days");
+                    });
+                    if self.metrics_period != previous { self.clear_response(); self.refresh(ctx); }
+                });
+            }
+            let has_inventory = self.current() == "Plan board" || self.current() == "Service health"
+                || self.snapshot.as_ref().is_some_and(|snapshot| records::records(self.current(), snapshot).is_some());
+            if (has_inventory && !self.is_task_result() && self.current() != "Tasks") || self.raw_view {
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Filter");
+                let filter_hint = if self.current() == "Plan board" { "Search task, plan, blocker or next step…" } else { "Filter this view…" };
+                let response = ui.add(egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text(filter_hint).desired_width(240.0)).labelled_by(label.id);
+                if self.can_edit_context() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) { response.request_focus(); }
+                if response.changed() { self.refilter(); }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.current() == "Plan board" && theme::primary_button(ui, "Manage plans").on_hover_text("Create or edit a plan and its tasks").clicked() { self.shell.expanded_actions = true; }
+                    if self.current() == "Agent event stream" { ui.checkbox(&mut self.auto_live, "Follow live"); }
+                    if self.current() == "Service health" && ui.checkbox(&mut self.auto_log, "Follow logs").changed() && self.auto_log {
+                        self.last_log = Instant::now() - Duration::from_secs(5);
+                    }
+                });
+            });
+            }
+            egui::ScrollArea::vertical().id_salt(("results_content", self.page, self.view))
+                .auto_shrink([false, false]).show(ui, |ui| {
+            if self.snapshot_view == "Operator catalog" && !self.raw_view {
+                ui.small("Actions are ready. Choose an action above to view its result.");
+                return;
+            }
+            if self.snapshot.is_none() && self.response_error.is_none() {
+                ui.add_space(16.0);
+                if self.operations.iter().any(|operation| operation.scope_id == self.scope_id) {
+                    ui.horizontal(|ui| { ui.spinner(); ui.label("Loading current state…"); });
+                } else {
+                    theme::empty_state(ui, "Ready when you are", "Refresh this view or choose an action to load the current state.");
+                }
+            }
+            if self.current() == "Service health" && !self.raw_view {
+                ui.heading("Operational log tail");
+                ui.horizontal_wrapped(|ui| {
+                    let before = self.log_lines;
+                    ui.add_enabled_ui(self.can_edit_context(), |ui| {
+                        egui::ComboBox::from_label("Log line count")
+                            .selected_text(format!("{} lines", self.log_lines)).show_ui(ui, |ui| {
+                            for count in [100, 250, 500] {
+                                ui.selectable_value(&mut self.log_lines, count, format!("{count} lines"));
+                            }
+                        });
+                    });
+                    if self.log_lines != before { self.refresh(ctx); }
+                    ui.small("Search response filters the latest bounded tail. Follow refreshes every five seconds while focused; it is not a gap-free event stream. Logs may contain sensitive data.");
+                });
+                if let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Service health") {
+                    if let Some(lines) = filtered_log_lines(snapshot, &self.filter) {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{} matching lines", lines.len()));
+                            if ui.add_enabled(!lines.is_empty(), egui::Button::new("Copy filtered logs")).clicked() {
+                                ui.ctx().copy_text(lines.join("\n"));
+                            }
+                        });
+                        if lines.is_empty() { ui.label("No log lines match this filter."); }
+                        let height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
+                        egui::ScrollArea::both().id_salt("operational_logs").stick_to_bottom(self.auto_log)
+                            .show_rows(ui, height, lines.len(), |ui, range| {
+                                for index in range { ui.add(egui::Label::new(egui::RichText::new(lines[index]).monospace()).wrap_mode(egui::TextWrapMode::Extend)); }
+                            });
+                    } else { ui.label("Log data unavailable."); }
+                }
+                return;
+            }
+            if self.current() == "Instruction compression" && self.snapshot_view == "Instruction review" && !self.raw_view {
+                if let Some(receipt) = self.snapshot.as_ref() {
+                    ui.heading("Exact staged instruction review");
+                    ui.label(format!("Source: {}", records::display(&receipt["source"])));
+                    ui.label(format!("State: {} — {} bytes → {} bytes", records::display(&receipt["status"]),
+                        records::display(&receipt["original_bytes"]), records::display(&receipt["candidate_bytes"])));
+                    ui.small(format!("Manifest SHA-256: {}", records::display(&receipt["manifest_sha256"])));
+                    ui.small("Local semantic review is advisory. Compare actual text before approving; no new inference occurs on apply.");
+                    ui.columns(2, |columns| {
+                        for (index, (key, heading)) in [("original","Original"), ("candidate","Candidate")].iter().enumerate() {
+                            let ui = &mut columns[index];
+                            ui.heading(*heading);
+                            let text = receipt[*key].as_str().unwrap_or("");
+                            if ui.button("Copy text").clicked() { ui.ctx().copy_text(text.to_owned()); }
+                            let lines: Vec<&str> = text.lines().collect();
+                            let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 3.0;
+                            egui::ScrollArea::both().id_salt(("instruction_review", key))
+                                .show_rows(ui, row_height, lines.len(), |ui, range| {
+                                    for line in range {
+                                        ui.add(egui::Label::new(egui::RichText::new(lines[line]).monospace())
+                                            .wrap_mode(egui::TextWrapMode::Extend));
+                                    }
+                                });
+                        }
+                    });
+                }
+                return;
+            }
+            if self.snapshot_view == "Export encrypted diagnostics" {
+                if let Some(receipt) = self.snapshot.as_ref() {
+                    ui.heading("Encrypted support archive");
+                    ui.label(format!("File: {}", records::display(&receipt["file"])));
+                    ui.label(format!("Size: {} bytes", records::display(&receipt["bytes"])));
+                    ui.small("Keep the password separately from the archive. It is available only until another response or navigation replaces this receipt.");
+                    if let Some(password) = receipt["archive_password"].as_str() {
+                        ui.checkbox(&mut self.reveal_trace, "Reveal archive password");
+                        if self.reveal_trace {
+                            ui.label(egui::RichText::new(password).monospace());
+                            if ui.button("Copy archive password").clicked() { ui.ctx().copy_text(password.to_owned()); }
+                        }
+                    } else { ui.colored_label(ui.visuals().warn_fg_color, "Archive password not supplied; do not assume the archive is recoverable."); }
+                    return;
+                }
+            }
+            if self.snapshot_view == "Trace content" {
+                if let Some(page) = self.snapshot.as_ref().and_then(|response| response.get("content_page")) {
+                    ui.label(format!("Stored content: {} · offset {} · next {} · more {} · storage truncated {}",
+                        page["field"], page["offset"], page["next_offset"], page["has_more"], page["storage_truncated"]));
+                    if page["has_more"] == true && ui.button("Use next content offset").clicked() {
+                        if let Some(offset) = page["next_offset"].as_i64() { self.trace_content_offset = offset; }
+                    }
+                    ui.checkbox(&mut self.reveal_trace, "Reveal raw stored content (sensitive)");
+                    if self.reveal_trace {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let text = page["text"].as_str().unwrap_or("Stored content unavailable");
+                            if ui.button("Copy sensitive content").clicked() { ui.ctx().copy_text(text.to_owned()); }
+                            ui.label(text);
+                        });
+                    }
+                    return;
+                }
+            }
+            if !self.raw_view && self.render_task_result(ui, ctx) {
+                return;
+            }
+            if matches!(self.snapshot_view.as_str(), "Save settings" | "Reset configuration overrides") {
+                if let Some(snapshot) = self.snapshot.as_ref() {
+                    if snapshot["restart_required"] == true { ui.colored_label(ui.visuals().warn_fg_color, "Overrides saved; restart Hub to apply."); }
+                    else if snapshot["applied_live"] == true { ui.label("Server reports settings applied live."); }
+                    else { ui.label("Application status not reported; reload configuration."); }
+                }
+            }
+            if !self.raw_view && self.snapshot_view == self.current() {
+                if let Some(snapshot) = &self.snapshot {
+                    open_filtered_requests = summary::render(
+                        ui,
+                        self.current(),
+                        snapshot,
+                        &mut self.selected_pricing_profile,
+                        &mut self.request_period,
+                    );
+                    if self.current() == "Overview" {
+                        summary::render_live_telemetry(
+                            ui,
+                            &self.live_telemetry_samples,
+                            self.auto_probe,
+                        );
+                    }
+                    if self.current() == "Plan board" {
+                        let can_select = self.can_edit_context();
+                        let board = ui.push_id(("plan_board_scope", self.scope_id), |ui| {
+                            work_board::render(ui, snapshot, &mut self.board_filter,
+                                &mut self.filter, &mut self.board_compact, can_select)
+                        }).inner;
+                        if let Some(out) = board {
+                            if out.query_changed { self.refilter(); }
+                            if let Some(card) = out.selected {
+                                if self.select_plan_target(
+                                    card["plan_id"].as_str().unwrap_or(""),
+                                    card["task_id"].as_str().unwrap_or(""),
+                                    card["plan_file_revision"].as_str().unwrap_or(""),
+                                ) {
+                                    self.record_detail = Some(card);
+                                    self.submit(ctx, "Plan detail".into(), request("plan_detail", json!({"root":self.repo,"id":self.entity})));
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    if self.current() == "Search workspaces" {
+                        ui.label("Read-only inventory. Unknown status is not proof of a missing index. No automatic removal.");
+                        egui::ComboBox::from_label("Workspace availability")
+                            .selected_text(match self.workspace_availability_filter.as_str() {
+                                "available" => "Available",
+                                "missing" => "Reported missing",
+                                "unverified" => "Unverified",
+                                "unknown" => "Root unknown",
+                                _ => "All root states",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [
+                                    ("", "All root states"),
+                                    ("available", "Available"),
+                                    ("missing", "Reported missing"),
+                                    ("unverified", "Unverified"),
+                                    ("unknown", "Root unknown"),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.workspace_availability_filter,
+                                        value.into(),
+                                        label,
+                                    );
+                                }
+                            });
+                        if ui.button("Review indexes").clicked() {
+                            self.record_detail = records::workspace_review(snapshot);
+                        }
+                    }
+                    if self.current() == "Endpoint analytics" { ui.label("Endpoint and MCP calls do not prove model execution. Select an explicit repository to scope counts."); }
+                    if let Some(table) = records::records(self.current(), snapshot) {
+                        let loaded_count = table.values.len();
+                        let needle = self.filter.to_lowercase();
+                        let mut filtered: Vec<&Value> = table.values.into_iter().filter(|item|
+                            needle.is_empty() || item.to_string().to_lowercase().contains(&needle)).collect();
+                        if self.current() == "Endpoint analytics" {
+                            filtered.retain(|item| {
+                                records::endpoint_matches(item, &self.endpoint_scope)
+                                    && records::endpoint_type_matches(item, &self.endpoint_type)
+                            });
+                            records::sort_records(&mut filtered, &self.endpoint_sort, self.endpoint_desc);
+                        }
+                        if self.current() == "Search workspaces" {
+                            filtered.retain(|item| {
+                                records::workspace_matches_availability(
+                                    item,
+                                    &self.workspace_availability_filter,
+                                )
+                            });
+                        }
+                        if self.current() == "Requests" {
+                            let now_epoch_seconds = if self.request_period.is_empty() {
+                                None
+                            } else {
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .ok()
+                                    .map(|duration| duration.as_secs_f64())
+                            };
+                            filtered.retain(|item| {
+                                records::request_matches(item, &self.request_status, &self.request_action)
+                                    && (self.request_period.is_empty()
+                                        || now_epoch_seconds.is_some_and(|now| {
+                                            records::request_period_matches(item, &self.request_period, now)
+                                        }))
+                            });
+                            records::sort_records(&mut filtered, &self.request_sort, self.request_desc);
+                        }
+                        if self.current() == "Agent event stream" {
+                            filtered.retain(|item| {
+                                records::event_matches_filters(
+                                    item,
+                                    &self.event_kind_filter,
+                                    &self.event_severity_filter,
+                                    &self.event_source_filter,
+                                )
+                            });
+                        }
+                        if self.current() == "Trace index" {
+                            filtered.retain(|item| records::trace_matches(item, &self.trace_query));
+                            records::sort_trace_records(&mut filtered, &self.trace_sort);
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(if self.current() == "Tasks" { "Tasks" } else { "Records" }).size(13.0).strong());
+                            ui.small(if filtered.len() == loaded_count {
+                                format!("{} loaded", loaded_count)
+                            } else {
+                                format!("{} shown of {} loaded", filtered.len(), loaded_count)
+                            });
+                            ui.add(egui::Label::new(egui::RichText::new("Select to open details").size(12.0).color(theme::muted(ui))).truncate());
+                        });
+                        if snapshot["success"] == true && !table.present {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                "Response did not include the expected record collection.",
+                            );
+                        }
+                        if self.current() == "Plans" && snapshot["count"].as_u64().zip(snapshot["desktop_list_limit"].as_u64())
+                            .is_some_and(|(count, limit)| count >= limit) {
+                            ui.colored_label(ui.visuals().warn_fg_color, "Plan list reached its bound. Narrow the server search or increase the limit.");
+                        }
+                        if filtered.is_empty() && table.present {
+                            let mut clear_search = false;
+                            let mut clear_task_search = false;
+                            let task_inventory = self.current() == "Tasks";
+                            let task_search_active = !self.task_query.trim().is_empty() || !self.task_status.is_empty();
+                            theme::card(ui).show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(theme::title(if task_inventory {
+                                    if task_search_active || loaded_count > 0 { "No tasks match this search" } else { "Start with a clear outcome" }
+                                } else if loaded_count == 0 { "No records returned" } else { "No matching records" }, 18.0));
+                                ui.label(if task_inventory && !task_search_active && loaded_count == 0 {
+                                    "Choose New task to describe what you want to achieve and how you will check the result."
+                                } else if task_inventory {
+                                    "Try a different goal, choose another state, or clear the search."
+                                } else if loaded_count == 0 {
+                                    "This request returned an empty list. Review the search and filters, or refresh for current data."
+                                } else {
+                                    "The loaded records do not match the current filters. Adjust the search to see more."
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    if !self.filter.is_empty() && ui.button("Clear text filter").clicked() { clear_search = true; }
+                                    if task_inventory {
+                                        if task_search_active && ui.add_enabled(!self.task_inventory_loading(), egui::Button::new("Clear task search")).clicked() { clear_task_search = true; }
+                                    } else if ui.button("Review actions & filters").clicked() { self.shell.expanded_actions = true; }
+                                });
+                            });
+                            if clear_search { self.filter.clear(); self.refilter(); }
+                            if clear_task_search {
+                                self.task_query.clear(); self.task_status.clear(); self.task_offset = 0; self.task_back.clear();
+                                self.clear_response(); self.refresh(ctx);
+                            }
+                            return;
+                        }
+                        let mut selected = if self.current() == "Tasks" {
+                            Self::task_inventory_cards(ui, &filtered, self.can_edit_context())
+                        } else { None };
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                            .ok().map(|duration| duration.as_secs_f64());
+                        if self.current() != "Tasks" {
+                        egui::ScrollArea::horizontal().id_salt("records").show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for column in table.columns {
+                                    ui.add_sized([records::column_width(column), 32.0], egui::Label::new(egui::RichText::new(records::column_label(column)).size(11.0).strong().color(theme::muted(ui))));
+                                }
+                            });
+                            ui.separator();
+                            let height = 40.0;
+                            egui::ScrollArea::vertical().id_salt("records_rows").show_rows(ui, height, filtered.len(), |ui, range| {
+                                for index in range {
+                                    let item = filtered[index];
+                                    let displayed = inspector::sanitized_record(item);
+                                    let background = ui.painter().add(egui::Shape::Noop);
+                                    let row_response = ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 10.0;
+                                        for (col, field) in table.columns.iter().enumerate() {
+                                            let value = if self.current() == "Requests" && *field == "outcome" {
+                                                records::request_outcome(item)
+                                            } else if self.current() == "Search workspaces" && *field == "root_availability" {
+                                                records::workspace_availability(item).to_owned()
+                                            } else if self.current() == "Trace index" {
+                                                records::display(&trace::sanitize(records::field(item, field)))
+                                            } else {
+                                                records::display(records::field(&displayed, field))
+                                            };
+                                            let width = records::column_width(field);
+                                            let presented = records::relative_time(field, records::field(&displayed, field), now)
+                                                .unwrap_or_else(|| value.clone());
+                                            if col == 0 {
+                                                if ui.add_enabled_ui(self.can_edit_context(), |ui| ui.add_sized([width, height], egui::Button::new(egui::RichText::new(&presented).color(theme::accent(ui))).frame(false).truncate())).inner.on_hover_text(&value).clicked() { selected = Some(item.clone()); }
+                                            } else if matches!(*field, "state" | "status" | "outcome" | "health" | "root_availability") {
+                                                ui.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                    theme::badge(ui, &presented, theme::state_color(ui, &value)).on_hover_text(&value);
+                                                });
+                                            } else {
+                                                let text = if field.contains("duration") || field.contains("latency") || field.ends_with("_ms") || field.ends_with("_count") {
+                                                    egui::RichText::new(&presented).monospace().size(12.0)
+                                                } else { egui::RichText::new(&presented).size(13.0) };
+                                                ui.add_sized([width, height], egui::Label::new(text).truncate()).on_hover_text(&value);
+                                            }
+                                        }
+                                    }).response;
+                                    let hovered = ui.rect_contains_pointer(row_response.rect);
+                                    if hovered || index % 2 == 0 {
+                                        ui.painter().set(background, egui::Shape::rect_filled(row_response.rect.expand2(egui::vec2(0.0, 3.0)), 5.0,
+                                            if hovered { ui.visuals().selection.bg_fill } else { ui.visuals().faint_bg_color }));
+                                    }
+                                }
+                            });
+                        });
+                        }
+                        if let Some(item) = selected {
+                            if self.current() == "Plans" {
+                                if self.select_plan_target(
+                                    records::selection_id("Plans", &item).unwrap_or(""), "",
+                                    item["file_revision"].as_str().unwrap_or(""),
+                                ) {
+                                    self.record_detail = Some(item);
+                                    self.submit(ctx, "Plan detail".into(), request("plan_detail", json!({"root":self.repo,"id":self.entity})));
+                                }
+                                return;
+                            }
+                            if let Some(id) = records::selection_id(self.current(), &item) {
+                                if matches!(self.current(), "Tasks" | "Run history") && !self.select_task_target(id) { return; }
+                                if self.entity != id { self.task_contract_revision.clear(); self.history_cursor = 0; self.trace_cursor = 0; self.trace_before = 0; self.trace_content_offset = 0; }
+                                self.entity = id.to_owned();
+                            }
+                            if self.current() == "Tasks" {
+                                self.record_detail = None;
+                                self.open_selected_task(ctx);
+                                return;
+                            }
+                            if self.current() == "Run history" {
+                                self.record_detail = None;
+                                self.open_selected_task_run(ctx);
+                                return;
+                            }
+                            if self.current() == "Memory" {
+                                let id = item["record_id"].as_str().filter(|_| item["scope"].as_str() == Some(self.memory_scope.as_str())).unwrap_or("");
+                                if self.memory_record_id != id { self.reason.clear(); }
+                                self.memory_record_id = id.to_owned();
+                            }
+                            if self.current() == "File leases" {
+                                self.lease_owner = item["owner"].as_str().unwrap_or("").to_owned();
+                            }
+                            if self.current() == "Semaphores" {
+                                self.semaphore = item["name"].as_str().unwrap_or("").to_owned();
+                                self.lease_owner.clear();
+                                self.entity.clear();
+                            }
+                            self.record_detail = Some(if self.current() == "Trace index" { trace::sanitize(&item) } else { item });
+                        }
+                        return;
+                    }
+                }
+            }
+            if !self.raw_view {
+                // These views already render their dedicated visual summary above.
+                // The complete response remains available under View options.
+                if self.snapshot_view == self.current() && matches!(self.current(),
+                    "Runtime health" | "Hardware" | "GPU" | "Models & search" | "Telemetry report" | "Laya" | "Session briefing") {
+                    return;
+                }
+                if let Some(snapshot) = self.snapshot.as_ref() {
+                    egui::ScrollArea::vertical().id_salt("response_summary").show(ui, |ui| {
+                        inspector::render_record(ui, &self.snapshot_view, snapshot);
+                    });
+                }
+                return;
+            }
+            let row_height = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+            egui::ScrollArea::vertical().id_salt("response").show_rows(ui, row_height, self.visible.len(), |ui, range| {
+                for pos in range {
+                    let index = self.visible[pos];
+                    let row = &self.rows[index];
+                    ui.horizontal(|ui| {
+                        let path: String = row.path.chars().take(100).collect();
+                        let preview: String = row.value.chars().take(180).collect();
+                        if ui.selectable_label(self.detail == Some(index), path).clicked() { self.detail = Some(index); }
+                        ui.label(preview.replace(['\n', '\r'], " "));
+                    });
+                }
+            });
+            });
+        });
+        if open_filtered_requests {
+            if let Some((page, view)) = view_destination("Requests") {
+                if self.navigate(page, view) {
+                    self.refresh(ctx);
+                }
+            }
+        }
+        let mut open_trace = None;
+        let mut open_request_trace = None;
+        let mut open_project = None;
+        let mut edit_plan_details = false;
+        if let Some(record) = &self.record_detail {
+            let mut open = true;
+            let can_navigate = self.can_edit_context();
+            inspector::record_window(
+                if record["_desktop_modal"] == "rag_workspace_review" {
+                    "RAG workspace review"
+                } else {
+                    "Record detail"
+                },
+                record_detail_bounds,
+            )
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if matches!(self.current(), "Plans" | "Plan board")
+                    && self.plan_draft.is_some()
+                    && ui.button("Edit details in workspace").clicked()
+                {
+                    edit_plan_details = true;
+                }
+                if self.current() == "Projects" || self.current() == "Search workspaces" {
+                    if let Some(root) = record["root"].as_str().filter(|r| !r.trim().is_empty()) {
+                        if ui
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Select repository and inspect configuration"),
+                            )
+                            .clicked()
+                        {
+                            open_project = Some(root.to_owned());
+                        }
+                    }
+                }
+                if let Some(id) = linked_trace(record) {
+                    if ui
+                        .add_enabled(can_navigate, egui::Button::new("Open linked trace"))
+                        .clicked()
+                    {
+                        open_trace = Some(id.to_owned());
+                    }
+                }
+                if self.current() == "Recovery journal" {
+                    if let Some(request_id) = records::recovery_request_id(record) {
+                        if ui
+                            .add_enabled(
+                                can_navigate,
+                                egui::Button::new("Find trace events for this request"),
+                            )
+                            .clicked()
+                        {
+                            open_request_trace = Some(request_id.to_owned());
+                        }
+                    }
+                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        inspector::render_record(ui, self.current(), record);
+                    });
+            });
+            if !open {
+                self.record_detail = None;
+            }
+        }
+        if edit_plan_details {
+            self.record_detail = None;
+            self.shell.open_plan_editor = true;
+        }
+        if let Some(root) = open_project {
+            self.open_project(ctx, root);
+        } else if let Some(id) = open_trace {
+            if self.open_linked_trace(ctx, id) {
+                self.record_detail = None;
+            }
+        } else if let Some(request_id) = open_request_trace {
+            if self.open_request_trace_search(ctx, request_id) {
+                self.record_detail = None;
+            }
+        }
+        if let Some(index) = self.detail {
+            let mut open = true;
+            if let Some(row) = self.rows.get(index) {
+                egui::Window::new("Field detail")
+                    .open(&mut open)
+                    .resizable(true)
+                    .show(ctx, |ui| {
+                        ui.label(&row.path);
+                        if ui.button("Copy value").clicked() {
+                            ui.ctx().copy_text(row.value.clone());
+                        }
+                        egui::ScrollArea::both().show(ui, |ui| {
+                            ui.label(&row.value);
+                        });
+                    });
+            }
+            if !open {
+                self.detail = None;
+            }
+        }
+        self.shell_dialogs(ctx);
+        if self.pending.is_some() {
+            let mut decision = None;
+            egui::Window::new("Confirm operation").collapsible(false).resizable(true).default_width(550.0).show(ctx, |ui| {
+                ui.label(&self.pending.as_ref().unwrap().label);
+                ui.label("This operation may change Hub state. Verify the selected repository and target.");
+                let payload = &self.pending.as_ref().unwrap().payload;
+                let args = &payload["args"];
+                let max_height = (ctx.input(|i| i.content_rect().height()) * 0.5).max(120.0);
+                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                    for (key, value) in confirmation_items(payload) {
+                        ui.label(format!("{key}: {value}"));
+                    }
+                    if let Some(changes) = args["settings"].as_object() {
+                        for (key, value) in changes { ui.label(format!("{key}: {value}")); }
+                    }
+                    if let Some(fields) = args["fields"].as_object() {
+                        ui.collapsing("Reviewed operator parameters", |ui| {
+                            for (key, value) in fields { ui.label(format!("{key}: {value}")); }
+                        });
+                    }
+                });
+                ui.small("Escape cancels without applying changes.");
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() { decision = Some(false); }
+                    if ui.button("Confirm").clicked() { decision = Some(true); }
+                });
+            });
+            if let Some(accepted) = decision {
+                if let Some(pending) = self.pending.take() {
+                    if accepted {
+                        self.submit(ctx, pending.label, pending.payload);
+                    }
+                }
+            }
+        }
+        if self.installation_open {
+            let mut open = true;
+            let mut apply = false;
+            egui::Window::new("Hub installation").open(&mut open).show(ctx, |ui| {
+                let root_label = ui.label("Trusted Hub checkout (contains tools/hubctl.py)");
+                ui.text_edit_singleline(&mut self.root_input).labelled_by(root_label.id);
+                let python_label = ui.label("Python interpreter used by that Hub installation");
+                ui.text_edit_singleline(&mut self.python_input).labelled_by(python_label.id);
+                let config_label = ui.label("Config path (optional)");
+                ui.text_edit_singleline(&mut self.config_input).labelled_by(config_label.id);
+                ui.label("Only select installations and interpreters you trust. No credentials are saved by this GUI.");
+                if ui.button("Apply for this session").clicked() { apply = true; }
+            });
+            if apply {
+                self.request_workspace_transition(
+                    ctx,
+                    drafts::Transition::Installation {
+                        root: self.root_input.clone(),
+                        python: self.python_input.clone(),
+                        config: self.config_input.clone(),
+                    },
+                );
+                open = self.installation_open;
+            }
+            self.installation_open = open;
+        }
+        self.draft_dialogs(ctx);
+    }
+}
+
+impl eframe::App for Desktop {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_ui(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        save_pricing_profile(storage, &self.selected_pricing_profile);
+        self.shell.save(storage);
+    }
+}
+
+#[cfg(test)]
+mod event_follow_tests {
+    use super::*;
+
+    #[test]
+    fn summary_only_views_keep_period_selection_without_an_inventory_filter() {
+        for target in ["Telemetry report", "Laya"] {
+            for loaded in [false, true] {
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.service = Some(true);
+                let (page, view) = view_destination(target).unwrap();
+                app.navigate(page, view);
+                if loaded {
+                    app.snapshot_view = target.into();
+                    app.snapshot = Some(json!({
+                        "success":true,
+                        "observability":{"data_available":true,"scope":"process"}
+                    }));
+                }
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 500.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                );
+                let tree = output.platform_output.accesskit_update.unwrap();
+                let period = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .find(|node| {
+                        node.role() == egui::accesskit::Role::ComboBox
+                            && node.value() == Some("Since restart")
+                    })
+                    .unwrap_or_else(|| panic!("{target} lost Metrics period; loaded={loaded}"));
+                assert!(!period.is_disabled());
+                assert!(!period.labelled_by().is_empty());
+                let bounds = period.bounds().unwrap();
+                assert!(bounds.x0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y1 <= 500.0);
+                assert!(tree.nodes.iter().any(|(_, node)| {
+                    node.label().or_else(|| node.value()) == Some("Metrics period")
+                }));
+                assert!(!tree
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| { node.label().or_else(|| node.value()) == Some("Filter") }));
+                assert!(!app.raw_view);
+                assert!(app.operations.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_tab_exits_technical_results_and_preserves_project_draft() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let (page, view) = view_destination("Project config").unwrap();
+        app.navigate(page, view);
+        app.project_config_baseline = Some(json!({}));
+        app.project_config_exclude_paths = "keep-this-draft".into();
+        app.project_config_revision = "a".repeat(64);
+        app.snapshot_view = "Project config".into();
+        app.snapshot = Some(json!({"success":true}));
+        app.raw_view = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 500.0),
+        ));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button && node.label() == Some("Workspace"))
+                    .then(|| node.bounds().unwrap())
+            })
+            .expect("Workspace selector remains accessible above technical results");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect,
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+        }
+        assert!(
+            !app.raw_view,
+            "Workspace must reopen the form after technical inspection"
+        );
+        assert_eq!(app.project_config_exclude_paths, "keep-this-draft");
+        assert_eq!(app.project_config_revision, "a".repeat(64));
+        assert!(app.operations.is_empty());
+    }
+
+    #[test]
+    fn board_cards_stack_vertically_inside_separate_columns() {
+        for (width, height) in [(1200.0, 1000.0), (800.0, 500.0)] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.repo = "/repo".into();
+            let (page, view) = view_destination("Plan board").unwrap();
+            app.navigate(page, view);
+            app.snapshot_view = "Plan board".into();
+            app.snapshot = Some(json!({"success":true,"columns":{
+                "planned":[{"title":"First planned card"},{"title":"Second planned card"}],
+                "blocked":[{"title":"Blocked card"}]
+            }}));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, height),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let bounds = |label| {
+                tree.nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        (node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(label))
+                        .then(|| node.bounds().unwrap())
+                    })
+                    .expect("Board card is accessible")
+            };
+            let first = bounds("First planned card");
+            let second = bounds("Second planned card");
+            let blocked = bounds("Blocked card");
+            assert!((first.x0 - second.x0).abs() < 1.0);
+            assert!(
+                second.y0 >= first.y1,
+                "Cards must not overlap or share a row"
+            );
+            assert!(blocked.x0 > first.x1, "States occupy separate columns");
+            assert!(
+                second.y1 < f64::from(height) - 24.0,
+                "The compact window must leave space for task content: {second:?}, window {width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn overview_drilldowns_do_not_escape_pending_confirmation() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.busy = Some("Loading Overview".into());
+        app.pending = Some(Pending {
+            label: "Review write".into(),
+            payload: request("write", json!({})),
+        });
+        app.snapshot_view = "Overview".into();
+        app.snapshot = Some(serde_json::json!({"success": true}));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 1000.0),
+        ));
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Active API requests"))
+                .then(|| node.bounds().unwrap())
+            })
+            .expect("Overview workload drilldown should be accessible");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect,
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+        }
+        assert_eq!(app.current(), "Overview");
+        assert_eq!(app.busy.as_deref(), Some("Loading Overview"));
+    }
+
+    #[test]
+    fn escape_cancels_pending_confirmation_without_dispatch() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.pending = Some(Pending {
+            label: "Delete project".into(),
+            payload: request("project", serde_json::json!({"confirmed": true})),
+        });
+        let ctx = egui::Context::default();
+
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+
+        assert!(app.pending.is_none());
+        assert!(app.busy.is_none());
+        assert!(app.operations.is_empty());
+        assert_eq!(app.status, "Operation cancelled before dispatch.");
+    }
+
+    #[test]
+    fn ui_async_close_is_not_vetoed_while_operation_is_busy() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (tx, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key: "mutation:lifecycle:\"restart\"".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Restart Hub".into(),
+            mutating: true,
+            receiver,
+        });
+        app.sync_busy();
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+
+        let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+        assert!(!output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.busy.as_deref(), Some("Restart Hub"));
+        assert_eq!(app.operations.len(), 1, "close must not claim cancellation");
+        drop(tx);
+    }
+
+    #[test]
+    fn project_inventory_paging_responds_to_next_and_previous_clicks() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Projects").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Projects".into();
+        app.snapshot = Some(json!({
+            "success": true,
+            "enabled": true,
+            "paused": false,
+            "projects": (0..101).map(|index| json!({
+                "root": format!("/project-{index:03}"),
+                "project": format!("Project {index:03}"),
+                "status": "ready",
+                "phase": "rag"
+            })).collect::<Vec<_>>()
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 1600.0),
+        ));
+        let input = egui::RawInput {
+            screen_rect,
+            ..Default::default()
+        };
+        let output = crate::run_ui_frame(&ctx, input, |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let next = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button && node.label() == Some("Next page"))
+                    .then(|| node.bounds().unwrap())
+            })
+            .expect("Next page button should be accessible");
+        let click = |ctx: &egui::Context, app: &mut Desktop, bounds: egui::accesskit::Rect| {
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let down = egui::RawInput {
+                screen_rect,
+                events: vec![egui::Event::PointerMoved(pos), pointer(true)],
+                ..Default::default()
+            };
+            let _ = crate::run_ui_frame(ctx, down, |ui| app.render_ui(ui));
+            let up = egui::RawInput {
+                screen_rect,
+                events: vec![egui::Event::PointerMoved(pos), pointer(false)],
+                ..Default::default()
+            };
+            let _ = crate::run_ui_frame(ctx, up, |ui| app.render_ui(ui));
+        };
+
+        click(&ctx, &mut app, next);
+        assert_eq!(app.project_page, 1, "Next page click advances inventory");
+
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let previous = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some("Previous page"))
+                .then(|| node.bounds().unwrap())
+            })
+            .expect("Previous page button should be accessible");
+        click(&ctx, &mut app, previous);
+        assert_eq!(
+            app.project_page, 0,
+            "Previous page click returns to first page"
+        );
+    }
+
+    #[test]
+    fn endpoint_analytics_exposes_latency_and_traffic_benchmarks() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Endpoint analytics").unwrap();
+        app.page = page;
+        app.view = view;
+        app.snapshot_view = "Endpoint analytics".into();
+        app.snapshot = Some(json!({"items":[
+            {"name":"http.read","type":"endpoint","calls":10,"success_rate":99.0,
+             "p50_ms":10.0,"p95_ms":20.0,"p99_ms":30.0},
+            {"name":"mcp.unknown","type":"mcp","calls":2,"p95_ms":5.0}
+        ]}));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1000.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashSet<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect();
+        assert!(labels.contains("Latency · highest p95"));
+        assert!(labels.contains("Traffic · most calls"));
+        assert!(labels.contains("HTTP · http.read"));
+        assert!(labels.iter().any(|label| label.contains("success unknown")));
+    }
+
+    #[test]
+    fn stop_and_restart_require_explicit_lifecycle_confirmation() {
+        for action in ["stop", "restart"] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.lifecycle(&egui::Context::default(), action);
+
+            let pending = app.pending.expect("lifecycle action needs confirmation");
+            assert!(pending.label.contains(action));
+            assert!(pending.label.contains("may interrupt active work"));
+            assert_eq!(pending.payload["op"], "lifecycle");
+            assert_eq!(pending.payload["args"]["action"], action);
+            assert_eq!(pending.payload["args"]["confirmed"], true);
+            assert!(app.busy.is_none(), "dispatch waits for user confirmation");
+        }
+    }
+
+    #[test]
+    fn task_contract_inputs_expose_accesskit_names() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let (page, view) = view_destination("Tasks").unwrap();
+        app.navigate(page, view);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        app.shell.expanded_actions = true;
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(("task_contract_composer", app.scope_id, &app.entity)),
+                true,
+            )
+        });
+
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashMap<_, _> = update
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| node.value().map(|value| (*id, value.to_owned())))
+            .collect();
+        let input_names: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                matches!(
+                    node.role(),
+                    egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput
+                )
+            })
+            .flat_map(|(_, node)| node.labelled_by().iter())
+            .filter_map(|id| labels.get(id))
+            .map(String::as_str)
+            .collect();
+
+        assert!(
+            input_names.contains(&"Goal"),
+            "input names: {input_names:?}"
+        );
+        assert!(
+            input_names.contains(&"Acceptance criteria (one per line)"),
+            "input names: {input_names:?}"
+        );
+        assert!(
+            input_names.contains(&"SLO profile (optional JSON object)"),
+            "input names: {input_names:?}"
+        );
+    }
+
+    #[test]
+    fn project_config_inputs_expose_accesskit_names() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let (page, view) = view_destination("Project config").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Project config".into();
+        app.snapshot = Some(serde_json::json!({"success":true,"sources":[]}));
+        app.project_config_baseline = Some(serde_json::json!({
+            "exclude_paths": [], "force_include_paths": [], "model_profile": "balanced"
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: std::collections::HashMap<_, _> = update
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| node.value().map(|value| (*id, value.to_owned())))
+            .collect();
+        let input_names: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                matches!(
+                    node.role(),
+                    egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput
+                )
+            })
+            .flat_map(|(_, node)| node.labelled_by().iter())
+            .filter_map(|id| labels.get(id))
+            .map(String::as_str)
+            .collect();
+
+        assert!(input_names.contains(&"Excluded paths"));
+        assert!(input_names.contains(&"Always include"));
+    }
+
+    #[test]
+    fn request_table_shows_operation_failure_with_http_success() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Requests").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Requests".into();
+        app.snapshot = Some(json!({
+            "timeline": [{
+                "request_id": "request-1",
+                "success": false,
+                "status_code": 200
+            }]
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        assert!(update.nodes.iter().any(|(_, node)| {
+            node.label() == Some("Failed · HTTP 200") || node.value() == Some("Failed · HTTP 200")
+        }));
+    }
+
+    #[test]
+    fn request_filters_apply_to_loaded_timeline_rows_before_render() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        let (page, view) = view_destination("Requests").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Requests".into();
+        app.request_status = "failed".into();
+        app.request_action = "read".into();
+        app.request_period = "3600".into();
+        app.snapshot = Some(json!({
+            "timeline": [
+                {"request_id":"failed-read-recent","action":"read","success":false,"status_code":503,"created_at":now - 10},
+                {"request_id":"success-read-recent","action":"read","success":true,"status_code":200,"created_at":now - 10},
+                {"request_id":"failed-write-recent","action":"write","success":false,"status_code":503,"created_at":now - 10},
+                {"request_id":"failed-read-old","action":"read","success":false,"status_code":503,"created_at":now - 3_601}
+            ]
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+        let update = output.platform_output.accesskit_update.unwrap();
+        let visible: Vec<_> = update
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value()])
+            .flatten()
+            .collect();
+
+        assert!(visible.contains(&"failed-read-recent"));
+        assert!(!visible.contains(&"success-read-recent"));
+        assert!(!visible.contains(&"failed-write-recent"));
+        assert!(!visible.contains(&"failed-read-old"));
+    }
+
+    #[test]
+    fn request_table_distinguishes_missing_collection_from_empty_results() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+
+        for (response, expected) in [
+            (
+                json!({"success":true}),
+                "Response did not include the expected record collection.",
+            ),
+            (json!({"success":true,"timeline":[]}), "No records returned"),
+        ] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            let (page, view) = view_destination("Requests").unwrap();
+            app.navigate(page, view);
+            app.snapshot_view = "Requests".into();
+            app.snapshot = Some(response);
+
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+            let update = output.platform_output.accesskit_update.unwrap();
+            assert!(
+                update.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(expected) || node.value() == Some(expected)
+                }),
+                "expected visible state {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rendered_native_views_name_every_interactive_control() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+
+        for (page, (_, views)) in PAGES.iter().enumerate() {
+            for (view, title) in views.iter().enumerate() {
+                app.navigate(page, view);
+                let output = crate::run_ui_frame(&ctx, Default::default(), |ui| app.render_ui(ui));
+                let update = output.platform_output.accesskit_update.unwrap();
+                let unnamed: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        matches!(
+                            node.role(),
+                            egui::accesskit::Role::Button
+                                | egui::accesskit::Role::CheckBox
+                                | egui::accesskit::Role::TextInput
+                                | egui::accesskit::Role::MultilineTextInput
+                                | egui::accesskit::Role::ComboBox
+                        ) && node.labelled_by().is_empty()
+                            && node.label().is_none_or(str::is_empty)
+                    })
+                    .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
+                    .collect();
+                let unlabelled_inputs: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        matches!(
+                            node.role(),
+                            egui::accesskit::Role::TextInput
+                                | egui::accesskit::Role::MultilineTextInput
+                        ) && node.labelled_by().is_empty()
+                    })
+                    .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
+                    .collect();
+                assert!(
+                    unnamed.is_empty(),
+                    "{title} has unnamed inputs: {unnamed:?}"
+                );
+                assert!(
+                    unlabelled_inputs.is_empty(),
+                    "{title} has text inputs without linked labels: {unlabelled_inputs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_sse_follow_is_opt_in_and_pauses_when_unfocused() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Agent event stream").unwrap();
+        app.navigate(page, view);
+        app.auto_probe = false;
+        app.last_live = Instant::now() - Duration::from_secs(2);
+        let ctx = egui::Context::default();
+
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(app.busy.is_none(), "live SSE must be opt-in");
+
+        app.auto_live = true;
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(app.busy.is_none(), "unfocused windows must pause live SSE");
+    }
+
+    #[test]
+    fn activity_follow_is_opt_in_and_pauses_when_unfocused() {
+        let mut app = Desktop::new();
+        let (page, view) = view_destination("Activity").unwrap();
+        app.navigate(page, view);
+        app.auto_probe = false;
+        app.last_live = Instant::now() - Duration::from_secs(2);
+        let ctx = egui::Context::default();
+
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(app.busy.is_none(), "Activity follow must be opt-in");
+
+        app.activity_follow = true;
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        assert!(
+            app.busy.is_none(),
+            "unfocused windows must pause Activity follow"
+        );
+    }
+}

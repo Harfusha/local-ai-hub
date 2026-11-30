@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import ipaddress
 import math
 import os
@@ -16,6 +17,10 @@ from .file_locks import exclusive_file_update
 
 class ConfigError(ValueError):
     """Raised when a Local AI Hub configuration cannot be parsed or validated."""
+
+
+class RuntimeOverrideConflict(ConfigError):
+    """Raised when an operator submits a stale runtime override snapshot."""
 
 
 def _expand(value: Any) -> Any:
@@ -121,8 +126,14 @@ def validate_config(data: dict[str, Any]) -> None:
         raise ConfigError("[observability] must be a TOML table")
     if "debug_traces" in observability:
         raise ConfigError("[observability.debug_traces] is retired; update Local AI Hub to migrate it into [telemetry]")
+    features = data.get("features", {})
+    if isinstance(features, dict) and "dashboard" in features:
+        raise ConfigError("features.dashboard is retired; run the Local AI Hub updater to remove it")
+    monitoring = data.get("monitoring", {})
+    if isinstance(monitoring, dict) and "dashboard_enabled" in monitoring:
+        raise ConfigError("monitoring.dashboard_enabled is retired; run the Local AI Hub updater to remove it")
 
-    for name in ("server", "security", "hardware", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
+    for name in ("server", "security", "hardware", "monitoring", "openvino", "scheduler", "laya", "commands", "client", "mcp", "code_intelligence", "code_index", "bundles", "resilience", "ollama", "llama_cpp", "ollama_subagents", "agent_state", "work_orchestrator", "browser_bridge", "headless", "features", "rag", "worker_pool", "training_capture"):
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
@@ -497,7 +508,7 @@ def _toml_key(key: str) -> str:
 
 
 def _dump_toml_tables(data: dict[str, Any]) -> str:
-    """Serialize the small dashboard runtime-override document.
+    """Serialize the small desktop runtime-override document.
 
     This intentionally supports only scalar/list values and nested tables. It is not a
     general TOML writer; the user's primary config file is never rewritten.
@@ -528,11 +539,28 @@ def runtime_override_path(config_path: str | os.PathLike[str]) -> Path:
     return path.with_name("config.runtime.toml")
 
 
-def save_runtime_overrides(config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False) -> Path:
-    """Atomically persist dashboard-managed overrides without rewriting config.toml."""
+def runtime_override_revision(config_path: str | os.PathLike[str]) -> str:
+    target = runtime_override_path(config_path)
+    return hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
+
+
+def save_runtime_overrides(
+    config_path: str | os.PathLike[str], patch: dict[str, Any], *, reset: bool = False,
+    expected_revision: str | None = None,
+) -> Path:
+    """Atomically persist desktop-managed overrides without rewriting config.toml."""
+    if expected_revision is not None and (
+        len(expected_revision) != 64
+        or any(char not in "0123456789abcdef" for char in expected_revision)
+    ):
+        raise ConfigError("runtime override revision is invalid")
     target = runtime_override_path(config_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_file_update(target):
+        if expected_revision is not None:
+            current_revision = hashlib.sha256(target.read_bytes() if target.is_file() else b"").hexdigest()
+            if current_revision != expected_revision:
+                raise RuntimeOverrideConflict("runtime overrides changed since they were loaded")
         if reset:
             target.unlink(missing_ok=True)
             return target

@@ -286,6 +286,7 @@ def test_update_migration_rejects_source_change_between_record_kinds(tmp_path: P
     assert not (root / ".local-ai-hub/agent-os/incidents/inc-mig-1.json").exists()
 
 
+<<<<<<< HEAD
 def test_update_migration_reports_blocked_task_identity(tmp_path: Path):
     root, _, state_dir = _setup_migration_env(tmp_path)
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
@@ -343,6 +344,8 @@ def test_update_migration_can_publish_valid_records_and_resume_blocked_task(tmp_
     assert (root / ".local-ai-hub/agent-os/tasks/task-incomplete.json").is_file()
 
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 def test_legacy_database_snapshot_hashes_only_bounded_migration_inputs(tmp_path: Path, monkeypatch):
     import local_ai_hub.agent_state_migration as migration
 
@@ -406,7 +409,11 @@ def test_update_migrates_old_runtime_task_scope_once_and_fences_active_attempt(t
     }
 
 
+<<<<<<< HEAD
 def test_update_quarantines_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
+=======
+def test_update_retires_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
+>>>>>>> origin/feat/native-desktop-hub
     root, _, state_dir = _setup_migration_env(tmp_path)
     old_root = tmp_path / "removed-checkout"
     db = state_dir / "agent_state.sqlite"
@@ -427,6 +434,7 @@ def test_update_quarantines_runtime_scope_when_old_checkout_is_gone(tmp_path: Pa
         status, lease_id, heartbeat, checkpoint_raw = con.execute(
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='task-mig-1'"
         ).fetchone()
+<<<<<<< HEAD
     preserved = json.loads(checkpoint_raw)["state_data"]
     assert status == "blocked"
     assert not lease_id and heartbeat == 0
@@ -440,6 +448,13 @@ def test_update_quarantines_runtime_scope_when_old_checkout_is_gone(tmp_path: Pa
     )
     assert "_retired_repository_scope" not in preserved
     assert (state_dir / "agent_task_scope_v4_migration.json").exists()
+=======
+    retired = json.loads(checkpoint_raw)["state_data"]
+    assert status == "abandoned"
+    assert not lease_id and heartbeat == 0
+    assert "_agent_task_scope" not in retired
+    assert len(retired["_retired_repository_scope"]) == 64
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_update_migration_recognizes_registered_linked_worktree_roots(tmp_path: Path):
@@ -574,6 +589,7 @@ def test_release_update_invokes_project_cutover_once(tmp_path: Path, monkeypatch
     assert (state_dir / "project_state_migration_v1.json").is_file()
 
 
+<<<<<<< HEAD
 def test_release_update_continues_schema_migration_with_preserved_blocked_task(tmp_path: Path, monkeypatch):
     root, _, state_dir = _setup_migration_env(tmp_path)
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
@@ -607,6 +623,8 @@ def test_release_update_continues_schema_migration_with_preserved_blocked_task(t
     assert not (state_dir / "project_state_migration_v1.json").exists()
 
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 def test_release_update_bootstraps_missing_identity_for_old_git_checkout(tmp_path: Path, monkeypatch):
     root, _, state_dir = _setup_migration_env(tmp_path)
     (root / ".local-ai-hub/project.json").unlink()

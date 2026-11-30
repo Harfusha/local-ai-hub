@@ -11,6 +11,7 @@ import stat
 import re
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import tomllib
 from collections.abc import Callable
@@ -43,6 +44,8 @@ _PROJECT_CONFIG = ".local-ai.toml"
 _WORKTREE_OVERRIDE = ".local-ai.worktree.toml"
 _LOCAL_CONFIG_FILES = frozenset({_PROJECT_CONFIG, _WORKTREE_OVERRIDE})
 _COMMON_DIR_UNSET = object()
+_PROJECT_LAYER_UNSET = object()
+_PROJECT_CONFIG_WRITE_LOCK = threading.Lock()
 _TOP_LEVEL = frozenset(
     {
         "exclude_paths",
@@ -885,6 +888,282 @@ def _digest(settings: ProjectSettings) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _read_project_config_bytes(path: Path, root: Path) -> tuple[bytes, int | None]:
+    try:
+        identity = path.lstat()
+    except FileNotFoundError:
+        return b"", None
+    if not stat.S_ISREG(identity.st_mode):
+        raise ProjectConfigError("unsafe_config_path")
+    safe_file = _safe_config_file(path, root)
+    if safe_file is None:
+        raise ProjectConfigError("unsafe_config_path")
+    safe_path, device, inode = safe_file
+    descriptor = -1
+    try:
+        descriptor = os.open(
+            safe_path,
+            os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        )
+        with os.fdopen(descriptor, "rb") as stream:
+            descriptor = -1
+            opened = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (device, inode)):
+                raise ProjectConfigError("unsafe_config_path")
+            if opened.st_size > _MAX_CONFIG_BYTES:
+                raise ProjectConfigError("config_too_large")
+            raw = stream.read(_MAX_CONFIG_BYTES + 1)
+            if len(raw) > _MAX_CONFIG_BYTES:
+                raise ProjectConfigError("config_too_large")
+            return raw, stat.S_IMODE(opened.st_mode)
+    except ProjectConfigError:
+        raise
+    except OSError:
+        raise ProjectConfigError("unsafe_config_path") from None
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
+def _toml_literal(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return repr(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_literal(item) for item in value) + "]"
+    if isinstance(value, dict) and all(isinstance(key, str) for key in value):
+        return "{ " + ", ".join(
+            f"{key if _KEY.fullmatch(key) else json.dumps(key)} = {_toml_literal(item)}"
+            for key, item in value.items()
+        ) + " }"
+    raise ProjectConfigError("invalid_config")
+
+
+def _toml_value_end(text: str, start: int) -> tuple[int, list[str]]:
+    quote = ""
+    depth = 0
+    index = start
+    comments: list[str] = []
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if quote in {"'''", '\"\"\"'}:
+                if text.startswith(quote, index):
+                    index += 3
+                    quote = ""
+                    continue
+            elif char == quote:
+                quote = ""
+            elif char == "\\" and quote == '"':
+                index += 1
+        elif char == "#":
+            if depth == 0:
+                return index, comments
+            line_start = text.rfind("\n", start, index) + 1
+            indent = re.search(r"[ \t]*$", text[line_start:index]).group()
+            line_end = text.find("\n", index)
+            if line_end < 0:
+                line_end = len(text)
+            comments.append(indent + text[index:line_end])
+            index = line_end
+            continue
+        elif char == "\n" and depth == 0:
+            return index, comments
+        elif char in "[{":
+            depth += 1
+        elif char in "]}" and depth:
+            depth -= 1
+        elif char in "\"'":
+            if text.startswith(char * 3, index):
+                quote = char * 3
+                index += 2
+            else:
+                quote = char
+        index += 1
+    return len(text), comments
+
+
+def _patch_toml_assignments(text: str, patch: dict[str, Any]) -> str:
+    missing: list[str] = []
+    for key, value in patch.items():
+        match = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=[ \t]*", text)
+        if match is None:
+            if value is not None:
+                missing.append(f"{key} = {_toml_literal(value)}\n")
+            continue
+        start = match.end()
+        while start < len(text) and text[start] in " \t":
+            start += 1
+        end, comments = _toml_value_end(text, start)
+        while end > start and text[end - 1] in " \t\r":
+            end -= 1
+        if value is None:
+            line_end = text.find("\n", end)
+            line_end = len(text) if line_end < 0 else line_end
+            trailing = text[end:line_end].strip()
+            if trailing.startswith("#"):
+                comments.append(trailing)
+            preserved = "".join(f"{comment}\n" for comment in comments)
+            next_line = line_end + (line_end < len(text))
+            text = text[:match.start()] + preserved + text[next_line:]
+            continue
+        comment_text = "".join(f"{comment}\n" for comment in comments)
+        literal = _toml_literal(value)
+        text = text[:match.start()] + comment_text + text[match.start():start] + literal + text[end:]
+    if missing:
+        prefix = "" if not text or text.endswith("\n") else "\n"
+        text += prefix + "".join(missing)
+    return text
+
+
+def _patch_toml_source(raw: bytes, patch: dict[str, Any]) -> bytes:
+    text = raw.decode("utf-8") if raw else ""
+    root_patch: dict[str, Any] = {}
+    missing_tables: dict[str, dict[str, Any]] = {}
+    for key, value in patch.items():
+        if not isinstance(value, dict):
+            root_patch[key] = value
+            continue
+        table = re.search(rf"(?m)^[ \t]*\[{re.escape(key)}\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)", text)
+        if table:
+            next_table = re.search(r"(?m)^[ \t]*\[", text[table.end():])
+            end = table.end() + next_table.start() if next_table else len(text)
+            section = _patch_toml_assignments(text[table.end():end], value)
+            text = text[:table.end()] + section + text[end:]
+        else:
+            first_table = re.search(r"(?m)^[ \t]*\[", text)
+            top_level_end = first_table.start() if first_table else len(text)
+            assignment = re.search(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=", text[:top_level_end])
+            if assignment:
+                root_patch[key] = {nested_key: nested_value for nested_key, nested_value in value.items() if nested_value is not None}
+            else:
+                missing_tables[key] = value
+    first_table = re.search(r"(?m)^[ \t]*\[", text)
+    top_level_end = first_table.start() if first_table else len(text)
+    text = _patch_toml_assignments(text[:top_level_end], root_patch) + text[top_level_end:]
+    for table, values in missing_tables.items():
+        separator = "" if not text else ("" if text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n")
+        text += separator + f"[{table}]\n" + _patch_toml_assignments("", values)
+    return text.encode("utf-8")
+
+
+def _apply_project_config_patch(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        elif isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _apply_project_config_patch(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def patch_project_config(
+    root: str | os.PathLike[str], *, expected_revision: str, patch: dict[str, Any]
+) -> dict[str, Any]:
+    """Atomically patch editable project settings using the raw local-file SHA-256."""
+    if (not isinstance(expected_revision, str)
+            or (expected_revision != "missing" and not re.fullmatch(r"[0-9a-f]{64}", expected_revision))):
+        raise ProjectConfigError("invalid_revision")
+    if (not isinstance(patch, dict) or not patch
+            or set(patch) - {
+                "exclude_paths", "force_include_paths", "model_profile", "skip_phases",
+                "custom_extensions", "file_limits", "entry_points", "pinned_context",
+            }):
+        raise ProjectConfigError("invalid_patch")
+    try:
+        project_root = Path(root).expanduser().resolve(strict=True)
+        if not project_root.is_dir():
+            raise ProjectConfigError("invalid_root")
+    except (OSError, RuntimeError):
+        raise ProjectConfigError("invalid_root") from None
+
+    path = project_root / _PROJECT_CONFIG
+    with _PROJECT_CONFIG_WRITE_LOCK:
+        raw, mode = _read_project_config_bytes(path, project_root)
+        current_revision = "missing" if mode is None else hashlib.sha256(raw).hexdigest()
+        if expected_revision != current_revision:
+            raise ProjectConfigError("revision_conflict")
+        try:
+            current = tomllib.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            raise ProjectConfigError("invalid_toml") from None
+        if not isinstance(current, dict):
+            raise ProjectConfigError("invalid_toml")
+
+        updated = _apply_project_config_patch(current, patch)
+        _normalize(updated, require_verification_commands=False)
+        common_dir = _git_common_dir(project_root)
+        candidate = _resolve_project_config(
+            project_root, common_dir, project_layer_override=updated
+        )
+        if candidate.error_codes:
+            raise ProjectConfigError(candidate.error_codes[0])
+        encoded = _patch_toml_source(raw, patch)
+        try:
+            if tomllib.loads(encoded.decode("utf-8")) != updated:
+                raise ProjectConfigError("invalid_config")
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            raise ProjectConfigError("invalid_config") from None
+        if len(encoded) > _MAX_CONFIG_BYTES:
+            raise ProjectConfigError("config_too_large")
+        if encoded == raw:
+            return {"success": True, "changed": False, "revision": current_revision}
+
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".local-ai.toml.", dir=str(project_root)
+        )
+        temporary = Path(temporary_name)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, mode if mode is not None else 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                descriptor = -1
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
+                directory_fd = os.open(project_root, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+        except OSError:
+            raise ProjectConfigError("config_write_failed") from None
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+        invalidate_project_context_cache(project_root)
+        return {
+            "success": True,
+            "changed": True,
+            "revision": hashlib.sha256(encoded).hexdigest(),
+        }
+
+
+def project_config_file_revision(root: str | os.PathLike[str]) -> str:
+    try:
+        project_root = Path(root).expanduser().resolve(strict=True)
+        if not project_root.is_dir():
+            raise ProjectConfigError("invalid_root")
+    except (OSError, RuntimeError):
+        raise ProjectConfigError("invalid_root") from None
+    raw, mode = _read_project_config_bytes(project_root / _PROJECT_CONFIG, project_root)
+    return "missing" if mode is None else hashlib.sha256(raw).hexdigest()
+
+
 def resolve_project_config(root: str | os.PathLike[str]) -> ProjectConfigResolution:
     """Load all project overlays atomically; invalid overlays select safe defaults."""
     try:
@@ -899,7 +1178,8 @@ def resolve_project_config(root: str | os.PathLike[str]) -> ProjectConfigResolut
 
 
 def _resolve_project_config(
-    project_root: Path, common_dir: Path | None
+    project_root: Path, common_dir: Path | None, *,
+    project_layer_override: dict[str, Any] | object = _PROJECT_LAYER_UNSET,
 ) -> ProjectConfigResolution:
     project_path = project_root / _PROJECT_CONFIG
     primary_root = _git_primary_worktree_root(project_root, common_dir)
@@ -919,6 +1199,12 @@ def _resolve_project_config(
     active_sources = ["defaults"]
     try:
         for source, path, containment_root in layers:
+            if source == "project" and project_layer_override is not _PROJECT_LAYER_UNSET:
+                layer = dict(project_layer_override)
+                _normalize(layer, require_verification_commands=False)
+                combined = _merge(combined, _canonicalize_path_override_keys(layer))
+                active_sources.append(source)
+                continue
             if not path.exists():
                 continue
             safe_path = _safe_config_file(path, containment_root)

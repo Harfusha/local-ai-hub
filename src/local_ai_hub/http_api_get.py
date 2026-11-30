@@ -1,14 +1,92 @@
 from __future__ import annotations
 
+from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
+
+_RAG_WORKSPACE_PAGE_LIMIT = 100
+_RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647
 
 
 class HttpGetMixin:
+    @staticmethod
+    def _registered_rag_workspace_roots(workspaces: list[dict]) -> tuple[dict[str, str], bool]:
+        workspace_ids = [str(item.get("workspace", "")) for item in workspaces if item.get("workspace")]
+        if not workspace_ids:
+            return {}, True
+        preprocessor = getattr(services_module.APP, "preprocessor", None)
+        if preprocessor is None:
+            return {}, False
+        con = None
+        try:
+            con = preprocessor._connect()
+            placeholders = ",".join("?" for _ in workspace_ids)
+            rows = con.execute(
+                f"SELECT workspace, root FROM projects WHERE workspace IN ({placeholders})",
+                workspace_ids,
+            ).fetchall()
+            return {str(row["workspace"]): str(row["root"]) for row in rows}, True
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError, services_module.sqlite3.Error):
+            return {}, False
+        finally:
+            if con is not None:
+                con.close()
+
+    def _identify_rag_workspaces(self, workspaces: list[dict]) -> list[dict]:
+        roots, registry_known = self._registered_rag_workspace_roots(workspaces)
+        identified = []
+        for item in workspaces:
+            workspace_id = str(item.get("workspace", ""))
+            row = {key: value for key, value in item.items() if key != "workspace"}
+            root = roots.get(workspace_id)
+            if root:
+                row["root"] = root
+                row["registration_status"] = "registered"
+            else:
+                row["registration_status"] = "unregistered" if registry_known else "unknown"
+            identified.append(row)
+        return identified
+
+    def _handle_get_rag_workspaces(self, query: dict[str, list[str]]) -> None:
+        if "limit" not in query and "offset" not in query:
+            self._send(200, {"success": True, "workspaces": services_module.APP.rag.list_workspaces()})
+            return
+        try:
+            if set(query) & {"limit", "offset"} != {"limit", "offset"}:
+                raise ValueError
+            limit_raw, offset_raw = query["limit"], query["offset"]
+            if len(limit_raw) != 1 or len(offset_raw) != 1:
+                raise ValueError
+            if not limit_raw[0].isascii() or not limit_raw[0].isdecimal():
+                raise ValueError
+            if not offset_raw[0].isascii() or not offset_raw[0].isdecimal():
+                raise ValueError
+            limit, offset = int(limit_raw[0]), int(offset_raw[0])
+            if not 1 <= limit <= _RAG_WORKSPACE_PAGE_LIMIT or offset > _RAG_WORKSPACE_MAX_OFFSET:
+                raise ValueError
+        except (KeyError, ValueError):
+            self._send(400, {
+                "success": False,
+                "error": "limit and offset must be single integers; limit must be 1..100 and offset 0..2147483647",
+                "error_code": "invalid_page",
+            })
+            return
+        workspaces, total = services_module.APP.rag.list_workspaces_page(limit, offset)
+        self._send(200, {
+            "success": True,
+            "workspaces": self._identify_rag_workspaces(workspaces),
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        })
+
     def do_GET(self) -> None:
         self._handler_execution_started = services_module.time.perf_counter()
         parsed = services_module.urlparse(self.path)
         path = parsed.path
         if not self._reject_identity_fields(query_params := services_module.parse_qs(parsed.query, keep_blank_values=True)):
+            return
+        if path in {"/", "/dashboard", "/dashboard/", "/favicon.ico"}:
+            self._send(404, {"error": "not found"})
             return
         if "root" in query_params and query_params["root"]:
             self._request_root = str(query_params["root"][0])
@@ -21,7 +99,7 @@ class HttpGetMixin:
         if services_module.APP is None:
             self._send(503, {"success": False, "error": "hub starting up; please retry", "status_code": 503, "retryable": True})
             return
-        # The dashboard shell is public; loopback mode reads expose only local
+        # Loopback mode reads expose only local
         # runtime state, while mode mutations remain authenticated.
         if path == "/api/mode" and not services_module._is_loopback_peer(self):
             self._send(403, {"success": False, "error": "local_control_requires_loopback"})
@@ -29,10 +107,10 @@ class HttpGetMixin:
         elif path == "/api/mode":
             if not self._validate_host_and_origin():
                 return
-        elif path not in {"/", "/dashboard", "/favicon.ico"} and not self._require_authorized():
+        elif not self._require_authorized():
             return
         if path == "/api/updates":
-            self._handle_dashboard_updates()
+            self._handle_desktop_updates()
             return
         mode_error = services_module._http_mode_gate_error("GET", path)
         if mode_error is not None:
@@ -61,7 +139,7 @@ class HttpGetMixin:
             if path.startswith("/api/debug-traces/") or path in {"/api/telemetry/timeline", "/api/logs/tail"}:
                 self._send(409, {
                     "success": False, "error_code": "detailed_diagnostics_disabled",
-                    "error": "Enable detailed diagnostics in the dashboard to read diagnostic detail.",
+                    "error": "Enable detailed diagnostics in desktop settings to read diagnostic detail.",
                     "terminal": True, "retryable": False,
                 })
                 return
@@ -70,6 +148,7 @@ class HttpGetMixin:
                 trace_store.update(trace_id, request={"query": query})
             except Exception:
                 pass
+
         allowed_agent_state_get = {
             "/api/agent-state/memory",
             "/api/agent-state/tasks",
@@ -110,21 +189,18 @@ class HttpGetMixin:
             return
         if path in {"/api/agent-state/tasks", "/api/agent-state/incidents"}:
             roots = query.get("root", [])
-            if roots and roots[0] not in ("", "all", "__all__"):
-                if not self._bind_repository_root_query(query):
-                    return
-            else:
-                query["root"] = [""]
+            if not roots or not roots[0]:
+                name = "task" if path == "/api/agent-state/tasks" else "incident"
+                self._send(400, {
+                    "success": False, "error": f"canonical {name} listing requires root",
+                    "error_code": "root_required", "terminal": True, "retryable": False,
+                }); return
+            if not self._bind_repository_root_query(query):
+                return
         try:
             get_handler_name = services_module.select_get_handler(path)
             if get_handler_name is not None:
                 getattr(self, get_handler_name)(query)
-                return
-            if path in {'/', '/dashboard'}:
-                self._handle_dashboard_route()
-                return
-            if path == '/favicon.ico':
-                self._handle_favicon_route()
                 return
             if path == "/api/mode":
                 try:
@@ -162,11 +238,11 @@ class HttpGetMixin:
                 if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
                 request_root = (query.get("root") or [""])[0]
-                if request_root in ("all", "__all__"):
-                    request_root = ""
+                if not request_root:
+                    self._send(400, {"success": False, "error": "canonical task listing requires root", "error_code": "root_required", "terminal": True, "retryable": False}); return
                 task_id = (query.get("task_id") or [""])[0]
                 if task_id:
-                    task = self._request_task(task_id, request_root) if request_root else services_module.APP.agent_tasks.get(task_id)
+                    task = self._request_task(task_id, request_root)
                     if task is None:
                         self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
                     self._send(200, {"success": True, "task": task.to_dict()}); return
@@ -192,61 +268,58 @@ class HttpGetMixin:
                     }); return
                 include_stale = str((query.get("include_stale") or ["false"])[0]).lower() in ("true", "1", "yes")
                 task_query = (query.get("query") or [""])[0]
-                if request_root:
-                    from .agent_tasks import _task_matches_scope
-                    from .http_scoped_tasks import page_scoped_tasks
-                    page = page_scoped_tasks(
-                        services_module.APP.agent_tasks.list_tasks,
-                        lambda task: _task_matches_scope(task, request_root),
-                        status=status_filter,
-                        limit=limit,
-                        offset=offset,
-                        include_stale=include_stale,
-                        query=task_query,
-                        repo_root=request_root,
-                    )
-                    # The query root was authorized before scanning. Revalidate the returned page before disclosure.
-                    if any(not self._task_matches_request(task, request_root) for task in page["tasks"]):
-                        self._send(409, {
-                            "success": False, "error": "repository scope changed during task paging",
-                            "terminal": True, "retryable": False,
-                        }); return
-                    response = {
-                        "success": True,
-                        "tasks": [task.to_dict() for task in page["tasks"]],
-                        "total_count": services_module.APP.agent_tasks.count(repo_root=request_root),
-                        "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE, repo_root=request_root),
-                        "global_total_count": services_module.APP.agent_tasks.count(),
-                        "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
-                        "count_scope": "repository",
-                        "root": request_root,
-                        "offset": offset,
-                        "limit": limit,
-                        "next_offset": page["next_offset"],
-                        "has_more": page["has_more"],
-                        "query_truncated": page["incomplete"],
-                    }
-                else:
-                    task_page = services_module.APP.agent_tasks.list_tasks(
-                        status=status_filter,
-                        limit=limit + 1,
-                        offset=offset,
-                        include_stale=include_stale,
-                        query=task_query,
-                    )
-                    has_more = len(task_page.tasks) > limit
-                    response = {
-                        "success": True,
-                        "tasks": [t.to_dict() for t in task_page.tasks[:limit] if not request_root or self._task_matches_request(t, request_root)],
-                        "total_count": services_module.APP.agent_tasks.count(),
-                        "active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
-                        "offset": offset,
-                        "limit": limit,
-                        "next_offset": offset + min(len(task_page.tasks), limit),
-                        "has_more": has_more,
-                    }
-                    if task_page.query_truncated:
-                        response["query_truncated"] = True
+                from .agent_task_models import TaskScopeSnapshot
+                from .http_scoped_tasks import page_scoped_tasks
+                from .repo_plan.schema_validation import RepoPlanValidationError
+
+                scope_error = {
+                    "success": False, "error": "repository scope changed during task paging",
+                    "terminal": True, "retryable": False,
+                }
+                try:
+                    scope = TaskScopeSnapshot.capture(str(services_module._strict_root_path(request_root)))
+                except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+                    self._send(409, scope_error); return
+
+                def scoped_task_list(**kwargs):
+                    return services_module.APP.agent_tasks.list_tasks(**kwargs, include_counts=True)
+
+                page = page_scoped_tasks(
+                    scoped_task_list,
+                    scope.matches,
+                    status=status_filter,
+                    limit=limit,
+                    offset=offset,
+                    include_stale=include_stale,
+                    query=task_query,
+                    repo_root=request_root,
+                )
+                response = {
+                    "success": True,
+                    "tasks": [task.to_dict() for task in page["tasks"]],
+                    "total_count": page["total_count"],
+                    "active_count": page["active_count"],
+                    "global_total_count": services_module.APP.agent_tasks.count(),
+                    "global_active_count": services_module.APP.agent_tasks.count(services_module.TaskStatus.ACTIVE),
+                    "count_scope": "repository",
+                    "root": request_root,
+                    "offset": offset,
+                    "limit": limit,
+                    "next_offset": page["next_offset"],
+                    "has_more": page["has_more"],
+                    "query_truncated": page["incomplete"],
+                }
+                # Recheck the live root, allowlist, project manifest and HEAD
+                # after all reads and serialization, immediately before send.
+                # No per-record Git launch and no cross-request scope cache.
+                try:
+                    current_root = str(services_module._strict_root_path(request_root))
+                    allowed_root = services_module.authorized_repository_root(services_module.APP.config, request_root)
+                    current = current_root == allowed_root == scope.root and scope.is_current()
+                except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+                    current = False
+                if not current:
+                    self._send(409, scope_error); return
                 self._send(200, response); return
             if path == "/api/agent-state/incidents":
                 if not getattr(services_module.APP, "agent_incidents", None) or not services_module.APP.agent_incidents.state_store.enabled:
@@ -254,8 +327,11 @@ class HttpGetMixin:
                 limit = int((query.get("limit") or [100])[0])
                 resolved_raw = (query.get("resolved") or [None])[0]
                 request_root = (query.get("root") or [""])[0]
+<<<<<<< HEAD
                 if request_root in ("all", "__all__"):
                     request_root = ""
+=======
+>>>>>>> origin/feat/native-desktop-hub
                 if not request_root:
                     self._send(400, {"success": False, "error": "canonical incident listing requires root", "terminal": True, "retryable": False}); return
                 from .http_post_agent_state import _canonical_project_incidents
@@ -423,7 +499,7 @@ class HttpGetMixin:
                 through_seq = (query.get("through_seq") or [None])[0]
                 limit = (query.get("limit") or [100])[0]
                 try:
-                    after_seq = max(0, min(int(after_seq), services_module.MAX_EVENT_SEQUENCE))
+                    after_seq = max(0, min(int(after_seq), MAX_EVENT_SEQUENCE))
                 except (TypeError, ValueError, OverflowError):
                     after_seq = 0
                 if agent_state is None:
@@ -513,7 +589,7 @@ class HttpGetMixin:
                     self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
                 stream_filter = (query.get("stream_id") or [""])[0]
                 kind_filter = (query.get("kind") or [""])[0]
-                after_seq = max(0, min(int((query.get("after_seq") or [0])[0]), services_module.MAX_EVENT_SEQUENCE))
+                after_seq = max(0, min(int((query.get("after_seq") or [0])[0]), MAX_EVENT_SEQUENCE))
                 timeout = float((query.get("timeout") or [0.0])[0])
                 last_event_id = str(self.headers.get("Last-Event-ID", "") or (query.get("last_event_id") or [""])[0])
                 self._stream_agent_events(
@@ -593,8 +669,11 @@ class HttpGetMixin:
             if path == "/api/telemetry/timeline":
                 limit = (query.get("limit") or [100])[0]
                 before_id = (query.get("before_id") or [None])[0]
+                event_type = (query.get("event_type") or [None])[0]
                 try:
-                    page = services_module.APP.telemetry.get_timeline_page(limit, before_id=before_id)
+                    page = services_module.APP.telemetry.get_timeline_page(
+                        limit, before_id=before_id, event_type=event_type
+                    )
                 except (TypeError, ValueError):
                     raise
                 except Exception as exc:
@@ -637,17 +716,23 @@ class HttpGetMixin:
                 try:
                     trace_min_duration = int((query.get("min_duration_ms") or [0])[0])
                     trace_action = str((query.get("action") or [""])[0])
-                    if not 0 <= trace_min_duration <= 86_400_000 or len(trace_action) > 64:
+                    trace_request_id = str((query.get("request_id") or [""])[0]).strip()
+                    trace_query = str((query.get("query") or [""])[0]).strip()
+                    if (not 0 <= trace_min_duration <= 86_400_000 or len(trace_action) > 64
+                            or len(trace_request_id) > 160 or "\x00" in trace_request_id
+                            or len(trace_query) > 160 or "\x00" in trace_query):
                         raise ValueError("trace filter outside allowed bounds")
                 except (TypeError, ValueError, OverflowError):
-                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000 and action of at most 64 characters", "terminal": True, "retryable": False}); return
+                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000, action of at most 64 characters, and request_id/query of at most 160 characters", "terminal": True, "retryable": False}); return
                 result = services_module.APP.debug_traces.list(
+                    request_id=trace_request_id,
                     kind=str((query.get("kind") or [""])[0]),
                     state=str((query.get("state") or [""])[0]),
                     agent=str((query.get("agent") or [""])[0]),
                     model=str((query.get("model") or [""])[0]),
                     action=trace_action.strip(),
                     min_duration_ms=trace_min_duration,
+                    query=trace_query,
                     limit=services_module._query_int(query, "limit", 50),
                     offset=services_module._query_int(query, "offset", 0),
                 )
@@ -742,7 +827,7 @@ class HttpGetMixin:
                     result["terminal"] = session.get("state") in services_module.APP.debug_traces.TERMINAL_STATES
                 self._send(200, result); return
             if path == "/api/rag/workspaces":
-                self._send(200, {"success": True, "workspaces": services_module.APP.rag.list_workspaces()}); return
+                self._handle_get_rag_workspaces(query_params); return
             if path == "/api/leases":
                 root = (query.get("root") or [""])[0]
                 coordination_id = services_module._lease_coordination_id(root)
@@ -835,17 +920,19 @@ class HttpGetMixin:
                 if not canonical:
                     self._send(400, {"success": False, "error": "root is required for project configuration", "terminal": True, "retryable": False})
                     return
-                from .project_config import resolve_project_config
+                from .project_config import project_config_file_revision, resolve_project_config
                 try:
                     resolution = resolve_project_config(canonical)
                     settings = resolution.settings
                     config_file = services_module.Path(canonical) / ".local-ai.toml"
+                    config_revision = project_config_file_revision(canonical)
                     sources = list(getattr(resolution, "active_sources", getattr(resolution, "sources", ())))
                     self._send(200, {
                         "success": True,
                         "root": canonical,
                         "config_file": str(config_file),
                         "config_exists": config_file.is_file(),
+                        "config_revision": config_revision,
                         "sources": sources,
                         "settings": {
                             "exclude_paths": list(settings.exclude_paths),
@@ -856,6 +943,8 @@ class HttpGetMixin:
                             "skip_phases": list(settings.skip_phases),
                             "commands": {k: (list(v.argv) if hasattr(v, "argv") else str(v)) for k, v in settings.commands.items()},
                             "max_file_size_bytes": settings.max_file_size_bytes,
+                            "entry_points": list(settings.entry_points),
+                            "pinned_context": list(settings.pinned_context),
                             "model_profile": getattr(settings, "model_profile", None),
                             "system_prompt_prefix": getattr(settings, "system_prompt_prefix", None),
                         }
@@ -1048,12 +1137,15 @@ class HttpGetMixin:
                 })
             except Exception:
                 pass
-
-    def _handle_dashboard_updates(self, *, mutate: bool = False) -> None:
-        if self.headers.get("X-LocalAI-Client") != "dashboard" or not services_module._is_loopback_peer(self):
-            self._send(403, {"success": False, "error": "Update controls require the local dashboard."})
+    def _handle_desktop_updates(self, *, mutate: bool = False) -> None:
+        marker = self.headers.get("X-LocalAI-Client", "")
+        desktop = marker == "desktop" and not self.headers.get("Origin") and not any(
+            self.headers.get(name) for name in ("Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest")
+        )
+        if not services_module._is_loopback_peer(self) or not desktop:
+            self._send(403, {"success": False, "error": "Update controls require the local desktop."})
             return
-        controller = getattr(services_module.APP, "dashboard_updates", None)
+        controller = getattr(services_module.APP, "desktop_updates", None)
         if controller is None:
             self._send(503, {"success": False, "error": "Update controls are unavailable."})
             return
@@ -1081,4 +1173,3 @@ class HttpGetMixin:
             self._send(503, {"success": False, "error": str(exc)})
         else:
             self._send(202, result)
-

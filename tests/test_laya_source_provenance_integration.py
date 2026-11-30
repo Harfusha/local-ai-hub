@@ -103,7 +103,7 @@ def test_laya_runtime_decision_uses_existing_metadata_telemetry():
 
     assert calls == [(
         metadata,
-        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1"},
+        {"repository_id": "repo-1", "task_id": "task-1", "session_id": "session-1", "provider_label": "generic_mcp"},
     )]
     assert calls[0][0]["provider_label"] == "generic_mcp"
 

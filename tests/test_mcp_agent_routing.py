@@ -1081,6 +1081,26 @@ def test_mcp_release_small_budget_is_rejected_before_mutation(tmp_path, monkeypa
     assert calls == []
 
 
+@pytest.mark.parametrize("action,extra", [
+    ("gpu_reservation_release", {"generation": "g1", "consent": True, "audit_reason": "test"}),
+    ("gpu_reservation_release_authorized", {"consent": True, "audit_reason": "test"}),
+    ("gpu_capacity_lease_release", {"lease_id": "lease_0123456789abcdef0123", "owner": "test-owner",
+                                    "generation": "g1", "consent": True, "audit_reason": "test"}),
+    ("gpu_scheduler_capacity_lease_release", {"lease_id": "lease_0123456789abcdef0123", "owner": "test-owner",
+                                               "generation": "g1", "consent": True, "audit_reason": "test"}),
+])
+def test_gpu_lease_release_small_budget_is_rejected_before_mutation(monkeypatch, action, extra):
+    import asyncio
+
+    calls = []
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: calls.append(args))
+    result = asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_coord", {
+        "action": action, "max_response_tokens": 511, **extra,
+    }))[1]
+    assert result["success"] is False and result["operation_not_started"] is True, result
+    assert calls == []
+
+
 @pytest.mark.parametrize("rows", [0, 1])
 def test_mcp_release_preserves_actual_outcome(tmp_path, monkeypatch, rows):
     import asyncio

@@ -281,6 +281,8 @@ def _project_minimal_agent_response(result: dict[str, Any], tool: str, action: s
         minimal["error"] = result["error"]
     if "terminal" in result:
         minimal["terminal"] = result["terminal"]
+    if "context_id" in result:
+        minimal["context_id"] = result["context_id"]
 
     if "task" in result and isinstance(result["task"], dict):
         t = result["task"]
@@ -359,6 +361,7 @@ def _agent_output(
         for field in ("request_id", "context_id", "evidence_id", "artifact_id"):
             if isinstance(value.get(field), str):
                 result[field] = value[field]
+<<<<<<< HEAD
         if tool == "local_ai_coord" and arguments.get("action") == "plan_get":
             for field in (
                 "file_revision", "rel_path", "partial", "truncated", "complete",
@@ -369,6 +372,8 @@ def _agent_output(
             plan_id = value.get("plan_id") or arguments.get("plan_id")
             if isinstance(plan_id, str) and plan_id:
                 result.setdefault("plan_id", plan_id)
+=======
+>>>>>>> origin/feat/native-desktop-hub
         for field in ("evidence_ids", "artifact_ids"):
             items = value.get(field)
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
@@ -417,6 +422,20 @@ def _instrumented_tool(services_module: Any = None):
             budget_rejection = services_module._explicit_budget_rejection(arguments)
             if budget_rejection is not None:
                 return services_module._agent_output(budget_rejection, fn.__name__, arguments)
+<<<<<<< HEAD
+=======
+            if (fn.__name__ == "local_ai_coord"
+                    and arguments.get("action") in {"claim", "release", "gpu_reservation_release",
+                        "gpu_reservation_release_authorized", "gpu_capacity_lease_release",
+                        "gpu_scheduler_capacity_lease_release"}
+                    and type(arguments.get("max_response_tokens")) is int
+                    and 0 < arguments["max_response_tokens"] < 512):
+                return services_module._agent_output(
+                    {"success": False, "error": "lease mutation requires max_response_tokens >= 512",
+                     "operation_not_started": True},
+                    fn.__name__, arguments,
+                )
+>>>>>>> origin/feat/native-desktop-hub
             # Universal MCP-level Token Economy hard guard for all connected agents
             if fn.__name__ == "local_ai_repo":
                 act = arguments.get("action")
@@ -510,9 +529,13 @@ def _instrumented_tool(services_module: Any = None):
             call_event_id = uuid.uuid4().hex
             try:
                 result = fn(*args, **kwargs)
-            except Exception:
+            except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
-                services_module._record_adoption(fn.__name__, arguments, None, duration_ms, failed=True, event_id=call_event_id)
+                failure_reason = services_module._adoption_reason(exc)
+                services_module._record_adoption(
+                    fn.__name__, arguments, None, duration_ms,
+                    failed=True, failure_reason=failure_reason, event_id=call_event_id,
+                )
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},
@@ -598,6 +621,7 @@ def _instrumented_tool(services_module: Any = None):
                     "error": f"MCP output contract failed: {output_error}",
                     "failure_kind": "output_contract_violation",
                 }
+<<<<<<< HEAD
                 for source in (identity_source, compacted_result):
                     if not isinstance(source, dict):
                         continue
@@ -607,6 +631,24 @@ def _instrumented_tool(services_module: Any = None):
                     for field in ("evidence_ids", "artifact_ids"):
                         value = source.get(field)
                         if field not in clean and isinstance(value, list) and all(isinstance(item, str) for item in value):
+=======
+                for source in (compacted_result,):
+                    if not isinstance(source, dict):
+                        continue
+                    for field in ("request_id", "context_id", "evidence_id", "artifact_id", "root", "task_id"):
+                        value = source.get(field)
+                        max_length = 200 if field == "request_id" else 4096
+                        if (field not in clean and isinstance(value, str) and len(value) <= max_length
+                                and not any(ord(char) < 32 or ord(char) == 127 for char in value)):
+                            if field != "request_id" or value:
+                                clean[field] = value
+                    for field in ("evidence_ids", "artifact_ids"):
+                        value = source.get(field)
+                        if (field not in clean and isinstance(value, list) and len(value) <= 64
+                                and all(isinstance(item, str) and 0 < len(item) <= 200
+                                        and not any(ord(char) < 32 or ord(char) == 127 for char in item)
+                                        for item in value)):
+>>>>>>> origin/feat/native-desktop-hub
                             clean[field] = value
             duration_ms = (services_module.time.monotonic() - started) * 1000
             call_success = isinstance(clean, dict) and clean.get("success") is True

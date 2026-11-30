@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .agent_task_models import ConcurrentTaskUpdateError
+<<<<<<< HEAD
 
 def _session_bound_fields_missing(
     task: Any,
@@ -22,6 +23,8 @@ def _session_bound_fields_missing(
         for key in required
     )
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -300,6 +303,42 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         if not task:
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
         self._send(200, {"success": True, "task": task.to_dict()}); return
+    if action == "revise":
+        contract_data = payload.get("contract")
+        context_data = payload.get("context")
+        expected_revision = payload.get("expected_revision")
+        contract_fields = {
+            "goal", "description", "acceptance_criteria", "scope", "non_goals",
+            "constraints", "risk_profile", "slo_profile",
+        }
+        if type(contract_data) is not dict or set(contract_data) != contract_fields:
+            self._send(400, {"success": False, "error": "contract must be a canonical object", "terminal": True, "retryable": False}); return
+        try:
+            contract = services_module.GoalContract.from_dict(contract_data)
+        except (TypeError, ValueError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+        session_id = None
+        if context_data is not None:
+            if (type(context_data) is not dict or set(context_data) != {"session_id"}
+                    or type(context_data["session_id"]) is not str):
+                self._send(400, {"success": False, "error": "context must contain only a string session_id", "terminal": True, "retryable": False}); return
+            session_id = context_data["session_id"]
+        if type(expected_revision) is not int or expected_revision < 1:
+            self._send(400, {"success": False, "error": "expected_revision must be a positive contract revision", "terminal": True, "retryable": False}); return
+        try:
+            task = services_module.APP.agent_tasks.revise_contract(
+                task_id, contract, actor=actor, reason=payload.get("reason"),
+                expected_revision=expected_revision, session_id=session_id,
+            )
+            self._send(200, {"success": True, "task": task.to_dict()}); return
+        except ConcurrentTaskUpdateError as exc:
+            self._send(409, {"success": False, "error": str(exc), "error_code": "task_contract_conflict", "terminal": True, "retryable": False}); return
+        except PermissionError as exc:
+            self._send(403, {"success": False, "error": str(exc), "error_code": "task_owner_mismatch", "terminal": True, "retryable": False}); return
+        except KeyError as exc:
+            self._send(404, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+        except (ValueError, services_module.InvalidTransitionError) as exc:
+            self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "transition":
         target_status_str = str(payload.get("status", "")).strip().lower()
         try:
@@ -309,6 +348,7 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         expected_binding = payload.get("expected_binding")
         if expected_binding is not None and target_status is not services_module.TaskStatus.CANCELLED:
             self._send(400, {"success": False, "error": "expected_binding is supported only for cancellation", "terminal": True, "retryable": False}); return
+<<<<<<< HEAD
         if target_status is services_module.TaskStatus.CANCELLED:
             task_state = services_module.APP.agent_tasks.get(str(payload.get("task_id", "")))
             if _session_bound_fields_missing(task_state, payload, idempotency_key):
@@ -316,6 +356,8 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                     "success": False, "error": "session-bound transition requires exact binding and idempotency_key",
                     "error_code": "task_binding_required", "terminal": True, "retryable": False,
                 }); return
+=======
+>>>>>>> origin/feat/native-desktop-hub
         checkpoint_data = payload.get("checkpoint")
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return

@@ -699,7 +699,8 @@ def test_local_ai_repo_context_bounds_oversized_authoritative_fields(monkeypatch
     )
 
     assert json_tokens(result) <= 220
-    assert "response_budget" not in result
+    assert result["response_budget"]["requested_tokens"] == 220
+    assert result["response_budget"]["returned_tokens"] <= 220
 
 
 def test_local_ai_repo_context_low_budget_preserves_authoritative_envelope(monkeypatch) -> None:
@@ -789,7 +790,7 @@ def test_local_ai_repo_context_enforces_pack_budget_and_identity_types(monkeypat
     calls = _capture_client(monkeypatch, {"success": True}, capture_accounting=True)
 
     below_minimum = local_ai_mcp.local_ai_repo(
-        action="context", root="C:/repo", query="check context", task_id="task-1", phase="review", max_tokens=127,
+        action="context", root="C:/repo", query="check context", task_id="task-1", phase="review", max_response_tokens=127,
     )
     mismatched = local_ai_mcp.local_ai_repo(
         action="context", root="C:/repo", query="check context", task_id="task-1", phase="review",
@@ -806,7 +807,7 @@ def test_local_ai_repo_context_enforces_pack_budget_and_identity_types(monkeypat
     assert "must match" in mismatched["error"]
     assert "branch must be string" in malformed_identity["error"]
     assert "context mode must be adaptive" in invalid_mode["error"]
-    assert len(calls) == 4
+    assert len(calls) == 3
     for accounting_path, accounting_payload, accounting_timeout in calls:
         assert accounting_path == "/api/telemetry/tool-accounting"
         assert isinstance(accounting_payload["batch_id"], str)
@@ -880,6 +881,7 @@ def test_mcp_artifact_page_returns_truthful_prefix_when_wire_budget_is_small(mon
     assert structured["partial"] is True and structured["complete"] is False
     assert structured["response_budget"]["returned_tokens"] <= 128
     assert parsed == {"text": structured["text"], "next_offset": structured["next_offset"]}
+<<<<<<< HEAD
 
 
 def test_mcp_artifact_final_page_keeps_none_next_offset(monkeypatch, tmp_path) -> None:
@@ -901,6 +903,8 @@ def test_mcp_artifact_final_page_keeps_none_next_offset(monkeypatch, tmp_path) -
     assert structured["success"] is True
     assert structured["text"] == text
     assert structured["next_offset"] is None
+=======
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_in_memory_stdio_handles_eight_concurrent_status_calls(monkeypatch) -> None:

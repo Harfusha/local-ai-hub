@@ -40,7 +40,7 @@ def test_gaming_pause_unloads_every_loaded_name_and_tag_without_starting_backend
 
     monkeypatch.setattr(runtime, "request", request)
     monkeypatch.setattr(runtime, "ensure_running", lambda *_a, **_k: pytest.fail("pause must not start a backend"))
-    monkeypatch.setattr(runtime, "load_model", lambda *_a, **_k: pytest.fail("pause must not load a model"))
+    monkeypatch.setattr(runtime, "prepare_model", lambda *_a, **_k: pytest.fail("pause must not prepare a model"))
 
     result = runtime.unload_configured_models(timeout_seconds=0.5)
 

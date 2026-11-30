@@ -18,7 +18,11 @@ from local_ai_hub.client import HubClient
 def _client(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text(
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
+=======
+        "[local_ai_hub]\nconfig_schema_version=1\n\n"
+>>>>>>> origin/feat/native-desktop-hub
         "[server]\nport=39123\nstate_dir='" + (tmp_path / "state").as_posix() + "'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
@@ -1306,7 +1310,11 @@ def test_continue_conversation_sends_task_over_real_http_and_keeps_transcript(tm
     thread.start()
     config = tmp_path / "conversation-client.toml"
     config.write_text(
+<<<<<<< HEAD
         "[local_ai_hub]\nconfig_schema_version=1\n"
+=======
+        "[local_ai_hub]\nconfig_schema_version=1\n\n"
+>>>>>>> origin/feat/native-desktop-hub
         f"[server]\nport={server.server_port}\nstate_dir='{(tmp_path / 'state').as_posix()}'\n"
         "[client]\nmax_request_timeout_seconds=5\n",
         encoding="utf-8",
@@ -1338,6 +1346,15 @@ def test_async_job_replay_policy_requires_id_for_submit_and_allows_controls() ->
         "/api/async-jobs", {"action": "submit", "request_id": "stable-submit"}
     ) is True
     assert replay_safe("/api/async-jobs", {"action": "submit"}) is False
+
+
+def test_scoped_incident_inventory_is_replay_safe_without_legacy_list_alias():
+    assert HubClient._post_replay_safe(
+        "/api/agent-state/incidents", {"action": "inventory", "root": "repo"}
+    ) is True
+    assert HubClient._post_replay_safe(
+        "/api/agent-state/incidents", {"action": "list", "root": "repo"}
+    ) is False
 
 
 def test_async_job_client_methods_keep_submit_identity_and_cover_wait_deadline(tmp_path, monkeypatch):

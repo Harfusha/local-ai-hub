@@ -1,0 +1,1341 @@
+use super::super::*;
+
+const TRACE_SEARCH_SCOPE_NOTICE: &str = "Trace search filters the full retained set before paging. Results still honor the selected request ID and other filters.";
+
+fn endpoint_latency_ms(value: &Value) -> String {
+    value
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| format!("{value:.1}"))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn request_state_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
+    match state {
+        "done" | "complete" | "completed" | "Succeeded" => theme::status_color(ui, Some(true)),
+        "running" | "executing" | "integrating" | "verifying" | "planning" => theme::accent(ui),
+        "failed" | "Failed" | "Error" => ui.visuals().error_fg_color,
+        "cancelled" | "expired" | "outcome_unknown" | "Outcome unknown" | "needs_agent" => {
+            ui.visuals().warn_fg_color
+        }
+        _ => theme::muted(ui),
+    }
+}
+
+fn retained_result_outcome(result: &Result<Value, String>) -> &'static str {
+    match result {
+        Ok(value) if value["success"] == true => "Succeeded",
+        Ok(value) if value["success"] == false => "Failed",
+        Ok(_) => "Response received",
+        Err(error) if error.contains("outcome unknown") => "Outcome unknown",
+        Err(_) => "Error",
+    }
+}
+
+fn retained_result_summary(result: &Result<Value, String>) -> String {
+    match result {
+        Err(error) if error.contains("outcome unknown") => {
+            "The operation outcome could not be confirmed. Refresh to verify its current state."
+                .into()
+        }
+        Err(_) => "The operation failed. Refresh to retry or verify its current state.".into(),
+        Ok(value) if value["success"] == false => {
+            "The service reported a failure. Refresh to inspect the current state.".into()
+        }
+        Ok(value) => {
+            for key in ["total", "count", "created", "updated"] {
+                if let Some(count) = value.get(key).and_then(Value::as_u64) {
+                    return format!("{key}: {count}");
+                }
+            }
+            "Response received. No additional safe summary is available.".into()
+        }
+    }
+}
+
+impl Desktop {
+    fn render_retained_results(&self, ui: &mut egui::Ui) {
+        if self.background_results.is_empty() {
+            return;
+        }
+        theme::section_heading(
+            ui,
+            &format!(
+                "Retained background results ({})",
+                self.background_results.len()
+            ),
+            "Operations that finished while you were elsewhere.",
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("request_retained_results")
+            .max_height(180.0)
+            .show(ui, |ui| {
+                for result in self.background_results.values().rev().take(8) {
+                    let outcome = retained_result_outcome(&result.result);
+                    let scope = if result.scope_id != self.scope_id {
+                        "previous repository scope"
+                    } else if result.view_id == self.view_id {
+                        "current view"
+                    } else {
+                        "previous view"
+                    };
+                    theme::card(ui).inner_margin(12).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&result.label);
+                            theme::badge(ui, outcome, request_state_color(ui, outcome));
+                            ui.small(scope);
+                        });
+                        ui.add(egui::Label::new(retained_result_summary(&result.result)).wrap());
+                    });
+                }
+                let remaining = self.background_results.len().saturating_sub(8);
+                if remaining > 0 {
+                    ui.small(format!(
+                        "{remaining} older results omitted from this panel."
+                    ));
+                }
+            });
+        ui.add_space(12.0);
+    }
+
+    fn render_endpoint_benchmarks(&self, ui: &mut egui::Ui) {
+        let Some(snapshot) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Endpoint analytics")
+        else {
+            return;
+        };
+        let latency = records::endpoint_latency_rows(snapshot, &self.endpoint_type);
+        let traffic = records::endpoint_traffic_rows(snapshot, &self.endpoint_type);
+        ui.separator();
+        ui.columns(2, |columns| {
+            columns[0].heading("Latency · highest p95");
+            if latency.is_empty() {
+                columns[0].weak("No active endpoints with measured p95 latency.");
+            } else {
+                let maximum = latency[0]["p95_ms"].as_f64().unwrap_or(1.0).max(1.0);
+                for item in latency {
+                    let kind = match item["type"].as_str() {
+                        Some("endpoint") => "HTTP",
+                        Some("mcp") => "MCP",
+                        _ => "Unknown type",
+                    };
+                    columns[0].label(format!(
+                        "{kind} · {}",
+                        item["name"].as_str().unwrap_or("Unnamed endpoint")
+                    ));
+                    let values = format!(
+                        "p50 {} ms · p95 {} ms · p99 {} ms",
+                        endpoint_latency_ms(&item["p50_ms"]),
+                        endpoint_latency_ms(&item["p95_ms"]),
+                        endpoint_latency_ms(&item["p99_ms"]),
+                    );
+                    columns[0].add(
+                        egui::ProgressBar::new(
+                            (item["p95_ms"].as_f64().unwrap_or_default() / maximum).clamp(0.0, 1.0)
+                                as f32,
+                        )
+                        .text(values),
+                    );
+                }
+            }
+
+            columns[1].heading("Traffic · most calls");
+            if traffic.is_empty() {
+                columns[1].weak("No active endpoints with measured calls.");
+            } else {
+                let maximum = traffic[0]["calls"].as_u64().unwrap_or(1).max(1);
+                for item in traffic {
+                    let kind = match item["type"].as_str() {
+                        Some("endpoint") => "HTTP",
+                        Some("mcp") => "MCP",
+                        _ => "Unknown type",
+                    };
+                    columns[1].label(format!(
+                        "{kind} · {}",
+                        item["name"].as_str().unwrap_or("Unnamed endpoint")
+                    ));
+                    let calls = item["calls"].as_u64().unwrap_or_default();
+                    let success = item["success_rate"]
+                        .as_f64()
+                        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+                    let (color, success_text) = match success {
+                        Some(value) if value >= 98.0 => (
+                            egui::Color32::from_rgb(16, 185, 129),
+                            format!("{value:.1}%"),
+                        ),
+                        Some(value) if value >= 90.0 => (
+                            egui::Color32::from_rgb(245, 158, 11),
+                            format!("{value:.1}%"),
+                        ),
+                        Some(value) => {
+                            (egui::Color32::from_rgb(239, 68, 68), format!("{value:.1}%"))
+                        }
+                        None => (egui::Color32::GRAY, "unknown".into()),
+                    };
+                    columns[1].add(
+                        egui::ProgressBar::new(calls as f32 / maximum as f32)
+                            .fill(color)
+                            .text(format!("{calls} calls · success {success_text}")),
+                    );
+                }
+            }
+        });
+    }
+
+    pub(super) fn requests(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.render_retained_results(ui);
+        if self.current() == "Recovery journal" {
+            ui.small(
+                "Retained request metadata. Request payloads and response bodies are never listed.",
+            );
+            let previous_state = self.recovery_journal_state.clone();
+            let previous_action = self.recovery_journal_action.clone();
+            let previous_period = self.recovery_journal_since_seconds;
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label("Recovery journal state")
+                    .selected_text(if self.recovery_journal_state.is_empty() {
+                        "All states"
+                    } else {
+                        &self.recovery_journal_state
+                    })
+                    .show_ui(ui, |ui| {
+                        for state in ["", "running", "done", "failed", "abandoned"] {
+                            ui.selectable_value(
+                                &mut self.recovery_journal_state,
+                                state.into(),
+                                if state.is_empty() {
+                                    "All states"
+                                } else {
+                                    state
+                                },
+                            );
+                        }
+                    });
+                let label = ui.label("Exact action");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.recovery_journal_action)
+                        .char_limit(128)
+                        .hint_text("Exact action"),
+                )
+                .labelled_by(label.id);
+                egui::ComboBox::from_label("Recovery journal period")
+                    .selected_text(match self.recovery_journal_since_seconds {
+                        3600 => "Last hour",
+                        86400 => "Last 24 hours",
+                        604800 => "Last 7 days",
+                        2592000 => "Last 30 days",
+                        _ => "All time",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (seconds, label) in [
+                            (0, "All time"),
+                            (3600, "Last hour"),
+                            (86400, "Last 24 hours"),
+                            (604800, "Last 7 days"),
+                            (2592000, "Last 30 days"),
+                        ] {
+                            ui.selectable_value(
+                                &mut self.recovery_journal_since_seconds,
+                                seconds,
+                                label,
+                            );
+                        }
+                    });
+            });
+            ui.horizontal_wrapped(|ui| {
+                let next = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Recovery journal")
+                    .and_then(|snapshot| snapshot["next_offset"].as_i64());
+                let newer = ui
+                    .add_enabled(
+                        self.recovery_journal_offset > 0,
+                        egui::Button::new("Newer requests"),
+                    )
+                    .clicked();
+                let older = ui
+                    .add_enabled(next.is_some(), egui::Button::new("Older requests"))
+                    .clicked();
+                if previous_state != self.recovery_journal_state
+                    || previous_action != self.recovery_journal_action
+                    || previous_period != self.recovery_journal_since_seconds
+                {
+                    self.recovery_journal_offset = 0;
+                    self.clear_response();
+                    self.refresh(ctx);
+                } else if newer {
+                    self.recovery_journal_offset =
+                        (self.recovery_journal_offset - self.recovery_journal_limit).max(0);
+                    self.clear_response();
+                    self.refresh(ctx);
+                } else if older {
+                    self.recovery_journal_offset = next.expect("enabled only with next offset");
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
+            });
+        }
+        if self.current() == "Requests" {
+            if self.snapshot_view == "Requests"
+                && self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot["enabled"] == false)
+            {
+                ui.small("HTTP request history is disabled by telemetry settings.");
+            } else {
+                ui.small("Retained HTTP request history. Search and filters apply to this page.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                let previous = self.telemetry_limit;
+                egui::ComboBox::from_label("Request page size")
+                    .selected_text(format!("{} rows", self.telemetry_limit))
+                    .show_ui(ui, |ui| {
+                        for limit in [50, 100, 250] {
+                            ui.selectable_value(
+                                &mut self.telemetry_limit,
+                                limit,
+                                format!("{limit} rows"),
+                            );
+                        }
+                    });
+                let next = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Requests")
+                    .filter(|v| v["has_more"] == true)
+                    .and_then(|v| v["next_cursor"].as_i64())
+                    .filter(|next| {
+                        *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
+                    });
+                let newest = ui.button("Newest requests").clicked();
+                let newer = ui
+                    .add_enabled(
+                        !self.telemetry_page_back.is_empty(),
+                        egui::Button::new("Newer requests"),
+                    )
+                    .clicked();
+                let older = ui
+                    .add_enabled(next.is_some(), egui::Button::new("Older requests"))
+                    .clicked();
+                if newest || previous != self.telemetry_limit {
+                    self.reset_telemetry_paging();
+                    self.clear_response();
+                    self.refresh(ctx);
+                } else if newer {
+                    if self.telemetry_page_newer() {
+                        self.clear_response();
+                        self.refresh(ctx);
+                    }
+                } else if older {
+                    self.telemetry_page_older(next.expect("enabled only with cursor"));
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
+            });
+        }
+        if self.current() == "Telemetry history" {
+            ui.small("Installation-wide retained diagnostic events. The search applies to the loaded page only.");
+            ui.horizontal_wrapped(|ui| {
+                let previous = self.telemetry_limit;
+                egui::ComboBox::from_label("Telemetry page size")
+                    .selected_text(format!("{} rows", self.telemetry_limit))
+                    .show_ui(ui, |ui| {
+                        for limit in [50, 100, 250] {
+                            ui.selectable_value(
+                                &mut self.telemetry_limit,
+                                limit,
+                                format!("{limit} rows"),
+                            );
+                        }
+                    });
+                let next = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Telemetry history")
+                    .filter(|v| v["has_more"] == true)
+                    .and_then(|v| v["next_cursor"].as_i64())
+                    .filter(|next| {
+                        *next > 0 && (self.telemetry_before == 0 || *next < self.telemetry_before)
+                    });
+                let newest = ui.button("Newest page").clicked();
+                let newer = ui
+                    .add_enabled(
+                        !self.telemetry_page_back.is_empty(),
+                        egui::Button::new("Newer page"),
+                    )
+                    .clicked();
+                let older = ui
+                    .add_enabled(next.is_some(), egui::Button::new("Older page"))
+                    .clicked();
+                if newest || previous != self.telemetry_limit {
+                    self.reset_telemetry_paging();
+                    self.clear_response();
+                    self.refresh(ctx);
+                } else if newer {
+                    if self.telemetry_page_newer() {
+                        self.clear_response();
+                        self.refresh(ctx);
+                    }
+                } else if older {
+                    self.telemetry_page_older(next.expect("enabled only with cursor"));
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
+            });
+            return;
+        }
+        if matches!(self.current(), "Async jobs" | "Work orders") {
+            let async_job = self.current() == "Async jobs";
+            let op = if async_job { "async_job" } else { "work_order" };
+            if async_job {
+                ui.small(format!(
+                    "Inventory is limited to the selected repository: {}",
+                    self.repo
+                ));
+                let previous_state = self.async_job_state.clone();
+                let previous_action = self.async_job_action.clone();
+                let previous_period = self.async_job_since_seconds;
+                let previous_limit = self.async_job_limit;
+                let previous_sort = self.async_job_sort.clone();
+                let previous_descending = self.async_job_descending;
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_label("Async job state")
+                        .selected_text(if self.async_job_state.is_empty() {
+                            "All states"
+                        } else {
+                            &self.async_job_state
+                        })
+                        .show_ui(ui, |ui| {
+                            for state in [
+                                "",
+                                "queued",
+                                "running",
+                                "done",
+                                "failed",
+                                "cancelled",
+                                "expired",
+                                "outcome_unknown",
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.async_job_state,
+                                    state.into(),
+                                    if state.is_empty() {
+                                        "All states"
+                                    } else {
+                                        state
+                                    },
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("Async job action")
+                        .selected_text(if self.async_job_action.is_empty() {
+                            "All actions"
+                        } else {
+                            &self.async_job_action
+                        })
+                        .show_ui(ui, |ui| {
+                            for action in [
+                                "",
+                                "delegate",
+                                "reason",
+                                "review",
+                                "review_diff",
+                                "second_opinion",
+                                "compress",
+                                "route",
+                                "batch",
+                                "speculative_lint",
+                                "rag_index",
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.async_job_action,
+                                    action.into(),
+                                    if action.is_empty() {
+                                        "All actions"
+                                    } else {
+                                        action
+                                    },
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("Async job period")
+                        .selected_text(match self.async_job_since_seconds {
+                            3600 => "Last hour",
+                            86400 => "Last 24 hours",
+                            604800 => "Last 7 days",
+                            2592000 => "Last 30 days",
+                            _ => "All time",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (seconds, label) in [
+                                (0, "All time"),
+                                (3600, "Last hour"),
+                                (86400, "Last 24 hours"),
+                                (604800, "Last 7 days"),
+                                (2592000, "Last 30 days"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.async_job_since_seconds,
+                                    seconds,
+                                    label,
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("Async job page size")
+                        .selected_text(format!("{} rows", self.async_job_limit))
+                        .show_ui(ui, |ui| {
+                            for limit in [25, 50, 100] {
+                                ui.selectable_value(
+                                    &mut self.async_job_limit,
+                                    limit,
+                                    format!("{limit} rows"),
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("Async job sort")
+                        .selected_text(match self.async_job_sort.as_str() {
+                            "updated_at" => "Last updated",
+                            "state" => "State",
+                            "action" => "Action",
+                            _ => "Created",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (sort, label) in [
+                                ("created_at", "Created"),
+                                ("updated_at", "Last updated"),
+                                ("state", "State"),
+                                ("action", "Action"),
+                            ] {
+                                ui.selectable_value(&mut self.async_job_sort, sort.into(), label);
+                            }
+                        });
+                    ui.checkbox(&mut self.async_job_descending, "Descending");
+                    let next_offset = self
+                        .snapshot
+                        .as_ref()
+                        .filter(|_| self.snapshot_view == "Async jobs")
+                        .filter(|snapshot| snapshot["has_more"] == true)
+                        .and_then(|snapshot| snapshot["next_offset"].as_i64());
+                    let first = ui.button("First page").clicked();
+                    let newer = ui
+                        .add_enabled(self.async_job_offset > 0, egui::Button::new("Newer jobs"))
+                        .clicked();
+                    let older = ui
+                        .add_enabled(next_offset.is_some(), egui::Button::new("Older jobs"))
+                        .clicked();
+                    let reset = ui.button("Reset filters").clicked();
+                    if reset {
+                        self.reset_async_job_filters();
+                        self.clear_response();
+                        self.refresh(ctx);
+                    } else if first
+                        || previous_state != self.async_job_state
+                        || previous_action != self.async_job_action
+                        || previous_period != self.async_job_since_seconds
+                        || previous_limit != self.async_job_limit
+                        || previous_sort != self.async_job_sort
+                        || previous_descending != self.async_job_descending
+                    {
+                        self.async_job_offset = 0;
+                        self.clear_response();
+                        self.refresh(ctx);
+                    } else if newer {
+                        self.async_job_offset =
+                            (self.async_job_offset - self.async_job_limit).max(0);
+                        self.clear_response();
+                        self.refresh(ctx);
+                    } else if older {
+                        self.async_job_offset = next_offset.expect("enabled only with next offset");
+                        self.clear_response();
+                        self.refresh(ctx);
+                    }
+                });
+                let jobs = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Async jobs")
+                    .and_then(|snapshot| snapshot["async_jobs"].as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut linked_task = None;
+                let mut retry_job = None;
+                if jobs.is_empty() {
+                    theme::empty_state(
+                        ui,
+                        "No jobs on this page",
+                        "Adjust the state or action filter, or return to the newest jobs.",
+                    );
+                }
+                for job in jobs {
+                    let job_id = job["job_id"].as_str().unwrap_or("").to_owned();
+                    let task_id = job["task_id"].as_str().unwrap_or("").to_owned();
+                    ui.push_id(&job_id, |ui| {
+                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(job["action"].as_str().unwrap_or("Unknown action"));
+                                let state = job["state"].as_str().unwrap_or("Unknown state");
+                                theme::badge(ui, state, request_state_color(ui, state));
+                                ui.small(format!("Attempt {}", records::display(&job["attempts"])));
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small(format!(
+                                    "Created {}",
+                                    records::display(&job["created_at"])
+                                ));
+                                ui.small(format!(
+                                    "Updated {}",
+                                    records::display(&job["updated_at"])
+                                ));
+                            });
+                            if job["progress_available"] == true {
+                                if let Some(progress) =
+                                    job["progress_percent"].as_f64().filter(|value| {
+                                        value.is_finite() && (0.0..=100.0).contains(value)
+                                    })
+                                {
+                                    ui.add(
+                                        egui::ProgressBar::new(progress as f32 / 100.0)
+                                            .fill(theme::accent(ui))
+                                            .desired_height(8.0)
+                                            .text(format!("{progress:.0}%")),
+                                    );
+                                } else {
+                                    ui.small("Progress unavailable");
+                                }
+                            } else {
+                                ui.small("Progress unavailable");
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if job["cancel_requested"] == true {
+                                    theme::badge(
+                                        ui,
+                                        "Cancellation requested",
+                                        ui.visuals().warn_fg_color,
+                                    );
+                                }
+                                if job["error_available"] == true {
+                                    theme::badge(ui, "Error recorded", ui.visuals().error_fg_color);
+                                }
+                                if records::can_retry_async_job(&job)
+                                    && ui
+                                        .add_enabled(
+                                            self.can_edit_context(),
+                                            egui::Button::new("Retry safe review"),
+                                        )
+                                        .clicked()
+                                {
+                                    retry_job = Some(job_id.clone());
+                                }
+                                if ui.button("Select").clicked() {
+                                    self.entity = job_id.clone();
+                                }
+                                if !task_id.is_empty() && ui.button("Open task").clicked() {
+                                    linked_task =
+                                        Some((self.repo.clone(), self.scope_id, task_id.clone()));
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&job_id).small().weak())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&job_id);
+                        })
+                    });
+                }
+                if let Some((root, scope_id, task_id)) = linked_task {
+                    self.open_linked_task(ctx, &root, scope_id, &task_id);
+                    return;
+                }
+                if let Some(job_id) = retry_job {
+                    self.confirm(
+                        "Retry safe review",
+                        request(
+                            "async_job",
+                            json!({"action":"retry","id":job_id,"root":self.repo,"confirmed":true}),
+                        ),
+                    );
+                }
+            }
+            if !async_job {
+                ui.small(format!(
+                    "Inventory is limited to the selected repository: {}",
+                    self.repo
+                ));
+                let previous_status = self.work_order_status.clone();
+                let previous_limit = self.work_order_limit;
+                let previous_sort = self.work_order_sort.clone();
+                let previous_descending = self.work_order_descending;
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_label("Work order status")
+                        .selected_text(if self.work_order_status.is_empty() {
+                            "All states"
+                        } else {
+                            &self.work_order_status
+                        })
+                        .show_ui(ui, |ui| {
+                            for status in [
+                                "",
+                                "queued",
+                                "planning",
+                                "executing",
+                                "integrating",
+                                "verifying",
+                                "needs_agent",
+                                "partial",
+                                "complete",
+                                "failed",
+                                "cancelled",
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.work_order_status,
+                                    status.into(),
+                                    if status.is_empty() {
+                                        "All states"
+                                    } else {
+                                        status
+                                    },
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("Work order page size")
+                        .selected_text(format!("{} rows", self.work_order_limit))
+                        .show_ui(ui, |ui| {
+                            for limit in [25, 50, 100] {
+                                ui.selectable_value(
+                                    &mut self.work_order_limit,
+                                    limit,
+                                    format!("{limit} rows"),
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("Work order sort")
+                        .selected_text(match self.work_order_sort.as_str() {
+                            "updated_at" => "Last updated",
+                            "state" => "State",
+                            _ => "Created",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.work_order_sort,
+                                "created_at".into(),
+                                "Created",
+                            );
+                            ui.selectable_value(
+                                &mut self.work_order_sort,
+                                "updated_at".into(),
+                                "Last updated",
+                            );
+                            ui.selectable_value(&mut self.work_order_sort, "state".into(), "State");
+                        });
+                    ui.checkbox(&mut self.work_order_descending, "Descending");
+                    let next_offset = self
+                        .snapshot
+                        .as_ref()
+                        .filter(|_| self.snapshot_view == "Work orders")
+                        .filter(|snapshot| snapshot["has_more"] == true)
+                        .and_then(|snapshot| snapshot["next_offset"].as_i64());
+                    let newest = ui.button("Newest work orders").clicked();
+                    let newer = ui
+                        .add_enabled(
+                            self.work_order_offset > 0,
+                            egui::Button::new("Newer work orders"),
+                        )
+                        .clicked();
+                    let older = ui
+                        .add_enabled(
+                            next_offset.is_some(),
+                            egui::Button::new("Older work orders"),
+                        )
+                        .clicked();
+                    let reset = ui.button("Reset filters").clicked();
+                    if reset {
+                        self.reset_work_order_filters();
+                        self.clear_response();
+                        self.refresh(ctx);
+                    } else if newest
+                        || previous_limit != self.work_order_limit
+                        || previous_status != self.work_order_status
+                        || previous_sort != self.work_order_sort
+                        || previous_descending != self.work_order_descending
+                    {
+                        self.work_order_offset = 0;
+                        self.clear_response();
+                        self.refresh(ctx);
+                    } else if newer {
+                        self.work_order_offset =
+                            (self.work_order_offset - self.work_order_limit).max(0);
+                        self.clear_response();
+                        self.refresh(ctx);
+                    } else if older {
+                        self.work_order_offset =
+                            next_offset.expect("enabled only with next offset");
+                        self.clear_response();
+                        self.refresh(ctx);
+                    }
+                });
+                let orders = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Work orders")
+                    .and_then(|snapshot| snapshot["work_orders"].as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut linked_task = None;
+                if orders.is_empty() {
+                    theme::empty_state(
+                        ui,
+                        "No work orders on this page",
+                        "Adjust the status filter or return to the newest work orders.",
+                    );
+                }
+                for order in orders {
+                    let work_id = order["work_id"].as_str().unwrap_or("").to_owned();
+                    let task_id = order["task_id"].as_str().unwrap_or("").to_owned();
+                    ui.push_id(&work_id, |ui| {
+                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(
+                                    order["goal"]
+                                        .as_str()
+                                        .or_else(|| order["title"].as_str())
+                                        .unwrap_or("Work order"),
+                                );
+                                let state = order["state"].as_str().unwrap_or("Unknown state");
+                                theme::badge(ui, state, request_state_color(ui, state));
+                                ui.small(format!("Updated {}", order["updated_at"]));
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Select").clicked() {
+                                    self.entity = work_id.clone();
+                                }
+                                if !async_job
+                                    && !task_id.is_empty()
+                                    && ui.button("Open task").clicked()
+                                {
+                                    linked_task =
+                                        Some((self.repo.clone(), self.scope_id, task_id.clone()));
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&work_id).small().weak())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&work_id);
+                        })
+                    });
+                }
+                if let Some((root, scope_id, task_id)) = linked_task {
+                    self.open_linked_task(ctx, &root, scope_id, &task_id);
+                    return;
+                }
+            }
+            let label = ui.label(if async_job {
+                "Async job ID"
+            } else {
+                "Work order ID"
+            });
+            ui.text_edit_singleline(&mut self.entity)
+                .labelled_by(label.id);
+            if !async_job {
+                let label = ui.label("Answer for continuation");
+                ui.text_edit_multiline(&mut self.reason)
+                    .labelled_by(label.id);
+            }
+            ui.horizontal_wrapped(|ui| {
+                let actions: &[(&str, &str)] = if async_job { &[("Status", "status"), ("Result", "result"), ("Cancel", "cancel")] }
+                    else { &[("Status", "status"), ("Result", "get"), ("Cancel", "cancel"), ("Continue", "continue")] };
+                for (title, action) in actions {
+                    if ui.add_enabled(!self.entity.trim().is_empty(), egui::Button::new(*title)).clicked() {
+                        let data = request(op, json!({"id": self.entity, "action": action, "answer": self.reason, "confirmed": true}));
+                        if matches!(*action, "cancel" | "continue") { self.confirm(title, data); }
+                        else { self.submit(ctx, (*title).into(), data); }
+                    }
+                }
+            });
+            return;
+        }
+        if self.current() == "Requests" {
+            ui.small("HTTP request history is global retained telemetry; the selected repository does not filter these rows.");
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label("Request status")
+                    .selected_text(match self.request_status.as_str() {
+                        "outcome_unknown" => "Outcome unknown",
+                        status => status,
+                    })
+                    .show_ui(ui, |ui| {
+                        for status in ["all", "failed", "outcome_unknown", "2xx", "4xx", "5xx"] {
+                            ui.selectable_value(
+                                &mut self.request_status,
+                                status.into(),
+                                if status == "outcome_unknown" {
+                                    "Outcome unknown"
+                                } else {
+                                    status
+                                },
+                            );
+                        }
+                    });
+                let label = ui.label("Exact action");
+                ui.text_edit_singleline(&mut self.request_action)
+                    .labelled_by(label.id);
+                ui.label("Time period");
+                egui::ComboBox::from_label("Request period")
+                    .selected_text(records::request_period_label(&self.request_period))
+                    .show_ui(ui, |ui| {
+                        for (period, label) in records::REQUEST_PERIODS {
+                            ui.selectable_value(&mut self.request_period, period.into(), label);
+                        }
+                    });
+                egui::ComboBox::from_label("Request sort")
+                    .selected_text(&self.request_sort)
+                    .show_ui(ui, |ui| {
+                        for key in ["created_at", "duration_ms", "status_code", "action"] {
+                            ui.selectable_value(&mut self.request_sort, key.into(), key);
+                        }
+                    });
+                ui.checkbox(&mut self.request_desc, "Descending");
+                if ui.button("Reset filters").clicked() {
+                    self.reset_request_filters();
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Selected request (click a row or enter its ID)");
+                ui.text_edit_singleline(&mut self.entity)
+                    .labelled_by(label.id);
+                if ui
+                    .add_enabled(
+                        !self.entity.trim().is_empty(),
+                        egui::Button::new("Find linked traces"),
+                    )
+                    .clicked()
+                {
+                    self.open_request_trace_search(ctx, self.entity.clone());
+                }
+                if ui.button("Apply request filters").clicked() {
+                    self.reset_telemetry_paging();
+                    self.clear_response();
+                    self.refresh(ctx);
+                }
+            });
+        }
+        if self.current() == "Endpoint analytics" {
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label("Endpoint type")
+                    .selected_text(match self.endpoint_type.as_str() {
+                        "endpoint" => "HTTP endpoints",
+                        "mcp" => "MCP tools",
+                        _ => "All types",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.endpoint_type, "all".into(), "All types");
+                        ui.selectable_value(
+                            &mut self.endpoint_type,
+                            "endpoint".into(),
+                            "HTTP endpoints",
+                        );
+                        ui.selectable_value(&mut self.endpoint_type, "mcp".into(), "MCP tools");
+                    });
+                egui::ComboBox::from_label("Endpoint scope")
+                    .selected_text(&self.endpoint_scope)
+                    .show_ui(ui, |ui| {
+                        for scope in ["all", "active", "unused"] {
+                            ui.selectable_value(&mut self.endpoint_scope, scope.into(), scope);
+                        }
+                    });
+                egui::ComboBox::from_label("Endpoint sort")
+                    .selected_text(&self.endpoint_sort)
+                    .show_ui(ui, |ui| {
+                        for key in [
+                            "name",
+                            "type",
+                            "calls",
+                            "success_rate",
+                            "p50_ms",
+                            "p95_ms",
+                            "p99_ms",
+                        ] {
+                            ui.selectable_value(&mut self.endpoint_sort, key.into(), key);
+                        }
+                    });
+                ui.checkbox(&mut self.endpoint_desc, "Descending");
+                if ui.button("Reset selected statistics").clicked() {
+                    let global = self.repo.trim().is_empty();
+                    let label = if global {
+                        "Reset ALL project statistics and retained telemetry"
+                    } else {
+                        "Reset statistics for selected repository"
+                    };
+                    self.confirm(
+                        label,
+                        request(
+                            "endpoint_reset",
+                            json!({"root": self.repo, "global": global, "confirmed": true}),
+                        ),
+                    );
+                }
+            });
+            if self.endpoint_scope != "unused" {
+                self.render_endpoint_benchmarks(ui);
+            }
+        }
+        if self.current() == "Trace index" {
+            ui.small(TRACE_SEARCH_SCOPE_NOTICE);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Kind");
+                egui::ComboBox::from_label("Trace kind")
+                    .selected_text(if self.trace_kind.is_empty() {
+                        "All"
+                    } else {
+                        &self.trace_kind
+                    })
+                    .show_ui(ui, |ui| {
+                        for kind in ["", "api_request", "async_job"] {
+                            ui.selectable_value(
+                                &mut self.trace_kind,
+                                kind.into(),
+                                if kind.is_empty() { "All" } else { kind },
+                            );
+                        }
+                    });
+                ui.label("State");
+                egui::ComboBox::from_label("Trace state")
+                    .selected_text(if self.trace_state.is_empty() {
+                        "All"
+                    } else {
+                        &self.trace_state
+                    })
+                    .show_ui(ui, |ui| {
+                        for state in [
+                            "",
+                            "running",
+                            "queued",
+                            "completed",
+                            "failed",
+                            "interrupted",
+                        ] {
+                            ui.selectable_value(
+                                &mut self.trace_state,
+                                state.into(),
+                                if state.is_empty() { "All" } else { state },
+                            );
+                        }
+                    });
+                let label = ui.label("Action");
+                ui.text_edit_singleline(&mut self.trace_action)
+                    .labelled_by(label.id);
+                let label = ui.label("Request ID");
+                ui.text_edit_singleline(&mut self.trace_request_id)
+                    .labelled_by(label.id);
+                ui.label("Minimum ms");
+                ui.add(egui::DragValue::new(&mut self.trace_min_ms).range(0..=86400000));
+                let label = ui.label("Search");
+                ui.add(egui::TextEdit::singleline(&mut self.trace_query).char_limit(160))
+                    .labelled_by(label.id);
+                egui::ComboBox::from_label("Trace sort")
+                    .selected_text(match self.trace_sort.as_str() {
+                        "oldest" => "Oldest first",
+                        "action" => "Action A–Z",
+                        "duration" => "Longest run",
+                        "state" => "State",
+                        _ => "Newest first",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (key, label) in [
+                            ("newest", "Newest first"),
+                            ("oldest", "Oldest first"),
+                            ("action", "Action A–Z"),
+                            ("duration", "Longest run"),
+                            ("state", "State"),
+                        ] {
+                            ui.selectable_value(&mut self.trace_sort, key.into(), label);
+                        }
+                    });
+                if ui.button("Apply trace filters").clicked() {
+                    self.trace_offset = 0;
+                    self.refresh(ctx);
+                }
+                if ui.button("Reset").clicked() {
+                    self.trace_kind.clear();
+                    self.trace_state.clear();
+                    self.trace_query.clear();
+                    self.trace_sort = "newest".into();
+                    self.trace_action.clear();
+                    self.trace_request_id.clear();
+                    self.trace_min_ms = 0;
+                    self.trace_offset = 0;
+                    self.refresh(ctx);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let total = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| self.snapshot_view == "Trace index")
+                    .and_then(|v| v["total"].as_i64());
+                if ui
+                    .add_enabled(
+                        self.trace_offset > 0,
+                        egui::Button::new("Previous trace page"),
+                    )
+                    .clicked()
+                {
+                    self.trace_offset = (self.trace_offset - 100).max(0);
+                    self.refresh(ctx);
+                }
+                if ui
+                    .add_enabled(
+                        total.is_some_and(|n| self.trace_offset + 100 < n),
+                        egui::Button::new("Next trace page"),
+                    )
+                    .clicked()
+                {
+                    self.trace_offset += 100;
+                    self.refresh(ctx);
+                }
+                ui.label(format!(
+                    "Offset {} / {}",
+                    self.trace_offset,
+                    total
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "unknown".into())
+                ));
+            });
+            ui.small("Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.");
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Selected trace (click a row or enter its ID)");
+                if ui.text_edit_singleline(&mut self.entity).labelled_by(label.id).changed() { self.trace_cursor = 0; self.trace_before = 0; self.trace_content_offset = 0; self.clear_response(); }
+                ui.label("After sequence");
+                ui.add(egui::DragValue::new(&mut self.trace_cursor).range(0..=i64::MAX));
+                ui.label("Before sequence (0 = unset)");
+                ui.add(egui::DragValue::new(&mut self.trace_before).range(0..=i64::MAX));
+                if ui.button("Load trace events").clicked() {
+                    self.submit(ctx, "Trace detail".into(), request("trace_detail",
+                        json!({"id": self.entity, "after": self.trace_cursor, "before": self.trace_before})));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Trace metrics").clicked() {
+                    self.submit(ctx, "Trace metrics".into(), request("trace_metrics", json!({"id": self.entity})));
+                }
+                let label = ui.label("Content field");
+                ui.text_edit_singleline(&mut self.trace_content_field).labelled_by(label.id);
+                ui.label("Offset");
+                ui.add(egui::DragValue::new(&mut self.trace_content_offset).range(0..=i64::MAX));
+                if ui.button("Read stored content page").clicked() {
+                    self.confirm("Read sensitive locally retained content", request("trace_content",
+                        json!({"id": self.entity, "field": self.trace_content_field, "offset": self.trace_content_offset, "confirmed": true})));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label("Redacted export file");
+                ui.text_edit_singleline(&mut self.archive_path).labelled_by(label.id);
+                if ui.button("Export redacted trace page").clicked() {
+                    self.confirm("Export server-redacted trace page to a new file", request("trace_export",
+                        json!({"id": self.entity, "after": self.trace_cursor, "file": self.archive_path, "confirmed": true})));
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "requests_search_tests.rs"]
+mod search_tests;
+
+#[cfg(test)]
+mod task_link_tests {
+    use super::super::super::*;
+
+    fn source_app(source: &str, dirty: bool) -> Desktop {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        app.install.root = PathBuf::from("/nonexistent-task-link-test-installation");
+        let (page, view) = view_destination("Tasks").unwrap();
+        assert!(app.navigate(page, view));
+        app.entity = "task_already_selected".into();
+        app.task_status = "completed".into();
+        app.task_query = "previous list query".into();
+        app.task_offset = 50;
+        if dirty {
+            app.goal = "Do not replace this unsaved task goal".into();
+            app.criteria = "Keep my criterion".into();
+        }
+        let (page, view) = view_destination(source).unwrap();
+        assert!(app.navigate(page, view));
+        app.snapshot_view = source.into();
+        app.snapshot = Some(if source == "Async jobs" {
+            json!({"success":true,"async_jobs":[{"job_id":"job_exact","task_id":"task_linked",
+                "action":"review","state":"running","attempts":1,"created_at":10,"updated_at":12}]})
+        } else {
+            json!({"success":true,"work_orders":[{"work_id":"work_exact","task_id":"task_linked",
+                "state":"executing","updated_at":12}]})
+        });
+        app
+    }
+
+    fn click_open_task(app: &mut Desktop) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.requests(ui, &ctx),
+            )
+        };
+        let _ = frame(app, vec![]);
+        let output = frame(app, vec![]);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("Open task")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Recorded task link must be rendered");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_job_and_order_links_open_exact_tasks_despite_saved_status_filter() {
+        for source in ["Async jobs", "Work orders"] {
+            let mut app = source_app(source, false);
+            click_open_task(&mut app);
+            assert_eq!(app.current(), "Tasks", "{source}");
+            assert_eq!(app.entity, "task_linked");
+            assert_eq!(
+                app.task_status, "completed",
+                "Returning to the list can keep its saved filters"
+            );
+            assert_eq!(app.task_query, "previous list query");
+            assert_eq!(app.snapshot_view, "Inspect task contract");
+            assert_eq!(app.operations.len(), 1);
+            assert_eq!(app.operations[0].label, "Inspect task contract");
+            assert_eq!(
+                app.operations[0].key, "mutation:task:\"get\"",
+                "The link must read the exact task, not search through a filtered list"
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_job_and_order_links_preserve_a_different_unsaved_task() {
+        for source in ["Async jobs", "Work orders"] {
+            let mut app = source_app(source, true);
+            click_open_task(&mut app);
+            assert_eq!(app.current(), "Tasks", "{source}");
+            assert_eq!(app.entity, "task_already_selected");
+            assert_eq!(app.goal, "Do not replace this unsaved task goal");
+            assert_eq!(app.criteria, "Keep my criterion");
+            assert!(app.task_form_dirty());
+            assert!(app.shell.open_plan_editor);
+            assert!(app.operations.is_empty());
+            assert!(app.status.contains("Save or discard"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod retained_result_tests {
+    use super::{retained_result_outcome, retained_result_summary};
+    use serde_json::json;
+
+    #[test]
+    fn retained_result_summary_omits_request_identity_and_keeps_failure_state() {
+        let result = Ok(json!({
+            "success": false,
+            "request_id": "internal-123",
+            "error": "permission denied"
+        }));
+        assert_eq!(retained_result_outcome(&result), "Failed");
+        let summary = retained_result_summary(&result);
+        assert_eq!(
+            summary,
+            "The service reported a failure. Refresh to inspect the current state."
+        );
+        assert!(!summary.contains("internal-123"));
+    }
+
+    #[test]
+    fn retained_result_summary_marks_unknown_outcomes() {
+        let result = Err("outcome unknown: worker disconnected".to_owned());
+        assert_eq!(retained_result_outcome(&result), "Outcome unknown");
+        assert_eq!(
+            retained_result_summary(&result),
+            "The operation outcome could not be confirmed. Refresh to verify its current state."
+        );
+    }
+
+    #[test]
+    fn retained_result_error_details_do_not_render_arbitrary_text() {
+        let result = Err("x".repeat(2_100));
+        let detail = retained_result_summary(&result);
+        assert_eq!(
+            detail,
+            "The operation failed. Refresh to retry or verify its current state."
+        );
+    }
+
+    #[test]
+    fn retained_result_success_summary_uses_only_safe_counts() {
+        let result = Ok(json!({
+            "success": true,
+            "count": 3,
+            "summary": "{\"request_id\":\"internal-123\"}"
+        }));
+        assert_eq!(retained_result_summary(&result), "count: 3");
+    }
+
+    #[test]
+    fn retained_result_details_never_expose_serialized_errors_or_request_ids() {
+        let transport_error = Err(r#"{"error":"failed","request_id":"internal-123"}"#.to_owned());
+        let response_error = Ok(json!({
+            "success": false,
+            "error": "request_id=internal-123 {\"payload\":\"secret\"}"
+        }));
+
+        for result in [&transport_error, &response_error] {
+            let detail = retained_result_summary(result);
+            assert!(!detail.contains("internal-123"));
+            assert!(!detail.contains("request_id"));
+            assert!(!detail.contains("payload"));
+        }
+    }
+}

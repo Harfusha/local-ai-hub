@@ -258,6 +258,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             );
             CREATE INDEX IF NOT EXISTS idx_work_orders_state_created ON work_orders(state, created_at);
             CREATE INDEX IF NOT EXISTS idx_work_orders_updated ON work_orders(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_work_orders_root_created ON work_orders(root, created_at DESC, work_id DESC);
             """)
 
 
@@ -562,6 +563,61 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
     def status(self, work_id: str) -> dict[str, Any]:
         row = self._row(work_id)
         return self._canonical(row) if row else {"success": False, "error": "work order not found", "work_id": work_id}
+
+    def inventory(
+        self, root: str, *, status: str = "", limit: int = 50, offset: int = 0,
+        sort: str = "created_at", descending: bool = True,
+    ) -> dict[str, Any]:
+        if not isinstance(root, str) or not root.strip() or not is_rooted_path(root):
+            raise ValueError("work-order inventory requires an absolute repository root")
+        root_path = Path(root).expanduser().resolve(strict=True)
+        if not root_path.is_dir():
+            raise ValueError("work-order inventory root must be a directory")
+        if (not isinstance(status, str) or len(status) > 32 or status != status.strip()
+                or "\x00" in status):
+            raise ValueError("invalid work-order status filter")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("work-order inventory limit must be between 1 and 100")
+        if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+            raise ValueError("invalid work-order inventory offset")
+        sort_column = (
+            {"created_at": "created_at", "updated_at": "updated_at", "state": "state"}.get(sort)
+            if isinstance(sort, str) else None
+        )
+        if sort_column is None or type(descending) is not bool:
+            raise ValueError("invalid work-order inventory sort")
+        direction = "DESC" if descending else "ASC"
+        where = "root=?" + (" AND state=?" if status else "")
+        values: tuple[Any, ...] = (str(root_path), status) if status else (str(root_path),)
+        with closing(self._connect()) as con:
+            total = int(con.execute(f"SELECT COUNT(*) FROM work_orders WHERE {where}", values).fetchone()[0])
+            rows = con.execute(
+                "SELECT work_id,state,created_at,updated_at,cancel_requested,payload_json "
+                f"FROM work_orders WHERE {where} ORDER BY {sort_column} {direction},work_id DESC LIMIT ? OFFSET ?",
+                (*values, limit + 1, offset),
+            ).fetchall()
+        has_more = len(rows) > limit
+        work_orders = []
+        for row in rows[:limit]:
+            item = {
+                "work_id": str(row["work_id"]), "state": str(row["state"]),
+                "created_at": float(row["created_at"]), "updated_at": float(row["updated_at"]),
+                "cancel_requested": bool(row["cancel_requested"]),
+            }
+            try:
+                task_id = json.loads(str(row["payload_json"] or "{}")).get("task_id")
+            except (json.JSONDecodeError, AttributeError):
+                task_id = None
+            if isinstance(task_id, str) and task_id:
+                item["task_id"] = task_id
+            work_orders.append(item)
+        return {
+            "success": True,
+            "work_orders": work_orders,
+            "has_more": has_more,
+            "next_offset": offset + limit if has_more else None,
+            "total": total,
+        }
 
     def get(self, work_id: str, *, profile: str = "", return_fields: list[str] | None = None, max_output_tokens: int = 0) -> dict[str, Any]:
         row = self._row(work_id)

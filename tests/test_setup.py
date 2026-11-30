@@ -1432,7 +1432,7 @@ def test_copilot_home_respects_environment_override(tmp_path, monkeypatch):
     assert setup.copilot_hook_path() == tmp_path / "copilot-config" / "hooks" / "local-ai-hub.json"
 
 
-def test_devin_setup_uses_native_windows_config_and_pre_tool_hook(tmp_path, monkeypatch):
+def test_devin_setup_uses_native_config_and_pre_tool_hook(tmp_path, monkeypatch):
     install = tmp_path / "install"
     hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
     hook_source.parent.mkdir(parents=True)
@@ -1441,7 +1441,11 @@ def test_devin_setup_uses_native_windows_config_and_pre_tool_hook(tmp_path, monk
     python.write_text("", encoding="utf-8")
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
 
-    assert setup.devin_config_dir() == tmp_path / "AppData" / "Roaming" / "devin"
+    expected_config_dir = (
+        tmp_path / "AppData" / "Roaming" / "devin"
+        if os.name == "nt" else Path.home() / ".config" / "devin"
+    )
+    assert setup.devin_config_dir() == expected_config_dir
     target = setup.devin_config_dir() / "config.json"
     target.parent.mkdir(parents=True)
     target.write_text(json.dumps({"theme": "dark", "hooks": {"SessionStart": []}}), encoding="utf-8")
@@ -2491,6 +2495,8 @@ def test_setup_rerun_preserves_installed_config_without_explicit_override(tmp_pa
     (source / "config.toml").write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="cpu"\n', encoding="utf-8")
     installed = install / "config.toml"
     installed.write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
+    (install / "tools").mkdir()
+    (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     selected, cfg, selected_install = setup.select_config_source(None)
     assert selected == installed.resolve()
@@ -2505,6 +2511,8 @@ def test_setup_explicit_config_wins_over_installed_config(tmp_path: Path, monkey
     explicit = source / "custom.toml"
     explicit.write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="low"\n', encoding="utf-8")
     (install / "config.toml").write_text(f'[setup]\ninstall_dir="{install.as_posix()}"\n[hardware]\nprofile="high"\n', encoding="utf-8")
+    (install / "tools").mkdir()
+    (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     selected, cfg, selected_install = setup.select_config_source(explicit)
     assert selected == explicit.resolve()
@@ -2606,6 +2614,8 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
     source_config = source / "config.toml"
     source_config.write_text(config_text, encoding="utf-8")
     (install / "config.toml").write_text(config_text, encoding="utf-8")
+    (install / "tools").mkdir()
+    (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "copy_install_tree", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "ensure_venv", lambda _venv: tmp_path / "python.exe")
@@ -2655,6 +2665,8 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
     )
     (source / "config.toml").write_text(config_text, encoding="utf-8")
     (install / "config.toml").write_text(config_text, encoding="utf-8")
+    (install / "tools").mkdir()
+    (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "copy_install_tree", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "ensure_venv", lambda _venv: tmp_path / "python.exe")

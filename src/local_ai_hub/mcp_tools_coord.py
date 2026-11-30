@@ -134,7 +134,11 @@ def local_ai_coord(
     spec_content: str = "",
     expected_spec_revision: str = "",
 ) -> dict[str, Any]:
+<<<<<<< HEAD
     """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root), reports reservation state, and includes up to eight blocking capacity-lease identities without token digests; count and truncation fields bound the list, while a null list means lease metadata is unreadable. It reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
+=======
+    """MCP public tool entrypoint. Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
+>>>>>>> origin/feat/native-desktop-hub
     from . import mcp_server as services_module
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
@@ -230,7 +234,10 @@ def local_ai_coord(
             "board", "columns", "items", "tasks",
             "project_root", "counts", "total_items", "plan_filter", "plan_task_id",
             "offset", "limit", "count", "has_more", "next_offset", "partial", "truncated", "complete",
+<<<<<<< HEAD
             "omitted_fields",
+=======
+>>>>>>> origin/feat/native-desktop-hub
         ]
         projected = services_module._compact(
             result,
@@ -266,6 +273,7 @@ def local_ai_coord(
                 or projected.get("plans") != result["plans"]
             )
         ):
+<<<<<<< HEAD
             plans = result["plans"]
             page_offset = result.get("offset", offset if isinstance(offset, int) else 0)
             page_limit = result.get("limit", limit if isinstance(limit, int) else len(plans))
@@ -416,6 +424,43 @@ def local_ai_coord(
                     omitted_fields.append("plan.results")
                 tasks = plan.get("tasks")
                 if projection_incomplete and isinstance(tasks, dict):
+=======
+            original_tokens = services_module.json_tokens(
+                services_module._mcp_wire_view(result, structured=True)
+            )
+            rejection = services_module._budget_rejection(
+                requested=requested,
+                original=original_tokens,
+                source={
+                    "success": False,
+                    "status_code": 413,
+                    "terminal": True,
+                    "retryable": False,
+                    "error": "The requested plan list exceeds the response budget. Reduce limit or narrow query.",
+                },
+                protected_keys=("status_code", "error"),
+            )
+            if not services_module.detailed_diagnostics_enabled({}):
+                rejection.get("response_budget", {}).pop("original_tokens", None)
+            return rejection
+        if action == "plan_get" and isinstance(result, dict) and result.get("success") is True:
+            if (final_wire_over_budget or not isinstance(projected, dict) or projected.get("success") is not True or
+                projected.get("plan") != result.get("plan") or
+                projected.get("file_revision") != result.get("file_revision") or
+                not isinstance(result.get("plan"), dict) or
+                not isinstance(result.get("file_revision"), str)):
+                plan = services_module.copy.deepcopy(result.get("plan"))
+                omitted_fields = []
+                if isinstance(plan.get("description"), str):
+                    if len(plan["description"]) > 1200:
+                        plan["description"] = plan["description"][:1200]
+                        omitted_fields.append("long descriptions")
+                if "results" in plan:
+                    plan.pop("results")
+                    omitted_fields.append("plan.results")
+                tasks = plan.get("tasks")
+                if isinstance(tasks, dict):
+>>>>>>> origin/feat/native-desktop-hub
                     for task in tasks.values():
                         if isinstance(task, dict):
                             if isinstance(task.get("description"), str):
@@ -429,6 +474,7 @@ def local_ai_coord(
                 revision = result.get("file_revision")
                 rel_path = result.get("rel_path")
                 resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
+<<<<<<< HEAD
                 next_actions = []
                 if incomplete_spec_fields:
                     next_actions.append("Repair incomplete spec_refs through plan_update/plan_task_edit using verified revisions; do not infer hashes.")
@@ -446,6 +492,14 @@ def local_ai_coord(
                 }
                 if incomplete_fields:
                     partial["incomplete_fields"] = incomplete_fields
+=======
+                partial = {
+                    "success": True,
+                    "partial": True, "truncated": True, "complete": False,
+                    "plan": plan, "plan_id": resolved_plan_id,
+                    "next_action": "Use plan_board_view for the exact task; read omitted plan details with bounded artifact slices.",
+                }
+>>>>>>> origin/feat/native-desktop-hub
                 if omitted_fields:
                     partial["omitted_fields"] = omitted_fields
                 if isinstance(revision, str) and revision:
@@ -453,10 +507,17 @@ def local_ai_coord(
                 if isinstance(rel_path, str) and rel_path:
                     partial["rel_path"] = rel_path
                 compacted_partial = services_module._compact(
+<<<<<<< HEAD
                     partial, "coord", ["plan", "plan_id", "file_revision", "rel_path", "next_action", "omitted_fields", "incomplete_fields"]
                 )
                 if isinstance(compacted_partial, dict) and compacted_partial.get("success") is True:
                     return preserve_plan_identity(partial, compacted_partial)
+=======
+                    partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
+                )
+                if isinstance(compacted_partial, dict) and compacted_partial.get("success") is True:
+                    return compacted_partial
+>>>>>>> origin/feat/native-desktop-hub
 
                 # Keep plan/task identity and current status if descriptive metadata
                 # still fills the response envelope after the first reduction.
@@ -492,6 +553,7 @@ def local_ai_coord(
                 compact_partial = dict(partial)
                 compact_partial["plan"] = summary_plan
                 compact_partial["omitted_fields"] = omitted_fields
+<<<<<<< HEAD
                 compact_partial["truncated"] = bool(omitted_fields)
                 compact_partial["complete"] = False
                 compact_partial["next_action"] = " ".join(next_actions) or (
@@ -502,6 +564,16 @@ def local_ai_coord(
                 )
                 if isinstance(bounded_summary, dict) and bounded_summary.get("success") is True:
                     return preserve_plan_identity(compact_partial, bounded_summary)
+=======
+                compact_partial["next_action"] = (
+                    "Use plan_board_view for the exact task; read omitted details from the plan artifact."
+                )
+                bounded_summary = services_module._compact(
+                    compact_partial, "coord", ["plan", "plan_id", "file_revision", "rel_path"]
+                )
+                if isinstance(bounded_summary, dict) and bounded_summary.get("success") is True:
+                    return bounded_summary
+>>>>>>> origin/feat/native-desktop-hub
 
                 minimal_partial = {
                     "success": True,
@@ -509,18 +581,29 @@ def local_ai_coord(
                     "truncated": True,
                     "complete": False,
                     "plan_id": resolved_plan_id,
+<<<<<<< HEAD
                     "next_action": " ".join(next_actions) or "plan_board_view or bounded artifact slice",
                 }
                 if incomplete_fields:
                     minimal_partial["incomplete_fields"] = incomplete_fields
+=======
+                    "next_action": "plan_board_view or bounded artifact slice",
+                }
+>>>>>>> origin/feat/native-desktop-hub
                 if isinstance(revision, str) and revision:
                     minimal_partial["file_revision"] = revision
                 if isinstance(rel_path, str) and rel_path:
                     minimal_partial["rel_path"] = rel_path
+<<<<<<< HEAD
                 compacted_minimal = services_module._compact(
                     minimal_partial, "coord", ["plan_id", "file_revision", "rel_path", "next_action", "incomplete_fields"]
                 )
                 return preserve_plan_identity(minimal_partial, compacted_minimal)
+=======
+                return services_module._compact(
+                    minimal_partial, "coord", ["plan_id", "file_revision", "rel_path"]
+                )
+>>>>>>> origin/feat/native-desktop-hub
         if action in {"plan_list", "plan_board_view"} and isinstance(result, dict) and result.get("success") is True:
             if action == "plan_list":
                 has_plans = "plans" in result
@@ -1081,6 +1164,12 @@ def local_ai_coord(
             task_inputs: dict[str, services_module.Any] = {
                 "root": root, "task_id": task_id, "contract": contract,
             }
+<<<<<<< HEAD
+=======
+            if criterion != "":
+                # Do not silently discard a receipt field as a flat contract alias.
+                task_inputs["criterion"] = criterion
+>>>>>>> origin/feat/native-desktop-hub
             validation_error = services_module.validate_operation_arguments(
                 "local_ai_coord", "task_create", task_inputs,
             )
@@ -1130,7 +1219,7 @@ def local_ai_coord(
         if value is None:
             value = ""
         mem_root = root if (requested_root and requested_root != ".") else services_module._workspace
-        if not repository_id and mem_root:
+        if not repository_id and mem_root and scope != "global":
             from .project_config import resolve_project_context
             from .state_paths import configured_state_dir
             try:

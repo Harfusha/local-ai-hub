@@ -1,0 +1,1707 @@
+//! Native schema-aware presentation of operational records. Missing data stays unknown.
+use serde_json::{json, Value};
+
+pub struct Records<'a> {
+    pub columns: &'static [&'static str],
+    pub values: Vec<&'a Value>,
+    pub present: bool,
+}
+
+/// Labels and widths describe the returned data, without changing the exact
+/// identifiers used when selecting a record or issuing a scoped request.
+pub fn column_label(field: &str) -> String {
+    let explicit = match field {
+        "status_code" => Some("HTTP status"),
+        "duration_ms" => Some("Duration (ms)"),
+        "duration_seconds" => Some("Duration (s)"),
+        "wait_ms" => Some("Wait (ms)"),
+        "service_ms" => Some("Service time (ms)"),
+        "age_ms" => Some("Age (ms)"),
+        "timeout_seconds" => Some("Timeout (s)"),
+        "avg_ms" => Some("Average (ms)"),
+        "avg_load_ms" => Some("Average load (ms)"),
+        "p50_ms" => Some("Median (ms)"),
+        "p95_ms" => Some("95th percentile (ms)"),
+        "p99_ms" => Some("99th percentile (ms)"),
+        "cwd" => Some("Working directory"),
+        "root" => Some("Root"),
+        "safe_message" | "redacted_message" => Some("Message"),
+        "wait_reason" | "waiting_reason" => Some("Waiting for"),
+        "next_action" => Some("Next step"),
+        "active_count" => Some("Active slots"),
+        "queue_length" => Some("Waiting"),
+        "overall_progress_pct" => Some("Overall progress (%)"),
+        "phase_progress_pct" => Some("Phase progress (%)"),
+        "progress_age_seconds" => Some("Progress age (s)"),
+        "speed_str" => Some("Processing speed"),
+        "eta_str" => Some("Time remaining"),
+        "last_error_short" => Some("Latest error"),
+        "root_availability" | "root_available" => Some("Root availability"),
+        "size_gb" => Some("Size (GB)"),
+        "vram_mb" => Some("VRAM (MB)"),
+        "vram_bytes" => Some("VRAM (bytes)"),
+        "size_bytes" => Some("Size (bytes)"),
+        "num_ctx" => Some("Context length"),
+        "max_ctx" => Some("Maximum context"),
+        "think" => Some("Thinking"),
+        "seq" => Some("Sequence"),
+        _ => None,
+    };
+    if let Some(label) = explicit {
+        return label.into();
+    }
+    let label = field
+        .split('_')
+        .map(|word| match word {
+            "id" => "ID",
+            "pid" => "PID",
+            "rag" => "RAG",
+            "cpu" => "CPU",
+            "gpu" => "GPU",
+            "vram" => "VRAM",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = label.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
+}
+
+pub fn column_width(field: &str) -> f32 {
+    match field {
+        "goal" | "title" | "description" | "safe_message" | "redacted_message" | "wait_reason"
+        | "waiting_reason" | "detail" | "active_detail" | "last_error_short" | "command"
+        | "next_action" => 280.0,
+        "root" | "repository_root" | "canonical_root" | "git_common_dir" | "path" | "cwd"
+        | "workspace" | "model" | "embedding_model" | "name" | "key" => 220.0,
+        "created_at" | "updated_at" | "started_at" | "expires_at" | "last_seen" | "timestamp"
+        | "last_verified_at" | "modified_at" => 160.0,
+        "status" | "state" | "lifecycle" | "outcome" | "phase" | "root_availability" => 130.0,
+        "agent" | "owner" | "action" | "error_type" | "operation_class" | "error_class"
+        | "component" | "source" | "provenance" | "route" => 165.0,
+        field if field == "id" || field.ends_with("_id") => 180.0,
+        _ => 130.0,
+    }
+}
+
+pub const REQUEST_PERIODS: [(&str, &str); 5] = [
+    ("", "All loaded"),
+    ("3600", "Last hour"),
+    ("86400", "Last 24 hours"),
+    ("604800", "Last 7 days"),
+    ("2592000", "Last 30 days"),
+];
+
+pub fn request_period_label(period: &str) -> &'static str {
+    REQUEST_PERIODS
+        .iter()
+        .find_map(|(value, label)| (*value == period).then_some(*label))
+        .unwrap_or("Unknown period")
+}
+
+pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
+    if view == "Semaphores" {
+        let Some(semaphores) = response.get("semaphores").and_then(Value::as_object) else {
+            return Some(Records {
+                columns: &[
+                    "name",
+                    "capacity",
+                    "active_count",
+                    "queue_length",
+                    "updated_at",
+                ],
+                values: Vec::new(),
+                present: false,
+            });
+        };
+        return Some(Records {
+            columns: &[
+                "name",
+                "capacity",
+                "active_count",
+                "queue_length",
+                "updated_at",
+            ],
+            values: semaphores.values().take(12_000).collect(),
+            present: true,
+        });
+    }
+    let (paths, columns): (&[&str], &[&str]) = match view {
+        "Requests" => (
+            &["/timeline"],
+            &[
+                "request_id",
+                "project",
+                "agent",
+                "action",
+                "outcome",
+                "status_code",
+                "duration_ms",
+                "error_type",
+            ],
+        ),
+        "Telemetry history" => (
+            &["/timeline"],
+            &[
+                "id",
+                "timestamp",
+                "event_type",
+                "agent",
+                "action",
+                "duration_ms",
+                "success",
+                "route",
+                "stage",
+                "error_type",
+            ],
+        ),
+        "Diagnostics" => (&["/checks"], &["component", "status", "detail"]),
+        "Active requests" => (
+            &["/observability/active_requests"],
+            &[
+                "request_id",
+                "agent",
+                "action",
+                "project",
+                "duration_ms",
+                "state",
+            ],
+        ),
+        "Scheduler queue" => (
+            &["/scheduler/pending_jobs"],
+            &[
+                "job_id",
+                "state",
+                "model",
+                "source",
+                "agent",
+                "wait_ms",
+                "wait_reason",
+            ],
+        ),
+        "Scheduler running" => (
+            &["/scheduler/inflight_jobs"],
+            &[
+                "job_id",
+                "state",
+                "model",
+                "source",
+                "agent",
+                "wait_ms",
+                "service_ms",
+            ],
+        ),
+        "Recovery journal" => (
+            &["/requests"],
+            &[
+                "request_id",
+                "action",
+                "state",
+                "created_at",
+                "updated_at",
+                "status_code",
+                "detail",
+            ],
+        ),
+        "Async jobs" => (
+            &[
+                "/async_jobs/recent",
+                "/async_jobs/jobs",
+                "/async_jobs/items",
+            ],
+            &[
+                "job_id",
+                "action",
+                "state",
+                "created_at",
+                "updated_at",
+                "error",
+            ],
+        ),
+        "Work orders" => (
+            &[
+                "/work_orchestrator/recent",
+                "/work_orchestrator/orders",
+                "/work_orchestrator/items",
+            ],
+            &["work_id", "goal", "state", "updated_at", "error"],
+        ),
+        "Trace index" => (
+            &["/items"],
+            &[
+                "trace_id",
+                "request_id",
+                "action",
+                "agent",
+                "kind",
+                "status",
+                "duration_ms",
+                "updated_at",
+            ],
+        ),
+        "Commands" => (
+            &["/runtime_stats/commands/active"],
+            &["command", "cwd", "class", "age_ms", "timeout_seconds"],
+        ),
+        "Process sessions" => (
+            &["/metrics/sessions"],
+            &[
+                "session_id",
+                "pid",
+                "status",
+                "started_at",
+                "duration_seconds",
+                "events",
+                "cache_hit_rate",
+                "version",
+            ],
+        ),
+        "Recent errors" => (
+            &["/observability/recent_errors"],
+            &[
+                "fingerprint",
+                "error_type",
+                "component",
+                "operation",
+                "safe_message",
+                "count",
+                "retryable_count",
+                "recovered_count",
+                "last_seen",
+            ],
+        ),
+        "Run history" => (
+            &["/tasks", "/items"],
+            &[
+                "goal",
+                "status",
+                "owner",
+                "tokens_used",
+                "updated_at",
+                "task_id",
+            ],
+        ),
+        "Tasks" => (
+            &["/tasks", "/items"],
+            &["goal", "status", "owner", "updated_at", "task_id"],
+        ),
+        "Memory" => (
+            &["/records", "/memory", "/items"],
+            &[
+                "record_id",
+                "key",
+                "scope",
+                "kind",
+                "status",
+                "confidence",
+                "provenance",
+                "created_at",
+                "updated_at",
+            ],
+        ),
+        "Search workspaces" => (
+            &["/workspaces"],
+            &[
+                "root",
+                "repository_root",
+                "path",
+                "workspace",
+                "root_availability",
+                "last_verified_at",
+                "root_available",
+                "status",
+                "state",
+                "files",
+                "documents",
+                "chunks",
+                "embedding_model",
+                "model",
+            ],
+        ),
+        "Endpoint analytics" => (
+            &["/items"],
+            &[
+                "name",
+                "type",
+                "calls",
+                "success_rate",
+                "p50_ms",
+                "p95_ms",
+                "p99_ms",
+                "status",
+            ],
+        ),
+        "Incidents" => (
+            &["/incidents", "/items"],
+            &[
+                "incident_id",
+                "operation_class",
+                "error_class",
+                "redacted_message",
+                "status",
+                "resolved",
+                "attempts",
+                "confidence",
+                "updated_at",
+            ],
+        ),
+        "Projects" => (
+            &["/projects", "/preprocessing/projects"],
+            &[
+                "root",
+                "project",
+                "git_common_dir",
+                "canonical_root",
+                "is_worktree",
+                "status",
+                "phase",
+                "overall_progress_pct",
+                "phase_progress_pct",
+                "phase_progress_measured",
+                "speed_str",
+                "eta_str",
+                "progress_age_seconds",
+                "paused",
+                "waiting",
+                "active_detail",
+                "waiting_reason",
+                "last_error_short",
+                "files",
+                "hashed_files",
+                "file_cards",
+                "pending_file_card_enrichment",
+                "code_index_files",
+                "rag_files",
+                "rag_indexed_files",
+                "rag_chunked_files",
+                "rag_chunks",
+            ],
+        ),
+        "Plans" => (
+            &["/plans", "/items"],
+            &["id", "title", "lifecycle", "file_revision"],
+        ),
+        "Worktrees" => (
+            &["/worktrees", "/items"],
+            &["path", "branch", "head", "status"],
+        ),
+        "File leases" => (
+            &["/leases"],
+            &["lease_id", "owner", "root", "path", "purpose", "expires_at"],
+        ),
+        "Session briefing" => (&["/active_tasks"], &["task_id", "goal", "status", "phase"]),
+        "Model inventory" => (&["/data"], &["id", "owned_by", "object"]),
+        "Ollama management" => (
+            &["/models"],
+            &["name", "size_gb", "modified_at", "running", "vram_mb"],
+        ),
+        "Resident inventory" => (
+            &["/loaded_model_details"],
+            &[
+                "name",
+                "context_length",
+                "parameter_size",
+                "quantization",
+                "vram_bytes",
+                "size_bytes",
+                "gpu_fraction",
+                "cpu_offload_fraction",
+                "expires_at",
+            ],
+        ),
+        "Execution profiles" => (
+            &[
+                "/runtime_profile/execution/models",
+                "/model_execution/models",
+            ],
+            &[
+                "model",
+                "tier",
+                "num_ctx",
+                "max_ctx",
+                "parallel_limit",
+                "think",
+                "prompt_budget_tokens",
+            ],
+        ),
+        "Model statistics" => (
+            &["/observability/by_model"],
+            &["model", "calls", "avg_ms", "avg_load_ms", "failures"],
+        ),
+        "Cache layers" => (
+            &["/observability/cache_layers"],
+            &["layer", "calls", "avg_ms", "context_tokens_avoided_est"],
+        ),
+        "Agent statistics" => (
+            &["/observability/by_agent"],
+            &[
+                "agent",
+                "requests",
+                "local_inference_calls",
+                "avg_ms",
+                "failures",
+            ],
+        ),
+        "Execution routes" => (
+            &["/observability/execution_routes"],
+            &[
+                "route",
+                "task_type",
+                "complexity",
+                "calls",
+                "avg_ms",
+                "failures",
+            ],
+        ),
+        "Laya capture" => (
+            &[
+                "/observability/laya_capture_reasons",
+                "/observability/laya_capture_stages",
+            ],
+            &["stage", "reason", "error_type", "calls", "failures"],
+        ),
+        "Activity" | "Agent event stream" => (
+            &["/events", "/items"],
+            &["seq", "kind", "agent", "action", "success", "duration_ms"],
+        ),
+        _ => return None,
+    };
+    if view == "Resident inventory" && crate::summary::resident_inventory(response) != "Loaded" {
+        return None;
+    }
+    let values = paths
+        .iter()
+        .find_map(|p| response.pointer(p).and_then(Value::as_array));
+    let Some(values) = values else {
+        return Some(Records {
+            columns,
+            values: Vec::new(),
+            present: false,
+        });
+    };
+    let values = if view == "Laya capture" && values.is_empty() {
+        response
+            .pointer("/observability/laya_capture_stages")
+            .and_then(Value::as_array)
+            .unwrap_or(values)
+    } else {
+        values
+    };
+    Some(Records {
+        columns,
+        values: values.iter().take(12_000).collect(),
+        present: true,
+    })
+}
+
+pub fn model_configuration_entries(response: &Value) -> Vec<(String, String)> {
+    const MODEL_FIELDS: &[(&str, &str)] = &[
+        ("models", "allow_hf_downloads"),
+        ("models", "background_code"),
+        ("models", "draft_code"),
+        ("models", "fast_code"),
+        ("models", "heavy_code"),
+        ("models", "reasoning"),
+        ("models", "general"),
+        ("models", "opencode"),
+        ("models", "vision"),
+        ("models", "context_relevance_model"),
+        ("models", "compression_fallback"),
+        ("models", "embedding"),
+        ("models", "embedding_backend"),
+        ("models", "embedding_device"),
+        ("models", "reranker"),
+        ("models", "reranker_backend"),
+        ("models", "reranker_device"),
+        ("ollama", "enabled"),
+        ("smart_ollama", "enabled"),
+        ("llama_cpp", "mode"),
+        ("llama_cpp", "fallback_to_ollama"),
+        ("vision", "cloud_fallback_enabled"),
+        ("vision", "cloud_provider"),
+        ("openvino", "enabled"),
+        ("openvino", "device_priority"),
+    ];
+    const EXECUTION_FIELDS: &[&str] = &[
+        "context_tokens",
+        "large_context_tokens",
+        "max_context_tokens",
+        "background_context_tokens",
+        "parallel",
+        "max_prompt_tokens",
+        "context_reserve_tokens",
+        "thinking",
+    ];
+
+    fn push_scalar(entries: &mut Vec<(String, String)>, key: String, value: &Value) {
+        let rendered = match value {
+            Value::String(value) => value.clone(),
+            Value::Bool(_) | Value::Number(_) => value.to_string(),
+            Value::Array(_) => value.to_string(),
+            Value::Null | Value::Object(_) => return,
+        };
+        entries.push((
+            key,
+            if rendered.is_empty() {
+                "not configured".into()
+            } else {
+                rendered
+            },
+        ));
+    }
+
+    let Some(config) = response.get("config").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for (section, field) in MODEL_FIELDS {
+        if let Some(value) = config.get(*section).and_then(|value| value.get(*field)) {
+            push_scalar(&mut entries, format!("{section}.{field}"), value);
+        }
+    }
+    for profile in ["background", "fast", "smart"] {
+        for field in EXECUTION_FIELDS {
+            if let Some(value) = config
+                .get("model_execution")
+                .and_then(|value| value.get(profile))
+                .and_then(|value| value.get(*field))
+            {
+                push_scalar(
+                    &mut entries,
+                    format!("model_execution.{profile}.{field}"),
+                    value,
+                );
+            }
+        }
+    }
+    if let Some(models) = config
+        .get("llama_cpp")
+        .and_then(|value| value.get("models"))
+        .and_then(Value::as_object)
+    {
+        for (model, route) in models.iter().take(128) {
+            if let Some(value) = route.get("served_model") {
+                push_scalar(
+                    &mut entries,
+                    format!("llama_cpp.models.{model}.served_model"),
+                    value,
+                );
+            }
+            if let Some(value) = route.get("context_length") {
+                push_scalar(
+                    &mut entries,
+                    format!("llama_cpp.models.{model}.context_length"),
+                    value,
+                );
+            }
+        }
+    }
+    entries
+}
+
+pub fn workspace_review(response: &Value) -> Option<Value> {
+    let workspaces = response.get("workspaces")?.as_array()?;
+    Some(json!({
+        "_desktop_modal": "rag_workspace_review",
+        "review_scope": "Read-only inventory. Unknown status is not proof of a missing workspace. No cleanup is proposed or performed.",
+        "workspaces": workspaces,
+    }))
+}
+
+pub fn workspace_availability(item: &Value) -> &'static str {
+    match item["root_available"].as_bool() {
+        Some(true) => "available",
+        Some(false) => "missing",
+        None if item["root"]
+            .as_str()
+            .or_else(|| item["repository_root"].as_str())
+            .is_some_and(|root| !root.is_empty()) =>
+        {
+            "unverified"
+        }
+        None => "unknown",
+    }
+}
+
+pub fn workspace_matches_availability(item: &Value, filter: &str) -> bool {
+    filter.is_empty() || workspace_availability(item) == filter
+}
+
+pub fn selection_id<'a>(view: &str, item: &'a Value) -> Option<&'a str> {
+    let key = match view {
+        "Requests" => "request_id",
+        "Recovery journal" => "request_id",
+        "Trace index" => "trace_id",
+        "Tasks" | "Run history" => "task_id",
+        "Async jobs" | "Scheduler queue" | "Scheduler running" => "job_id",
+        "Work orders" => "work_id",
+        "Plans" => "id",
+        "Ollama management" => "name",
+        "File leases" => "lease_id",
+        "Worktrees" => "path",
+        _ => return None,
+    };
+    item.get(key)?.as_str().filter(|id| !id.trim().is_empty())
+}
+
+pub fn recovery_request_id(item: &Value) -> Option<&str> {
+    item["request_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty() && id.len() <= 128 && id.is_ascii())
+}
+
+pub fn can_retry_async_job(item: &Value) -> bool {
+    matches!(item["action"].as_str(), Some("review" | "review_diff"))
+        && item["state"] == "failed"
+        && item["error_code"] == "scheduler_queue_full"
+        && item["safe_to_retry"] == true
+}
+
+pub fn event_matches(event: &Value, kind_filter: &str) -> bool {
+    kind_filter.is_empty() || event.get("kind").and_then(Value::as_str) == Some(kind_filter)
+}
+
+pub fn event_matches_filters(
+    event: &Value,
+    kind_filter: &str,
+    severity_filter: &str,
+    source_filter: &str,
+) -> bool {
+    if !event_matches(event, kind_filter) {
+        return false;
+    }
+    let severity_text = ["kind", "event_type", "status"]
+        .into_iter()
+        .filter_map(|key| event[key].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let status_failure = event["status_code"]
+        .as_f64()
+        .is_some_and(|status| status >= 400.0);
+    let severity = if event["success"] == false
+        || status_failure
+        || ["fail", "error", "crash", "reject"]
+            .iter()
+            .any(|needle| severity_text.contains(needle))
+    {
+        "failure"
+    } else if ["warn", "retry", "degrad", "stale"]
+        .iter()
+        .any(|needle| severity_text.contains(needle))
+    {
+        "warning"
+    } else if event["success"] == true {
+        "success"
+    } else {
+        "info"
+    };
+    if !severity_filter.is_empty() && severity != severity_filter {
+        return false;
+    }
+    let source = ["agent", "kind", "event_type", "action", "stage", "model"]
+        .into_iter()
+        .filter_map(|key| event[key].as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    source_filter.is_empty() || source.contains(&source_filter.trim().to_ascii_lowercase())
+}
+
+pub fn project_state(project: &Value) -> &'static str {
+    let status = project["status"].as_str().unwrap_or_default();
+    if status == "error"
+        || project["last_error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+    {
+        "error"
+    } else if project["paused"] == true || status == "paused" {
+        "paused"
+    } else if project["waiting"] == true || status == "waiting" {
+        "waiting"
+    } else if status == "running" {
+        "running"
+    } else if project["phase"] == "complete" || status == "complete" {
+        "ready"
+    } else {
+        "queued"
+    }
+}
+
+pub fn project_group_identity(project: &Value) -> String {
+    let identity = ["git_common_dir", "canonical_root", "root", "project"]
+        .iter()
+        .filter_map(|key| project[*key].as_str())
+        .find(|value| !value.trim().is_empty())
+        .unwrap_or("unknown");
+    identity.replace('\\', "/").trim_end_matches('/').to_owned()
+}
+
+pub fn group_project_rows(projects: Vec<Value>, grouped: bool) -> Vec<Vec<Value>> {
+    if !grouped {
+        return projects.into_iter().map(|project| vec![project]).collect();
+    }
+    let mut groups = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    for project in projects {
+        groups
+            .entry(project_group_identity(&project))
+            .or_default()
+            .push(project);
+    }
+    let mut groups: Vec<_> = groups.into_values().collect();
+    for group in &mut groups {
+        group.sort_by(|a, b| {
+            project_priority(a)
+                .cmp(&project_priority(b))
+                .then_with(|| compare_project_rows(a, b, "name"))
+        });
+    }
+    groups
+}
+
+pub fn project_page_range(total: usize, page: usize, page_size: usize) -> std::ops::Range<usize> {
+    let page_size = page_size.max(1);
+    let last_page = total.saturating_sub(1) / page_size;
+    let start = page.min(last_page) * page_size;
+    start..start.saturating_add(page_size).min(total)
+}
+
+pub fn sort_project_groups(groups: &mut [Vec<Value>], sort: &str) {
+    groups.sort_by(|a, b| match (a.first(), b.first()) {
+        (Some(a), Some(b)) => compare_project_rows(a, b, sort),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+}
+
+fn compare_project_rows(a: &Value, b: &Value, sort: &str) -> std::cmp::Ordering {
+    let order = match sort {
+        "name" => std::cmp::Ordering::Equal,
+        "progress" => compare_optional_desc(
+            a["overall_progress_pct"].as_f64(),
+            b["overall_progress_pct"].as_f64(),
+        ),
+        "recent" => compare_optional_desc(
+            a.get("updated_at")
+                .and_then(Value::as_f64)
+                .or_else(|| a["last_complete_at"].as_f64()),
+            b.get("updated_at")
+                .and_then(Value::as_f64)
+                .or_else(|| b["last_complete_at"].as_f64()),
+        ),
+        _ => project_priority(a).cmp(&project_priority(b)),
+    };
+    order.then_with(|| {
+        a["project"]
+            .as_str()
+            .unwrap_or_default()
+            .cmp(b["project"].as_str().unwrap_or_default())
+    })
+}
+
+fn project_priority(project: &Value) -> u8 {
+    match project_state(project) {
+        "error" => 0,
+        "running" => 1,
+        "waiting" => 2,
+        "queued" => 3,
+        "paused" => 4,
+        "ready" => 5,
+        _ => 6,
+    }
+}
+
+fn compare_optional_desc(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    match (
+        a.filter(|value| value.is_finite()),
+        b.filter(|value| value.is_finite()),
+    ) {
+        (Some(a), Some(b)) => b.partial_cmp(&a).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+pub fn field<'a>(item: &'a Value, name: &str) -> &'a Value {
+    item.get(name)
+        .filter(|v| !v.is_null())
+        .or_else(|| match name {
+            "goal" => item.pointer("/contract/goal"),
+            "tokens_used" => item.pointer("/checkpoint/state_data/tokens_used"),
+            "status" => item.get("state"),
+            _ => None,
+        })
+        .unwrap_or(&Value::Null)
+}
+
+pub fn request_matches(item: &Value, status: &str, action: &str) -> bool {
+    if !action.is_empty() && item["action"].as_str() != Some(action) {
+        return false;
+    }
+    let outcome_unknown = item["error_type"] == "outcome_unknown";
+    let code = item["status_code"].as_u64();
+    match status {
+        "failed" => {
+            !outcome_unknown
+                && (item["success"].as_bool() == Some(false) || code.is_some_and(|n| n >= 400))
+        }
+        "outcome_unknown" => outcome_unknown,
+        "2xx" => code.is_some_and(|n| (200..300).contains(&n)),
+        "4xx" => code.is_some_and(|n| (400..500).contains(&n)),
+        "5xx" => code.is_some_and(|n| (500..600).contains(&n)),
+        _ => true,
+    }
+}
+
+pub fn request_outcome(item: &Value) -> String {
+    let code = item["status_code"].as_u64();
+    let success = item["success"].as_bool();
+    let outcome_unknown = item["error_type"] == "outcome_unknown";
+    let failed =
+        !outcome_unknown && (success == Some(false) || code.is_some_and(|status| status >= 400));
+    let label = if outcome_unknown {
+        "Outcome unknown"
+    } else if failed {
+        "Failed"
+    } else if success == Some(true) {
+        "Succeeded"
+    } else {
+        "Result unreported"
+    };
+    match code {
+        Some(status) => format!("{label} · HTTP {status}"),
+        None if success.is_some() => format!("{label} · HTTP status unknown"),
+        None => label.to_owned(),
+    }
+}
+
+pub fn request_period_matches(item: &Value, period: &str, now_epoch_seconds: f64) -> bool {
+    let window_seconds = match period {
+        "" => return true,
+        "3600" => 3600.0,
+        "86400" => 86_400.0,
+        "604800" => 604_800.0,
+        "2592000" => 2_592_000.0,
+        _ => return false,
+    };
+    item.get("created_at")
+        .and_then(Value::as_f64)
+        .or_else(|| {
+            item.get("created_at")
+                .and_then(Value::as_i64)
+                .map(|value| value as f64)
+        })
+        .is_some_and(|created_at| created_at >= now_epoch_seconds - window_seconds)
+}
+
+pub fn endpoint_matches(item: &Value, scope: &str) -> bool {
+    match scope {
+        "active" => item["calls"].as_u64().is_some_and(|n| n > 0),
+        "unused" => item["calls"].as_u64() == Some(0),
+        _ => true,
+    }
+}
+
+pub fn endpoint_type_matches(item: &Value, kind: &str) -> bool {
+    kind == "all" || item["type"].as_str() == Some(kind)
+}
+
+fn active_endpoint_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let Some(mut rows) = records("Endpoint analytics", response).map(|records| records.values)
+    else {
+        return Vec::new();
+    };
+    rows.retain(|item| endpoint_matches(item, "active") && endpoint_type_matches(item, kind));
+    rows
+}
+
+pub fn endpoint_latency_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let mut rows = active_endpoint_rows(response, kind);
+    rows.retain(|item| {
+        item["p95_ms"]
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value >= 0.0)
+    });
+    sort_records(&mut rows, "p95_ms", true);
+    rows.truncate(5);
+    rows
+}
+
+pub fn endpoint_traffic_rows<'a>(response: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let mut rows = active_endpoint_rows(response, kind);
+    sort_records(&mut rows, "calls", true);
+    rows.truncate(5);
+    rows
+}
+
+pub fn sort_records(values: &mut [&Value], key: &str, descending: bool) {
+    use std::cmp::Ordering;
+    values.sort_by(|a, b| {
+        let a = field(a, key);
+        let b = field(b, key);
+        match (a.is_null(), b.is_null()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            _ => {
+                let order = match (a.as_f64(), b.as_f64()) {
+                    (Some(a), Some(b)) => a.total_cmp(&b),
+                    _ => display(a).to_lowercase().cmp(&display(b).to_lowercase()),
+                };
+                if descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            }
+        }
+    });
+}
+
+pub fn trace_matches(item: &Value, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || [
+            "trace_id",
+            "request_id",
+            "action",
+            "source",
+            "kind",
+            "project",
+            "agent",
+            "model",
+            "error_type",
+            "error",
+        ]
+        .iter()
+        .filter_map(|field| item.get(field))
+        .filter(|value| !value.is_null())
+        .any(|value| display(value).to_lowercase().contains(&query))
+}
+
+pub fn sort_trace_records(values: &mut [&Value], mode: &str) {
+    let time = |item: &Value| {
+        item["updated_at"]
+            .as_f64()
+            .or_else(|| item["created_at"].as_f64())
+            .unwrap_or(0.0)
+    };
+    values.sort_by(|a, b| {
+        let latest = || time(b).total_cmp(&time(a));
+        match mode {
+            "oldest" => time(a).total_cmp(&time(b)),
+            "action" => display(&a["action"])
+                .to_lowercase()
+                .cmp(&display(&b["action"]).to_lowercase())
+                .then_with(latest),
+            "duration" => {
+                let duration = |item: &Value| {
+                    item["updated_at"].as_f64().unwrap_or(0.0)
+                        - item["created_at"].as_f64().unwrap_or(0.0)
+                };
+                duration(b).total_cmp(&duration(a)).then_with(latest)
+            }
+            "state" => display(&a["status"])
+                .to_lowercase()
+                .cmp(&display(&b["status"]).to_lowercase())
+                .then_with(latest),
+            _ => latest(),
+        }
+    });
+}
+
+/// Numeric timestamps in the canonical inventories are Unix seconds. Keep the
+/// exact value in hover/technical data; present a readable relative time in rows.
+pub fn relative_time(field: &str, value: &Value, now: Option<f64>) -> Option<String> {
+    if !matches!(
+        field,
+        "created_at"
+            | "updated_at"
+            | "started_at"
+            | "expires_at"
+            | "last_seen"
+            | "timestamp"
+            | "last_verified_at"
+            | "modified_at"
+    ) {
+        return None;
+    }
+    let observed = value.as_f64()?;
+    let delta = now? - observed;
+    if !delta.is_finite() || delta.abs() > u64::MAX as f64 {
+        return None;
+    }
+    let seconds = delta.abs() as u64;
+    if seconds < 1 {
+        return Some("Just now".into());
+    }
+    let (amount, unit) = match seconds {
+        0..60 => (seconds, "sec"),
+        60..3600 => (seconds / 60, "min"),
+        3600..86400 => (seconds / 3600, "hr"),
+        _ => (seconds / 86400, "days"),
+    };
+    let unit = if amount == 1 && unit == "days" {
+        "day"
+    } else {
+        unit
+    };
+    Some(if delta < 0.0 {
+        format!("In {amount} {unit}")
+    } else {
+        format!("{amount} {unit} ago")
+    })
+}
+
+pub fn display(value: &Value) -> String {
+    match value {
+        Value::Null => "Unavailable".into(),
+        Value::String(s) => s.clone(),
+        _ => value.to_string(),
+    }
+}
+
+pub fn board_columns(response: &Value) -> Option<Vec<(&str, &[Value])>> {
+    let columns = response.get("columns")?.as_object()?;
+    let mut result = Vec::new();
+    for state in [
+        "planned",
+        "ready",
+        "in_progress",
+        "blocked",
+        "source_ready",
+        "done",
+    ] {
+        if let Some(items) = columns.get(state) {
+            result.push((state, items.as_array()?.as_slice()));
+        }
+    }
+    if result.len() != columns.len() {
+        for (state, items) in columns {
+            if !result.iter().any(|(key, _)| *key == state.as_str()) {
+                result.push((state.as_str(), items.as_array()?.as_slice()));
+            }
+        }
+    }
+    Some(result)
+}
+
+pub fn progress(response: &Value) -> Option<(usize, usize, usize)> {
+    let columns = board_columns(response)?;
+    let total = columns.iter().map(|(_, cards)| cards.len()).sum();
+    let declared = columns
+        .iter()
+        .filter(|(state, _)| *state == "done")
+        .map(|(_, cards)| cards.len())
+        .sum();
+    let verified = columns
+        .iter()
+        .filter(|(state, _)| *state == "done")
+        .flat_map(|(_, cards)| cards.iter())
+        .filter(|card| card["verified"].as_bool() == Some(true))
+        .count();
+    Some((total, declared, verified))
+}
+
+pub fn live_event_gap(
+    requested_after: i64,
+    oldest: i64,
+    first_returned: Option<i64>,
+) -> Option<(i64, i64)> {
+    let first_available = first_returned.filter(|seq| *seq > 0).unwrap_or(oldest);
+    let missing_start = requested_after.saturating_add(1);
+    let missing_end = first_available.saturating_sub(1);
+    (missing_end >= missing_start && missing_end > 0).then_some((missing_start, missing_end))
+}
+
+pub fn merge_events(buffer: &mut Vec<Value>, incoming: &[Value], limit: usize) {
+    use std::collections::BTreeSet;
+    let mut ids: BTreeSet<i64> = buffer.iter().filter_map(|v| v["seq"].as_i64()).collect();
+    for event in incoming {
+        if let Some(id) = event["seq"].as_i64() {
+            if ids.insert(id) {
+                buffer.push(event.clone());
+            }
+        }
+    }
+    buffer.sort_by_key(|v| v["seq"].as_i64().unwrap_or_default());
+    if buffer.len() > limit {
+        buffer.drain(..buffer.len() - limit);
+    }
+    let mut bytes = 0usize;
+    let retained = buffer
+        .iter()
+        .rev()
+        .take_while(|event| {
+            bytes = bytes.saturating_add(event.to_string().len());
+            bytes <= 8_000_000
+        })
+        .count();
+    if retained < buffer.len() {
+        buffer.drain(..buffer.len() - retained);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn selection_uses_view_specific_identity() {
+        let item = json!({"trace_id":"trace_a","request_id":"request_a","task_id":"task_a","job_id":"job_a","lease_id":"lease_a"});
+        assert_eq!(selection_id("Tasks", &item), Some("task_a"));
+        assert_eq!(selection_id("Trace index", &item), Some("trace_a"));
+        assert_eq!(selection_id("Requests", &item), Some("request_a"));
+        assert_eq!(selection_id("Async jobs", &item), Some("job_a"));
+        assert_eq!(selection_id("File leases", &item), Some("lease_a"));
+        assert_eq!(selection_id("Work orders", &item), None);
+        assert_eq!(selection_id("Memory", &item), None);
+    }
+    #[test]
+    fn semaphore_and_lease_tables_use_canonical_shapes() {
+        let response = json!({"semaphores":{"gpu":{"name":"gpu","capacity":1}}});
+        assert_eq!(records("Semaphores", &response).unwrap().values.len(), 1);
+        assert!(!records("Semaphores", &json!({})).unwrap().present);
+        let leases = json!({"leases":[{"lease_id":"lease_a","owner":"writer"}]});
+        assert_eq!(
+            records("File leases", &leases).unwrap().values[0]["owner"],
+            "writer"
+        );
+    }
+    #[test]
+    fn missing_is_not_empty() {
+        assert!(!records("Requests", &json!({})).unwrap().present);
+        assert!(
+            !records("Requests", &json!({"observability":{"recent_http":[]}}))
+                .unwrap()
+                .present
+        );
+        assert!(records("Requests", &json!({"timeline":[]}))
+            .unwrap()
+            .values
+            .is_empty());
+    }
+
+    #[test]
+    fn requests_read_the_paged_http_timeline() {
+        let response = json!({"timeline":[{"request_id":"request-1"}],"observability":{"recent_http":[{"request_id":"legacy"}]}});
+        let table = records("Requests", &response).unwrap();
+        assert_eq!(table.values.len(), 1);
+        assert_eq!(table.values[0]["request_id"], "request-1");
+    }
+
+    #[test]
+    fn process_sessions_read_from_metrics() {
+        let response = json!({"metrics":{"sessions":[{"session_id":7,"pid":42}]}});
+        let table = records("Process sessions", &response).unwrap();
+        assert_eq!(table.values[0]["session_id"], 7);
+        assert_eq!(table.values[0]["pid"], 42);
+    }
+
+    #[test]
+    fn recent_errors_show_the_server_fingerprint() {
+        let response = json!({"observability":{"recent_errors":[{"fingerprint":"fp-1","error_type":"Timeout","count":2}]}});
+        let table = records("Recent errors", &response).unwrap();
+        assert_eq!(table.values[0]["fingerprint"], "fp-1");
+        assert_eq!(table.values[0]["error_type"], "Timeout");
+        assert_eq!(table.values[0]["count"], 2);
+    }
+
+    #[test]
+    fn activity_reports_missing_live_sequence_ranges() {
+        assert_eq!(live_event_gap(10, 11, Some(11)), None);
+        assert_eq!(live_event_gap(10, 15, Some(15)), Some((11, 14)));
+        assert_eq!(live_event_gap(0, 0, None), None);
+    }
+
+    #[test]
+    fn recovery_journal_reads_metadata_inventory() {
+        let response = json!({"requests":[{"request_id":"request-1","state":"failed"}]});
+        let table = records("Recovery journal", &response).unwrap();
+        assert_eq!(table.values[0]["request_id"], "request-1");
+        assert_eq!(
+            selection_id("Recovery journal", table.values[0]),
+            Some("request-1")
+        );
+    }
+    #[test]
+    fn recovery_trace_link_accepts_only_bounded_ascii_request_ids() {
+        assert_eq!(
+            recovery_request_id(&json!({"request_id":"request-1"})),
+            Some("request-1")
+        );
+        assert_eq!(recovery_request_id(&json!({"request_id":""})), None);
+        assert_eq!(
+            recovery_request_id(&json!({"request_id":"x".repeat(129)})),
+            None
+        );
+        assert_eq!(recovery_request_id(&json!({"request_id":"réquest"})), None);
+    }
+    #[test]
+    fn async_job_retry_button_requires_known_safe_review_admission_failure() {
+        assert!(can_retry_async_job(
+            &json!({"action":"review","state":"failed","error_code":"scheduler_queue_full","safe_to_retry":true})
+        ));
+        assert!(can_retry_async_job(
+            &json!({"action":"review_diff","state":"failed","error_code":"scheduler_queue_full","safe_to_retry":true})
+        ));
+        assert!(!can_retry_async_job(
+            &json!({"action":"reason","state":"failed","error_code":"scheduler_queue_full","safe_to_retry":true})
+        ));
+        assert!(!can_retry_async_job(
+            &json!({"action":"review","state":"outcome_unknown","error_code":"scheduler_queue_full","safe_to_retry":true})
+        ));
+        assert!(!can_retry_async_job(
+            &json!({"action":"review","state":"failed","error_code":"scheduler_queue_full"})
+        ));
+        assert!(!can_retry_async_job(
+            &json!({"action":"review","state":"failed","error_code":"other","safe_to_retry":true})
+        ));
+    }
+    #[test]
+    fn verified_completion_is_not_declared_completion() {
+        let board =
+            json!({"columns":{"done":[{"verified":true},{"verified":false},{}],"blocked":[{}]}});
+        assert_eq!(progress(&board), Some((4, 3, 1)));
+    }
+    #[test]
+    fn live_event_buffer_deduplicates_and_caps() {
+        let mut buffer = vec![json!({"seq": 1}), json!({"seq": 2})];
+        merge_events(
+            &mut buffer,
+            &[json!({"seq": 2}), json!({"seq": 3}), json!({"seq": 4})],
+            3,
+        );
+        assert_eq!(
+            buffer,
+            vec![json!({"seq": 2}), json!({"seq": 3}), json!({"seq": 4})]
+        );
+    }
+    #[test]
+    fn event_kind_filter_matches_exact_kind_and_keeps_all_when_unset() {
+        let event = json!({"seq": 1, "kind": "task.created"});
+        assert!(event_matches(&event, ""));
+        assert!(event_matches(&event, "task.created"));
+        assert!(!event_matches(&event, "task.updated"));
+        assert!(!event_matches(&json!({"seq": 2}), "task.created"));
+    }
+    #[test]
+    fn activity_filters_match_historical_severity_and_source_rules() {
+        let failed = json!({
+            "success": false, "status_code": 500, "agent": "Primary Agent",
+            "kind": "task.failed", "action": "run", "model": "qwen"
+        });
+        assert!(event_matches_filters(
+            &failed,
+            "task.failed",
+            "failure",
+            "PRIMARY agent"
+        ));
+        assert!(!event_matches_filters(&failed, "", "success", ""));
+
+        assert!(event_matches_filters(
+            &json!({"kind":"job.retrying", "stage":"retry"}),
+            "",
+            "warning",
+            "retry"
+        ));
+        assert!(event_matches_filters(
+            &json!({"success":true}),
+            "",
+            "success",
+            ""
+        ));
+        assert!(event_matches_filters(
+            &json!({"kind":"result"}),
+            "",
+            "info",
+            ""
+        ));
+        assert!(event_matches_filters(
+            &json!({"kind":"admin.authorization"}),
+            "",
+            "info",
+            ""
+        ));
+        assert!(event_matches_filters(
+            &json!({"success":true,"status_code":503}),
+            "",
+            "failure",
+            ""
+        ));
+        assert!(event_matches_filters(
+            &json!({"success":false}),
+            "",
+            "failure",
+            ""
+        ));
+        assert!(!event_matches_filters(
+            &json!({"kind":"result"}),
+            "",
+            "failure",
+            ""
+        ));
+    }
+    #[test]
+    fn memory_provenance_is_not_discarded() {
+        let response = json!({"records":[{"key":"fact","provenance":{"root":"/project","repository":"repo"},"created_at":123}]});
+        let table = records("Memory", &response).unwrap();
+        assert!(table.columns.contains(&"provenance"));
+        assert_eq!(table.values[0]["provenance"]["root"], "/project");
+    }
+    #[test]
+    fn workspace_inventory_is_read_only_and_missing_is_unknown() {
+        assert!(!records("Search workspaces", &json!({})).unwrap().present);
+        let response = json!({"workspaces":[{"root":"/project","root_available":false,"last_verified_at":1700000000.0,"status":"unknown"}]});
+        let table = records("Search workspaces", &response).unwrap();
+        assert_eq!(table.values[0]["status"], "unknown");
+        assert!(table.columns.contains(&"root_availability"));
+        assert!(table.columns.contains(&"last_verified_at"));
+        assert_eq!(workspace_availability(table.values[0]), "missing");
+        assert!(workspace_matches_availability(table.values[0], "missing"));
+        assert!(!workspace_matches_availability(
+            table.values[0],
+            "available"
+        ));
+        assert!(workspace_matches_availability(table.values[0], ""));
+    }
+
+    #[test]
+    fn workspace_availability_never_infers_missing_from_an_unverified_root() {
+        assert_eq!(
+            workspace_availability(&json!({"root":"/project"})),
+            "unverified"
+        );
+        assert_eq!(workspace_availability(&json!({})), "unknown");
+        assert_eq!(
+            workspace_availability(&json!({"root_available":true})),
+            "available"
+        );
+    }
+    #[test]
+    fn workspace_review_preserves_reported_rows_and_never_proposes_cleanup() {
+        let response =
+            json!({"workspaces":[{"workspace":"opaque-id","status":"unknown","chunks":3}]});
+        let review = workspace_review(&response).unwrap();
+        assert_eq!(review["_desktop_modal"], "rag_workspace_review");
+        assert_eq!(review["workspaces"], response["workspaces"]);
+        assert_eq!(review["workspaces"][0]["status"], "unknown");
+        assert!(review["review_scope"]
+            .as_str()
+            .unwrap()
+            .contains("No cleanup"));
+    }
+    #[test]
+    fn project_inventory_surfaces_progress_and_index_health_metrics() {
+        let response = json!({"projects":[{"root":"/project","git_common_dir":"/project/.git","is_worktree":false,"status":"running","phase":"rag","overall_progress_pct":72.0,"phase_progress_pct":40.0,"phase_progress_measured":true,"speed_str":"20 files/min","eta_str":"2m","progress_age_seconds":3.0,"paused":false,"waiting":true,"waiting_reason":"Waiting for scheduler background capacity","last_error_short":"","files":120,"hashed_files":115,"file_cards":110,"code_index_files":100,"rag_files":90,"rag_indexed_files":80,"rag_chunked_files":75,"rag_chunks":240,"pending_file_card_enrichment":13}]});
+        let table = records("Projects", &response).unwrap();
+        for column in [
+            "git_common_dir",
+            "canonical_root",
+            "is_worktree",
+            "status",
+            "overall_progress_pct",
+            "phase_progress_pct",
+            "phase_progress_measured",
+            "speed_str",
+            "eta_str",
+            "progress_age_seconds",
+            "paused",
+            "waiting",
+            "waiting_reason",
+            "last_error_short",
+            "files",
+            "hashed_files",
+            "file_cards",
+            "code_index_files",
+            "rag_files",
+            "rag_indexed_files",
+            "rag_chunked_files",
+            "rag_chunks",
+            "pending_file_card_enrichment",
+        ] {
+            assert!(
+                table.columns.contains(&column),
+                "missing project column {column}"
+            );
+        }
+        assert_eq!(table.values[0]["rag_chunks"], 240);
+        assert_eq!(table.values[0]["pending_file_card_enrichment"], 13);
+        assert_eq!(table.values[0]["git_common_dir"], "/project/.git");
+    }
+
+    #[test]
+    fn project_state_preserves_preprocessing_status_priority() {
+        assert_eq!(project_state(&json!({"status":"running"})), "running");
+        assert_eq!(project_state(&json!({"status":"waiting"})), "waiting");
+        assert_eq!(project_state(&json!({"last_error":"failed"})), "error");
+        assert_eq!(
+            project_state(&json!({"paused":true,"status":"running"})),
+            "paused"
+        );
+        assert_eq!(project_state(&json!({"phase":"complete"})), "ready");
+        assert_eq!(project_state(&json!({"status":"queued"})), "queued");
+    }
+
+    #[test]
+    fn project_sort_keeps_unknown_progress_after_measured_values() {
+        let mut groups = group_project_rows(
+            vec![
+                json!({"project":"Unknown"}),
+                json!({"project":"Low","overall_progress_pct":20.0}),
+                json!({"project":"High","overall_progress_pct":80.0}),
+            ],
+            false,
+        );
+        sort_project_groups(&mut groups, "progress");
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| group[0]["project"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["High", "Low", "Unknown"]
+        );
+    }
+
+    #[test]
+    fn project_page_range_bounds_and_clamps_large_inventories() {
+        assert_eq!(project_page_range(0, 4, 100), 0..0);
+        assert_eq!(project_page_range(250, 1, 100), 100..200);
+        assert_eq!(project_page_range(250, 9, 100), 200..250);
+        assert_eq!(project_page_range(3, 2, 0), 2..3);
+    }
+
+    #[test]
+    fn projects_group_by_git_common_directory_and_keep_highest_priority_first() {
+        let rows = vec![
+            json!({"root":"C:/repo/.worktrees/a", "git_common_dir":"C:/repo/.git", "status":"running"}),
+            json!({"root":"C:/repo", "git_common_dir":"C:/repo/.git", "status":"error"}),
+            json!({"root":"C:/other", "git_common_dir":"C:/other/.git", "status":"ready"}),
+        ];
+        let groups = group_project_rows(rows.clone(), true);
+        assert_eq!(groups.len(), 2);
+        let repo_group = groups
+            .iter()
+            .find(|group| project_group_identity(&group[0]) == "C:/repo/.git")
+            .unwrap();
+        assert_eq!(repo_group.len(), 2);
+        assert_eq!(project_state(&repo_group[0]), "error");
+        assert_eq!(group_project_rows(rows, false).len(), 3);
+    }
+
+    #[test]
+    fn unavailable_fields_are_not_zero() {
+        assert_eq!(display(&Value::Null), "Unavailable");
+        assert_eq!(display(&json!(false)), "false");
+    }
+}
+
+#[cfg(test)]
+mod endpoint_filter_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unknown_counts_are_neither_active_nor_unused() {
+        assert!(!endpoint_matches(&json!({}), "active"));
+        assert!(!endpoint_matches(&json!({}), "unused"));
+        assert!(endpoint_matches(&json!({"calls": 0}), "unused"));
+    }
+
+    #[test]
+    fn endpoint_type_filter_keeps_only_the_selected_kind() {
+        let http = json!({"type": "endpoint"});
+        let mcp = json!({"type": "mcp"});
+        let unknown = json!({});
+        assert!(endpoint_type_matches(&http, "all"));
+        assert!(endpoint_type_matches(&http, "endpoint"));
+        assert!(!endpoint_type_matches(&mcp, "endpoint"));
+        assert!(!endpoint_type_matches(&unknown, "mcp"));
+    }
+
+    #[test]
+    fn endpoint_benchmarks_show_top_five_active_rows_without_fabricating_latency() {
+        let response = json!({"items":[
+            {"name":"http-slowest","type":"endpoint","calls":5,"p95_ms":900},
+            {"name":"mcp-2","type":"mcp","calls":10,"p95_ms":800},
+            {"name":"http-3","type":"endpoint","calls":15,"p95_ms":700},
+            {"name":"mcp-4","type":"mcp","calls":20,"p95_ms":600},
+            {"name":"http-5","type":"endpoint","calls":25,"p95_ms":500},
+            {"name":"mcp-6","type":"mcp","calls":30,"p95_ms":400},
+            {"name":"http-7","type":"endpoint","calls":35,"p95_ms":300},
+            {"name":"no-latency","type":"mcp","calls":100},
+            {"name":"unused","type":"endpoint","calls":0,"p95_ms":10000}
+        ]});
+
+        let names = |rows: Vec<&Value>| {
+            rows.iter()
+                .map(|row| row["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(endpoint_latency_rows(&response, "all")),
+            ["http-slowest", "mcp-2", "http-3", "mcp-4", "http-5"]
+        );
+        assert_eq!(
+            names(endpoint_traffic_rows(&response, "endpoint")),
+            ["http-7", "http-5", "http-3", "http-slowest"]
+        );
+    }
+
+    #[test]
+    fn missing_metric_sorts_after_measured_zero_in_both_directions() {
+        let a = json!({"calls": 0});
+        let b = json!({});
+        let c = json!({"calls": 2});
+        let mut rows = vec![&b, &a, &c];
+        sort_records(&mut rows, "calls", true);
+        assert_eq!(rows, vec![&c, &a, &b]);
+        sort_records(&mut rows, "calls", false);
+        assert_eq!(rows, vec![&a, &c, &b]);
+    }
+}
+
+#[cfg(test)]
+mod request_filter_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn request_period_filter_uses_epoch_window_and_keeps_all_loaded() {
+        let item = json!({"created_at": 9_900});
+        assert!(request_period_matches(&item, "3600", 13_500.0));
+        assert!(!request_period_matches(&item, "3600", 13_500.1));
+        assert!(request_period_matches(&json!({}), "", 13_500.0));
+        assert!(!request_period_matches(&json!({}), "3600", 13_500.0));
+        assert!(!request_period_matches(&item, "invalid", 13_500.0));
+    }
+
+    #[test]
+    fn request_filters_preserve_unknown_status_and_exact_action() {
+        assert!(!request_matches(&json!({"action":"read"}), "2xx", ""));
+        assert!(request_matches(
+            &json!({"action":"read","status_code":503}),
+            "failed",
+            "read"
+        ));
+        assert!(!request_matches(
+            &json!({"action":"read","status_code":503}),
+            "failed",
+            "re"
+        ));
+        assert!(request_matches(&json!({"success":false}), "failed", ""));
+    }
+
+    #[test]
+    fn request_outcome_separates_http_and_operation_results() {
+        assert_eq!(
+            request_outcome(&json!({"success":false,"status_code":200})),
+            "Failed · HTTP 200"
+        );
+        assert_eq!(
+            request_outcome(&json!({"success":true,"status_code":503})),
+            "Failed · HTTP 503"
+        );
+        assert_eq!(
+            request_outcome(&json!({"success":true,"status_code":200})),
+            "Succeeded · HTTP 200"
+        );
+        assert_eq!(
+            request_outcome(&json!({"status_code":200})),
+            "Result unreported · HTTP 200"
+        );
+        assert_eq!(request_outcome(&json!({})), "Result unreported");
+    }
+}
+
+#[cfg(test)]
+mod trace_sort_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn trace_sort_matches_table_modes_and_uses_latest_as_tie_breaker() {
+        let older = json!({"action":"zeta","status":"failed","created_at":10,"updated_at":20,"duration_ms":10});
+        let longer = json!({"action":"alpha","status":"running","created_at":10,"updated_at":40,"duration_ms":30});
+        let newest = json!({"action":"alpha","status":"failed","created_at":30,"updated_at":50,"duration_ms":20});
+        let mut rows = vec![&older, &newest, &longer];
+
+        sort_trace_records(&mut rows, "newest");
+        assert_eq!(rows, vec![&newest, &longer, &older]);
+        sort_trace_records(&mut rows, "oldest");
+        assert_eq!(rows, vec![&older, &longer, &newest]);
+        sort_trace_records(&mut rows, "action");
+        assert_eq!(rows, vec![&newest, &longer, &older]);
+        sort_trace_records(&mut rows, "duration");
+        assert_eq!(rows, vec![&longer, &newest, &older]);
+        sort_trace_records(&mut rows, "state");
+        assert_eq!(rows, vec![&newest, &older, &longer]);
+    }
+
+    #[test]
+    fn trace_search_checks_dashboard_metadata_fields_case_insensitively() {
+        let item = json!({"trace_id":"trace-1","request_id":"req-2","action":"MCP Call","project":"alpha","error":"timeout"});
+        assert!(trace_matches(&item, "REQ-2"));
+        assert!(trace_matches(&item, "timeout"));
+        assert!(trace_matches(&item, ""));
+        assert!(!trace_matches(&item, "missing"));
+        assert!(!trace_matches(&item, "unavailable"));
+    }
+}
+
+#[cfg(test)]
+mod model_configuration_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn model_configuration_entries_show_allowlisted_routes_and_omit_secrets() {
+        let response = json!({
+            "config": {
+                "models": {
+                    "general": "local-7b",
+                    "embedding": "local-embed",
+                    "embedding_sha256": "must-not-display",
+                    "embedding_backend": "auto",
+                    "reranker_device": "cpu"
+                },
+                "ollama": {"enabled": true, "api_key": "must-not-display"},
+                "llama_cpp": {"mode": "auto", "fallback_to_ollama": true},
+                "vision": {"cloud_fallback_enabled": false, "cloud_provider": ""},
+                "model_execution": {"smart": {"context_tokens": 32768, "parallel": 2, "secret": "must-not-display"}}
+            }
+        });
+
+        let entries = model_configuration_entries(&response);
+
+        assert!(entries
+            .iter()
+            .any(|(key, value)| key == "models.general" && value == "local-7b"));
+        assert!(entries
+            .iter()
+            .any(|(key, value)| key == "ollama.enabled" && value == "true"));
+        assert!(entries
+            .iter()
+            .any(|(key, value)| key == "llama_cpp.fallback_to_ollama" && value == "true"));
+        assert!(entries
+            .iter()
+            .any(|(key, value)| key == "model_execution.smart.context_tokens" && value == "32768"));
+        assert!(entries
+            .iter()
+            .any(|(key, value)| key == "vision.cloud_provider" && value == "not configured"));
+        assert!(entries.iter().all(|(key, value)| !key.contains("sha256")
+            && !key.contains("secret")
+            && value != "must-not-display"));
+    }
+
+    #[test]
+    fn model_configuration_entries_fail_closed_on_missing_config() {
+        assert!(model_configuration_entries(&json!({"success": true})).is_empty());
+        assert!(model_configuration_entries(&json!({"config": null})).is_empty());
+    }
+}

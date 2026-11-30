@@ -1,4 +1,4 @@
-"""Shared agent response policy; detailed observations require the dashboard toggle."""
+"""Shared agent response policy; detailed observations require the persistent diagnostics toggle."""
 from __future__ import annotations
 
 import tomllib
@@ -11,7 +11,11 @@ _DETAIL_FIELDS = frozenset({
     # Telemetry, debug, diagnostic traces and raw outputs
     "telemetry", "debug", "diagnostic_artifacts", "raw", "stdout", "stderr",
     "phase_timings_ms", "token_efficiency", "retrieval", "routing",
+<<<<<<< HEAD
     "reused",
+=======
+    "request_id", "reused", "original_tokens",
+>>>>>>> origin/feat/native-desktop-hub
     "model_trace", "trace", "prompt_budget", "net_cloud_token_delta_est", "cache_hits",
     "coalesced_waiters", "context_budget_factor", "path_hint_usage",
     "model_debug", "raw_model_output", "raw_output", "model_response", "full_trace",
@@ -53,7 +57,7 @@ _DETAIL_FIELDS = frozenset({
     "analysis_coverage", "scanned_paths", "scanned_bytes", "scanned_git_history",
     "eligible_files", "eligible_files_total", "eligible_trigrams", "orphan_trigrams_available",
     "metadata_scanned_files", "modules_scanned", "packages_scanned", "roots_scanned", "commits_scanned",
-    "unscanned_file_count", "untracked_inventory_complete", "untracked_files_excluded",
+    "unscanned_file_count", "untracked_inventory_complete",
     "paths_complete", "parse_complete", "advisory_complete", "database_search_complete",
     "selection_complete", "stats_complete", "stat_summary", "triage_complete",
     "test_findings_count", "untriaged_high_severity_count", "coverage_scope",
@@ -223,7 +227,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
         if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key != "routing")
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
-            if key == "request_id" and value.get("outcome_unknown") is True:
+            if key == "request_id" and (value.get("outcome_unknown") is True or key in requested_extra):
                 pass
             elif key == "selection_complete" and item is False:
                 pass
@@ -305,7 +309,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 else:
                     clean_records.append(entry)
             item = clean_records
-        if not enabled and key in {"heartbeat_expires_at", "state_data_omitted"}:
+        if not enabled and key == "heartbeat_expires_at":
             continue
         if not enabled and key == "lease_id" and (item == "" or item is None):
             continue
@@ -313,7 +317,7 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             continue
         if not enabled and key == "instruction" and isinstance(item, str) and item.startswith("Memory is advisory"):
             continue
-        if not enabled and key in {"warnings", "blockers"} and isinstance(item, list) and not item:
+        if not enabled and key == "warnings" and isinstance(item, list) and not item:
             continue
         if not enabled and key == "context" and isinstance(item, dict):
             clean_ctx = {k: v for k, v in item.items() if v not in ("", None, {}, [])}
@@ -346,11 +350,19 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                     clean_warnings.append(entry)
             item = clean_warnings
         if not enabled and key == "state_data" and isinstance(item, dict):
-            item = {k: v for k, v in item.items() if not str(k).startswith("_") or k == "_agent_task_scope"}
+            # Scope and portable ancestry are server-managed task identities,
+            # required by scoped reads and handoff re-export without diagnostics.
+            item = {k: v for k, v in item.items()
+                    if not str(k).startswith("_") or k in {"_agent_task_scope", "_portable_attempt"}}
             # Memory snapshots are canonical task inputs. Their instruction,
             # provenance and empty fields are part of the contract and must
             # survive response projection unchanged.
-        projected[key] = item if key in _DOCUMENT_FIELDS else project_agent_response(item, enabled=enabled, _aggregate=_aggregate)
+        projected[key] = (
+            item if key in _DOCUMENT_FIELDS else project_agent_response(
+                item, enabled=enabled, _aggregate=_aggregate,
+                extra_fields=extra_fields if key == "requests" else None,
+            )
+        )
     return projected
 
 

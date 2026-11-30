@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,7 +16,12 @@ def test_uninstall_removes_only_owned_instruction_blocks(tmp_path: Path, monkeyp
     install = tmp_path / "install"
     home.mkdir()
     install.mkdir()
+<<<<<<< HEAD
     (install / "defaults.toml").write_bytes((ROOT / "defaults.toml").read_bytes())
+=======
+    # Match the installed source layout required by canonical defaults loading.
+    shutil.copyfile(ROOT / "defaults.toml", install / "defaults.toml")
+>>>>>>> origin/feat/native-desktop-hub
     (install / "src" / "local_ai_hub").mkdir(parents=True)
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setattr(setup, "get_user_homes", lambda: [home])

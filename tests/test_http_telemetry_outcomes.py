@@ -27,14 +27,14 @@ def test_service_failure_remains_a_runtime_failure():
     assert outcome == (False, "http_error", True)
 
 
-def test_legacy_v1_not_found_is_compatibility_noise():
+def test_retired_v1_not_found_is_a_regular_http_failure():
     outcome = _telemetry_http_outcome(
         404,
         {"success": False, "error": "not found"},
         "/" + "v1/live/status",
     )
 
-    assert outcome == (True, "compatibility_404", False)
+    assert outcome == (False, "http_error", True)
 
 
 def test_task_failure_with_http_200_is_an_application_error():

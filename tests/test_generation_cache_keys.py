@@ -34,7 +34,7 @@ def test_exact_generation_cache_key_normalizes_system_line_endings():
 
 def test_enriched_search_uses_existing_tree_sitter_symbols(monkeypatch):
     monkeypatch.setattr(
-        "local_ai_hub.services.parse_treesitter",
+        "local_ai_hub.service_repo_search_lexical.parse_treesitter",
         lambda _source, _language: ([
             {"name": "outer", "kind": "function", "line": 1, "end_line": 12, "name_path": "outer"},
             {"name": "inner", "kind": "function", "line": 4, "end_line": 7, "name_path": "outer/inner"},

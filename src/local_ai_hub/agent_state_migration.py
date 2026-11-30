@@ -21,7 +21,11 @@ from .repo_knowledge_batch import preview_knowledge_batch
 from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
 from .project_identity import (
     persist_git_project_id, project_scope_id, read_git_project_id,
+<<<<<<< HEAD
     repository_snapshot_id, unavailable_task_scope, worktree_scope_id,
+=======
+    repository_snapshot_id, worktree_scope_id,
+>>>>>>> origin/feat/native-desktop-hub
 )
 
 _MAX_BATCH = 16
@@ -602,9 +606,13 @@ def preview_legacy_incident_batch(
     }
 
 
+<<<<<<< HEAD
 def migrate_project_state_on_update(
     state_dir: Path | str, repo_root: Path | str, *, allow_partial: bool = False,
 ) -> dict[str, Any]:
+=======
+def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str) -> dict[str, Any]:
+>>>>>>> origin/feat/native-desktop-hub
     """One-time, restartable import of portable records during an explicit Hub update."""
     from .repo_knowledge_batch import apply_knowledge_batch
 
@@ -695,8 +703,11 @@ def migrate_project_state_on_update(
         raise RepoPlanValidationError("Legacy project state snapshot changed during migration inventory")
 
     counts = {"task": 0, "memory": 0, "incident": 0}
+<<<<<<< HEAD
     blocked_records: list[dict[str, str]] = []
     blocked_count = 0
+=======
+>>>>>>> origin/feat/native-desktop-hub
     plans = tuple(plan for plan in (
         ("task", "agent_tasks_projection", preview_legacy_canonical_task_batch, "after_task_id", "next_after_task_id"),
         ("memory", "agent_memory_records", preview_legacy_memory_batch, "after_record_id", "next_after_record_id"),
@@ -717,6 +728,7 @@ def migrate_project_state_on_update(
                 states = batch["states"]
                 blocked = [item for item in states if item["state"] not in {"review_required", "already_published", "blocked_live_attempt"}]
                 if blocked:
+<<<<<<< HEAD
                     identity_field = {
                         "task": "source_task_id", "memory": "source_record_id",
                         "incident": "source_incident_id",
@@ -738,6 +750,9 @@ def migrate_project_state_on_update(
                                 "source_id": str(item.get(identity_field) or item.get(record_field) or "unknown"),
                                 "state": str(item["state"]),
                             })
+=======
+                    raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
+>>>>>>> origin/feat/native-desktop-hub
                 records = batch["batch"]["records"]
                 if records:
                     preview = batch.get("preview")
@@ -762,12 +777,15 @@ def migrate_project_state_on_update(
 
     if _identity(db) != source_identity or _database_snapshot(db) != source_snapshot:
         raise RepoPlanValidationError("Legacy project state snapshot changed before migration cutover")
+<<<<<<< HEAD
     if blocked_count:
         return {
             "status": "partial", "project_id": project_id, "records": counts,
             "blocked_record_count": blocked_count, "blocked_records": blocked_records,
             "blocked_records_truncated": blocked_count > len(blocked_records),
         }
+=======
+>>>>>>> origin/feat/native-desktop-hub
     saved["projects"][project_id] = {"status": "complete", "records": counts}
     _write_project_migration_marker(marker, saved)
     return {"status": "migrated", "project_id": project_id, "records": counts}
@@ -812,8 +830,11 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
 
     converted = 0
     retired = 0
+<<<<<<< HEAD
     blocked_task_ids: list[str] = []
     blocked_task_count = 0
+=======
+>>>>>>> origin/feat/native-desktop-hub
     with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=2.0, isolation_level=None)) as con:
         con.execute("PRAGMA trusted_schema=OFF")
         con.execute("BEGIN IMMEDIATE")
@@ -852,6 +873,7 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
             try:
                 if not isinstance(old_root, str) or not Path(old_root).is_absolute():
                     raise ValueError
+<<<<<<< HEAD
                 root_path = Path(old_root).expanduser()
                 try:
                     root = root_path.resolve(strict=True)
@@ -871,6 +893,9 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                     )
                     retired += 1
                     continue
+=======
+                root = Path(old_root).resolve(strict=True)
+>>>>>>> origin/feat/native-desktop-hub
                 if not root.is_dir():
                     raise ValueError
                 scope = {
@@ -893,6 +918,7 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                 )
                 converted += 1
             except (OSError, RuntimeError, TypeError, ValueError):
+<<<<<<< HEAD
                 blocked_task_count += 1
                 if len(blocked_task_ids) < _MAX_BATCH:
                     blocked_task_ids.append(str(task_id))
@@ -905,6 +931,21 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                 "truncated": blocked_task_count > len(blocked_task_ids),
                 "reason": "repository root cannot be verified; task records were left unchanged",
             }
+=======
+                state_data.pop("_agent_task_scope", None)
+                state_data["_retired_repository_scope"] = hashlib.sha256(
+                    str(old_root).encode("utf-8", errors="replace")
+                ).hexdigest()
+                checkpoint["blockers"] = list(checkpoint.get("blockers", []))
+                checkpoint["blockers"].append(
+                    "Updater could not verify the old checkout; task is archived as local history."
+                )
+                con.execute(
+                    "UPDATE agent_tasks_projection SET status='abandoned',lease_id='',heartbeat_expires_at=0,checkpoint=?,updated_at=? WHERE task_id=?",
+                    (json.dumps(checkpoint, ensure_ascii=False), time.time(), task_id),
+                )
+                retired += 1
+>>>>>>> origin/feat/native-desktop-hub
         con.commit()
 
     _write_scope_migration_marker(marker, {"schema_version": 1, "converted": converted, "retired": retired})

@@ -1,19 +1,51 @@
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
 import json
 from pathlib import Path
+<<<<<<< HEAD
 import subprocess
 import uuid
+=======
+from types import SimpleNamespace
+from uuid import NAMESPACE_URL, uuid5
+>>>>>>> origin/feat/native-desktop-hub
 
 import pytest
 
 from local_ai_hub import http_server, project_config, trace_context
-from local_ai_hub.agent_identity import AgentScope
-from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path, load_project_memory
 from local_ai_hub.token_accounting import json_tokens
-from task_memory_support import repository_memory_id
+
+
+def _init_project(root: Path) -> str:
+    project_id = str(uuid5(NAMESPACE_URL, str(root.resolve())))
+    directory = root / ".local-ai-hub"
+    (directory / "agent-os" / "memory").mkdir(parents=True, exist_ok=True)
+    manifest = directory / "project.json"
+    if not manifest.exists():
+        manifest.write_text(json.dumps({
+            "schema_version": 1, "project_id": project_id, "mode": "shared",
+        }), encoding="utf-8")
+    return project_id
+
+
+def _seed_project_memory(root: Path, record_id: str, key: str, value: str) -> SimpleNamespace:
+    record = build_project_memory_record(RepoKnowledgeStore(root), {
+        "record_id": record_id, "kind": "fact", "scope": "project",
+        "key": key, "value": value, "source": "test_fixture",
+    })
+    memory_file_path(root, record["id"]).write_text(json.dumps(record), encoding="utf-8")
+    return SimpleNamespace(record_id=record["id"])
+
+
+def _coordination_id(root: Path, app: LocalAIApp) -> str:
+    return project_config.resolve_project_context(
+        str(root), str(Path(app.agent_state.db_path).parent)
+    ).coordination_id
 
 
 def _public_task_client(tmp_path: Path, monkeypatch):
@@ -25,6 +57,7 @@ def _public_task_client(tmp_path: Path, monkeypatch):
     )
     root = tmp_path / "repo"
     root.mkdir()
+    _init_project(root)
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server.Handler, "_require_authorized", lambda _self: True)
@@ -121,9 +154,15 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
     )
     root = tmp_path / "repo"
     root.mkdir()
+<<<<<<< HEAD
     _prepare_project_memory_root(root)
+=======
+    _init_project(root)
+>>>>>>> origin/feat/native-desktop-hub
     app = LocalAIApp(str(config))
+    project_id = _coordination_id(root, app)
     try:
+<<<<<<< HEAD
         record = MemoryRecord.create(
             kind=MemoryKind.FACT,
             scope=AgentScope.REPOSITORY,
@@ -135,6 +174,9 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
             provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
         )
         _seed_canonical_project_memory(root, record)
+=======
+        record = _seed_project_memory(root, "mem-http-authoritative", "verified fact", "keep authoritative memory context")
+>>>>>>> origin/feat/native-desktop-hub
         monkeypatch.setattr(http_server, "APP", app)
         monkeypatch.setattr(http_server.Handler, "_require_authorized", lambda _self: True)
         monkeypatch.setattr(http_server.Handler, "_agent", lambda _self: "test-agent")
@@ -174,8 +216,8 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
                 "task_id": task_id,
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Use relevant verified memory"},
-                "context": {"repository_id": repository_memory_id(root, app.agent_state), "branch": "main", "task_id": task_id},
+                "contract": {"goal": "Use relevant verified memory", "acceptance_criteria": ["Verify memory context"]},
+                "context": {"repository_id": project_id, "branch": "main", "task_id": task_id},
             },
             "http-create-memory-task",
         )
@@ -259,22 +301,22 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
         )
         assert status == 200 and response["success"] is True, response
         assert response["task"]["checkpoint"]["state_data"]["memory_context"] == authoritative
-        status, completed = post({"action": "complete", "task_id": task_id}, "http-complete-with-memory-reason")
-        assert status == 200 and completed["success"] is True, completed
+        retained = app.agent_tasks.get(task_id)
+        assert retained is not None
+        assert retained.checkpoint.state_data["memory_audit"] == {
+            "used_ids": [], "not_used_reason": "the fact did not affect this task"
+        }
     finally:
         app.close()
 
 
+<<<<<<< HEAD
 def test_repository_memory_delete_requires_project_management_route(tmp_path: Path, monkeypatch):
+=======
+def test_repository_memory_delete_route_is_retired(tmp_path: Path, monkeypatch):
+>>>>>>> origin/feat/native-desktop-hub
     app, root, post = _public_task_client(tmp_path, monkeypatch)
-    record = app.agent_memory.record(MemoryRecord.create(
-        kind=MemoryKind.FACT,
-        scope=AgentScope.REPOSITORY,
-        scope_id=repository_memory_id(root, app.agent_state),
-        key="http-delete-memory",
-        value="delete through scoped route",
-        provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
-    ))
+    record = _seed_project_memory(root, "mem-http-delete", "http-delete-memory", "delete through canonical knowledge route")
 
     try:
         status, result = post(
@@ -288,8 +330,14 @@ def test_repository_memory_delete_requires_project_management_route(tmp_path: Pa
             path="/api/agent-state/memory",
         )
 
+<<<<<<< HEAD
         assert status == 409 and result["success"] is False, result
         assert "repository memory must be changed through /api/repo/knowledge/manage" in result["error"]
+=======
+        assert status == 404 and result["success"] is False, result
+        assert result["error"] == "memory record not found"
+        assert load_project_memory(root, record.record_id)["payload"]["value"] == "delete through canonical knowledge route"
+>>>>>>> origin/feat/native-desktop-hub
     finally:
         app.close()
 
@@ -298,7 +346,9 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
     tmp_path: Path, monkeypatch
 ):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
+    project_id = _coordination_id(root, app)
     try:
+<<<<<<< HEAD
         _prepare_project_memory_root(root)
         first = MemoryRecord.create(
             kind=MemoryKind.FACT,
@@ -326,6 +376,14 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             provenance={"root": str(wrong_root), "repository_id": repository_memory_id(wrong_root, app.agent_state)},
         )
         _seed_canonical_project_memory(wrong_root, wrong_root_fact)
+=======
+        first = _seed_project_memory(root, "mem-first-fact", "first verified task fact", "first verified task fact")
+
+        wrong_root = tmp_path / "other-repo"
+        wrong_root.mkdir()
+        _init_project(wrong_root)
+        _seed_project_memory(wrong_root, "mem-other-root-fact", "fact from another repository", "fact from another repository")
+>>>>>>> origin/feat/native-desktop-hub
 
 
         status, created = post(
@@ -334,8 +392,8 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
                 "task_id": "public-memory-resume",
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Use first and later verified task facts"},
-                "context": {"repository_id": repository_memory_id(root, app.agent_state), "task_id": "public-memory-resume"},
+                "contract": {"goal": "Use first and later verified task facts", "acceptance_criteria": ["Verify task facts"]},
+                "context": {"repository_id": project_id, "task_id": "public-memory-resume"},
             },
             "public-memory-create",
         )
@@ -366,6 +424,7 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
         )
         assert status == 200 and blocked["success"] is True, blocked
 
+<<<<<<< HEAD
         later = MemoryRecord.create(
             kind=MemoryKind.FACT,
             scope=AgentScope.REPOSITORY,
@@ -377,6 +436,9 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
         )
         _seed_canonical_project_memory(root, later)
+=======
+        later = _seed_project_memory(root, "mem-later-fact", "later verified task fact", "later verified task fact")
+>>>>>>> origin/feat/native-desktop-hub
         status, resumed = post(
             {"action": "resume", "task_id": "public-memory-resume"},
             "public-memory-resume",
@@ -409,12 +471,9 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             "public-memory-not-used-audit",
         )
         assert status == 200 and unused["success"] is True, unused
-        status, completed = post(
-            {"action": "complete", "task_id": "public-memory-resume"},
-            "public-memory-complete",
-        )
-        assert status == 200 and completed["success"] is True, completed
-        final_state = completed["task"]["checkpoint"]["state_data"]
+        retained = app.agent_tasks.get("public-memory-resume")
+        assert retained is not None
+        final_state = retained.checkpoint.state_data
         assert final_state["memory_audit"]["not_used_reason"] == reason
         assert {item["id"] for item in final_state["memory_context"]["items"]} == {
             first.record_id,
@@ -428,7 +487,9 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
     tmp_path: Path, monkeypatch
 ):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
+    project_id = _coordination_id(root, app)
     try:
+<<<<<<< HEAD
         _prepare_project_memory_root(root)
         record = MemoryRecord.create(
             kind=MemoryKind.FACT,
@@ -441,14 +502,17 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
             provenance={"root": str(root), "repository_id": repository_memory_id(root, app.agent_state)},
         )
         _seed_canonical_project_memory(root, record)
+=======
+        record = _seed_project_memory(root, "mem-transition-fact", "public transition memory fact", "public transition memory fact")
+>>>>>>> origin/feat/native-desktop-hub
         status, created = post(
             {
                 "action": "create",
                 "task_id": "public-transition-memory",
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Guard transition checkpoints"},
-                "context": {"repository_id": repository_memory_id(root, app.agent_state), "task_id": "public-transition-memory"},
+                "contract": {"goal": "Guard transition checkpoints", "acceptance_criteria": ["Verify transition guard"]},
+                "context": {"repository_id": project_id, "task_id": "public-transition-memory"},
             },
             "public-transition-memory-create",
         )
@@ -514,7 +578,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
             },
             "public-transition-memory-invalid-completion-audit",
         )
-        assert status == 400 and "memory_audit references unavailable memory IDs" in rejected_audit["error"], rejected_audit
+        assert status == 400 and "verified receipt" in rejected_audit["error"], rejected_audit
         status, current = post(
             {"action": "get", "task_id": "public-transition-memory"},
             "public-transition-memory-after-rejection",
@@ -522,23 +586,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
         assert status == 200 and current["task"]["status"] == "verifying", current
         assert current["task"]["checkpoint"] == verifying["task"]["checkpoint"]
 
-        reason = "The task did not rely on advisory memory."
-        status, completed = post(
-            {
-                "action": "transition",
-                "task_id": "public-transition-memory",
-                "status": "completed",
-                "checkpoint": {
-                    "phase": "verify",
-                    "state_data": {"memory_audit": {"used_ids": [], "not_used_reason": reason}},
-                },
-            },
-            "public-transition-memory-valid-completion-audit",
-        )
-        assert status == 200 and completed["success"] is True, completed
-        final_state = completed["task"]["checkpoint"]["state_data"]
-        assert final_state["memory_context"] == authoritative
-        assert final_state["memory_audit"] == {"used_ids": [], "not_used_reason": reason}
+        assert current["task"]["checkpoint"]["state_data"]["memory_context"] == authoritative
     finally:
         app.close()
 
@@ -586,8 +634,8 @@ def test_public_task_memory_unavailable_is_bounded_and_redacted(
                 "task_id": "public-memory-unavailable",
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Continue when advisory memory lookup is unavailable"},
-                "context": {"repository_id": repository_memory_id(root, app.agent_state), "task_id": "public-memory-unavailable"},
+                "contract": {"goal": "Continue when advisory memory lookup is unavailable", "acceptance_criteria": ["Continue without memory"]},
+                "context": {"repository_id": _coordination_id(root, app), "task_id": "public-memory-unavailable"},
             },
             "public-memory-unavailable-create",
         )

@@ -49,9 +49,8 @@ def configured_state(install: Path) -> Path:
     return state
 
 
-def _release_requires_embedding_reset(version: str) -> bool:
-    """The persisted-vector cleanup belongs to the 8.0.0 release boundary."""
-    return version_parts(version) >= version_parts("8.0.0")
+def _release_crosses_embedding_reset_boundary(previous: str, candidate: str) -> bool:
+    return version_parts(previous) < version_parts("8.0.0") <= version_parts(candidate)
 
 
 def prepare_dependencies(python: Path, requirements: Path, wheel: Path, wheelhouse: Path) -> None:
@@ -175,7 +174,11 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         ):
             from local_ai_hub.agent_state_migration import migrate_project_state_on_update
 
+<<<<<<< HEAD
             project_migration = migrate_project_state_on_update(state, install, allow_partial=True)
+=======
+            project_migration = migrate_project_state_on_update(state, install)
+>>>>>>> origin/feat/native-desktop-hub
         try:
             migration = run_state_migrations(state, backup_current=True)
             if project_migration is not None:
@@ -183,7 +186,7 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         except StateMigrationError as exc:
             migration["backups"] = [str(exc.backup_path)]
             raise
-        if _release_requires_embedding_reset(version):
+        if _release_crosses_embedding_reset_boundary(previous, version):
             try:
                 reset = apply_embedding_reset(state)
                 embedding_reset_backup = reset.get("backup")
@@ -291,6 +294,17 @@ def main() -> int:
             if hashlib.file_digest(stream, "sha256").hexdigest() != args.wheel_digest:
                 raise ValueError("release wheel digest changed before installation")
         result = install_candidate(SOURCE, install, configured_state(install), args.wheel, args.version, args.previous_version)
+        if result.get("success") is True and (install / ".desktop-disabled").exists():
+            result["desktop"] = {"skipped": True, "reason": "headless installation preference"}
+        elif result.get("success") is True:
+            try:
+                from tools.install_desktop import install_release
+                binary = install_release(install, args.version, args.revision)
+                result["desktop"] = {"success": True, "path": str(binary)}
+            except (OSError, ValueError, KeyError, RuntimeError) as exc:
+                # Native binaries are versioned; the previous executable is not
+                # overwritten while running, and the service update is independent.
+                result["desktop"] = {"success": False, "error": str(exc)}
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         result = {"success": False, "error": str(exc)}
     write_install_report(args.report, result)

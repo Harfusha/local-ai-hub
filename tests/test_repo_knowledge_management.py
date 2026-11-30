@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import json
+<<<<<<< HEAD
+=======
+import subprocess
+import sys
+>>>>>>> origin/feat/native-desktop-hub
 from pathlib import Path
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
@@ -214,6 +219,78 @@ def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path
                                        authorize_operator_write=lambda: True)["status_code"] == 403
 
 
+def test_manual_incident_preview_and_save_use_scoped_knowledge_contract(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / ".local-ai-hub").mkdir()
+    project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project, "mode": "shared",
+    }))
+    incident = {
+        "operation_class": "command",
+        "error_class": "RuntimeError",
+        "redacted_message": "Build failed because the configured path was missing",
+        "root_cause": "The project path was not configured.",
+        "verified_fix": "Set the project path and rerun the command.",
+        "resolved": True,
+        "confidence": 0.9,
+    }
+    preview_request = {"root": str(root), "action": "preview_incident", "incident": incident}
+    preview = manage_repository_knowledge({}, preview_request, authorize_operator_write=lambda: False)
+    assert preview["success"] is True
+    record = preview["after"]
+    assert record["kind"] == "incident"
+    assert record["project_id"] == project
+    assert record["payload"]["verified_fix"] == incident["verified_fix"]
+    assert not (root / ".local-ai-hub/agent-os/incidents").exists()
+
+    save_request = {
+        **preview_request,
+        "action": "save_incident",
+        "expected_revision": preview["expected_revision"],
+        "preview_digest": preview["preview_digest"],
+        "operation_id": "op_incident_1",
+        "apply": True,
+    }
+    assert manage_repository_knowledge({}, save_request, authorize_operator_write=lambda: False)["status_code"] == 403
+    assert manage_repository_knowledge({}, save_request, authorize_operator_write=lambda: True)["success"] is True
+    assert RepoKnowledgeStore(root).get("incident", record["id"])["record"] == record
+
+
+def test_legacy_record_publication_is_not_a_runtime_knowledge_action(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    result = manage_repository_knowledge({}, {
+        "action": "publish_legacy_record", "root": str(root), "kind": "task",
+        "record_id": "task-1", "expected_snapshot": "a" * 64,
+        "operation_id": "migration-1", "apply": True,
+    }, authorize_operator_write=lambda: True)
+    assert result["status_code"] == 400
+    assert result["error"] == "Invalid knowledge management action or fields"
+
+
+def test_legacy_migration_preview_commands_are_not_cli_actions(tmp_path):
+    hubctl = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
+    for action in ("legacy-task-batch", "legacy-memory-batch", "legacy-incident-batch"):
+        result = subprocess.run(
+            [sys.executable, str(hubctl), "knowledge", action, "--root", str(tmp_path)],
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 2
+        assert "knowledge requires" in result.stderr
+
+
+def test_retired_dashboard_command_is_not_a_cli_alias():
+    hubctl = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
+    result = subprocess.run(
+        [sys.executable, str(hubctl), "dashboard"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 2
+    assert "invalid choice" in result.stderr
+
+
 def test_handoff_inventory_includes_only_valid_project_records(tmp_path):
     import hashlib
 
@@ -273,6 +350,133 @@ def test_handoff_inventory_includes_only_valid_project_records(tmp_path):
     assert not (root / ".local-ai-hub/local").exists()
 
 
+<<<<<<< HEAD
+=======
+def test_handoff_preflight_is_scoped_read_only_and_never_imports_runtime_state(tmp_path):
+    from local_ai_hub.repo_task_handoff import build_task_handoff, preflight_task_handoffs
+
+    root = tmp_path / "repo"
+    directory = root / ".local-ai-hub/agent-os/handoffs"
+    directory.mkdir(parents=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project, "mode": "shared",
+    }), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+
+    def task(task_id, **changes):
+        return {
+            "task_id": task_id, "status": "planned", "repo_root": str(root),
+            "contract": {"goal": "Private task details", "description": ""},
+            "checkpoint": {}, "verification_receipts": {"criterion": "local-receipt"},
+            **changes,
+        }
+
+    existing = task("existing")
+    record = build_task_handoff(store, existing)
+    (directory / (record["id"] + ".json")).write_text(json.dumps(record), encoding="utf-8")
+    result = preflight_task_handoffs(store, [
+        existing, task("new"), task("live", status="active", lease_id="local-lease"),
+        task("outside", repo_root=str(other)), task("new"),
+    ], inventory_complete=False)
+    assert [row["state"] for row in result["records"]] == [
+        "already_published", "review_required", "blocked_live_attempt",
+        "blocked_invalid_or_out_of_scope", "blocked_duplicate_task",
+    ]
+    assert not result["complete"]
+    assert not result["canonical_cutover_supported"]
+    assert not result["runtime_state_imported"]
+    assert "Private task details" not in str(result)
+    assert "local-receipt" not in str(result)
+    assert "local-lease" not in str(result)
+    assert "outside" not in str(result)
+    assert len(list(directory.iterdir())) == 1
+    assert not (root / ".local-ai-hub/local").exists()
+
+
+def test_handoff_preflight_rejects_unbounded_inventory_and_unknown_completeness(tmp_path):
+    import pytest
+
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+    from local_ai_hub.repo_task_handoff import preflight_task_handoffs
+
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    for tasks in (None, {}, (), [None] * 65):
+        with pytest.raises(RepoPlanValidationError):
+            preflight_task_handoffs(store, tasks)
+    for complete in (None, 1, "true"):
+        with pytest.raises(RepoPlanValidationError):
+            preflight_task_handoffs(store, [], inventory_complete=complete)
+    report = preflight_task_handoffs(store, [None] * 64)
+    assert report["complete"] is True
+    assert report["records"] == [{"state": "blocked_invalid_or_out_of_scope"}] * 64
+    assert not (root / ".local-ai-hub/local").exists()
+
+
+def test_handoff_preflight_blocks_changed_corrupt_and_read_only_targets(tmp_path):
+    from local_ai_hub.repo_task_handoff import build_task_handoff, preflight_task_handoffs
+
+    root = tmp_path / "repo"
+    directory = root / ".local-ai-hub/agent-os/handoffs"
+    directory.mkdir(parents=True)
+    manifest_path = root / ".local-ai-hub/project.json"
+    manifest = {
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    task = {"task_id": "task-review", "status": "planned", "repo_root": str(root),
+            "contract": {"goal": "Current private intent"}, "checkpoint": {}}
+    record = build_task_handoff(store, task)
+    target = directory / (record["id"] + ".json")
+    published = {**record, "payload": {**record["payload"], "contract": {
+        **record["payload"]["contract"], "goal": "Previously reviewed intent",
+    }}}
+    target.write_text(json.dumps(published), encoding="utf-8")
+    before = target.read_bytes()
+    report = preflight_task_handoffs(store, [task])
+    assert report["records"][0]["state"] == "blocked_existing_record_differs"
+    assert target.read_bytes() == before
+    assert "private intent" not in str(report)
+    target.write_text("private malformed payload", encoding="utf-8")
+    report = preflight_task_handoffs(store, [task])
+    assert report["records"] == [{"state": "blocked_invalid_or_out_of_scope"}]
+    assert "private malformed payload" not in str(report)
+    target.unlink()
+    manifest_path.write_text(json.dumps({**manifest, "mode": "read_only"}), encoding="utf-8")
+    report = preflight_task_handoffs(store, [task])
+    assert report["records"][0]["state"] == "blocked_read_only"
+    assert list(directory.iterdir()) == []
+    assert not (root / ".local-ai-hub/local").exists()
+
+
+def test_handoff_preflight_rejects_a_changed_publication_epoch(tmp_path, monkeypatch):
+    import pytest
+
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
+    from local_ai_hub.repo_task_handoff import preflight_task_handoffs
+
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    epochs = iter(["before"])
+    monkeypatch.setattr(store, "read_epoch", lambda: next(epochs, "changed"))
+    with pytest.raises(RepoPlanConflictError, match="changed during read"):
+        preflight_task_handoffs(store, [])
+    assert not (root / ".local-ai-hub/local").exists()
+
+
+>>>>>>> origin/feat/native-desktop-hub
 def test_portable_handoff_receipt_summary_never_grants_current_verification(tmp_path):
     from local_ai_hub.repo_task_handoff import (
         attach_historical_verification, build_task_handoff, handoff_resume_contract,

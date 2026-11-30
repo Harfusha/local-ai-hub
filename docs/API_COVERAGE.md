@@ -1,8 +1,8 @@
 # API surface coverage
 
 Deterministic source inventory. Status describes static evidence, not runtime health or asserted behavior. Full contracts, fixtures, provenance, and coverage details live in `API_COVERAGE.json`.
-Reproduce with `python tools/surface_inventory.py --check --task-id task_ff7542021ce7`.
-<!-- coverage-task-id: task_ff7542021ce7 -->
+Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_completion`.
+<!-- coverage-task-id: task_pr10_completion -->
 
 | Surface | Name | Evidence status | Owner | Operation ID |
 |---|---|---|---|---|
@@ -81,6 +81,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP GET | /api/test_matrix | confirmed | src/local_ai_hub/http_api_get.py | op-7e21dfa39869 |
 | HTTP GET | /api/updates | confirmed | src/local_ai_hub/http_api_get.py | op-8550411fe905 |
 | HTTP GET | /dashboard | confirmed | src/local_ai_hub/http_api_get.py | op-f5f8517aa982 |
+| HTTP GET | /dashboard/ | confirmed | src/local_ai_hub/http_api_get.py | op-3fe387e00bbe |
 | HTTP GET | /favicon.ico | confirmed | src/local_ai_hub/http_api_get.py | op-85e915b2262e |
 | HTTP GET | /health | confirmed | src/local_ai_hub/http_api_get.py | op-fdaca5a0d036 |
 | HTTP GET | /ready | confirmed | src/local_ai_hub/http_api_get.py | op-a5f57d02a8dd |
@@ -202,6 +203,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/models/manage | confirmed | src/local_ai_hub/http_route_registry.py | op-5b6baefe1fcd |
 | HTTP POST | /api/patch/validate | confirmed | src/local_ai_hub/http_route_registry.py | op-032c78505fe5 |
 | HTTP POST | /api/preprocess | confirmed | src/local_ai_hub/http_route_registry.py | op-4318c2dfdc9c |
+| HTTP POST | /api/project/config | confirmed | src/local_ai_hub/http_route_registry.py | op-741a342ce634 |
 | HTTP POST | /api/query/expand | confirmed | src/local_ai_hub/http_route_registry.py | op-f2e4b1cd8a58 |
 | HTTP POST | /api/rag/docset/index | confirmed | src/local_ai_hub/http_route_registry.py | op-8b5c15226eaf |
 | HTTP POST | /api/rag/docset/search | confirmed | src/local_ai_hub/http_route_registry.py | op-ec2aed3d6a86 |
@@ -210,6 +212,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HTTP POST | /api/rag/ingest_document | confirmed | src/local_ai_hub/http_route_registry.py | op-4a5d02312e02 |
 | HTTP POST | /api/rag/search | confirmed | src/local_ai_hub/http_route_registry.py | op-0d17f1f3c8b3 |
 | HTTP POST | /api/reason | confirmed | src/local_ai_hub/http_route_registry.py | op-751b82cfcb27 |
+| HTTP POST | /api/recovery-journal | confirmed | src/local_ai_hub/http_route_registry.py | op-8bdc8e5ed8be |
 | HTTP POST | /api/refactor_impact | confirmed | src/local_ai_hub/http_route_registry.py | op-32240eb7fe8c |
 | HTTP POST | /api/repo/ | confirmed | src/local_ai_hub/http_routes_post.py | op-2c2f653e5c18 |
 | HTTP POST | /api/repo/affected_tests | confirmed | src/local_ai_hub/http_route_registry.py | op-4d9d7656cce3 |
@@ -316,7 +319,11 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | MCP action local_ai_coord | memory_promote | confirmed | src/local_ai_hub/generator.py | op-b0904bf92e19 |
 | MCP action local_ai_coord | memory_record | confirmed | src/local_ai_hub/generator.py | op-90b617e52e5c |
 | MCP action local_ai_coord | negative_knowledge_find | confirmed | src/local_ai_hub/generator.py | op-d40ecfa5c1c9 |
+<<<<<<< HEAD
 | MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
+=======
+| MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-565b1684340b |
+>>>>>>> origin/feat/native-desktop-hub
 | MCP action local_ai_coord | plan_archive | confirmed | src/local_ai_hub/generator.py | op-cab729821b3e |
 | MCP action local_ai_coord | plan_bind_task | confirmed | src/local_ai_hub/generator.py | op-f722d32ece3d |
 | MCP action local_ai_coord | plan_board_view | confirmed | src/local_ai_hub/generator.py | op-89489a592e6d |
@@ -606,8 +613,8 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-12dc510c404b |
 | HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-f6c028a3851b |
 | HubClient target | POST /api/laya/decision | confirmed | src/local_ai_hub/client.py | op-8652b51fe3f3 |
+| HubClient target | POST /api/repo/knowledge/manage | confirmed | src/local_ai_hub/client.py | op-1542d2ae8781 |
 | HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-50bb1678de07 |
-| HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-90d40a71354f |
 | HubClient target | POST /api/leases/claim_batch | confirmed | src/local_ai_hub/client.py | op-c5b2e5d89db3 |
 | HubClient target | POST /api/agent-state/blackboard | confirmed | src/local_ai_hub/client.py | op-25a64fbfedfd |
 | HubClient target | POST /api/leases/release | confirmed | src/local_ai_hub/client.py | op-1967f10cce9e |
@@ -663,12 +670,11 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_ff75420
 | HubClient target | POST /api/rag/ingest_diagram | confirmed | src/local_ai_hub/client.py | op-69fef0ffcfae |
 | HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-c7342144ec03 |
 | CLI operation | agent-state | confirmed | tools/hubctl.py | op-7e8d2221e554 |
-| CLI operation | caveman-compress | confirmed | tools/hubctl.py | op-0cf2adc425ec |
 | CLI operation | clean | confirmed | tools/hubctl.py | op-02e6bf344b35 |
 | CLI operation | cleanup | confirmed | tools/hubctl.py | op-78d6f8c8a97e |
 | CLI operation | client | confirmed | tools/hubctl.py | op-da36ff18484a |
 | CLI operation | compress-instructions | confirmed | tools/hubctl.py | op-6b0bff11e28a |
-| CLI operation | dashboard | confirmed | tools/hubctl.py | op-a7abef5e4884 |
+| CLI operation | desktop | confirmed | tools/hubctl.py | op-d26711f6577b |
 | CLI operation | doctor | confirmed | tools/hubctl.py | op-b33c959eab65 |
 | CLI operation | generate | confirmed | tools/hubctl.py | op-53d2882e6404 |
 | CLI operation | knowledge | confirmed | tools/hubctl.py | op-32c5a41228d0 |

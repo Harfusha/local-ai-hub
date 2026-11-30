@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import json
 import os
 import queue
@@ -27,14 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_release_metadata_and_tool_contract():
-    source = (ROOT / "src" / "local_ai_hub" / "mcp_server.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    tools = [
-        node.name for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and any(isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "tool" for d in node.decorator_list)
-    ]
-    assert len(tools) == 7
+    from local_ai_hub.config import load_config
+    from local_ai_hub.generator import generate_mcp_tool_schemas
+
+    tools = generate_mcp_tool_schemas(load_config(probe_hardware=False))
     assert set(tools) == {
         "local_ai_status", "local_ai_task", "local_ai_repo",
         "local_ai_rag", "local_ai_coord", "local_ai_artifact",
@@ -42,7 +37,9 @@ def test_release_metadata_and_tool_contract():
     }
     release = json.loads((ROOT / "RELEASE.json").read_text(encoding="utf-8"))
     assert release["version"] == __version__
-    assert release["status"] == ("production-ready" if os.environ.get("GITHUB_REF_TYPE") == "tag" else "release-candidate")
+    assert release["status"] in {"release-candidate", "production-ready"}
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        assert release["status"] == "production-ready"
 
 
 def test_call_graph_semantic_diff_integration(tmp_path: Path):

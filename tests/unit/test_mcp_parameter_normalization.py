@@ -54,6 +54,7 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
         ) is not None
 
 
+<<<<<<< HEAD
 @pytest.mark.parametrize("budget", [0, 64])
 def test_registered_tool_rejects_explicit_small_response_budget_before_http(monkeypatch, budget):
     _use_active_operational_mode(monkeypatch)
@@ -76,6 +77,10 @@ def test_registered_tool_rejects_explicit_small_response_budget_before_http(monk
 
 def test_context_accepts_common_phase_aliases():
     for phase in ("", "plan", "planning", "discover", "discovery", "edit",
+=======
+def test_context_accepts_common_phase_aliases():
+    for phase in ("plan", "planning", "discover", "discovery", "edit",
+>>>>>>> origin/feat/native-desktop-hub
                   "implementation", "review", "test", "testing", "handoff"):
         assert validate_operation_arguments(
             "local_ai_repo", "context", {"query": "Widget", "phase": phase},
@@ -86,6 +91,7 @@ def test_context_accepts_common_phase_aliases():
     error = validate_operation_arguments(
         "local_ai_repo", "context", {"query": "Widget", "phase": "bogus"},
     )
+<<<<<<< HEAD
     assert error is not None and "must be one of empty string, plan, planning" in error
     assert "must be one of" in error
 
@@ -108,6 +114,13 @@ def test_context_dispatch_accepts_empty_phase_as_unspecified(monkeypatch, tmp_pa
     assert result["success"] is True
     assert captured["url"] == "/api/context/pack"
     assert "phase" not in captured["payload"]
+=======
+    assert error is not None and "must be one of plan, planning" in error
+    empty_phase_error = validate_operation_arguments(
+        "local_ai_repo", "context", {"query": "Widget", "phase": ""},
+    )
+    assert empty_phase_error == error
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_context_dispatch_normalizes_phase_alias_without_task_identity(monkeypatch, tmp_path):
@@ -141,9 +154,12 @@ def test_task_create_requires_canonical_contract():
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/repo", field: "Fix agent responses"},
         ) is not None
+<<<<<<< HEAD
     assert validate_operation_arguments(
         "local_ai_coord", "task_create", {"root": "C:/repo", "objective": "Fix agent responses"},
     ) == "task_create does not accept objective; use contract.goal"
+=======
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_registered_task_create_contract_passes_public_mcp_dispatch(monkeypatch, tmp_path):
@@ -189,12 +205,20 @@ def test_registered_task_create_rejects_flat_objective_before_dispatch(monkeypat
     })
 
     assert result[1]["success"] is False
+<<<<<<< HEAD
     assert result[1]["error"] == "task_create does not accept objective; use contract.goal"
     assert called is False
 
 
 @pytest.mark.parametrize(("phase", "normalized"), [("planning", "plan"), ("", None)])
 def test_registered_context_phase_passes_public_mcp_dispatch(monkeypatch, tmp_path, phase, normalized):
+=======
+    assert "unexpected argument" in result[1]["error"]
+    assert called is False
+
+
+def test_registered_context_phase_alias_passes_public_mcp_dispatch(monkeypatch, tmp_path):
+>>>>>>> origin/feat/native-desktop-hub
     _use_active_operational_mode(monkeypatch)
     captured = {}
 
@@ -206,15 +230,23 @@ def test_registered_context_phase_passes_public_mcp_dispatch(monkeypatch, tmp_pa
     monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
     result = _call_tool("local_ai_repo", {
+<<<<<<< HEAD
         "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": phase,
+=======
+        "action": "context", "root": str(tmp_path), "query": "renderer cache", "phase": "planning",
+>>>>>>> origin/feat/native-desktop-hub
     })
 
     assert result[1]["success"] is True, result[1]
     assert captured["url"] == "/api/context/pack"
+<<<<<<< HEAD
     if normalized is None:
         assert "phase" not in captured["payload"]
     else:
         assert captured["payload"]["phase"] == normalized
+=======
+    assert captured["payload"]["phase"] == "plan"
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeypatch, tmp_path):
@@ -234,7 +266,11 @@ def test_registered_context_phase_rejection_is_readable_and_pre_dispatch(monkeyp
     })
 
     assert result[1]["success"] is False
+<<<<<<< HEAD
     assert "must be one of empty string, plan, planning" in result[1]["error"]
+=======
+    assert "must be one of plan, planning" in result[1]["error"]
+>>>>>>> origin/feat/native-desktop-hub
     assert called is False
 
 

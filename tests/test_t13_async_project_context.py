@@ -17,6 +17,14 @@ class _Admission:
         yield None
 
 
+def _async_app(**attributes):
+    app = SimpleNamespace(**attributes)
+    app._execute_async_task_admitted = lambda action, payload: LocalAIApp._execute_async_task_admitted(
+        app, action, payload,
+    )
+    return app
+
+
 def test_app_binds_generation_boundary_admission_to_async_manager():
     app = LocalAIApp.__new__(LocalAIApp)
     app.services = SimpleNamespace()
@@ -45,7 +53,7 @@ def test_async_reason_and_review_preserve_roots_and_reject_caller_project_prompt
             calls.append(("review", payload))
             return {"success": True}
 
-    app = SimpleNamespace(async_jobs=_Admission(), services=Services())
+    app = _async_app(async_jobs=_Admission(), services=Services())
     shared = {
         "root": "C:/project",
         "cwd": "C:/project/subdir",
@@ -78,7 +86,7 @@ def test_async_batch_inherits_roots_without_trusting_caller_project_prompts():
             calls.append(payload)
             return {"success": True}
 
-    app = SimpleNamespace(async_jobs=_Admission(), services=Services())
+    app = _async_app(async_jobs=_Admission(), services=Services())
     context = {
         "root": "C:/project",
         "cwd": "C:/project/subdir",
@@ -115,7 +123,7 @@ def test_async_batch_rejects_non_list_tasks_without_dispatch(tasks):
             calls.append(payload)
             return {"success": True}
 
-    app = SimpleNamespace(async_jobs=_Admission(), services=Services())
+    app = _async_app(async_jobs=_Admission(), services=Services())
     result = LocalAIApp._execute_async_task(app, "batch", {"tasks": tasks})
 
     assert result["success"] is False
@@ -140,7 +148,7 @@ def test_async_secondary_actions_keep_workspace_roots_and_drop_caller_prefixes()
             calls.append(("route", payload))
             return {"success": True}
 
-    app = SimpleNamespace(async_jobs=_Admission(), services=Services())
+    app = _async_app(async_jobs=_Admission(), services=Services())
     source = {
         "root": "C:/project",
         "cwd": "C:/project/subdir",
@@ -178,7 +186,7 @@ def test_async_rag_index_revalidates_root_and_workspace_binding(monkeypatch):
             return {"success": True, "workspace": workspace}
 
     monkeypatch.setattr(repository_scope, "authorized_repository_root", authorize)
-    app = SimpleNamespace(
+    app = _async_app(
         async_jobs=_Admission(), services=SimpleNamespace(), config={"server": {}}, rag=Rag()
     )
 
@@ -265,7 +273,7 @@ def test_async_reason_review_batch_use_current_project_config_for_generation(tmp
     services.repo_tools.git_snapshot = lambda _root: SimpleNamespace(
         common_dir=str(project_root), repository_revision="rev-1"
     )
-    app = SimpleNamespace(services=services)
+    app = _async_app(services=services)
     manager = AsyncJobManager(
         config,
         services.scheduler,

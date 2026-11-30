@@ -29,7 +29,11 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n'
+<<<<<<< HEAD
         f'\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+=======
+        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+>>>>>>> origin/feat/native-desktop-hub
         "\n[agent_state]\nenabled = false\n"
         f'\n[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n'
         f'\n[telemetry]\nmode = "{"full" if detailed_diagnostics else "minimal"}"\n',
@@ -38,10 +42,14 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
     app = LocalAIApp(str(config_path))
     monkeypatch.setattr(mcp_server, "CFG", {
         **mcp_server.CFG,
+<<<<<<< HEAD
         "agent_output": {
             **mcp_server.CFG.get("agent_output", {}),
             "detailed_diagnostics": detailed_diagnostics,
         },
+=======
+        "agent_output": {"detailed_diagnostics": detailed_diagnostics},
+>>>>>>> origin/feat/native-desktop-hub
         "_defaults_path": None,
         "_config_path": str(config_path),
         "_runtime_override_path": None,

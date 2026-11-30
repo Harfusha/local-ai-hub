@@ -238,6 +238,7 @@ def test_each_profile_resolves_and_restores_user_overridden_project_limit(tmp_pa
         state = tmp_path / profile
         path = tmp_path / f"{profile}.toml"
         path.write_text(
+            '[local_ai_hub]\nconfig_schema_version = 1\n\n'
             f'[server]\nstate_dir = "{state.as_posix()}"\n'
             f'[hardware]\nprofile = "{profile}"\n'
             '[preprocessing.exclusive]\nmax_projects = 7\nmodel_parallel = 3\n',
@@ -445,6 +446,7 @@ def test_exclusive_config_overrides_selected_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(hardware, "detect_hardware", lambda profile: {"profile": "high"})
     path = tmp_path / "config.toml"
     path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
         f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         '[hardware]\nprofile = "high"\n'
         '[preprocessing.exclusive]\nmax_projects = 4\ncpu_workers = 5\nmodel_parallel = 2\n',
@@ -725,16 +727,6 @@ def test_module_cards_use_preprocessing_admission():
     assert processor._step_module({"root": "project"}) is True
     assert calls == [{"preprocessing": True}]
     assert len(stored) == 1
-
-
-def test_dashboard_exposes_preprocessing_activity_mode():
-    from local_ai_hub.dashboard import DASHBOARD_HTML
-
-    assert 'data-activity-mode="preprocessing"' in DASHBOARD_HTML
-    assert "'preprocessing'" in DASHBOARD_HTML[DASHBOARD_HTML.index("const ACTIVITY_MODES="):][:100]
-    assert "preprocessing:'Preprocessing'" in DASHBOARD_HTML
-    assert "data.preprocessing_ready!==true" in DASHBOARD_HTML
-    assert "Preprocessing not ready. Select Preprocessing to retry." in DASHBOARD_HTML
 
 
 def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp_path):

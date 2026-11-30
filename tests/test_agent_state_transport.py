@@ -1412,7 +1412,7 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
                 "success": False,
                 "status_code": 409,
                 "error_code": "detailed_diagnostics_disabled",
-                "error": "Enable detailed diagnostics in the dashboard to use this operator diagnostic.",
+                "error": "Enable detailed diagnostics in desktop settings to use this operator diagnostic.",
             }
 
     monkeypatch.setattr(hubctl, "client", lambda: DisabledLogsClient())
@@ -1429,15 +1429,6 @@ def test_hubctl_doctor_and_logs(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["hubctl.py", "status"])
     assert hubctl.main() == 0
     assert "Local AI Hub: Offline (stopped)" in capsys.readouterr().out
-
-
-def test_dashboard_agent_os_tab():
-    from local_ai_hub.dashboard import DASHBOARD_HTML
-    assert 'data-tab="agentos"' in DASHBOARD_HTML
-    assert 'id="agentos"' in DASHBOARD_HTML
-    assert 'loadAgentOsView' in DASHBOARD_HTML
-    assert 'renderAgentOsView' in DASHBOARD_HTML
-    assert 'agentStateCard' in DASHBOARD_HTML
 
 
 def test_http_verification_route_requires_boolean_passed(tmp_path: Path):

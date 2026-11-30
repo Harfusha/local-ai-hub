@@ -37,7 +37,8 @@ def test_uninstall_deactivates_owned_skills_across_configured_hosts(tmp_path: Pa
         (home / ".codex" / "skills", "plan-led-work"),
         (home / ".cursor" / "skills", "ponytail-audit"),
         (home / ".codeium" / "windsurf" / "skills", "ponytail-review"),
-        (home / "AppData" / "Roaming" / "devin" / "skills", "local-ai-orchestrator"),
+        ((home / "AppData" / "Roaming" / "devin" if sys.platform == "win32"
+          else home / ".config" / "devin") / "skills", "local-ai-orchestrator"),
         (home / ".copilot" / "skills", "token-economizer"),
         (profile_home / ".gemini" / "config" / "skills", "using-superpowers"),
         (home / ".gemini" / "skills", "former-managed-skill"),
@@ -68,13 +69,61 @@ def test_uninstall_deactivates_owned_skills_across_configured_hosts(tmp_path: Pa
     assert (unmanaged / "SKILL.md").read_text(encoding="utf-8") == "user skill\n"
 
 
+def test_uninstall_removes_owned_desktop_launcher_after_install_tree(tmp_path: Path, monkeypatch) -> None:
+    import builtins
+
+    home = tmp_path / "home"
+    install = tmp_path / "install"
+    home.mkdir()
+    install.mkdir()
+    setup.write_install_manifest(install)
+    launcher_cleanup = []
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(uninstall, "configured_install_dir", lambda: install)
+    monkeypatch.setattr(uninstall, "stop_hub", lambda _install: uninstall.StopResult("stopped"))
+    monkeypatch.setattr(uninstall, "clean_external_configurations", lambda *_args: None)
+    monkeypatch.setattr(uninstall, "owned_skill_targets", lambda *_args: [])
+    monkeypatch.setattr(uninstall, "get_user_homes", lambda: [])
+    monkeypatch.setattr(sys, "argv", ["uninstall.py"])
+
+    from tools import install_desktop
+    monkeypatch.setitem(sys.modules, "tools.update_transaction", None)
+
+    original_import = builtins.__import__
+
+    def import_before_removal(name, *args, **kwargs):
+        if name == "tools.install_desktop":
+            assert install.exists()
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_before_removal)
+
+    monkeypatch.setattr(
+        install_desktop,
+        "remove_platform_launcher",
+        lambda root: launcher_cleanup.append((Path(root), install.exists())),
+    )
+
+    assert uninstall.main() == 0
+    assert not install.exists()
+    assert launcher_cleanup == [(install, False)]
+
+
 def test_all_agent_mcp_entries_roundtrip_and_user_edits_survive(tmp_path: Path, monkeypatch) -> None:
     home = tmp_path / "home"
     install = tmp_path / "install"
     home.mkdir()
     install.mkdir()
+<<<<<<< HEAD
     (install / "defaults.toml").write_bytes((ROOT / "defaults.toml").read_bytes())
     (install / "src" / "local_ai_hub").mkdir(parents=True)
+=======
+    # configure_agents generates artifacts from the canonical installed defaults.
+    (install / "defaults.toml").write_bytes((ROOT / "defaults.toml").read_bytes())
+    (install / "src" / "local_ai_hub").mkdir(parents=True)
+    packaged_defaults = ROOT / "src" / "local_ai_hub" / "defaults.toml"
+    original_packaged_defaults = packaged_defaults.read_bytes()
+>>>>>>> origin/feat/native-desktop-hub
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.setattr(setup, "get_user_homes", lambda: [home])
@@ -86,7 +135,8 @@ def test_all_agent_mcp_entries_roundtrip_and_user_edits_survive(tmp_path: Path, 
         ".gemini/settings.json": "mcpServers",
         ".cursor/mcp.json": "mcpServers",
         ".codeium/windsurf/mcp_config.json": "mcpServers",
-        "AppData/Roaming/devin/mcp_config.json": "mcpServers",
+        ("AppData/Roaming/devin/mcp_config.json" if sys.platform == "win32"
+         else ".config/devin/mcp_config.json"): "mcpServers",
         ".copilot/mcp-config.json": "mcpServers",
         ".local-ai/generic-mcp.json": "mcpServers",
         ".local-ai/vscode-mcp.json": "servers",
@@ -126,8 +176,14 @@ def test_all_agent_mcp_entries_roundtrip_and_user_edits_survive(tmp_path: Path, 
         for component in ("mcp", "skills", "instructions")
     }
     components["agent_antigravity_hooks"] = True
+    # This roundtrip exercises standalone MCP and hooks, not the native
+    # Antigravity plugin route (which intentionally avoids duplicate entries).
+    components["agent_antigravity_plugin"] = False
+    monkeypatch.setattr(setup, "gemini_cli_extension_active", lambda *_args: False)
+    monkeypatch.setattr(setup, "ensure_gemini_cli_extension", lambda *_args, **_kwargs: None)
 
     setup.configure_agents(install, Path(sys.executable), None, cfg, include_companion=False, agent_components=components)
+    assert packaged_defaults.read_bytes() == original_packaged_defaults
     manifest = uninstall.read_install_manifest(install)
     owned_paths = {
         Path(record["path"]).resolve()

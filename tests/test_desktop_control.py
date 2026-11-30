@@ -1,0 +1,2412 @@
+"""Contract tests for the native desktop controller (no service or display)."""
+import io
+import json
+import os
+import re
+import stat
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock, call, patch
+
+import pytest
+
+from tools import desktop
+
+
+def test_native_settings_form_matches_the_server_override_allowlist():
+    from local_ai_hub.operator_settings_contracts import _BOOLEAN_SETTINGS, _PROFILES
+
+    source = (Path(__file__).parents[1] / "desktop/src/settings.rs").read_text(encoding="utf-8")
+    profiles_block = source.split("const PROFILES", 1)[1].split("];", 1)[0]
+    flags_block = source.split("const FLAGS", 1)[1].split("];", 1)[0]
+    profiles = set(re.findall(r'^\s*"([a-z_]+)",\s*$', profiles_block, re.MULTILINE))
+    settings = set(re.findall(r'\("([^\"]+)",\s*"[^\"]+"\)', flags_block))
+
+    assert profiles == _PROFILES
+    assert settings == _BOOLEAN_SETTINGS
+
+
+def test_read_never_autostarts_or_calls_offline_hub():
+    with patch.object(desktop, "HubClient") as factory:
+        factory.return_value._online.return_value = False
+        control = desktop.HubControl("config.toml")
+        with pytest.raises(RuntimeError, match="not reachable"):
+            control.read("Overview")
+        factory.assert_called_once_with(config_path="config.toml", auto_start=False)
+        factory.return_value.get.assert_not_called()
+        factory.return_value.close.assert_called_once()
+
+
+def test_gpu_read_includes_canonical_reservation_status():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "hardware": {"gpus": []}}
+        status = {"success": True, "reservation_present": True, "state": "reserved",
+                  "owner": "benchmark:123", "generation": "gen_1", "expires_at": 1234.0}
+        client.post.return_value = status
+
+        result = desktop.HubControl().read("GPU")
+
+        assert result["gpu_reservation"] == status
+        client.post.assert_called_once_with(
+            "/api/gpu-reservation", {"action": "status"}, timeout=15.0,
+        )
+        client.close.assert_called_once()
+
+
+def test_gpu_read_preserves_hardware_when_reservation_status_is_unavailable():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "hardware": {"gpus": []}}
+        client.post.side_effect = RuntimeError("status endpoint unavailable")
+
+        result = desktop.HubControl().read("GPU")
+
+        assert result["hardware"] == {"gpus": []}
+        assert result["gpu_reservation"] == {
+            "success": False, "state": "unknown",
+            "error": "GPU reservation status unavailable",
+        }
+        client.close.assert_called_once()
+
+
+def test_scoped_read_requires_explicit_root():
+    control = desktop.HubControl()
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="explicit"):
+            control.read("Tasks")
+        factory.assert_not_called()
+
+
+def test_scoped_read_encodes_root(tmp_path):
+    root = tmp_path / "space & name"
+    root.mkdir()
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "tasks": []}
+        result = desktop.HubControl().read("Tasks", str(root))
+        assert result["tasks"] == []
+        from urllib.parse import parse_qs, urlsplit
+        url = client.get.call_args.args[0]
+        assert parse_qs(urlsplit(url).query)["root"] == [str(root.resolve())]
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("selected_root", ["", "/missing/selected/repository", "/repo/first"])
+@pytest.mark.parametrize("period", ["process", "window"])
+def test_projects_inventory_keeps_global_scope_and_observed_details(selected_root, period):
+    inventory = {"success": True, "enabled": False, "paused": True, "projects": [
+        {"project": "Shared", "root": "/repo/first", "status": "paused", "files": 12,
+         "external_indexes": {"serena": {"status": "ready"}}},
+        {"project": "Shared", "root": "/repo/second", "status": "queued"},
+    ]}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "preprocessing": inventory}
+
+        result = desktop.HubControl().read("Projects", selected_root, period=period)
+
+        assert result is inventory
+        assert [project["root"] for project in result["projects"]] == ["/repo/first", "/repo/second"]
+        assert "files" not in result["projects"][1]
+        client.get.assert_called_once_with(
+            f"/api/live/status?scope={period}", timeout=15.0, requires_heavy_work=False,
+        )
+        client.post.assert_not_called()
+        factory.assert_called_once_with(config_path=desktop.HubControl().config, auto_start=False)
+        client.close.assert_called_once()
+
+
+def test_projects_inventory_preserves_healthy_data_when_an_unrelated_status_probe_fails():
+    inventory = {"success": True, "enabled": True, "paused": False, "projects": []}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": False, "preprocessing": inventory,
+            "dependency_status": {"runtime.online": {"degraded": True},
+                                  "preprocessing.status": {"degraded": False}}}
+
+        assert desktop.HubControl().read("Projects") is inventory
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("response", [
+    {"success": True},
+    {"success": False, "error": "denied"},
+    {"success": True, "preprocessing": []},
+    {"success": True, "preprocessing": {"projects": []}},
+    {"success": True, "preprocessing": {"success": False, "projects": []}},
+    {"success": True, "preprocessing": {"success": True}},
+    {"success": True, "preprocessing": {"success": True, "projects": {}}},
+    {"success": True, "outcome_unknown": True,
+     "preprocessing": {"success": True, "projects": []}},
+    {"success": True, "preprocessing": {"success": True, "outcome_unknown": True, "projects": []}},
+    {"success": True, "preprocessing": {"success": True, "projects": []},
+     "dependency_status": {"preprocessing.status": {"degraded": True}}},
+])
+def test_projects_inventory_unavailable_is_not_presented_as_an_empty_list(response):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = response
+
+        with pytest.raises(RuntimeError):
+            desktop.HubControl().read("Projects")
+
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["stop", "restart"])
+def test_lifecycle_reuses_existing_cli(action):
+    control = desktop.HubControl("config.toml")
+    with patch.object(control, "_cli", return_value="completed") as cli:
+        assert control.lifecycle(action) == "completed"
+        cli.assert_called_once_with((action,), timeout=760)
+
+
+def test_start_when_offline():
+    control = desktop.HubControl()
+    with patch.object(control, "online", return_value=False), patch.object(
+        control, "_cli", return_value="started"
+    ) as cli:
+        assert control.lifecycle("start") == "started"
+        cli.assert_called_once_with(("start",), timeout=760)
+
+
+def test_start_is_idempotent_if_online():
+    control = desktop.HubControl()
+    with patch.object(control, "online", return_value=True), patch.object(control, "_cli") as cli:
+        assert control.lifecycle("start") == "Hub is already online."
+        cli.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["command", "start && anything", "--help"])
+def test_rejects_unregistered_lifecycle_and_modes(value):
+    control = desktop.HubControl()
+    with patch.object(control, "_cli") as cli:
+        with pytest.raises(ValueError):
+            control.lifecycle(value)
+        with pytest.raises(ValueError):
+            control.mode(value)
+        cli.assert_not_called()
+
+
+def test_cli_uses_fixed_argv_no_shell():
+    control = desktop.HubControl("config.toml")
+    with patch.object(desktop.subprocess, "run") as run:
+        run.return_value = MagicMock(returncode=0, stdout="started", stderr="")
+        assert control._cli(("start",), 760) == "started"
+        args, kwargs = run.call_args
+        assert args[0] == [desktop.sys.executable, str(desktop.ROOT / "tools" / "hubctl.py"), "start"]
+        assert not kwargs.get("shell", False)
+        assert kwargs["env"]["LOCAL_AI_CONFIG"] == "config.toml"
+
+
+def test_api_failure_is_not_rendered_as_success():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": False, "error": "denied"}
+        with pytest.raises(RuntimeError, match="denied"):
+            desktop.HubControl().read("Overview")
+        client.close.assert_called_once()
+
+
+def test_maintenance_requires_explicit_success():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.post.return_value = {"success": False, "error": "denied"}
+        with pytest.raises(RuntimeError, match="denied"):
+            desktop.HubControl().maintenance("Purge expired cache (7 days)")
+        assert client.post.call_args.args == ("/api/maintenance/purge_cache", {"days": 7})
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize(("action", "path", "payload"), [
+    ("Optimize databases", "/api/maintenance/optimize_db", {}),
+    ("Purge expired cache (7 days)", "/api/maintenance/purge_cache", {"days": 7}),
+    ("Cleanup stale agent state", "/api/agent-state/cleanup", {}),
+    ("Purge detailed traces", "/api/debug-traces/purge", {"confirm": True}),
+    ("Reset all statistics", "/api/telemetry/endpoint-stats/reset", {"root": "", "purge_telemetry": True}),
+])
+def test_each_named_maintenance_control_uses_its_fixed_endpoint(action, path, payload):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.post.return_value = {"success": True}
+
+        result = desktop.dispatch(desktop.HubControl(), {
+            "op": "maintenance", "args": {"action": action, "confirmed": True},
+        })
+
+        assert result == {"success": True}
+        client.post.assert_called_once_with(path, payload, timeout=120.0)
+        client.close.assert_called_once()
+
+
+def test_unknown_maintenance_is_rejected_before_transport():
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(KeyError):
+            desktop.HubControl().maintenance("arbitrary shell")
+        factory.assert_not_called()
+
+
+def test_bridge_rejects_arbitrary_route_and_shell():
+    control = MagicMock()
+    for request in (
+        {"op": "post", "args": {"route": "/api/command"}},
+        {"op": "shell", "args": {"command": "echo no"}},
+        {"op": "project", "args": {"action": "arbitrary", "confirmed": True}},
+    ):
+        with pytest.raises(ValueError):
+            desktop.dispatch(control, request)
+    control._client.assert_not_called()
+
+
+@pytest.mark.parametrize("op,args", [
+    ("mode", {"mode": "active"}),
+    ("maintenance", {"action": "Purge detailed traces"}),
+    ("telemetry", {"mode": "full"}),
+    ("config_reset", {}),
+    ("task", {"action": "complete", "id": "task_1"}),
+    ("project", {"action": "unregister"}),
+])
+def test_bridge_requires_confirmation(op, args):
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(MagicMock(), {"op": op, "args": args})
+
+
+@pytest.mark.parametrize("mode", ["active", "gaming", "maintenance", "preprocessing"])
+def test_activity_mode_uses_only_the_named_cli_mode(mode):
+    control = desktop.HubControl("config.toml")
+    with patch.object(control, "_cli", return_value="mode changed") as run:
+        result = desktop.dispatch(control, {
+            "op": "mode", "args": {"mode": mode, "confirmed": True},
+        })
+    assert result == "mode changed"
+    run.assert_called_once_with(("mode", mode), timeout=30)
+
+
+@pytest.mark.parametrize("mode", ["off", "minimal", "full"])
+def test_telemetry_mode_uses_the_canonical_config_update(mode):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        result = desktop.dispatch(control, {
+            "op": "telemetry", "args": {"mode": mode, "expected_revision": "a" * 64, "confirmed": True},
+        })
+    assert result == {"success": True}
+    post.assert_called_once_with(control, "/api/config/update", {
+        "settings": {"telemetry.mode": mode}, "expected_revision": "a" * 64,
+    })
+
+
+def test_plan_board_requires_explicit_scope():
+    with pytest.raises(ValueError, match="explicit"):
+        desktop.dispatch(MagicMock(), {"op": "plan_board", "args": {"id": "plan_1"}})
+
+
+def test_project_unregister_keeps_data(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "project", "args": {
+            "root": str(tmp_path), "action": "unregister", "confirmed": True}})
+        post.assert_called_once_with(control, "/api/preprocess", {
+            "root": str(tmp_path.resolve()), "action": "unregister", "purge_data": False})
+
+
+def test_project_register_requires_confirmation_and_uses_explicit_root(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "project", "args": {
+            "root": str(tmp_path), "action": "register", "confirmed": True}})
+    post.assert_called_once_with(control, "/api/preprocess", {
+        "root": str(tmp_path.resolve()), "action": "register"})
+
+
+def test_worktree_inventory_uses_selected_repository_root(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "scoped_read", return_value={"worktrees": []}) as read:
+        result = desktop.dispatch(control, {"op": "worktrees", "args": {"root": str(tmp_path)}})
+    assert result == {"worktrees": []}
+    read.assert_called_once_with(control, "/api/coord/worktrees", str(tmp_path.resolve()))
+
+
+def test_worktree_prune_requires_confirmation_and_uses_selected_root(tmp_path):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(control, {"op": "worktree_prune", "args": {"root": str(tmp_path)}})
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "worktree_prune", "args": {
+            "root": str(tmp_path), "confirmed": True}})
+    post.assert_called_once_with(control, "/api/coord/worktree_prune", {
+        "root": str(tmp_path.resolve())})
+
+
+def test_worktree_release_requires_exact_confirmed_path(tmp_path):
+    control = MagicMock()
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(control, {"op": "worktree_release", "args": {
+            "root": str(tmp_path), "id": str(worktree)}})
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "worktree_release", "args": {
+            "root": str(tmp_path), "id": str(worktree), "confirmed": True}})
+    post.assert_called_once_with(control, "/api/coord/worktree_release", {
+        "root": str(tmp_path.resolve()), "worktree_path": str(worktree.resolve())})
+
+
+def test_cleanup_missing_projects_requires_confirmation_and_uses_canonical_action():
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        result = desktop.dispatch(control, {"op": "global_preprocess", "args": {
+            "action": "cleanup_deleted", "confirmed": True}})
+    assert result["success"] is True
+    post.assert_called_once_with(control, "/api/preprocess", {"action": "cleanup_deleted"})
+
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(control, {"op": "global_preprocess", "args": {
+            "action": "cleanup_deleted"}})
+    with pytest.raises(ValueError, match="Unsupported preprocessing action"):
+        desktop.dispatch(control, {"op": "global_preprocess", "args": {
+            "action": "arbitrary", "confirmed": True}})
+    post.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["pause", "resume"])
+def test_global_preprocess_pause_and_resume_use_canonical_actions(action):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        result = desktop.dispatch(control, {
+            "op": "global_preprocess", "args": {"action": action, "confirmed": True},
+        })
+    assert result["success"] is True
+    post.assert_called_once_with(control, "/api/preprocess", {"action": action})
+
+
+def test_bridge_never_imports_tkinter():
+    import ast
+    from pathlib import Path
+    tree = ast.parse(Path(desktop.__file__).read_text(encoding="utf-8"))
+    imports = [a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names]
+    assert "tkinter" not in imports
+    assert not any(isinstance(node, ast.ImportFrom) and node.module == "tkinter"
+                   for node in ast.walk(tree))
+
+
+def test_desktop_catalog_has_no_legacy_migration_preview_actions():
+    from tools.desktop_operator import catalog
+
+    names = {item["name"] for item in catalog()["operations"]}
+    assert not any(name.startswith("Legacy ") for name in names)
+
+
+@pytest.mark.parametrize("path", ["/", "/dashboard", "/dashboard/", "/favicon.ico"])
+def test_http_web_ui_route_is_retired(path):
+    from local_ai_hub.http_api_get import HttpGetMixin
+    handler = MagicMock()
+    handler.path = path
+    handler._reject_identity_fields.return_value = True
+    HttpGetMixin.do_GET(handler)
+    handler._send.assert_called_once_with(
+        404, {"error": "not found"}
+    )
+
+
+def test_trace_identifier_cannot_select_another_route():
+    control = MagicMock()
+    with pytest.raises(ValueError, match="Invalid trace identifier"):
+        desktop.dispatch(control, {"op": "trace_detail", "args": {"id": "../config"}})
+    control._client.assert_not_called()
+
+
+def test_trace_page_filters_by_request_id():
+    from urllib.parse import parse_qs, urlsplit
+
+    control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    client.get.return_value = {"success": True, "items": [], "total": 0}
+
+    result = desktop.dispatch(control, {"op": "trace_page", "args": {"request_id": "req-42"}})
+
+    assert result["success"] is True
+    url = client.get.call_args.args[0]
+    assert parse_qs(urlsplit(url).query)["request_id"] == ["req-42"]
+    client.close.assert_called_once()
+
+
+def test_trace_page_bounds_request_id_filter():
+    control = MagicMock()
+
+    with pytest.raises(ValueError, match="Invalid trace filter: request_id"):
+        desktop.dispatch(control, {"op": "trace_page", "args": {"request_id": "x" * 161}})
+
+    control._client.assert_not_called()
+
+
+def test_plan_edit_requires_current_revision(tmp_path):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="revision"):
+        desktop.dispatch(control, {"op": "plan_update", "args": {
+            "root": str(tmp_path), "id": "plan_1", "title": "new", "confirmed": True}})
+    control._client.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["bundle_import", "bundle_export", "diagnostics_export"])
+def test_binary_transfer_requires_confirmation(operation):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(control, {"op": operation, "args": {"file": "test.zip"}})
+    control._client.assert_not_called()
+
+
+def test_native_setting_uses_canonical_allowlist_for_unsupported_keys():
+    control = MagicMock()
+    with pytest.raises(ValueError, match="unsupported or invalid setting"):
+        desktop.dispatch(control, {"op": "setting", "args": {
+            "key": "features.dashboard", "value": True, "confirmed": True}})
+    control._client.assert_not_called()
+
+
+def test_native_settings_batch_rejects_retired_key_before_revision():
+    control = MagicMock()
+    with pytest.raises(ValueError, match="unsupported or invalid setting"):
+        desktop.dispatch(control, {"op": "settings_batch", "args": {
+            "settings": {"features.dashboard": True}, "confirmed": True}})
+    control._client.assert_not_called()
+
+
+def test_native_plan_move_cannot_claim_done(tmp_path):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="completion"):
+        desktop.dispatch(control, {"op": "plan_task_move", "args": {
+            "root": str(tmp_path), "id": "plan_1", "revision": "rev", "task_id": "task_1",
+            "status": "done", "confirmed": True}})
+    control._client.assert_not_called()
+
+
+def test_vision_rejects_non_image_before_transport(tmp_path):
+    image = tmp_path / "not-image.png"
+    image.write_bytes(b"not an image")
+    control = MagicMock()
+    with pytest.raises(ValueError, match="valid PNG or JPEG"):
+        desktop.dispatch(control, {"op": "vision_review", "args": {
+            "file": str(image), "prompt": "Describe", "confirmed": True}})
+    control._client.assert_not_called()
+
+
+def test_native_event_stream_requires_repository_and_stream():
+    with pytest.raises(ValueError, match="explicit"):
+        desktop.dispatch(MagicMock(), {"op": "event_stream", "args": {"stream": "task_1"}})
+
+
+def test_native_event_stream_rejects_missing_stream_before_transport(tmp_path):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="stream"):
+        desktop.dispatch(control, {
+            "op": "event_stream",
+            "args": {"root": str(tmp_path)},
+        })
+    control._client.assert_not_called()
+
+
+def test_native_event_stream_deduplicates_and_reports_retention_gaps(tmp_path):
+    rows = (
+        ("event", {"seq": 4, "kind": "task.started"}),
+        ("event", {"seq": 4, "kind": "task.started"}),
+        ("retention_gap", {"first_retained_seq": 4, "gap_ranges": [[1, 3]]}),
+        ("event", {"seq": 5, "kind": "task.completed"}),
+    )
+    closed = []
+
+    def stream(**_kwargs):
+        try:
+            yield from rows
+        finally:
+            closed.append(True)
+
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.stream_events.side_effect = stream
+        result = desktop.dispatch(desktop.HubControl(), {
+            "op": "event_stream",
+            "args": {"root": str(tmp_path), "stream": "task:one", "after": 3},
+        })
+
+    assert [event["seq"] for event in result["events"]] == [4, 5]
+    assert result["controls"] == [{
+        "kind": "retention_gap",
+        "first_retained_seq": 4,
+        "gap_ranges": [[1, 3]],
+    }]
+    assert result["next_seq"] == 5
+    client.stream_events.assert_called_once_with(
+        stream_id="task:one", after_seq=3, timeout=5.0, root=str(tmp_path)
+    )
+    client.close.assert_called_once()
+    assert closed == [True]
+
+
+def test_native_event_stream_cursor_reset_discards_prior_buffer(tmp_path):
+    rows = (
+        ("event", {"seq": 11, "kind": "task.started"}),
+        ("replay_cursor_reset", {"next_seq": 5, "requested_after_seq": 10}),
+        ("event", {"seq": 6, "kind": "task.resumed"}),
+    )
+
+    def stream(**_kwargs):
+        yield from rows
+
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.stream_events.side_effect = stream
+        result = desktop.dispatch(desktop.HubControl(), {
+            "op": "event_stream",
+            "args": {"root": str(tmp_path), "stream": "task:one", "after": 10},
+        })
+
+    assert [event["seq"] for event in result["events"]] == [6]
+    assert result["next_seq"] == 6
+    assert result["controls"][0]["kind"] == "replay_cursor_reset"
+    client.close.assert_called_once()
+
+
+def test_native_event_stream_disconnect_preserves_cursor_for_reconnect(tmp_path):
+    closed = []
+
+    def stream(**_kwargs):
+        try:
+            yield "replay_error", {"error": "stream reset"}
+        finally:
+            closed.append(True)
+
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.stream_events.side_effect = stream
+        with pytest.raises(RuntimeError, match="stream reset"):
+            desktop.dispatch(desktop.HubControl(), {
+                "op": "event_stream",
+                "args": {"root": str(tmp_path), "stream": "task:one", "after": 8},
+            })
+
+    client.stream_events.assert_called_once_with(
+        stream_id="task:one", after_seq=8, timeout=5.0, root=str(tmp_path)
+    )
+    client.close.assert_called_once()
+    assert closed == [True]
+
+
+def test_native_update_install_requires_confirmation():
+    control = MagicMock()
+    with pytest.raises(ValueError, match="confirmation"):
+        desktop.dispatch(control, {"op": "update_install", "args": {"version": "1.0.0"}})
+    control._client.assert_not_called()
+
+
+def test_operator_catalog_is_available_without_hub():
+    control = MagicMock()
+    result = desktop.dispatch(control, {"op": "operator_catalog"})
+    assert any(row["name"] == "Knowledge query" for row in result["operations"])
+    assert any(row["name"] == "Compact memory records" for row in result["operations"])
+    assert not any(row["name"].startswith("Legacy ") for row in result["operations"])
+    control._client.assert_not_called()
+
+
+def test_retired_operator_names_are_rejected(tmp_path):
+    from tools.desktop_operator import build_argv
+    with pytest.raises(ValueError, match="Unsupported operator command"):
+        build_argv({"name": "Legacy knowledge query", "root": str(tmp_path)})
+
+
+def test_operator_fields_cannot_inject_cli_flags(tmp_path):
+    from tools.desktop_operator import build_argv
+    argv, _ = build_argv({"name": "Knowledge query", "root": str(tmp_path),
+                          "fields": {"query": "--apply", "limit": "12"}})
+    assert "--query=--apply" in argv
+    assert "--apply" not in argv
+    assert "--no-auto-start" in argv
+    with pytest.raises(ValueError, match="Unknown operator field"):
+        build_argv({"name": "Knowledge query", "root": str(tmp_path), "fields": {"apply": True}})
+
+
+def test_native_knowledge_view_maps_every_fixed_knowledge_operation():
+    import re
+    from pathlib import Path
+    from tools.desktop_operator import OPERATIONS
+
+    source = Path("desktop/src/main.rs").read_text(encoding="utf-8")
+    start = source.index("const KNOWLEDGE_OPERATIONS:")
+    end = source.index("];", start)
+    actual = set(re.findall(r'"([^"]+)"', source[start:end]))
+    expected = {
+        name for name in OPERATIONS
+        if name.startswith(("Knowledge ", "Handoff "))
+        or name in {
+            "Initialize knowledge", "Save knowledge record", "Review knowledge finding",
+            "Rebuild knowledge projection", "List task handoffs",
+        }
+    }
+    assert actual == expected
+
+
+def test_native_maintenance_view_maps_fixed_maintenance_operations():
+    import re
+    from pathlib import Path
+    from tools.desktop_operator import OPERATIONS
+
+    source = Path("desktop/src/main.rs").read_text(encoding="utf-8")
+    start = source.index("const MAINTENANCE_OPERATIONS:")
+    end = source.index("];", start)
+    actual = set(re.findall(r'"([^"]+)"', source[start:end]))
+    assert actual == {
+        "Clean build/cache files",
+        "Cleanup agent state and inspect ports",
+        "Optimize offline databases",
+    }
+    assert actual <= OPERATIONS.keys()
+
+
+@pytest.mark.parametrize(("name", "subcommand", "digest", "mutation"), [
+    ("Review staged instructions", "review-staged", False, False),
+    ("Apply reviewed instructions", "apply-staged", True, True),
+    ("Restore staged instructions", "restore-staged", True, True),
+])
+def test_instruction_manifest_operations_are_scoped_and_digest_bound(tmp_path, name, subcommand, digest, mutation):
+    from tools.desktop_operator import build_argv
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    fields = {"manifest": str(manifest), "staging-dir": str(staging)}
+    if digest:
+        fields["manifest-sha256"] = "a" * 64
+    argv, operation = build_argv({"name": name, "root": str(tmp_path), "fields": fields,
+                                  "confirmed": mutation})
+
+    assert argv[:2] == ("compress-instructions", subcommand)
+    assert "--root=" + str(tmp_path.resolve()) in argv
+    assert "--manifest=" + str(manifest.resolve()) in argv
+    assert "--staging-dir=" + str(staging.resolve()) in argv
+    assert ("--manifest-sha256=" + "a" * 64 in argv) is digest
+    assert operation.mutation is mutation
+    assert operation.root is True
+
+
+def test_instruction_manifest_apply_requires_fresh_review_digest(tmp_path):
+    from tools.desktop_operator import build_argv
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="digest"):
+        build_argv({"name": "Apply reviewed instructions", "root": str(tmp_path),
+                    "fields": {"manifest": str(manifest)}, "confirmed": True})
+
+
+def test_operator_mutations_and_review_digests_fail_closed(tmp_path):
+    from tools.desktop_operator import build_argv
+    with pytest.raises(ValueError, match="confirmation"):
+        build_argv({"name": "Knowledge batch apply", "root": str(tmp_path)})
+    record = tmp_path / "batch.json"
+    record.write_text('{"records":[]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="digest"):
+        build_argv({"name": "Knowledge batch apply", "root": str(tmp_path), "confirmed": True,
+                    "fields": {"record-file": str(record), "operation-id": "op"}})
+
+
+def test_trace_export_requires_confirmed_server_redaction(tmp_path):
+    control = desktop.HubControl()
+    target = tmp_path / "trace.json"
+    args = {"id": "trace-1", "file": str(target), "confirmed": True}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "redacted_export": False}
+        with pytest.raises(RuntimeError, match="redacted"):
+            desktop.dispatch(control, {"op": "trace_export", "args": args})
+        assert not target.exists()
+        client.get.return_value = {"success": True, "redacted_export": True, "events": []}
+        result = desktop.dispatch(control, {"op": "trace_export", "args": args})
+        assert result["success"] and target.is_file()
+        with pytest.raises(ValueError, match="Destination exists"):
+            desktop.dispatch(control, {"op": "trace_export", "args": args})
+
+
+def test_trace_rejects_conflicting_cursors():
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="either"):
+            desktop.dispatch(desktop.HubControl(), {"op": "trace_detail", "args": {"id": "t", "before": 1, "after": 2}})
+        factory.assert_not_called()
+
+
+@pytest.mark.parametrize("op,args", [("lifecycle", {"action": "stop"}), ("lifecycle", {"action": "restart"}), ("mode", {"mode": "active"}), ("trace_content", {"id": "trace-1", "field": "request"})])
+def test_sensitive_operator_actions_require_confirmation(op, args):
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(desktop.HubControl(), {"op": op, "args": args})
+        factory.assert_not_called()
+
+
+def test_task_gate_is_scoped_and_preserves_server_receipts(tmp_path):
+    control = desktop.HubControl()
+    response = {"success": True, "completion": {"unsatisfied_criteria": ["test"]}}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "task_gate", "args": {"root": str(tmp_path), "id": "t"}})
+        assert result == response
+        post.assert_called_once_with(control, "/api/agent-state/verification",
+                                     {"root": str(tmp_path.resolve()), "action": "completion", "task_id": "t"})
+
+
+@pytest.mark.parametrize("confirmation", [{}, {"confirmed": False}])
+def test_task_inspection_is_a_scoped_read_without_confirmation(tmp_path, confirmation):
+    control = desktop.HubControl()
+    response = {"success": True, "task": {"task_id": "task_a", "status": "planned"}}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "task", "args": {
+            "root": str(tmp_path), "id": "task_a", "action": "get", **confirmation,
+        }})
+    assert result == response
+    post.assert_called_once_with(control, "/api/agent-state/tasks", {
+        "root": str(tmp_path.resolve()), "action": "get", "task_id": "task_a",
+    })
+
+
+@pytest.mark.parametrize("action", ["revise", "complete", "fail", "transition"])
+@pytest.mark.parametrize("confirmation", [{}, {"confirmed": False}, {"confirmed": 1}, {"confirmed": "true"}])
+def test_task_mutation_requires_true_confirmation_before_post(tmp_path, action, confirmation):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Explicit confirmation required"):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {
+                "root": str(tmp_path), "id": "task_a", "action": action,
+                "reason": "operator decision", "status": "active", **confirmation,
+            }})
+        post.assert_not_called()
+
+
+def test_task_action_is_validated_before_confirmation():
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Unsupported task action"):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {"action": "delete"}})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("response", [
+    {"success": True, "task": None},
+    {"success": True, "task": {"task_id": "another-task"}},
+    {"success": False, "task": {"task_id": "task_a"}},
+])
+def test_task_inspection_requires_success_for_the_exact_task(tmp_path, response):
+    with patch.object(desktop, "checked_post", return_value=response):
+        with pytest.raises(RuntimeError, match="not confirmed for exact task"):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {
+                "root": str(tmp_path), "id": "task_a", "action": "get",
+            }})
+
+
+@pytest.mark.parametrize("invalid", [{"root": ""}, {"id": ""}])
+def test_task_inspection_requires_explicit_scope_and_identity(tmp_path, invalid):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {
+                "root": str(tmp_path), "id": "task_a", "action": "get", **invalid,
+            }})
+        post.assert_not_called()
+
+
+def test_task_transition_does_not_bypass_completion_gate(tmp_path):
+    with patch.object(desktop, "checked_post") as post:
+        args = {"root": str(tmp_path), "id": "t", "action": "transition", "status": "completed",
+                "reason": "review", "confirmed": True}
+        with pytest.raises(ValueError, match="transition"):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": args})
+        post.assert_not_called()
+
+
+def test_endpoint_reset_needs_explicit_global_scope():
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="global"):
+            desktop.dispatch(desktop.HubControl(), {"op": "endpoint_reset", "args": {"confirmed": True}})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("root,global_scope", [("", True), ("selected", False)])
+def test_endpoint_reset_sends_only_confirmed_exact_scope(tmp_path, root, global_scope):
+    resolved_root = str(tmp_path.resolve()) if root else ""
+    control = MagicMock()
+    with patch.object(desktop, "explicit_root", return_value=resolved_root), patch.object(
+        desktop, "checked_post", return_value={"reset": True}
+    ) as post:
+        result = desktop.dispatch(control, {"op": "endpoint_reset", "args": {
+            "root": root, "global": global_scope, "confirmed": True,
+        }})
+    assert result == {"reset": True}
+    post.assert_called_once_with(
+        control, "/api/telemetry/endpoint-stats/reset", {"root": resolved_root}
+    )
+
+
+def test_project_purge_requires_confirmation_and_boolean(tmp_path):
+    with patch.object(desktop, "checked_post") as post:
+        args = {"root": str(tmp_path), "action": "unregister", "purge_data": "yes", "confirmed": True}
+        with pytest.raises(ValueError, match="purge"):
+            desktop.dispatch(desktop.HubControl(), {"op": "project", "args": args})
+        post.assert_not_called()
+        args["purge_data"] = True
+        desktop.dispatch(desktop.HubControl(), {"op": "project", "args": args})
+        assert post.call_args.args[2]["purge_data"] is True
+
+
+def test_settings_batch_validates_before_transport():
+    control = desktop.HubControl()
+    with patch.object(desktop, "checked_post", return_value={"success": True, "restart_required": True}) as post:
+        for settings in ({"features.dashboard": True}, {"telemetry.mode": "full"}, {"features.tasks": "true"}):
+            with pytest.raises(ValueError):
+                desktop.dispatch(control, {"op": "settings_batch", "args": {"confirmed": True, "settings": settings}})
+        post.assert_not_called()
+        settings = {"features.tasks": False, "hardware.profile": "cpu"}
+        result = desktop.dispatch(control, {"op": "settings_batch", "args": {
+            "confirmed": True, "settings": settings, "expected_revision": "a" * 64,
+        }})
+        assert result["restart_required"] is True
+        post.assert_called_once_with(control, "/api/config/update", {
+            "action": "update", "settings": settings, "expected_revision": "a" * 64,
+        })
+
+
+def test_live_period_is_allowlisted_and_not_injected():
+    control = desktop.HubControl()
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="period"):
+            control.read("Overview", period="window&secret=true")
+        factory.assert_not_called()
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True}
+        control.read("Overview", period="window")
+        assert client.get.call_args.args[0] == "/api/live/status?light=1&scope=window"
+
+
+def test_stats_reset_unavailable_is_not_success(tmp_path):
+    with patch.object(desktop, "checked_post", return_value={"success": True, "reset": False, "available": False}):
+        with pytest.raises(RuntimeError, match="confirm reset"):
+            desktop.dispatch(desktop.HubControl(), {"op": "endpoint_reset", "args": {"root": str(tmp_path), "confirmed": True}})
+
+
+@pytest.mark.parametrize("lines", [100, 250, 500])
+def test_log_tail_uses_fixed_endpoint_and_no_autostart(lines):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "lines": ["INFO ready"]}
+        result = desktop.dispatch(desktop.HubControl("config.toml"),
+                                  {"op": "log_tail", "args": {"lines": lines}})
+        assert result["lines"] == ["INFO ready"]
+        factory.assert_called_once_with(config_path="config.toml", auto_start=False)
+        client.get.assert_called_once_with(f"/api/logs/tail?lines={lines}",
+                                           timeout=15.0, requires_heavy_work=False)
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("lines", [0, 501, -1, "250", True])
+def test_log_tail_rejects_unbounded_or_untyped_limits(lines):
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="Log tail requires"):
+            desktop.dispatch(desktop.HubControl(), {"op": "log_tail", "args": {"lines": lines}})
+        factory.assert_not_called()
+
+
+@pytest.mark.parametrize("result", [
+    {"success": False, "error": "disabled"},
+    {"success": True, "lines": "not a list"},
+    {"success": True, "lines": [None]},
+    {"success": True, "lines": ["line"] * 101},
+])
+def test_log_tail_does_not_present_invalid_or_disabled_data_as_empty(result):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = result
+        with pytest.raises(RuntimeError):
+            desktop.dispatch(desktop.HubControl(), {"op": "log_tail", "args": {"lines": 100}})
+        client.close.assert_called_once()
+
+
+def test_plan_detail_is_scoped_and_reads_canonical_route(tmp_path):
+    with patch.object(desktop, "checked_post") as post:
+        desktop.dispatch(desktop.HubControl(), {"op": "plan_detail", "args": {
+            "root": str(tmp_path), "id": "plan_1",
+        }})
+        post.assert_called_once_with(
+            post.call_args.args[0], "/api/coord/plan_get",
+            {"root": str(tmp_path.resolve()), "plan_id": "plan_1"},
+        )
+
+
+def test_plan_text_patch_does_not_overwrite_omitted_fields():
+    assert desktop.plan_text_patch({"next_action": "review"}, task=True) == {"next_action": "review"}
+    assert desktop.plan_text_patch({"description": ""}, task=False) == {"description": ""}
+    assert desktop.plan_text_patch({"blocker": ""}, task=True) == {"blocker": None}
+    assert desktop.plan_text_patch({"criteria": "one\ntwo"}, task=True) == {
+        "acceptance_criteria": ["one", "two"],
+    }
+    with pytest.raises(ValueError, match="description"):
+        desktop.plan_text_patch({"description": "a" * 32769}, task=True)
+    with pytest.raises(ValueError, match="next_action"):
+        desktop.plan_text_patch({"next_action": 1}, task=True)
+    with pytest.raises(ValueError, match="No plan fields"):
+        desktop.plan_text_patch({}, task=True)
+
+
+def test_plan_text_patch_round_trips_canonical_spec_refs():
+    spec_refs = [{
+        "path": "docs/superpowers/specs/example.md",
+        "revision": {"kind": "working", "content_sha256": "a" * 64},
+    }]
+    encoded = json.dumps(spec_refs)
+    assert desktop.plan_text_patch({"spec_refs_json": encoded}, task=False) == {
+        "spec_refs": spec_refs,
+    }
+    assert desktop.plan_text_patch({"spec_refs_json": encoded}, task=True) == {
+        "spec_refs": spec_refs,
+    }
+    with pytest.raises(ValueError, match="specification references"):
+        desktop.plan_text_patch({"spec_refs_json": "[{\"path\":\"x\"}]"}, task=False)
+    with pytest.raises(ValueError, match="specification references"):
+        desktop.plan_text_patch({"spec_refs_json": "[] " * 30000}, task=True)
+
+
+@pytest.mark.parametrize("existing,observed_revision", [(True, "rev"), (False, "stale")])
+def test_add_task_refuses_existing_id_or_stale_revision(tmp_path, existing, observed_revision):
+    plan = {"success": True, "file_revision": observed_revision,
+            "plan": {"id": "plan_1", "tasks": {"task_1": {}} if existing else {}}}
+    with patch.object(desktop, "checked_post", return_value=plan) as post:
+        with pytest.raises(ValueError, match="already exists|Plan changed"):
+            desktop.dispatch(desktop.HubControl(), {"op": "plan_task_create", "args": {
+                "root": str(tmp_path), "id": "plan_1", "task_id": "task_1",
+                "revision": "rev", "title": "new", "confirmed": True,
+            }})
+        assert post.call_count == 1
+        assert post.call_args.args[1] == "/api/coord/plan_get"
+
+
+def test_add_task_uses_exact_reviewed_revision_for_new_id(tmp_path):
+    plan = {"success": True, "file_revision": "rev",
+            "plan": {"id": "plan_1", "tasks": {}}}
+    with patch.object(desktop, "checked_post", side_effect=[plan, {"success": True}]) as post:
+        result = desktop.dispatch(desktop.HubControl(), {"op": "plan_task_create", "args": {
+            "root": str(tmp_path), "id": "plan_1", "task_id": "task_1",
+            "revision": "rev", "title": "new", "confirmed": True,
+        }})
+        assert result["success"] is True
+        assert post.call_count == 2
+        assert post.call_args.args[1] == "/api/coord/plan_task_edit"
+        payload = post.call_args.args[2]
+        assert payload["expected_revision"] == "rev" and payload["task_id"] == "task_1"
+        assert payload["task_data"]["title"] == "new"
+
+
+def test_desktop_doctor_uses_post_and_preserves_failed_checks():
+    report = {"success": True, "checks": [
+        {"component": "Runtime", "status": "FAIL", "detail": "offline"},
+    ]}
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value=report) as post:
+        assert desktop.dispatch(control, {"op": "doctor", "args": {}}) == report
+        post.assert_called_once_with(control, "/api/doctor", {}, timeout=120.0)
+
+
+@pytest.mark.parametrize("before,limit", [(True, 100), (-1, 100), (0, 99), (2**63, 100), (0, True)])
+def test_telemetry_page_rejects_invalid_input(before, limit):
+    control = MagicMock()
+    with pytest.raises(ValueError):
+        desktop.dispatch(control, {"op": "timeline_page", "args": {"before": before, "limit": limit}})
+    control._client.assert_not_called()
+
+
+def test_telemetry_page_uses_exclusive_cursor_and_never_autostarts():
+    from urllib.parse import parse_qs, urlsplit
+
+    page = {"success": True, "timeline": [{"id": 11}, {"id": 12}], "has_more": True, "next_cursor": 11}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = page
+        result = desktop.dispatch(desktop.HubControl(), {"op": "timeline_page", "args": {"before": 13, "limit": 50}})
+        assert result == page
+        assert factory.call_args.kwargs["auto_start"] is False
+        route = urlsplit(client.get.call_args.args[0])
+        assert route.path == "/api/telemetry/timeline"
+        assert parse_qs(route.query) == {"limit": ["50"], "before_id": ["13"]}
+        client.close.assert_called_once()
+
+
+def test_request_history_page_filters_http_events():
+    from urllib.parse import parse_qs, urlsplit
+
+    page = {"success": True, "timeline": [{"id": 11}], "has_more": False, "next_cursor": None}
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = page
+        result = desktop.dispatch(
+            desktop.HubControl(),
+            {"op": "timeline_page", "args": {"before": 13, "limit": 50, "event_type": "http"}},
+        )
+        assert result == page
+        route = urlsplit(client.get.call_args.args[0])
+        assert parse_qs(route.query) == {
+            "limit": ["50"],
+            "before_id": ["13"],
+            "event_type": ["http"],
+        }
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("rows,more,cursor", [
+    ([{"id": 12}, {"id": 11}], False, None),
+    ([{"id": 11}, {"id": 11}], False, None),
+    ([{"id": 13}], False, None),
+    ([{"id": True}], False, None),
+    ([{"id": 11}], True, 12),
+    ([], True, None),
+    ([{"id": 11}], False, 11),
+])
+def test_telemetry_page_rejects_malformed_server_cursors(rows, more, cursor):
+    control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    client.get.return_value = {"success": True, "timeline": rows, "has_more": more, "next_cursor": cursor}
+    with pytest.raises(RuntimeError, match="Malformed telemetry"):
+        desktop.dispatch(control, {"op": "timeline_page", "args": {"before": 13}})
+    client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("scope,field", [("task", "task_id"), ("session", "session_id"),
+    ("clone", "clone_id"), ("worktree", "worktree_id"), ("branch", "branch")])
+def test_memory_find_transmits_only_selected_scope(tmp_path, scope, field):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post") as post:
+        desktop.dispatch(control, {"op": "memory_find", "args": {
+            "root": str(tmp_path), "scope": scope, field: "exact",
+            "query": "search", "value": "not part of query",
+        }})
+        post.assert_called_once_with(control, "/api/agent-state/memory", {
+            "root": str(tmp_path.resolve()), "scope": scope, field: "exact",
+            "action": "find", "query": "search", "limit": 100,
+        })
+
+
+def test_repository_memory_record_requires_the_versioned_knowledge_flow(tmp_path):
+    request = {"op": "memory_record", "args": {
+        "root": str(tmp_path), "scope": "repository", "key": "fact",
+        "value": "value", "kind": "fact", "confirmed": True,
+    }}
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Knowledge"):
+            desktop.dispatch(MagicMock(), request)
+        post.assert_not_called()
+
+
+def test_memory_delete_requires_exact_record_and_scope(tmp_path):
+    control = MagicMock()
+    args = {"root": str(tmp_path), "scope": "task", "task_id": "task_a",
+            "confirmed": True, "key": "not an identity"}
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(control, {"op": "memory_delete", "args": args})
+        post.assert_not_called()
+        args["record_id"] = "record_a"
+        desktop.dispatch(control, {"op": "memory_delete", "args": args})
+        post.assert_called_once_with(control, "/api/agent-state/memory", {
+            "root": str(tmp_path.resolve()), "scope": "task", "task_id": "task_a",
+            "action": "delete", "record_id": "record_a",
+        })
+
+
+def test_desktop_does_not_bypass_worktree_memory_delete_gate(tmp_path):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="verified scope"):
+            desktop.dispatch(MagicMock(), {"op": "memory_delete", "args": {
+                "root": str(tmp_path), "scope": "worktree", "worktree_id": "wt_a",
+                "record_id": "record_a", "confirmed": True,
+            }})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("owner", ["wrong", ""])
+def test_file_lease_release_requires_observed_owner(tmp_path, owner):
+    with patch.object(desktop, "scoped_read", return_value={"success": True,
+            "leases": [{"lease_id": "lease_a", "owner": "writer"}]}), patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(MagicMock(), {"op": "lease_release", "args": {
+                "root": str(tmp_path), "id": "lease_a", "owner": owner, "confirmed": True,
+            }})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("released_rows", [0, True, None, 2])
+def test_file_lease_release_checks_actual_result(tmp_path, released_rows):
+    control = MagicMock()
+    with patch.object(desktop, "scoped_read", return_value={"success": True,
+            "leases": [{"lease_id": "lease_a", "owner": "writer"}]}) as read, patch.object(
+            desktop, "checked_post", return_value={"success": True, "released_rows": released_rows}) as post:
+        request = {"op": "lease_release", "args": {
+            "root": str(tmp_path), "id": "lease_a", "owner": "writer", "confirmed": True,
+        }}
+        if type(released_rows) is int and released_rows > 0:
+            assert desktop.dispatch(control, request)["released_rows"] == released_rows
+        else:
+            with pytest.raises(RuntimeError, match="release not confirmed"):
+                desktop.dispatch(control, request)
+        read.assert_called_once_with(control, "/api/leases", str(tmp_path.resolve()))
+        post.assert_called_once_with(control, "/api/leases/release", {"lease_id": "lease_a", "owner": "writer"})
+
+
+def test_semaphore_release_uses_owner_and_checks_release():
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True, "released": False}) as post:
+        with pytest.raises(RuntimeError, match="not released"):
+            desktop.dispatch(control, {"op": "semaphore_release", "args": {
+                "name": "gpu", "id": "lease_a", "owner": "worker", "confirmed": True,
+            }})
+        post.assert_called_once_with(control, "/api/coord/semaphore_release",
+                                     {"name": "gpu", "lease_id": "lease_a", "owner": "worker"})
+
+
+def test_semaphore_acquire_preserves_ttl_and_wait_timeout():
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True, "acquired": True}) as post:
+        desktop.dispatch(control, {"op": "semaphore_acquire", "args": {
+            "name": "gpu", "id": "worker", "capacity": 3,
+            "ttl_seconds": 45, "timeout": 12, "confirmed": True,
+        }})
+        post.assert_called_once_with(control, "/api/coord/semaphore_acquire", {
+            "name": "gpu", "owner": "worker", "capacity": 3,
+            "ttl_seconds": 45, "timeout": 12,
+        })
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("capacity", 0), ("capacity", 101), ("ttl_seconds", 0),
+     ("ttl_seconds", 3601), ("timeout", -1), ("timeout", 601),
+     ("ttl_seconds", True), ("timeout", 1.5)],
+)
+def test_semaphore_acquire_rejects_out_of_range_or_non_integer_timing(field, value):
+    control = MagicMock()
+    args = {"name": "gpu", "id": "worker", "confirmed": True}
+    args[field] = value
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(control, {"op": "semaphore_acquire", "args": args})
+        post.assert_not_called()
+
+
+def test_session_briefing_is_scoped_read_without_confirmation(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post") as post:
+        desktop.dispatch(control, {"op": "session_briefing", "args": {"root": str(tmp_path)}})
+        post.assert_called_once_with(control, "/api/coord/session_briefing", {
+            "root": str(tmp_path.resolve()), "include": ["board", "plans", "active_tasks"],
+        })
+        post.reset_mock()
+        with pytest.raises(ValueError, match="sections"):
+            desktop.dispatch(control, {"op": "session_briefing", "args": {
+                "root": str(tmp_path), "include": ["board", "board"],
+            }})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("op", ["plan_task_edit", "plan_task_move", "plan_task_delete"])
+def test_plan_task_mutation_never_upserts_missing_card(tmp_path, op):
+    plan = {"success": True, "file_revision": "rev",
+            "plan": {"id": "plan_1", "tasks": {}}}
+    with patch.object(desktop, "checked_post", return_value=plan) as post:
+        with pytest.raises(ValueError, match="not found"):
+            desktop.dispatch(desktop.HubControl(), {"op": op, "args": {
+                "root": str(tmp_path), "id": "plan_1", "task_id": "task_missing",
+                "revision": "rev", "title": "unexpected", "status": "ready", "confirmed": True,
+            }})
+        assert post.call_count == 1
+        assert post.call_args.args[1] == "/api/coord/plan_get"
+
+
+@pytest.mark.parametrize("limit", [True, 0, 1000, "100"])
+def test_plan_list_rejects_unbounded_limits(tmp_path, limit):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="limit"):
+            desktop.dispatch(MagicMock(), {"op": "plans", "args": {"root": str(tmp_path), "limit": limit}})
+        post.assert_not_called()
+
+
+def test_model_compare_requires_explicit_confirmation():
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(MagicMock(), {"op": "compare", "args": {"prompt": "test"}})
+        post.assert_not_called()
+
+
+def test_model_compare_uses_only_named_auto_and_high_routes_after_confirmation():
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", side_effect=[{"success": True}, {"success": True}]) as post:
+        result = desktop.dispatch(control, {"op": "compare", "args": {
+            "prompt": "compare prompt", "confirmed": True}})
+    assert result["auto"]["result"] == {"success": True}
+    assert result["high"]["result"] == {"success": True}
+    assert [call.args[1:] for call in post.call_args_list] == [
+        ("/api/delegate", {"task": "compare prompt", "complexity": "auto"}),
+        ("/api/delegate", {"task": "compare prompt", "complexity": "high"}),
+    ]
+
+
+@pytest.mark.parametrize("view", ["Model statistics", "Execution profiles", "Cache layers",
+    "Agent statistics", "Execution routes", "Laya capture"])
+def test_operational_statistics_use_existing_light_status_endpoint(view):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "observability": {}}
+        desktop.HubControl().read(view, period="window")
+        client.get.assert_called_once_with("/api/live/status?light=1&scope=window",
+                                           timeout=15.0, requires_heavy_work=False)
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("period", ["process", "window"])
+def test_process_sessions_use_metrics_endpoint_with_selected_scope(period):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "metrics": {"sessions": []}}
+        desktop.HubControl().read("Process sessions", period=period)
+        client.get.assert_called_once_with(f"/api/metrics?scope={period}",
+                                           timeout=15.0, requires_heavy_work=False)
+        client.close.assert_called_once()
+
+
+def test_activity_read_uses_the_requested_sequence_cursor():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "cursor": 42, "events": []}
+        desktop.HubControl().read("Activity", after=17)
+        assert [call.args[0] for call in client.get.call_args_list] == [
+            "/api/live?after=17&limit=50",
+            "/api/live/status?light=1&scope=process",
+        ]
+        client.close.assert_called_once()
+
+
+def test_activity_watch_reads_live_status_alongside_cursor_events():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        events = {"success": True, "cursor": 42, "events": [{"seq": 42}]}
+        status = {"success": True, "scheduler": {"queued": 3}}
+        client.get.side_effect = [events, status]
+
+        result = desktop.HubControl().read("Activity", period="window", after=17)
+
+        assert result["events"] == events["events"]
+        assert result["watch_status"] == status
+        assert [call.args[0] for call in client.get.call_args_list] == [
+            "/api/live?after=17&limit=50",
+            "/api/live/status?light=1&scope=window",
+        ]
+        client.close.assert_called_once()
+
+
+def test_activity_watch_keeps_events_when_live_status_is_unavailable():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        events = {"success": True, "cursor": 42, "events": [{"seq": 42}]}
+        client.get.side_effect = [events, RuntimeError("offline status")]
+
+        result = desktop.HubControl().read("Activity", after=17)
+
+        assert result["events"] == events["events"]
+        assert result["watch_status"] == {
+            "success": False, "error": "Live status unavailable",
+        }
+
+
+@pytest.mark.parametrize("after", [-1, True, "17"])
+def test_activity_read_rejects_invalid_cursor_before_transport(after):
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="non-negative integer"):
+            desktop.HubControl().read("Activity", after=after)
+        factory.assert_not_called()
+
+
+def test_desktop_bridge_forwards_activity_cursor():
+    from tools.desktop_dispatch import dispatch as dispatch_bridge
+
+    bridge = MagicMock()
+    bridge.text_field.return_value = "Activity"
+    control = MagicMock()
+    dispatch_bridge(bridge, control, {"op": "read", "args": {"view": "Activity", "after": 17}})
+    control.read.assert_called_once_with("Activity", "", "process", after=17)
+
+
+def test_search_workspace_read_forwards_a_bounded_page_to_http():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "workspaces": [], "total": 0}
+
+        desktop.HubControl().read("Search workspaces", limit=100, offset=200)
+
+        client.get.assert_called_once_with(
+            "/api/rag/workspaces?limit=100&offset=200",
+            timeout=15.0,
+            requires_heavy_work=False,
+        )
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("view", "limit", "offset"),
+    [
+        ("Search workspaces", 0, 0),
+        ("Search workspaces", 101, 0),
+        ("Search workspaces", 100, -1),
+        ("Search workspaces", 100, 2_147_483_648),
+        ("Search workspaces", 100, None),
+        ("Search workspaces", None, 0),
+        ("Search workspaces", True, 0),
+        ("Overview", 10, 0),
+    ],
+)
+def test_desktop_read_rejects_invalid_workspace_paging_before_transport(view, limit, offset):
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="Paging|page"):
+            desktop.HubControl().read(view, limit=limit, offset=offset)
+        factory.assert_not_called()
+
+
+def test_desktop_bridge_forwards_page_arguments_only_for_search_workspaces():
+    from tools.desktop_dispatch import dispatch as dispatch_bridge
+
+    bridge = MagicMock()
+    bridge.text_field.return_value = "Search workspaces"
+    control = MagicMock()
+    dispatch_bridge(
+        bridge,
+        control,
+        {"op": "read", "args": {"view": "Search workspaces", "limit": 100, "offset": 200}},
+    )
+    control.read.assert_called_once_with(
+        "Search workspaces", "", "process", after=0, limit=100, offset=200,
+    )
+
+    bridge.text_field.return_value = "Overview"
+    control.reset_mock()
+    dispatch_bridge(
+        bridge,
+        control,
+        {"op": "read", "args": {"view": "Overview", "limit": 100, "offset": 200}},
+    )
+    control.read.assert_called_once_with("Overview", "", "process", after=0)
+
+
+def test_archive_body_reads_bounded_chunks_and_rejects_short_file():
+    raw = b"x" * 150_000
+    body = desktop.BoundedArchiveBody(io.BytesIO(raw + b"ignored"), len(raw))
+    chunks = [body.read(1_000_000), body.read(1_000_000), body.read(1_000_000)]
+    assert max(map(len, chunks)) == 65536
+    assert b"".join(chunks) == raw and body.remaining == 0
+    assert body.read() == b""
+    short = desktop.BoundedArchiveBody(io.BytesIO(b"a"), 2)
+    assert short.read() == b"a"
+    with pytest.raises(RuntimeError, match="changed during upload"):
+        short.read()
+
+
+def test_archive_import_streams_content_length_and_checks_zip(tmp_path):
+    archive = tmp_path / "fixture.zip"
+    with zipfile.ZipFile(archive, "w") as output:
+        output.writestr("fixture.txt", b"x" * 150_000)
+    control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    client.config = {}
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b'{"success": true}'
+    seen = []
+
+    def send(method, path, body, headers):
+        assert method == "POST" and path.startswith("/api/bundle/import?")
+        assert headers["Content-Length"] == str(archive.stat().st_size)
+        assert isinstance(body, desktop.BoundedArchiveBody)
+        while chunk := body.read(8192):
+            assert len(chunk) <= 8192
+            seen.append(chunk)
+
+    connection.request.side_effect = send
+    args = {"file": str(archive), "root": str(tmp_path), "confirmed": True}
+    progress = []
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        result = desktop.transfer(control, "bundle_import", args,
+                                  progress=lambda *item: progress.append(item))
+        assert result["success"] is True
+        assert b"".join(seen) == archive.read_bytes()
+        assert progress[0] == ("upload", 0, archive.stat().st_size)
+        assert progress[-1] == ("upload", archive.stat().st_size, archive.stat().st_size)
+        connection.request.reset_mock()
+        archive.write_bytes(b"PK" + b"not a zip archive" * 3)
+        with pytest.raises(ValueError, match="Invalid ZIP"):
+            desktop.transfer(control, "bundle_import", args)
+        connection.request.assert_not_called()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_export_requires_complete_valid_archive(tmp_path, valid):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        output.writestr("fixture.txt", "test")
+    payload = buffer.getvalue() if valid else b"not a zip"
+    target = tmp_path / "export.zip"
+    control = MagicMock()
+    control._client.return_value._online.return_value = True
+    connection = MagicMock()
+    response = connection.getresponse.return_value
+    response.status = 200
+    response.getheader.side_effect = lambda key, default=None: {
+        "Content-Type": "application/zip", "Content-Length": str(len(payload)),
+        "X-Local-AI-Export-Password": "fixture-only-password",
+    }.get(key, default)
+    response.read.side_effect = [payload, b""]
+    progress = []
+    with patch.object(desktop.http.client, "HTTPConnection", return_value=connection):
+        args = {"file": str(target), "confirmed": True}
+        if valid:
+            result = desktop.transfer(control, "diagnostics_export", args,
+                                      progress=lambda *item: progress.append(item))
+            assert result["archive_password"] == "fixture-only-password"
+            assert target.read_bytes() == payload
+            assert progress[0] == ("download", 0, len(payload))
+            assert progress[-1] == ("download", len(payload), len(payload))
+            if os.name == "posix":
+                assert stat.S_IMODE(target.stat().st_mode) & 0o077 == 0
+        else:
+            with pytest.raises(RuntimeError, match="invalid ZIP"):
+                desktop.transfer(control, "diagnostics_export", args)
+            assert not target.exists()
+    connection.close.assert_called_once()
+    control._client.return_value.close.assert_called_once()
+
+
+def test_desktop_transfer_progress_stays_separate_from_bridge_json(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(desktop.sys, "stdin", SimpleNamespace(
+        buffer=io.BytesIO(b'{"op":"bundle_export","args":{}}')
+    ))
+    output = io.StringIO()
+    errors = io.StringIO()
+    monkeypatch.setattr(desktop.sys, "stdout", output)
+    monkeypatch.setattr(desktop.sys, "stderr", errors)
+    monkeypatch.setattr(desktop.sys, "argv", ["desktop.py", "--bridge"])
+
+    def dispatch(_control, _request, progress=None):
+        progress("upload", 0, 10)
+        progress("upload", 10, 10)
+        return {"success": True}
+
+    monkeypatch.setattr(desktop, "dispatch", dispatch)
+    assert desktop.main() == 0
+
+    assert json.loads(output.getvalue()) == {"ok": True, "result": {"success": True}}
+    frames = [line.removeprefix("LOCAL_AI_PROGRESS ") for line in errors.getvalue().splitlines()]
+    assert [json.loads(frame)["completed"] for frame in frames] == [0, 10]
+
+
+def test_task_page_uses_server_filters_and_exact_continuation(tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+
+    control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    page = {"success": True, "tasks": [{"task_id": "task_a"}],
+            "offset": 50, "limit": 25, "next_offset": 51, "has_more": True,
+            "query_truncated": True}
+    client.get.return_value = page
+    result = desktop.dispatch(control, {"op": "task_page", "args": {
+        "root": str(tmp_path), "status": "waiting", "query": "a & b",
+        "limit": 25, "offset": 50,
+    }})
+    assert result == page
+    query = parse_qs(urlsplit(client.get.call_args.args[0]).query)
+    assert query["status"] == ["waiting"]
+    assert query["query"] == ["a & b"]
+    assert query["limit"] == ["25"] and query["offset"] == ["50"]
+    assert query["root"] == [str(tmp_path.resolve())]
+    client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("patch_fields", [{"status": "unknown"}, {"limit": True}, {"limit": 1000}])
+def test_invalid_task_filters_rejected_before_transport(tmp_path, patch_fields):
+    control = MagicMock()
+    with pytest.raises(ValueError):
+        desktop.dispatch(control, {"op": "task_page", "args": {
+            "root": str(tmp_path), **patch_fields,
+        }})
+    control._client.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_page", [{"next_offset": -1}, {"next_offset": True},
+    {"has_more": "true"}, {"limit": 25}, {"offset": 1}])
+def test_task_page_rejects_invalid_server_cursor(tmp_path, bad_page):
+    control = MagicMock()
+    client = control._client.return_value
+    client._online.return_value = True
+    client.get.return_value = {"success": True, "tasks": [], "offset": 0,
+                               "limit": 100, "next_offset": 0, "has_more": False, **bad_page}
+    with pytest.raises(RuntimeError, match="Malformed task page"):
+        desktop.dispatch(control, {"op": "task_page", "args": {"root": str(tmp_path)}})
+    client.close.assert_called_once()
+
+
+def test_memory_find_filters_do_not_include_mutation_fields(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post") as post:
+        desktop.dispatch(control, {"op": "memory_find", "args": {
+            "root": str(tmp_path), "scope": "repository", "key": "exact",
+            "query": "query", "status": "quarantined", "limit": 25,
+            "reason": "unused", "record_id": "unused", "value": "unused",
+        }})
+        post.assert_called_once_with(control, "/api/agent-state/memory", {
+            "root": str(tmp_path.resolve()), "scope": "repository", "action": "find",
+            "key": "exact", "query": "query", "status": "quarantined", "limit": 25,
+        })
+
+
+@pytest.mark.parametrize("fields", [{"status": "wrong"}, {"limit": True}, {"limit": 1000}])
+def test_memory_filter_rejects_invalid_values(tmp_path, fields):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(MagicMock(), {"op": "memory_find", "args": {
+                "root": str(tmp_path), **fields,
+            }})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("op", ["memory_get", "memory_quarantine"])
+def test_memory_exact_response_identity_is_required(tmp_path, op):
+    args = {"root": str(tmp_path), "scope": "repository", "record_id": "rec_a",
+            "reason": "bad evidence", "confirmed": True}
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={
+        "success": True, "record": {"record_id": "rec_other", "scope": "repository", "status": "quarantined"},
+    }) as post:
+        with pytest.raises(RuntimeError, match="not confirmed"):
+            desktop.dispatch(control, {"op": op, "args": args})
+        payload = {"root": str(tmp_path.resolve()), "scope": "repository",
+                   "record_id": "rec_a", "action": "get" if op == "memory_get" else "quarantine"}
+        if op == "memory_quarantine":
+            payload["reason"] = "bad evidence"
+        post.assert_called_once_with(control, "/api/agent-state/memory", payload)
+
+
+@pytest.mark.parametrize("fields", [{"confirmed": False}, {"reason": ""},
+    {"scope": "worktree", "worktree_id": "worktree-a"}])
+def test_memory_quarantine_requires_confirmed_authorized_scope_and_reason(tmp_path, fields):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(MagicMock(), {"op": "memory_quarantine", "args": {
+                "root": str(tmp_path), "scope": "repository", "record_id": "rec_a",
+                "reason": "review", "confirmed": True, **fields,
+            }})
+        post.assert_not_called()
+
+
+def test_checked_desktop_post_uses_fixed_route_and_local_owner_marker(monkeypatch):
+    sent = {}
+
+    class Response:
+        status = 200
+
+        @staticmethod
+        def read(limit):
+            assert limit == 1_000_001
+            return b'{"success":true}'
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            sent.update(host=host, port=port, timeout=timeout)
+
+        def request(self, method, route, body, headers):
+            sent.update(method=method, route=route, body=body, headers=headers)
+
+        @staticmethod
+        def getresponse():
+            return Response()
+
+        def close(self):
+            sent["connection_closed"] = True
+
+    monkeypatch.setattr(desktop.http.client, "HTTPConnection", Connection)
+    client = MagicMock()
+    client._online.return_value = True
+    client._http_port = 32100
+    client.agent = "desktop-test"
+    control = MagicMock()
+    control._client.return_value = client
+    assert desktop.checked_desktop_post(
+        control, "/api/repo/knowledge/manage", {"action": "preview_incident"},
+    ) == {"success": True}
+    assert sent["host"] == "127.0.0.1" and sent["port"] == 32100
+    assert sent["method"] == "POST" and sent["route"] == "/api/repo/knowledge/manage"
+    assert sent["headers"]["X-LocalAI-Client"] == "desktop"
+    assert sent["headers"]["X-LocalAI-Agent"] == "desktop-test"
+    assert sent["connection_closed"] is True
+    client.close.assert_called_once()
+
+
+def test_incident_record_preview_uses_versioned_knowledge_contract(tmp_path, monkeypatch):
+    posted = {}
+
+    def fake_post(control, route, payload):
+        posted.update(route=route, payload=payload)
+        return {"success": True, "preview": True}
+
+    monkeypatch.setattr(desktop, "checked_desktop_post", fake_post, raising=False)
+    incident = {
+        "operation_class": "command", "error_class": "RuntimeError",
+        "redacted_message": "Build failed because the configured path was missing",
+        "root_cause": "The project path was not configured.",
+        "verified_fix": "Set the project path and rerun the command.",
+        "resolved": True, "confidence": 0.9,
+    }
+    result = desktop.dispatch(desktop.HubControl(), {
+        "op": "incident_record_preview", "args": {"root": str(tmp_path), "incident": incident},
+    })
+    assert result["preview"] is True
+    assert posted["route"] == "/api/repo/knowledge/manage"
+    assert posted["payload"] == {
+        "action": "preview_incident", "root": str(tmp_path.resolve()), "incident": incident,
+    }
+
+
+def test_incident_record_save_binds_preview_digest_revision_and_consent(tmp_path, monkeypatch):
+    posted = {}
+    monkeypatch.setattr(
+        desktop, "checked_desktop_post",
+        lambda control, route, payload: posted.update(route=route, payload=payload) or {"success": True},
+    )
+    incident = {
+        "operation_class": "command", "error_class": "RuntimeError",
+        "redacted_message": "Build failed because the configured path was missing",
+        "root_cause": "The project path was not configured.",
+        "verified_fix": "Set the project path and rerun the command.",
+        "resolved": True, "confidence": 0.9,
+    }
+    result = desktop.dispatch(desktop.HubControl(), {
+        "op": "incident_record_save", "args": {
+            "root": str(tmp_path), "incident": incident,
+            "expected_revision": "a" * 64, "preview_digest": "b" * 64,
+            "operation_id": "incident_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "confirmed": True,
+        },
+    })
+    assert result["success"] is True
+    assert posted["payload"] == {
+        "action": "save_incident", "root": str(tmp_path.resolve()), "incident": incident,
+        "expected_revision": "a" * 64, "preview_digest": "b" * 64,
+        "operation_id": "incident_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "apply": True,
+    }
+
+
+@pytest.mark.parametrize("change", [
+    {"operation_class": "dashboard"},
+    {"resolved": True},
+    {"confidence": True},
+    {"unscoped_write": True},
+])
+def test_incident_record_preview_rejects_invalid_fields_before_transport(tmp_path, change):
+    with patch.object(desktop, "checked_desktop_post", create=True) as post:
+        incident = {
+            "operation_class": "command", "error_class": "RuntimeError",
+            "redacted_message": "redacted failure", "root_cause": "",
+            "verified_fix": "", "resolved": False, "confidence": 0.9,
+            **change,
+        }
+        with pytest.raises(ValueError):
+            desktop.dispatch(desktop.HubControl(), {
+                "op": "incident_record_preview", "args": {"root": str(tmp_path), "incident": incident},
+            })
+        post.assert_not_called()
+
+
+def test_incident_record_save_requires_confirmation():
+    with patch.object(desktop, "checked_desktop_post", create=True) as post:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(desktop.HubControl(), {
+                "op": "incident_record_save", "args": {"root": ".", "confirmed": False},
+            })
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["", "unresolved", "resolved", "ignored"])
+def test_incident_list_is_root_scoped_and_bounded(tmp_path, status):
+    control = MagicMock()
+    incidents = [
+        {"incident_id": "open", "resolved": False},
+        {"incident_id": "fixed", "resolved": True},
+        {"incident_id": "ignored", "resolved": False, "ignored": True},
+    ]
+    with patch.object(desktop, "checked_post", return_value={"success": True, "incidents": incidents}) as post:
+        result = desktop.dispatch(control, {"op": "incident_list", "args": {
+            "root": str(tmp_path), "status": status, "limit": 25,
+        }})
+    expected = {
+        "": ["open", "fixed", "ignored"],
+        "unresolved": ["open", "ignored"],
+        "resolved": ["fixed"],
+        "ignored": ["ignored"],
+    }[status]
+    assert [row["incident_id"] for row in result["incidents"]] == expected
+    assert result["negative_knowledge"] == result["incidents"]
+    post.assert_called_once_with(control, "/api/agent-state/incidents", {
+        "root": str(tmp_path.resolve()), "action": "inventory", "limit": 25,
+    })
+
+
+def test_incident_find_does_not_send_mutation_fields(tmp_path):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True, "incidents": []}) as post:
+        desktop.dispatch(control, {"op": "incident_find", "args": {
+            "root": str(tmp_path), "query": "prior failure", "limit": 50,
+            "cause": "unused", "fix": "unused", "status": "ignored",
+        }})
+        post.assert_called_once_with(control, "/api/agent-state/incidents", {
+            "root": str(tmp_path.resolve()), "action": "find", "query": "prior failure", "limit": 50,
+        })
+
+
+def test_incident_record_legacy_operation_is_removed():
+    with pytest.raises(ValueError, match="Unsupported desktop operation"):
+        desktop.dispatch(MagicMock(), {"op": "incident", "args": {}})
+
+
+def test_model_configuration_view_uses_redacted_settings_endpoint():
+    assert desktop.VIEWS["Model configuration"] == "/api/config"
+
+
+def test_project_config_update_requires_confirmation_and_sends_revision(tmp_path):
+    control = MagicMock()
+    result = {"success": True, "changed": True, "revision": "a" * 64}
+    with patch.object(desktop, "checked_post", return_value=result) as post:
+        assert desktop.dispatch(control, {"op": "project_config_update", "args": {
+            "root": str(tmp_path), "expected_revision": "missing",
+            "patch": {"model_profile": "high", "skip_phases": ["rag"],
+                      "custom_extensions": {"text": [".md"], "binary": []},
+                      "file_limits": {"max_file_size_bytes": 1024},
+                      "entry_points": ["src/main.py"], "pinned_context": ["docs/start.md"]}, "confirmed": True,
+        }}) == result
+    post.assert_called_once_with(control, "/api/project/config", {
+        "root": str(tmp_path.resolve()), "expected_revision": "missing",
+        "patch": {"model_profile": "high", "skip_phases": ["rag"],
+                  "custom_extensions": {"text": [".md"], "binary": []},
+                  "file_limits": {"max_file_size_bytes": 1024},
+                  "entry_points": ["src/main.py"], "pinned_context": ["docs/start.md"]}, "confirmed": True,
+    })
+
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Explicit confirmation required"):
+            desktop.dispatch(control, {"op": "project_config_update", "args": {
+                "root": str(tmp_path), "expected_revision": "missing",
+                "patch": {"model_profile": "high"},
+            }})
+    post.assert_not_called()
+
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Invalid project config patch"):
+            desktop.dispatch(control, {"op": "project_config_update", "args": {
+                "root": str(tmp_path), "expected_revision": "missing",
+                "patch": {"commands": {"test": "arbitrary command"}},
+                "confirmed": True,
+            }})
+    post.assert_not_called()
+
+
+def test_task_create_sends_canonical_goal_contract_and_requires_receipt(tmp_path):
+    control = MagicMock()
+    response = {"success": True, "task": {"task_id": "task_a", "status": "planned"}}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        assert desktop.dispatch(control, {"op": "task_create", "args": {
+            "root": str(tmp_path), "goal": "Goal", "criteria": "first\nsecond",
+            "description": "description", "scope": "branch", "risk": "critical",
+            "constraints": "stay local", "non_goals": "unrelated work",
+            "slo": '{"latency_ms": 100}', "confirmed": True,
+        }}) == response
+        post.assert_called_once_with(control, "/api/agent-state/tasks", {
+            "root": str(tmp_path.resolve()), "action": "create", "contract": {
+                "goal": "Goal", "acceptance_criteria": ["first", "second"],
+                "description": "description", "scope": "branch", "risk_profile": "critical",
+                "constraints": ["stay local"], "non_goals": ["unrelated work"],
+                "slo_profile": {"latency_ms": 100},
+            },
+        })
+
+
+@pytest.mark.parametrize("invalid", [{"scope": "system"}, {"risk": "unknown"}, {"slo": "[]"},
+    {"slo": "not JSON"}, {"constraints": []}, {"non_goals": 123}, {"confirmed": False}])
+def test_task_create_invalid_contract_never_reaches_server(tmp_path, invalid):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(MagicMock(), {"op": "task_create", "args": {
+                "root": str(tmp_path), "goal": "Goal", "confirmed": True, **invalid,
+            }})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("task", [None, {"task_id": "wrong", "status": "waiting"},
+    {"task_id": "task_a", "status": "completed"}])
+def test_task_transition_requires_exact_task_and_target_status(tmp_path, task):
+    with patch.object(desktop, "checked_post", return_value={"success": True, "task": task}):
+        with pytest.raises(RuntimeError, match="not confirmed|unexpected status"):
+            desktop.dispatch(MagicMock(), {"op": "task", "args": {
+                "root": str(tmp_path), "id": "task_a", "action": "transition",
+                "status": "waiting", "reason": "waiting for input", "confirmed": True,
+            }})
+
+
+@pytest.mark.parametrize(("op", "action", "route", "id_key"), [
+    ("async_job", "status", "/api/async-jobs", "job_id"),
+    ("async_job", "result", "/api/async-jobs", "job_id"),
+    ("async_job", "cancel", "/api/async-jobs", "job_id"),
+    ("work_order", "status", "/api/work-orders", "work_id"),
+    ("work_order", "get", "/api/work-orders", "work_id"),
+    ("work_order", "cancel", "/api/work-orders", "work_id"),
+    ("work_order", "continue", "/api/work-orders", "work_id"),
+])
+def test_workflow_controls_use_exact_supported_lifecycle_routes(op, action, route, id_key):
+    control = MagicMock()
+    response = {"success": True, "state": "active"}
+    args = {"id": "exact-work-id", "action": action, "confirmed": True}
+    if action == "continue":
+        args["answer"] = "provide missing detail"
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        assert desktop.dispatch(control, {"op": op, "args": args}) == response
+    payload = {"action": action, id_key: "exact-work-id"}
+    if action == "continue":
+        payload["answer"] = "provide missing detail"
+    post.assert_called_once_with(control, route, payload)
+
+
+@pytest.mark.parametrize(("op", "action"), [
+    ("async_job", "cancel"), ("work_order", "cancel"), ("work_order", "continue"),
+])
+def test_workflow_mutations_require_explicit_confirmation(op, action):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Explicit confirmation required"):
+            desktop.dispatch(MagicMock(), {"op": op, "args": {
+                "id": "exact-work-id", "action": action, "answer": "continue",
+            }})
+        post.assert_not_called()
+
+
+def test_async_job_safe_retry_uses_selected_root_and_requires_confirmation(tmp_path):
+    control = MagicMock()
+    root = str(tmp_path.resolve())
+    response = {"success": True, "job_id": "retry-job"}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        assert desktop.dispatch(control, {"op": "async_job", "args": {
+            "id": "failed-job", "action": "retry", "root": root, "confirmed": True,
+        }}) == response
+    post.assert_called_once_with(control, "/api/async-jobs", {
+        "action": "retry", "job_id": "failed-job", "root": root, "confirmed": True,
+    })
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Explicit confirmation required"):
+            desktop.dispatch(control, {"op": "async_job", "args": {
+                "id": "failed-job", "action": "retry", "root": root,
+            }})
+        post.assert_not_called()
+
+
+def test_work_order_inventory_uses_exact_root_and_page_contract(tmp_path):
+    control = MagicMock()
+    response = {"success": True, "work_orders": [], "has_more": False, "next_offset": None, "total": 0}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "work_order", "args": {
+            "action": "inventory", "root": str(tmp_path), "status": "queued",
+            "limit": 25, "offset": 50, "sort": "updated_at", "descending": False,
+        }})
+    assert result == response
+    post.assert_called_once_with(control, "/api/work-orders", {
+        "action": "inventory", "root": str(tmp_path.resolve()), "status": "queued",
+        "limit": 25, "offset": 50, "sort": "updated_at", "descending": False,
+    })
+
+
+def test_async_job_inventory_uses_exact_root_and_filter_contract(tmp_path):
+    control = MagicMock()
+    response = {"success": True, "async_jobs": [], "has_more": False, "next_offset": None, "total": 0}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "async_job", "args": {
+            "action": "inventory", "root": str(tmp_path), "state": "failed",
+            "job_action": "reason", "since_seconds": 86400, "limit": 25,
+            "offset": 50, "sort": "updated_at", "descending": False,
+        }})
+    assert result == response
+    post.assert_called_once_with(control, "/api/async-jobs", {
+        "action": "inventory", "root": str(tmp_path.resolve()), "state": "failed",
+        "job_action": "reason", "since_seconds": 86400, "limit": 25,
+        "offset": 50, "sort": "updated_at", "descending": False,
+    })
+
+
+def test_recovery_journal_inventory_uses_metadata_only_contract():
+    control = MagicMock()
+    response = {"success": True, "requests": [], "has_more": False, "next_offset": None, "total": 0}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "recovery_journal_inventory", "args": {
+            "state": "failed", "journal_action": "write", "since_seconds": 86400,
+            "limit": 50, "offset": 25, "sort": "updated_at", "descending": False,
+        }})
+    assert result == response
+    post.assert_called_once_with(control, "/api/recovery-journal", {
+        "action": "inventory", "state": "failed", "journal_action": "write",
+        "since_seconds": 86400, "limit": 50, "offset": 25,
+        "sort": "updated_at", "descending": False,
+    })
+
+
+def test_task_contract_revision_uses_current_cas_revision_and_checks_response(tmp_path):
+    control = MagicMock()
+    updated = {"success": True, "task": {
+        "task_id": "task_a", "status": "active", "checkpoint": {"state_data": {"contract_revision": 5}},
+    }}
+    with patch.object(desktop, "checked_post", return_value=updated) as post:
+        assert desktop.dispatch(control, {"op": "task", "args": {
+            "root": str(tmp_path), "id": "task_a", "action": "revise",
+            "expected_revision": 4,
+            "contract": {"goal": "Updated goal", "description": "Updated description",
+                "acceptance_criteria": ["one", "two"], "scope": "repository",
+                "risk_profile": "high", "non_goals": ["out of scope"],
+                "constraints": ["stay local"], "slo_profile": {"max_runtime_seconds": 30}},
+            "context": {"session_id": "session-2"},
+            "reason": "requirements clarified", "confirmed": True,
+        }}) == updated
+    assert post.call_args_list == [
+        call(control, "/api/agent-state/tasks", {
+            "root": str(tmp_path.resolve()), "action": "revise", "task_id": "task_a",
+            "contract": {"goal": "Updated goal", "description": "Updated description",
+                "acceptance_criteria": ["one", "two"], "scope": "repository",
+                "risk_profile": "high", "non_goals": ["out of scope"],
+                "constraints": ["stay local"], "slo_profile": {"max_runtime_seconds": 30}},
+            "context": {"session_id": "session-2"}, "reason": "requirements clarified",
+            "expected_revision": 4,
+        }),
+    ]
+
+
+def test_plan_metadata_patch_is_exact_and_does_not_claim_completion():
+    assert desktop.plan_text_patch({
+        "lifecycle": "paused", "default_target_ref": "", "accountable_role": "reviewer",
+    }, task=False) == {"lifecycle": "paused", "default_target_ref": None, "accountable_role": "reviewer"}
+    for field, value in (("lifecycle", "completed"), ("lifecycle", "archived"),
+                         ("default_target_ref", "master"), ("accountable_role", "")):
+        with pytest.raises(ValueError):
+            desktop.plan_text_patch({field: value}, task=False)
+
+
+def test_task_dependency_patch_is_exact_and_bounded():
+    dependency = {"plan_id": "plan_1", "task_id": "task_2"}
+    assert desktop.plan_text_patch({
+        "depends_on_json": json.dumps([dependency]), "kind": "analysis",
+        "work_phase": "verification", "order": "42",
+    }, task=True) == {"depends_on": [dependency], "kind": "analysis",
+                      "work_phase": "verification", "order": 42}
+    assert desktop.plan_text_patch({"depends_on_json": "[]"}, task=True) == {"depends_on": []}
+    for value in (None, "{}", "[1]", json.dumps([dependency, dependency]),
+                  json.dumps([{"plan_id": "other", "task_id": "task_2"}]),
+                  json.dumps([{**dependency, "unexpected": True}]), "a" * 50001):
+        with pytest.raises(ValueError):
+            desktop.plan_text_patch({"depends_on_json": value}, task=True)
+    for field, value in (("kind", "unknown"), ("work_phase", "done"), ("order", "-1"),
+                         ("order", "1000000001"), ("accountable_role", "")):
+        with pytest.raises(ValueError):
+            desktop.plan_text_patch({field: value}, task=True)
+
+
+def test_plan_binding_uses_exact_persisted_session_and_revision(tmp_path):
+    args = {"root": str(tmp_path), "id": "plan_1", "task_id": "task_card",
+            "execution_id": "task_execution", "revision": "reviewed-rev", "confirmed": True}
+    root = str(tmp_path.resolve())
+    task = {"success": True, "task": {"task_id": "task_execution", "context": {"session_id": "session-1"}}}
+    receipt = {"success": True, "task_id": "task_execution", "plan_id": "plan_1",
+               "plan_task_id": "task_card", "session_id": "session-1", "file_revision": "next-rev"}
+    with patch.object(desktop, "checked_post", side_effect=[task, receipt]) as post:
+        assert desktop.dispatch(MagicMock(), {"op": "plan_bind_task", "args": args}) == receipt
+        assert post.call_args_list[0].args[1:] == (
+            "/api/agent-state/tasks", {"root": root, "action": "get", "task_id": "task_execution"})
+        assert post.call_args_list[1].args[1:] == (
+            "/api/coord/plan_bind_task", {"root": root, "task_id": "task_execution", "plan_id": "plan_1",
+                                         "plan_task_id": "task_card", "expected_revision": "reviewed-rev",
+                                         "session_id": "session-1"})
+    with patch.object(desktop, "checked_post", return_value={"success": True, "task": {
+        "task_id": "task_execution", "context": {"session_id": ""}}}) as post:
+        with pytest.raises(ValueError, match="persisted session"):
+            desktop.dispatch(MagicMock(), {"op": "plan_bind_task", "args": args})
+        assert post.call_count == 1
+    with patch.object(desktop, "checked_post", side_effect=[task, {**receipt, "task_id": "other"}]):
+        with pytest.raises(RuntimeError, match="receipt incomplete"):
+            desktop.dispatch(MagicMock(), {"op": "plan_bind_task", "args": args})
+
+
+@pytest.mark.parametrize("session", [None, 1, " padded", "bad\x00id", "x" * 201])
+def test_task_create_rejects_invalid_session_before_transport(tmp_path, session):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="session ID"):
+            desktop.dispatch(MagicMock(), {"op": "task_create", "args": {
+                "root": str(tmp_path), "goal": "Task", "session_id": session, "confirmed": True}})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["", "https://example.com/model", "../model", "/local/model", "a//b", "model:", "a b"])
+def test_model_management_rejects_invalid_identifier_before_transport(name):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(control, {"op": "model_manage", "args": {
+                "action": "pull", "model": name, "confirmed": True}})
+        control.read.assert_not_called()
+        post.assert_not_called()
+
+
+def test_model_pull_requires_confirmation_enabled_backend_and_exact_receipt():
+    control = MagicMock()
+    args = {"action": "pull", "model": "qwen:7b", "confirmed": True}
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(control, {"op": "model_manage", "args": {**args, "confirmed": False}})
+        control.read.return_value = {"config": {"ollama": {"enabled": False}}}
+        with pytest.raises(RuntimeError, match="disabled"):
+            desktop.dispatch(control, {"op": "model_manage", "args": args})
+        post.assert_not_called()
+        control.read.return_value = {"config": {"ollama": {"enabled": True}}}
+        post.return_value = {"success": True, "pulled": "qwen:7b"}
+        assert desktop.dispatch(control, {"op": "model_manage", "args": args}) == post.return_value
+        post.assert_called_once_with(control, "/api/models/manage",
+                                     {"action": "pull", "model": "qwen:7b"}, timeout=630.0)
+        post.return_value = {"success": True, "pulled": "other"}
+        with pytest.raises(RuntimeError, match="receipt incomplete"):
+            desktop.dispatch(control, {"op": "model_manage", "args": args})
+
+
+@pytest.mark.parametrize("rows,known", [
+    ([{"name": "qwen:7b-large", "running": False}], True),
+    ([{"name": "qwen:7b", "running": True}], True),
+    ([{"name": "qwen:7b", "running": None}], False),
+    ([{"name": "qwen:7b", "running": False}], False),
+    ([{"name": "qwen:7b", "running": False}] * 2, True),
+])
+def test_model_delete_fails_closed_on_missing_ambiguous_or_resident_model(rows, known):
+    control = MagicMock()
+    control.read.side_effect = [{"config": {"ollama": {"enabled": True}}},
+                               {"models": rows, "running_status_available": known}]
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(RuntimeError, match="verified non-resident"):
+            desktop.dispatch(control, {"op": "model_manage", "args": {
+                "action": "delete", "model": "qwen:7b", "confirmed": True}})
+        post.assert_not_called()
+
+
+def test_model_delete_checks_fresh_exact_inventory_and_receipt():
+    control = MagicMock()
+    control.read.side_effect = [{"config": {"ollama": {"enabled": True}}},
+                               {"models": [{"name": "qwen:7b", "running": False}],
+                                "running_status_available": True}]
+    with patch.object(desktop, "checked_post", return_value={"success": True, "deleted": "qwen:7b"}) as post:
+        result = desktop.dispatch(control, {"op": "model_manage", "args": {
+            "action": "delete", "model": "qwen:7b", "confirmed": True}})
+        assert result["deleted"] == "qwen:7b"
+        post.assert_called_once_with(control, "/api/models/manage",
+                                     {"action": "delete", "model": "qwen:7b"}, timeout=30.0)
+
+
+def test_hardware_benchmark_requires_confirmation_and_bounded_inputs():
+    control = MagicMock()
+    args = {"model": "qwen:7b", "prompt": "def add(a, b):", "num_tokens": 40,
+            "context_tokens": 8192, "confirmed": True}
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(control, {"op": "benchmark_run", "args": {**args, "confirmed": False}})
+        with pytest.raises(ValueError, match="context_tokens"):
+            desktop.dispatch(control, {"op": "benchmark_run", "args": {**args, "context_tokens": 2048}})
+        post.assert_not_called()
+        result = desktop.dispatch(control, {"op": "benchmark_run", "args": args})
+    assert result["success"] is True
+    post.assert_called_once_with(control, "/api/benchmark/run", {
+        "model": "qwen:7b", "prompt": "def add(a, b):", "num_tokens": 40,
+        "context_tokens": 8192,
+    }, timeout=900.0)
+
+
+@pytest.mark.parametrize("operation,args,route,payload,timeout", [
+    ("eval_suite", {"suite_name": "default", "model": "qwen:7b"},
+     "/api/task/eval_suite", {"suite_name": "default", "model": "qwen:7b"}, 900.0),
+    ("prompt_eval", {"template": "Hello {name}", "variables_json": '{"name":"Ada"}'},
+     "/api/task/prompt_eval", {"template": "Hello {name}", "variables": {"name": "Ada"}}, 60.0),
+    ("eval_drift", {"suite_name": "default"},
+     "/api/task/eval_drift", {"suite_name": "default"}, 900.0),
+])
+def test_evaluation_operations_are_explicit_and_use_canonical_routes(operation, args, route, payload, timeout):
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(control, {"op": operation, "args": {**args, "confirmed": False}})
+        post.assert_not_called()
+        assert desktop.dispatch(control, {"op": operation, "args": {**args, "confirmed": True}}) == {"success": True}
+    post.assert_called_once_with(control, route, payload, timeout=timeout)
+
+
+@pytest.mark.parametrize("variables", ["[]", '{"nested": {}}', '{"value": NaN}'])
+def test_prompt_evaluation_rejects_non_scalar_variables_before_transport(variables):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="variables"):
+            desktop.dispatch(MagicMock(), {"op": "prompt_eval", "args": {
+                "template": "Hello", "variables_json": variables, "confirmed": True,
+            }})
+        post.assert_not_called()
+
+
+def test_evaluation_report_is_explicit_and_bounded():
+    control = MagicMock()
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        for days in (True, 0, 366, "30"):
+            with pytest.raises(ValueError, match="days"):
+                desktop.dispatch(control, {"op": "evaluation_report", "args": {"days": days}})
+        post.assert_not_called()
+        assert desktop.dispatch(control, {"op": "evaluation_report", "args": {"days": 30}}) == {"success": True}
+    post.assert_called_once_with(control, "/api/evaluation", {"action": "report", "days": 30})
+
+
+def test_evaluation_record_requires_exact_confirmed_receipt():
+    control = MagicMock()
+    args = {"task_id": "task-123", "cohort": "hub_on", "quality_pass": True,
+            "test_pass": False, "duration_ms": 250, "confirmed": True}
+    with patch.object(desktop, "checked_post", return_value={
+        "success": True, "task_id": "task-123", "cohort": "hub_on",
+    }) as post:
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(control, {"op": "evaluation_record", "args": {**args, "confirmed": False}})
+        post.assert_not_called()
+        result = desktop.dispatch(control, {"op": "evaluation_record", "args": args})
+    assert result["success"] is True
+    post.assert_called_once_with(control, "/api/evaluation", {
+        "action": "record", "task_id": "task-123", "cohort": "hub_on",
+        "quality_pass": True, "test_pass": False, "duration_ms": 250,
+    })
+
+
+def _instruction_fixture(tmp_path):
+    from local_ai_hub.caveman_instructions import stage_instruction
+
+    root = tmp_path / "repository"
+    root.mkdir()
+    source = root / "AGENTS.md"
+    original = "# Rules\nValidate before committing. Validate before committing.\n"
+    candidate = "# Rules\nValidate before committing.\n"
+    source.write_bytes(original.encode("utf-8"))
+    state = tmp_path / "state"
+    stage = state / "caveman-staging"
+    staged = stage_instruction(source, stage, lambda _text: candidate,
+                               lambda _a, _b: {"equivalent": True, "missing": [],
+                                               "weakened": [], "changed": [], "uncertain": []})
+    assert staged.candidate is not None
+    return root, source, state, staged, original, candidate
+
+
+def test_instruction_manifest_review_apply_restore_is_exact_and_no_inference(tmp_path):
+    from local_ai_hub import caveman_instructions
+    root, source, state, staged, original, candidate = _instruction_fixture(tmp_path)
+    assert staged.candidate is not None
+    manifest = staged.candidate.parent / "manifest.json"
+    control = MagicMock()
+    args = {"root": str(root), "manifest": str(manifest)}
+    with patch("local_ai_hub.config.load_config", return_value={"server": {"state_dir": str(state)}}), \
+         patch.object(caveman_instructions, "compress_with_caveman") as compress, \
+         patch.object(caveman_instructions, "review_instruction_semantics") as review:
+        inspected = desktop.dispatch(control, {"op": "instruction_manifest", "args": args})
+        assert inspected["original"] == original and inspected["candidate"] == candidate
+        assert inspected["status"] == "staged"
+        digest = inspected["manifest_sha256"]
+        assert source.read_bytes() == original.encode("utf-8")
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(control, {"op": "instruction_manifest", "args": {**args, "action": "apply"}})
+        with pytest.raises(ValueError, match="digest changed"):
+            desktop.dispatch(control, {"op": "instruction_manifest", "args": {
+                **args, "action": "apply", "manifest_sha256": "0" * 64, "confirmed": True}})
+        applied = desktop.dispatch(control, {"op": "instruction_manifest", "args": {
+            **args, "action": "apply", "manifest_sha256": digest, "confirmed": True}})
+        assert applied["status"] == "applied" and source.read_bytes() == candidate.encode("utf-8")
+        assert "candidate" not in applied
+        restored = desktop.dispatch(control, {"op": "instruction_manifest", "args": {
+            **args, "action": "restore", "manifest_sha256": digest, "confirmed": True}})
+        assert restored["status"] == "staged" and source.read_bytes() == original.encode("utf-8")
+        compress.assert_not_called()
+        review.assert_not_called()
+        control._client.assert_not_called()
+
+
+def test_instruction_manifest_uses_explicit_staging_directory(tmp_path):
+    from local_ai_hub.caveman_instructions import stage_instruction
+
+    root, source, state, _staged, _original, _candidate = _instruction_fixture(tmp_path)
+    stage = tmp_path / "custom-stage"
+    stage.mkdir()
+    staged = stage_instruction(
+        source, stage, lambda _text: "# Rules\nValidate before committing.\n",
+        lambda _a, _b: {"equivalent": True, "missing": [], "weakened": [], "changed": [], "uncertain": []},
+    )
+    assert staged.candidate is not None
+    control = MagicMock()
+    with patch("local_ai_hub.config.load_config", return_value={"server": {"state_dir": str(state)}}):
+        result = desktop.dispatch(control, {"op": "instruction_manifest", "args": {
+            "root": str(root), "manifest": str(staged.candidate.parent / "manifest.json"),
+            "staging_dir": str(stage),
+        }})
+        assert result["status"] == "staged"
+        with pytest.raises(ValueError, match="existing staging directory"):
+            desktop.dispatch(control, {"op": "instruction_manifest", "args": {
+                "root": str(root), "manifest": str(staged.candidate.parent / "manifest.json"),
+                "staging_dir": str(tmp_path / "missing-stage"),
+            }})
+
+
+def test_instruction_manifest_rejects_foreign_scope_and_modified_candidate(tmp_path):
+    from local_ai_hub.caveman_instructions import reviewed_instruction_manifest
+    root, source, state, staged, original, _candidate = _instruction_fixture(tmp_path)
+    assert staged.candidate is not None
+    manifest = staged.candidate.parent / "manifest.json"
+    stage = state / "caveman-staging"
+    inspected = reviewed_instruction_manifest(manifest, repository_root=root, stage_root=stage)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    with pytest.raises(ValueError, match="authorized repository"):
+        reviewed_instruction_manifest(manifest, repository_root=foreign, stage_root=stage)
+    source.write_bytes(b"Edited by another process")
+    changed = reviewed_instruction_manifest(manifest, repository_root=root, stage_root=stage)
+    assert changed["status"] == "source_changed"
+    with pytest.raises(ValueError, match="source changed"):
+        reviewed_instruction_manifest(manifest, repository_root=root, stage_root=stage,
+                                      action="apply", expected_digest=inspected["manifest_sha256"])
+    source.write_bytes(original.encode("utf-8"))
+    staged.candidate.write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="contents changed"):
+        reviewed_instruction_manifest(manifest, repository_root=root, stage_root=stage)
+    assert source.read_bytes() == original.encode("utf-8")
+
+
+def _encoded_image(format_name="PNG", size=(1, 1), color=(255, 0, 0)):
+    from io import BytesIO
+    from PIL import Image
+
+    output = BytesIO()
+    Image.new("RGB", size, color).save(output, format=format_name)
+    return output.getvalue()
+
+
+def _png_with_declared_dimensions(width, height):
+    import struct
+    import zlib
+
+    raw = bytearray(_encoded_image())
+    raw[16:24] = struct.pack(">II", width, height)
+    raw[29:33] = struct.pack(">I", zlib.crc32(raw[12:29]) & 0xFFFFFFFF)
+    return bytes(raw)
+
+
+def test_vision_inspection_is_local_and_binds_exact_uploaded_bytes(tmp_path):
+    import hashlib
+    import base64
+
+    image = tmp_path / "image.png"
+    raw = _encoded_image()
+    image.write_bytes(raw)
+    control = MagicMock()
+    args = {"file": str(image), "prompt": "Describe"}
+    with patch.object(desktop, "checked_post") as post:
+        receipt = desktop.dispatch(control, {"op": "vision_inspect", "args": args})
+        assert receipt == {"success": True, "file": str(image),
+                           "image_sha256": hashlib.sha256(raw).hexdigest(),
+                           "mime": "image/png", "size_bytes": len(raw),
+                           "width": 1, "height": 1}
+        post.assert_not_called()
+        with pytest.raises(ValueError, match="confirmation"):
+            desktop.dispatch(control, {"op": "vision_review", "args": {
+                **args, "image_sha256": receipt["image_sha256"]}})
+        with pytest.raises(ValueError, match="not inspected"):
+            desktop.dispatch(control, {"op": "vision_review", "args": {
+                **args, "confirmed": True}})
+        image.write_bytes(_encoded_image(color=(0, 0, 255)))
+        with pytest.raises(ValueError, match="Image changed"):
+            desktop.dispatch(control, {"op": "vision_review", "args": {
+                **args, "image_sha256": receipt["image_sha256"], "confirmed": True}})
+        post.assert_not_called()
+        image.write_bytes(raw)
+        desktop.dispatch(control, {"op": "vision_review", "args": {
+            **args, "image_sha256": receipt["image_sha256"], "confirmed": True}})
+        post.assert_called_once_with(control, "/api/vision/review", {
+            "prompt": "Describe", "source": "upload",
+            "image": "data:image/png;base64," + base64.b64encode(raw).decode("ascii")}, timeout=360.0)
+
+
+def test_vision_inspection_rejects_empty_unsupported_and_magic_only_images(tmp_path):
+    invalid_images = {
+        "empty.png": b"",
+        "fake.png": b"\x89PNG\r\n\x1a\nnot a PNG",
+        "animated.gif": _encoded_image("GIF"),
+    }
+    with patch.object(desktop, "checked_post") as post:
+        for name, raw in invalid_images.items():
+            image = tmp_path / name
+            image.write_bytes(raw)
+            with pytest.raises(ValueError, match="valid PNG or JPEG"):
+                desktop.dispatch(MagicMock(), {"op": "vision_inspect", "args": {"file": str(image)}})
+        post.assert_not_called()
+
+
+def test_vision_inspection_rejects_corrupt_and_oversized_images(tmp_path):
+    corrupt = tmp_path / "truncated.png"
+    corrupt.write_bytes(_encoded_image()[:-8])
+    oversized = tmp_path / "oversized.png"
+    oversized.write_bytes(_png_with_declared_dimensions(5000, 4000))
+    with patch.object(desktop, "checked_post") as post:
+        for image in (corrupt, oversized):
+            with pytest.raises(ValueError):
+                desktop.dispatch(MagicMock(), {"op": "vision_inspect", "args": {"file": str(image)}})
+        post.assert_not_called()
+
+
+def test_vision_inspection_accepts_decodable_jpeg(tmp_path):
+    image = tmp_path / "image.jpg"
+    image.write_bytes(_encoded_image("JPEG", size=(2, 3)))
+    result = desktop.dispatch(MagicMock(), {"op": "vision_inspect", "args": {"file": str(image)}})
+    assert result["mime"] == "image/jpeg"
+    assert (result["width"], result["height"]) == (2, 3)
+
+
+def test_vision_inspection_rejects_large_file_without_contacting_hub(tmp_path):
+    image = tmp_path / "large.png"
+    with image.open("wb") as target:
+        target.truncate(8 * 1024 * 1024 + 1)
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="8 MiB"):
+            desktop.dispatch(MagicMock(), {"op": "vision_inspect", "args": {"file": str(image)}})
+        post.assert_not_called()

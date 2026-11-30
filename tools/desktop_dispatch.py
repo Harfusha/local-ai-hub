@@ -1,0 +1,261 @@
+"""Named operation dispatch for the native desktop bridge."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client as http
+import json
+import os
+import stat
+import uuid
+from pathlib import Path
+from typing import Any
+
+
+def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) -> Any:
+    """No caller-supplied route, executable, shell, or arbitrary action payload."""
+    op = request.get("op")
+    args = request.get("args", {})
+    if not isinstance(args, dict):
+        raise ValueError("args must be an object")
+
+    if op in {"model_manage", "compare", "benchmark_run", "eval_suite", "eval_drift",
+              "prompt_eval", "evaluation_report", "evaluation_record"}:
+        from tools.desktop_dispatch_models import dispatch_models
+
+        return dispatch_models(bridge, control, op, args)
+
+    if op in {"project", "memory_find", "memory_get", "memory_quarantine", "task_gate",
+              "endpoint_reset", "task", "task_create", "memory_record", "memory_delete",
+              "plan_create", "global_preprocess", "feature", "incident_record_preview",
+              "incident_record_save", "incident_list", "incident_find", "telemetry",
+              "config_reset", "instruction_manifest"}:
+        from tools.desktop_dispatch_state import dispatch_state
+
+        return dispatch_state(bridge, control, op, args)
+
+    if op in {"session_briefing", "plan_bind_task", "plan_update", "plan_archive",
+              "plan_task_create", "plan_task_edit", "plan_task_move", "plan_task_delete",
+              "lease_release", "semaphore_acquire", "semaphore_release", "worktree_prune",
+              "worktree_release", "plans", "plan_board", "plan_detail", "plan_validate",
+              "worktrees", "project_config", "project_config_update", "semaphores"}:
+        from tools.desktop_dispatch_coordination import dispatch_coordination
+
+        return dispatch_coordination(bridge, control, op, args)
+
+    if op in {"timeline_page", "log_tail", "trace_page", "task_page", "event_page", "event_stream",
+              "trace_detail", "trace_content", "trace_metrics", "trace_export"}:
+        from tools.desktop_dispatch_activity import dispatch_activity
+
+        return dispatch_activity(bridge, control, op, args, progress)
+
+    if op in {"operator_catalog", "operator_run"}:
+        from tools.desktop_operator import build_argv, catalog
+        if op == "operator_catalog":
+            return catalog()
+        argv, spec = build_argv(args)
+        return control._cli(argv, timeout=spec.timeout, structured=True)
+    if op in {"bundle_import", "bundle_export", "diagnostics_export"}:
+        return bridge.transfer(control, op, args, progress)
+    if op == "doctor":
+        result = bridge.checked_post(control, "/api/doctor", {}, timeout=120.0)
+        if result.get("success") is not True or not isinstance(result.get("checks"), list):
+            raise RuntimeError("Invalid diagnostics report")
+        return result
+    if op in {"update_status", "update_check", "update_install"}:
+        # Native-only fixed local route, with a server-side loopback/non-browser guard.
+        if op != "update_status" and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        body = None
+        if op == "update_check":
+            body = {"action": "check"}
+        if op == "update_install":
+            body = {"action": "install", "version": bridge.text_field(args, "version", 50),
+                    "revision": bridge.text_field(args, "revision", 40), "confirm_restart": True}
+        client = control._client()
+        connection = None
+        try:
+            if not client._online(timeout=2.0):
+                raise RuntimeError("Hub is not reachable.")
+            connection = http.client.HTTPConnection("127.0.0.1", client._http_port, timeout=30)
+            headers = {"X-LocalAI-Client": "desktop", "Content-Type": "application/json",
+                       "X-LocalAI-Agent": client.agent, "X-LocalAI-Request-ID": "req_" + uuid.uuid4().hex[:12]}
+            connection.request("GET" if body is None else "POST", "/api/updates",
+                               None if body is None else json.dumps(body).encode(), headers)
+            response = connection.getresponse()
+            raw = response.read(1_000_001)
+            if len(raw) > 1_000_000:
+                raise RuntimeError("Update response too large")
+            result = json.loads(raw)
+            if response.status not in {200, 202} or result.get("success") is not True:
+                raise RuntimeError(str(result.get("error") or "Update operation not confirmed"))
+            return result
+        finally:
+            if connection is not None:
+                connection.close()
+            client.close()
+    if op in {"vision_inspect", "vision_review"}:
+        if op == "vision_review" and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        selected = bridge.text_field(args, "file", 4096)
+        file = Path(selected).expanduser()
+        if not file.is_file():
+            raise ValueError("Choose an existing PNG or JPEG of at most 8 MiB")
+        # Check the opened descriptor, not only the path. Nonblocking open on
+        # POSIX avoids hanging if a regular file is replaced by a FIFO.
+        fd = os.open(file, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > bridge.MAX_VISION_IMAGE_BYTES:
+                raise ValueError("Choose an existing PNG or JPEG of at most 8 MiB")
+            raw = source.read(bridge.MAX_VISION_IMAGE_BYTES + 1)
+        if len(raw) > bridge.MAX_VISION_IMAGE_BYTES:
+            raise ValueError("Image exceeds 8 MiB")
+        mime, width, height = bridge.validate_vision_image(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        if op == "vision_inspect":
+            # Local-only receipt: no image bytes or inference.
+            return {"success": True, "file": selected, "image_sha256": digest,
+                    "mime": mime, "size_bytes": len(raw), "width": width, "height": height}
+        prompt = bridge.text_field(args, "prompt", 12000)
+        if args.get("image_sha256") != digest:
+            raise ValueError("Image changed or was not inspected; inspect the file again")
+        image = "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
+        return bridge.checked_post(control, "/api/vision/review", {"prompt": prompt, "source": "upload",
+                            "image": image}, timeout=360.0)
+    if op in {"async_job", "work_order"}:
+        action = bridge.text_field(args, "action", 20)
+        if op == "work_order" and action == "inventory":
+            status = args.get("status", "")
+            limit = args.get("limit", 50)
+            offset = args.get("offset", 0)
+            sort = args.get("sort", "created_at")
+            descending = args.get("descending", True)
+            if (not isinstance(status, str) or len(status) > 32 or status != status.strip()
+                    or "\x00" in status):
+                raise ValueError("Invalid work-order status filter")
+            if type(limit) is not int or limit not in (25, 50, 100):
+                raise ValueError("Invalid work-order inventory limit")
+            if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+                raise ValueError("Invalid work-order inventory offset")
+            if not isinstance(sort, str) or sort not in {"created_at", "updated_at", "state"} or type(descending) is not bool:
+                raise ValueError("Invalid work-order inventory sort")
+            return bridge.checked_post(control, "/api/work-orders", {
+                "action": "inventory", "root": bridge.explicit_root(args.get("root")),
+                "status": status, "limit": limit, "offset": offset, "sort": sort, "descending": descending,
+            })
+        if op == "async_job" and action == "inventory":
+            state = args.get("state", "")
+            job_action = args.get("job_action", "")
+            since_seconds = args.get("since_seconds", 0)
+            limit = args.get("limit", 50)
+            offset = args.get("offset", 0)
+            sort = args.get("sort", "created_at")
+            descending = args.get("descending", True)
+            if (not isinstance(state, str) or len(state) > 32 or state != state.strip()
+                    or "\x00" in state):
+                raise ValueError("Invalid async-job state filter")
+            if (not isinstance(job_action, str) or len(job_action) > 32 or job_action != job_action.strip()
+                    or "\x00" in job_action):
+                raise ValueError("Invalid async-job action filter")
+            if type(since_seconds) is not int or since_seconds not in (0, 3600, 86400, 604800, 2592000):
+                raise ValueError("Invalid async-job time filter")
+            if type(limit) is not int or limit not in (25, 50, 100):
+                raise ValueError("Invalid async-job inventory limit")
+            if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+                raise ValueError("Invalid async-job inventory offset")
+            if (not isinstance(sort, str) or sort not in {"created_at", "updated_at", "state", "action"}
+                    or type(descending) is not bool):
+                raise ValueError("Invalid async-job inventory sort")
+            return bridge.checked_post(control, "/api/async-jobs", {
+                "action": "inventory", "root": bridge.explicit_root(args.get("root")),
+                "state": state, "job_action": job_action, "since_seconds": since_seconds,
+                "limit": limit, "offset": offset, "sort": sort, "descending": descending,
+            })
+        if action not in ({"status", "result", "cancel", "retry"} if op == "async_job" else {"status", "get", "cancel", "continue"}):
+            raise ValueError("Unsupported work action")
+        if action in {"cancel", "continue", "retry"} and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        payload = {"action": action, "job_id" if op == "async_job" else "work_id": bridge.text_field(args, "id", 200)}
+        if action == "continue":
+            payload["answer"] = bridge.text_field(args, "answer", 12000)
+        if action == "retry":
+            payload.update(root=bridge.explicit_root(args.get("root")), confirmed=True)
+        return bridge.checked_post(control, "/api/async-jobs" if op == "async_job" else "/api/work-orders", payload)
+    if op == "recovery_journal_inventory":
+        state = args.get("state", "")
+        journal_action = args.get("journal_action", "")
+        since_seconds = args.get("since_seconds", 0)
+        limit = args.get("limit", 50)
+        offset = args.get("offset", 0)
+        sort = args.get("sort", "updated_at")
+        descending = args.get("descending", True)
+        if (not isinstance(state, str) or state not in {"", "running", "done", "failed", "abandoned"}
+                or not isinstance(journal_action, str) or len(journal_action) > 128
+                or journal_action != journal_action.strip() or "\x00" in journal_action):
+            raise ValueError("Invalid recovery journal filter")
+        if type(since_seconds) is not int or since_seconds not in (0, 3600, 86400, 604800, 2592000):
+            raise ValueError("Invalid recovery journal time filter")
+        if type(limit) is not int or limit not in (25, 50, 100):
+            raise ValueError("Invalid recovery journal page size")
+        if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+            raise ValueError("Invalid recovery journal offset")
+        if not isinstance(sort, str) or sort not in {"created_at", "updated_at", "state", "action"} or type(descending) is not bool:
+            raise ValueError("Invalid recovery journal sort")
+        return bridge.checked_post(control, "/api/recovery-journal", {
+            "action": "inventory", "state": state, "journal_action": journal_action,
+            "since_seconds": since_seconds, "limit": limit, "offset": offset,
+            "sort": sort, "descending": descending,
+        })
+    if op == "settings_batch":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        settings = args.get("settings")
+        from local_ai_hub.operator_settings_contracts import operator_settings_patch
+        if not isinstance(settings, dict) or not settings or len(settings) > 20:
+            raise ValueError("Choose 1–20 settings")
+        if "telemetry.mode" in settings:
+            raise ValueError("Live telemetry mode uses its separate control")
+        operator_settings_patch(settings)
+        revision = bridge.text_field(args, "expected_revision", 64)
+        if len(revision) != 64 or any(char not in "0123456789abcdef" for char in revision):
+            raise ValueError("Reload settings before saving")
+        return bridge.checked_post(control, "/api/config/update", {"action": "update", "settings": settings,
+                            "expected_revision": revision})
+    if op == "setting":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        key = bridge.text_field(args, "key", 100)
+        value = args.get("value")
+        from local_ai_hub.operator_settings_contracts import operator_settings_patch
+        operator_settings_patch({key: value})
+        revision = bridge.text_field(args, "expected_revision", 64)
+        if len(revision) != 64 or any(char not in "0123456789abcdef" for char in revision):
+            raise ValueError("Reload settings before saving")
+        return bridge.checked_post(control, "/api/config/update", {"action": "update", "settings": {key: value},
+                            "expected_revision": revision})
+    if op == "probe":
+        return {"online": control.online()}
+    if op == "read":
+        view = bridge.text_field(args, "view", 100)
+        page_args = (
+            {key: args[key] for key in ("limit", "offset") if key in args}
+            if view == "Search workspaces"
+            else {}
+        )
+        return control.read(view, args.get("root", ""), args.get("period", "process"),
+                            after=args.get("after", 0), **page_args)
+    if op == "lifecycle":
+        action = bridge.text_field(args, "action", 20)
+        if action != "start" and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        return control.lifecycle(action)
+    if op == "mode":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        return control.mode(bridge.text_field(args, "mode", 20))
+    if op == "maintenance":
+        if args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
+        return control.maintenance(bridge.text_field(args, "action", 100))
+    raise ValueError("Unsupported desktop operation")

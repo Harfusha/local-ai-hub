@@ -1138,7 +1138,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "output_path": {"type": "string", "default": "training_dataset.jsonl"},
             "min_receipts": {"type": "integer", "default": 1},
             "laya_operation": {"type": ["object", "null"], "default": None,
-                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset remains for supervised candidate lifecycle; task_id is required only where that workflow needs a real Agent OS task."},
+                "description": "Explicit Laya operation. laya_decision supports taskless request advisory operations with repository-scoped verified evidence and server-derived baseline. curate_dataset uses the state_dir candidate lifecycle: candidate creation requires canonical task/session identity and authorized evidence provenance from an actual runtime callback; per-example consent receipts are not required. Candidate capture uses a bounded atomic write. task_id is required for candidate creation and other workflows needing a real Agent OS task. Repo-root Laya JSONL import is retired."},
             "session_id": {"type": "string", "default": "", "maxLength": 256},
             "question_id": {"type": "string", "default": "", "maxLength": 80},
             "question": {"type": "string", "default": "", "maxLength": 16_384},
@@ -2115,7 +2115,11 @@ def _cached_operation_parameters_schema(
             properties.update(deepcopy(conditional_properties))
 
     if tool == "local_ai_repo":
+<<<<<<< HEAD
         properties["phase"] = {"type": "string", "enum": list(REPO_PHASES)}
+=======
+        properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
+>>>>>>> origin/feat/native-desktop-hub
         for field in ("max_tokens", "token_budget"):
             properties[field].update(minimum=0, maximum=100000)
         properties["steps"] = {
@@ -2231,6 +2235,20 @@ def _cached_operation_parameters_schema(
             },
         })
     if tool == "local_ai_repo" and "context" in available_actions:
+<<<<<<< HEAD
+=======
+        parameters.setdefault("allOf", []).append({
+            "if": {
+                "properties": {
+                    selector_field: {"const": "context"},
+                    "guarded": {"const": True},
+                },
+                "required": [selector_field, "guarded"],
+            },
+            "then": {"required": ["task_id"]},
+        })
+    if tool == "local_ai_artifact":
+>>>>>>> origin/feat/native-desktop-hub
         parameters.setdefault("allOf", []).append({
             "if": {
                 "properties": {
@@ -2634,6 +2652,13 @@ def validate_operation_arguments(
             nested_error = _validate_nested_schema(arguments[field], nested_schema, field, action)
             if nested_error:
                 return nested_error
+<<<<<<< HEAD
+=======
+    if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
+        max_chars = arguments["max_chars"]
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
+            return "max_chars must be an integer from 512 to 12000 for action='source'"
+>>>>>>> origin/feat/native-desktop-hub
     if tool == "local_ai_coord" and action == "task_create":
         task_contract = arguments.get("contract")
         if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
@@ -2653,7 +2678,8 @@ def validate_operation_arguments(
             return f"{field} is required for action='{action}'"
 
     for field, value in arguments.items():
-        non_finite_path = _non_finite_number_path(value, field)
+        # Pipeline steps are validated individually to preserve per-step results.
+        non_finite_path = None if tool == "local_ai_repo" and action == "pipeline" and field == "steps" else _non_finite_number_path(value, field)
         if non_finite_path is not None:
             return f"{non_finite_path} must be finite for action='{action}'"
         schema = properties.get(field) if isinstance(properties, dict) else None

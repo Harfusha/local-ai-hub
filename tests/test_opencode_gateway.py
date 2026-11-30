@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+<<<<<<< HEAD
 import socket
 import threading
+=======
+>>>>>>> origin/feat/native-desktop-hub
 import tomllib
 from pathlib import Path
 
@@ -129,8 +132,8 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
 ):
     from types import SimpleNamespace
 
+    from local_ai_hub import http_server
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
-    from local_ai_hub.http_server_proxy import services_module
     from local_ai_hub.services import LocalAIServices
 
     root = str(tmp_path.resolve())
@@ -164,7 +167,7 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
         submit=lambda model, *, execute, **_kwargs: (service.scheduled_models.append(model), execute())[1],
     )
     app = SimpleNamespace(config=config, runtime=service.runtime, services=service)
-    monkeypatch.setattr(services_module, "APP", app)
+    monkeypatch.setattr(http_server, "APP", app)
 
     class Handler(HTTPPostRoutesMixin):
         response = None
@@ -185,6 +188,7 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
     assert handler.response[0] == 200
     assert service.scheduled_models == [expected_model]
     assert routed_baselines == (["gemma4:12b-128k"] if requested_model == "auto" else [])
+<<<<<<< HEAD
 
 
 def test_opencode_gateway_rejects_uninstalled_local_model_without_dispatch(monkeypatch):
@@ -408,16 +412,27 @@ def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_re
 
     assert result["message"]["content"] == "fresh model response"
     assert observed == {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 1}
+=======
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):
     from local_ai_hub import http_server
     from local_ai_hub.http_server_proxy import services_module
 
+    original = http_server.APP
     sentinel = object()
-    monkeypatch.setattr(services_module, "APP", sentinel)
+    with monkeypatch.context() as patch:
+        # Patch the canonical owner: proxy attributes are dynamically forwarded,
+        # not entries in the proxy's instance dictionary that pytest can restore.
+        patch.setattr(http_server, "APP", original)
+        services_module.APP = sentinel
 
-    assert http_server.APP is sentinel
+        assert http_server.APP is sentinel
+        assert services_module.APP is sentinel
+
+    assert http_server.APP is original
+    assert services_module.APP is original
 
 
 @pytest.mark.parametrize("payload", [

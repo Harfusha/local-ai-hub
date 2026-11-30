@@ -163,7 +163,7 @@ def test_pause_unloads_every_loaded_model_without_loading_models(
         pytest.fail(f"pause must not call {endpoint}")
 
     monkeypatch.setattr(runtime, "request", request)
-    monkeypatch.setattr(runtime, "load_model", lambda *_a, **_k: pytest.fail("pause must not load a model"))
+    monkeypatch.setattr(runtime, "prepare_model", lambda *_a, **_k: pytest.fail("pause must not prepare a model"))
     monkeypatch.setattr(runtime, "ensure_running", lambda *_a, **_k: pytest.fail("pause must not start a backend"))
 
     result = runtime.unload_configured_models(timeout_seconds=0.5)
@@ -287,7 +287,7 @@ def test_pause_reports_unload_timeout_without_loading_models(
         return {"error": "unload request timed out", "timed_out": True}
 
     monkeypatch.setattr(runtime, "request", request)
-    monkeypatch.setattr(runtime, "load_model", lambda *_a, **_k: pytest.fail("pause must not load a model"))
+    monkeypatch.setattr(runtime, "prepare_model", lambda *_a, **_k: pytest.fail("pause must not prepare a model"))
 
     result = runtime.unload_configured_models(timeout_seconds=0.2)
 

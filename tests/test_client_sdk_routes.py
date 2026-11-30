@@ -231,10 +231,11 @@ def test_http_search_finds_hinted_file_beyond_git_inventory_cap(live_client, tmp
     })
     assert result["success"] is True, result
     assert "z_target.py" in {item["path"] for item in result["results"]}
-    assert result["coverage_complete"] is False
+    assert "coverage_complete" not in result
     assert "path_hint_usage" not in result
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_telemetry_report_http_distinguishes_inference_and_all_events(live_client):
     app, client = live_client
     app.telemetry.record(event_type="inference", success=True, duration_ms=1)
@@ -249,6 +250,7 @@ def test_telemetry_report_http_distinguishes_inference_and_all_events(live_clien
     assert report["window"]["events"] >= 2
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_telemetry_report_http_preserves_unknown_phase_latency(live_client):
     app, client = live_client
     app.telemetry.record_http(action="/api/search", success=True, duration_ms=20)
@@ -755,6 +757,7 @@ def test_cancel_job_reaches_real_queue_through_sdk_handler(live_client, http_pos
     assert app.async_jobs.status(submitted["job_id"])["state"] == "cancelled"
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_get_evidence_fetches_real_store_record_through_sdk_handler(live_client, tmp_path, http_post_paths):
     import hashlib
 

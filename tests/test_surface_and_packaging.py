@@ -53,10 +53,9 @@ def test_sdist_manifest_prunes_internal_superpowers_docs_after_docs_include():
 
 def test_shipping_agent_policy_advertises_compact_workflow():
     policy = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    assert "local_ai_work" in policy
-    assert "local_ai_repo" in policy
+    assert "local-ai-orchestrator" in policy
+    assert "docs/WORKTREE_INTEGRATION.md" in policy
     assert "local_ai_coord" in policy
-    assert "local_ai_artifact" in policy
     assert "qwen2.5-coder:3b" in policy
 
 

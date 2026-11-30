@@ -1,0 +1,347 @@
+name: Native desktop
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'tools/desktop.py'
+      - 'tools/desktop_dispatch*.py'
+      - 'tools/desktop_operator.py'
+      - 'tools/desktop_smoke.py'
+      - 'tests/test_desktop_control.py'
+      - 'tests/test_desktop_cli_contract.py'
+      - 'tests/test_desktop_operator_catalog.py'
+      - 'tests/test_desktop_smoke.py'
+      - 'tests/test_desktop_http_acceptance.py'
+      - 'tests/test_dashboard_operational_surfaces.py'
+      - 'tests/test_operator_settings_contract.py'
+      - 'src/local_ai_hub/http_*.py'
+      - 'src/local_ai_hub/config.py'
+      - 'src/local_ai_hub/desktop_updates.py'
+      - 'tools/hubctl.py'
+      - 'tools/service.py'
+      - 'src/local_ai_hub/supervisor.py'
+      - 'src/local_ai_hub/shutdown.py'
+      - 'src/local_ai_hub/runtime_assets.py'
+      - 'src/local_ai_hub/endpoint_stats.py'
+      - 'tools/install_desktop.py'
+      - 'tools/config_migrations.py'
+      - 'tools/setup.py'
+      - 'tools/package_desktop.py'
+      - 'tools/desktop_sbom.py'
+      - 'tools/verify_desktop_release.py'
+      - 'src/local_ai_hub/caveman_instructions.py'
+      - 'LICENSE'
+      - 'tools/check_desktop_cutover.py'
+      - 'tools/auto_update.py'
+      - 'tests/test_desktop_install.py'
+      - 'tests/test_desktop_release.py'
+      - 'tests/test_config_migrations.py'
+      - 'tests/test_desktop_updates.py'
+      - 'tools/update_install.py'
+      - 'tools/update_transaction.py'
+      - 'tools/uninstall.py'
+      - 'tests/test_auto_update.py'
+      - 'tests/test_update_install.py'
+      - 'tests/acceptance/test_uninstall_ownership_roundtrip.py'
+      - 'tests/unit/test_uninstall_safety.py'
+      - 'tests/test_packaging_assets.py'
+      - 'tests/test_endpoint_stats_integration.py'
+      - 'pyproject.toml'
+      - 'MANIFEST.in'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      WINDOWS_SIGNING_CERTIFICATE_PFX:
+        required: false
+      WINDOWS_SIGNING_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_SIGNING_CERTIFICATE_P12:
+        required: false
+      APPLE_SIGNING_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-dependency-audit:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked --version 0.22.2
+      - run: cargo audit --file desktop/Cargo.lock
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev xvfb x11-utils xauth xdotool libgl1-mesa-dri libegl-mesa0 libvulkan1 mesa-vulkan-drivers
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Sign and verify Windows release binary
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          SIGNING_CERTIFICATE: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PFX }}
+          SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:SIGNING_CERTIFICATE -or -not $env:SIGNING_PASSWORD) { throw 'Windows release signing secrets are required.' }
+          $binary = 'target/release/local-ai-hub-desktop.exe'
+          $pfx = Join-Path $env:RUNNER_TEMP 'local-ai-hub-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERTIFICATE))
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $tool) { throw 'Windows SDK signtool.exe is unavailable.' }
+          try {
+            & $tool sign /f $pfx /p $env:SIGNING_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d 'Local AI Hub' $binary
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed.' }
+            & $tool verify /pa /all /v $binary
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed.' }
+            $signature = Get-AuthenticodeSignature $binary
+            if ($signature.Status -ne 'Valid') { throw "Authenticode status is $($signature.Status)." }
+            $receipt = [ordered]@{ format = 1; status = 'Valid'; signer = $signature.SignerCertificate.Subject; thumbprint = $signature.SignerCertificate.Thumbprint; sha256 = (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant() }
+            $receipt | ConvertTo-Json -Compress | Set-Content -NoNewline -Encoding utf8 "local-ai-hub-desktop-Windows-${env:RUNNER_ARCH}.authenticode.json"
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: Sign, notarize and verify macOS app bundle
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          SIGNING_CERTIFICATE: ${{ secrets.APPLE_SIGNING_CERTIFICATE_P12 }}
+          SIGNING_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          VERSION="$(python -c 'import sys; sys.path.insert(0, ".."); from tools.verify_desktop_release import release_version; print(release_version(sys.argv[1]))' "$GITHUB_REF_NAME")"
+          for value in "$SIGNING_CERTIFICATE" "$SIGNING_PASSWORD" "$SIGNING_IDENTITY" "$APPLE_ID" "$APPLE_APP_SPECIFIC_PASSWORD" "$APPLE_TEAM_ID"; do
+            [[ -n "$value" ]] || { echo 'Apple signing and notarization secrets are required.' >&2; exit 1; }
+          done
+          binary=target/release/local-ai-hub-desktop
+          keychain="$RUNNER_TEMP/local-ai-hub-signing.keychain-db"
+          p12="$RUNNER_TEMP/local-ai-hub-signing.p12"
+          app='Local AI Hub.app'
+          submission="$RUNNER_TEMP/local-ai-hub-notary.zip"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -f "$p12" "$submission"' EXIT
+          printf '%s' "$SIGNING_CERTIFICATE" | base64 --decode > "$p12"
+          security create-keychain -p "$SIGNING_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$SIGNING_PASSWORD" "$keychain"
+          security import "$p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$SIGNING_PASSWORD" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$binary"
+          mkdir -p "$app/Contents/MacOS"
+          cp "$binary" "$app/Contents/MacOS/local-ai-hub-desktop"
+          cat > "$app/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>local-ai-hub-desktop</string>
+            <key>CFBundleIdentifier</key><string>com.harfusha.local-ai-hub</string>
+            <key>CFBundleName</key><string>Local AI Hub</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleShortVersionString</key><string>0.0.0</string>
+            <key>CFBundleVersion</key><string>0.0.0</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+          </dict></plist>
+          PLIST
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$app/Contents/Info.plist"
+          codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" "$submission"
+          notary_json=$(xcrun notarytool submit "$submission" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait --output-format json)
+          printf '%s\n' "$notary_json" > "$RUNNER_TEMP/notary-result.json"
+          python - "$submission" "$RUNNER_TEMP/notary-result.json" "$APPLE_TEAM_ID" "$binary" <<'PY'
+          import hashlib, json, pathlib, sys
+          payload = pathlib.Path(sys.argv[1]).read_bytes()
+          result = json.loads(pathlib.Path(sys.argv[2]).read_text())
+          if result.get("status") != "Accepted" or not result.get("id"):
+              raise SystemExit("Apple notarization was not accepted")
+          with pathlib.Path(sys.argv[4]).open("rb") as stream:
+              binary_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+          pathlib.Path("notarization-receipt.json").write_text(json.dumps({"format": 1, "status": "Accepted", "submission_id": result["id"], "submitted_zip_sha256": hashlib.sha256(payload).hexdigest(), "binary_sha256": binary_sha, "team_id": sys.argv[3]}, sort_keys=True) + "\n")
+          PY
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          mkdir -p desktop
+          ditto -c -k --keepParent "$app" "desktop/local-ai-hub-desktop-macOS-${RUNNER_ARCH}.app.zip"
+          APP_ZIP="desktop/local-ai-hub-desktop-macOS-${RUNNER_ARCH}.app.zip" python - <<'PY'
+          import os, zipfile
+          with zipfile.ZipFile(os.environ["APP_ZIP"], "a", compression=zipfile.ZIP_DEFLATED) as archive:
+              archive.write("notarization-receipt.json", "notarization-receipt.json")
+          PY
+      - name: Package verified portable desktop
+        shell: bash
+        run: |
+          binary=target/release/local-ai-hub-desktop
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          cargo metadata --locked --format-version 1 > cargo-metadata.json
+          python ../tools/package_desktop.py "$binary" "local-ai-hub-desktop-${RUNNER_OS}-${RUNNER_ARCH}.zip" --revision "$GITHUB_SHA" --cargo-metadata cargo-metadata.json
+          rm cargo-metadata.json
+      - name: Generate and bind platform CycloneDX SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          binary=target/release/local-ai-hub-desktop
+          if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
+          generated="local-ai-hub-desktop_bin_${target}.cdx.json"
+          sbom="local-ai-hub-desktop-${RUNNER_OS}-${RUNNER_ARCH}.sbom.cdx.json"
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          cargo cyclonedx --manifest-path Cargo.toml --format json --describe binaries --spec-version 1.5 --target "$target" --target-in-filename
+          python ../tools/desktop_sbom.py --sbom "$generated" --binary "$binary" --cargo-lock Cargo.lock --revision "$GITHUB_SHA" --target "$target"
+          mv -- "$generated" "$sbom"
+      - name: Prepare verified Windows software OpenGL for native smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'The pinned CI Mesa runtime supports Windows X64 only.' }
+          # Third-party static LLVMpipe build; not an official Mesa binary distribution.
+          # App-local deployment: https://docs.mesa3d.org/drivers/llvmpipe.html#windows
+          # Build provenance: https://github.com/mmozeiko/build-mesa/blob/73f7cfb6d2ec725d1c036c33eba62f420f87818e/build.cmd
+          # SHA256 is the GitHub release-asset digest for asset 766799941, pinned before extraction.
+          $mesaVersion = '26.3.1'
+          $mesaSourceCommit = '73f7cfb6d2ec725d1c036c33eba62f420f87818e'
+          $assetName = "mesa-llvmpipe-x64-$mesaVersion.7z"
+          $assetUrl = "https://github.com/mmozeiko/build-mesa/releases/download/$mesaVersion/$assetName"
+          $expectedSha256 = '08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12'
+          $smokeRoot = Join-Path $env:RUNNER_TEMP 'local-ai-hub-desktop-llvmpipe'
+          if (Test-Path -LiteralPath $smokeRoot) { throw 'The Windows smoke runtime directory must be new.' }
+          New-Item -ItemType Directory -Path $smokeRoot | Out-Null
+          $archive = Join-Path $smokeRoot $assetName
+          Invoke-WebRequest -Uri $assetUrl -OutFile $archive
+          $archiveSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($archiveSha256 -cne $expectedSha256) { throw 'The pinned Mesa archive SHA256 does not match.' }
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) { throw 'The runner 7-Zip installation is unavailable.' }
+          # Extract only the static WGL runtime. Do not run vendor installers or change system DLLs.
+          & $sevenZip e $archive "-o$smokeRoot" 'opengl32.dll' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Extracting the verified Mesa runtime failed.' }
+          $openglDll = Join-Path $smokeRoot 'opengl32.dll'
+          if (-not (Test-Path -LiteralPath $openglDll -PathType Leaf)) { throw 'The verified Mesa archive did not contain opengl32.dll.' }
+          # Keep the shipped binary, portable package and SBOM separate from the CI-only runtime.
+          $releaseBinary = (Resolve-Path 'target/release/local-ai-hub-desktop.exe').Path
+          $smokeBinary = Join-Path $smokeRoot 'local-ai-hub-desktop.exe'
+          Copy-Item -LiteralPath $releaseBinary -Destination $smokeBinary
+          $binarySha256 = (Get-FileHash -LiteralPath $releaseBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-FileHash -LiteralPath $smokeBinary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $binarySha256) { throw 'The smoke binary differs from the packaged release binary.' }
+          $evidence = [ordered]@{
+            format = 1; purpose = 'CI native window acceptance'; configured_renderer = 'Mesa LLVMpipe'
+            rendering = 'software'; physical_gpu_evidence = $false; included_in_portable_package = $false
+            vendor = 'mmozeiko/build-mesa'; mesa_version = $mesaVersion; vendor_source_commit = $mesaSourceCommit
+            asset_url = $assetUrl; asset_sha256 = $archiveSha256
+            opengl32_sha256 = (Get-FileHash -LiteralPath $openglDll -Algorithm SHA256).Hash.ToLowerInvariant()
+            desktop_binary_sha256 = $binarySha256
+          }
+          $evidence | ConvertTo-Json | Set-Content -Encoding utf8 'desktop-windows-renderer.json'
+          "LOCAL_AI_DESKTOP_WINDOWS_SMOKE_BINARY=$smokeBinary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "GLUTIN_WGL_OPENGL_DLL=$openglDll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          @"
+          ### Windows native smoke: software OpenGL
+          Mesa LLVMpipe $mesaVersion is configured for the actual-window smoke on a hash-identical release binary copy.
+          Archive SHA256: $archiveSha256
+          These window and process measurements use software rendering and do not establish physical GPU performance.
+          The runtime is isolated under RUNNER_TEMP and is not included in the portable package or release SBOM.
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - name: Linux native window, idle, active and minimized measurements (Xvfb and Openbox)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openbox
+          python -m pip install -e .. psutil
+          set -o pipefail
+          for sample in 1 2 3; do
+            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' sh -c 'openbox --sm-disable >/dev/null 2>&1 & sleep 1; exec env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py "$@"' smoke target/release/local-ai-hub-desktop | tee "desktop-smoke-${sample}.json"
+            xvfb-run -a -e /dev/stderr -s '-screen 0 1280x800x24 +extension GLX' sh -c 'openbox --sm-disable >/dev/null 2>&1 & sleep 1; exec env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 python -u ../tools/desktop_smoke.py "$@"' smoke target/release/local-ai-hub-desktop --online-hub-root .. | tee "desktop-online-smoke-${sample}.json"
+          done
+      - name: Native Win32 or macOS window acceptance (offline and online, idle/active/minimized)
+        if: runner.os != 'Linux'
+        shell: bash
+        timeout-minutes: 35
+        run: |
+          python -m pip install -e .. psutil
+          binary=target/release/local-ai-hub-desktop
+          if [ "$RUNNER_OS" = Windows ]; then
+            binary="${LOCAL_AI_DESKTOP_WINDOWS_SMOKE_BINARY:?Windows software OpenGL smoke binary was not prepared}"
+          else
+            python -m pip install pyobjc-framework-Quartz pyobjc-framework-Cocoa
+          fi
+          set -o pipefail
+          for sample in 1 2 3; do
+            python -u ../tools/desktop_smoke.py "$binary" | tee "desktop-smoke-${sample}.json"
+            python -u ../tools/desktop_smoke.py "$binary" --online-hub-root .. | tee "desktop-online-smoke-${sample}.json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            desktop/target/release/local-ai-hub-desktop
+            desktop/target/release/local-ai-hub-desktop.exe
+            desktop/Cargo.lock
+            desktop/local-ai-hub-desktop-*.zip
+            desktop/local-ai-hub-desktop-*.sbom.cdx.json
+            desktop/desktop/*.app.zip
+            desktop/local-ai-hub-desktop-Windows-*.authenticode.json
+            desktop/desktop-smoke-*.json
+            desktop/desktop-online-smoke-*.json
+            desktop/desktop-windows-renderer.json
+          if-no-files-found: error
+  bridge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/check_desktop_cutover.py
+      - run: python -m pip install -e . pytest
+      - run: python -m compileall -q tools/desktop.py tests/test_desktop_control.py
+      - run: python -m pytest tests/test_desktop_control.py tests/test_desktop_cli_contract.py tests/test_desktop_operator_catalog.py tests/test_desktop_smoke.py tests/test_desktop_http_acceptance.py tests/test_dashboard_operational_surfaces.py::test_retired_dashboard_and_update_routes_have_no_compatibility_handler tests/test_packaging_assets.py tests/test_desktop_updates.py tests/test_operator_settings_contract.py tests/test_desktop_install.py tests/test_config_migrations.py tests/test_endpoint_stats_integration.py tests/test_auto_update.py tests/test_update_install.py tests/acceptance/test_uninstall_ownership_roundtrip.py tests/unit/test_uninstall_safety.py -q
+      - name: Real isolated supervisor lifecycle (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          LOCAL_AI_RUN_DESKTOP_LIFECYCLE_SMOKE: '1'
+        run: |
+          python -m pip install psutil
+          python -m pytest -q tests/test_desktop_http_acceptance.py::test_desktop_supervisor_lifecycle

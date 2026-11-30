@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import inspect
 import sqlite3
+import time
 from contextlib import closing
 
 import pytest
 
 from local_ai_hub.resilience import RecoveryJournal, _IncompatibleRecoveryJournalSchema
+from local_ai_hub import http_server
 
 
 def test_request_journal_api_rejects_retired_partition_arguments() -> None:
@@ -45,6 +47,72 @@ def test_request_id_conflicts_on_action_or_payload_and_replays_completion(tmp_pa
         assert replay["response"] == {"ok": True}
     finally:
         journal.close()
+
+
+def test_request_journal_inventory_filters_pages_and_hides_retained_responses(tmp_path) -> None:
+    journal = RecoveryJournal(tmp_path)
+    try:
+        journal.begin("request-1", action="write", payload={"private": "request body"})
+        journal.finish("request-1", False, "bounded failure detail", status_code=500, response={"private": "result"})
+        journal.begin("request-2", action="read", payload={"query": "status"})
+        journal.finish("request-2", True, "", status_code=200, response={"ok": True})
+        journal.close()
+        with closing(journal._connect()) as con:
+            con.execute("UPDATE requests SET created_at=?,updated_at=? WHERE request_id='request-1'", (time.time() - 3600, time.time() - 3600))
+            con.execute("UPDATE requests SET created_at=?,updated_at=? WHERE request_id='request-2'", (time.time() - 1800, time.time() - 1800))
+            con.commit()
+
+        page = journal.inventory(limit=1, offset=0, sort="created_at", descending=False)
+        next_page = journal.inventory(limit=1, offset=1, sort="created_at", descending=False)
+        failed = journal.inventory(state="failed", action="write", since_seconds=86400)
+
+        assert page["total"] == 2
+        assert page["has_more"] is True
+        assert page["next_offset"] == 1
+        assert page["requests"][0]["request_id"] == "request-1"
+        assert next_page["requests"][0]["request_id"] == "request-2"
+        assert failed["total"] == 1
+        assert failed["requests"][0]["status_code"] == 500
+        assert failed["requests"][0]["detail"] == "bounded failure detail"
+        assert "response" not in failed["requests"][0]
+        assert "payload" not in failed["requests"][0]
+    finally:
+        journal.close()
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"state": "conflict"},
+    {"since_seconds": True},
+    {"limit": 0},
+    {"offset": -1},
+    {"sort": []},
+    {"descending": 1},
+])
+def test_request_journal_inventory_rejects_invalid_filters(tmp_path, kwargs) -> None:
+    journal = RecoveryJournal(tmp_path)
+    try:
+        with pytest.raises((TypeError, ValueError)):
+            journal.inventory(**kwargs)
+    finally:
+        journal.close()
+
+
+def test_recovery_journal_http_payload_is_closed_and_bounded() -> None:
+    valid = {
+        "action": "inventory", "state": "failed", "journal_action": "write",
+        "since_seconds": 86400, "limit": 50, "offset": 25,
+        "sort": "updated_at", "descending": True,
+    }
+    http_server.Handler._validate_payload("/api/recovery-journal", valid)
+    for invalid in (
+        {**valid, "action": "status"},
+        {**valid, "unexpected": "request body"},
+        {**valid, "journal_action": "write" * 33},
+        {**valid, "limit": True},
+        {**valid, "sort": ["updated_at"]},
+    ):
+        with pytest.raises(http_server.RequestBodyError):
+            http_server.Handler._validate_payload("/api/recovery-journal", invalid)
 
 
 def test_legacy_request_schema_is_rejected_read_only(tmp_path) -> None:

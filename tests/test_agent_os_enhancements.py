@@ -20,6 +20,14 @@ from local_ai_hub import http_server
 
 
 def _init_test_repo(root: Path) -> str:
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "72a8a1ce-295c-48c9-bd85-198ce98c93f5",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     (root / ".test-marker").write_text("single-owner fixture\n", encoding="utf-8")
     (root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n', encoding="utf-8"
@@ -27,7 +35,7 @@ def _init_test_repo(root: Path) -> str:
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "Hub test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True)
-    subprocess.run(["git", "add", ".test-marker", ".local-ai.toml"], cwd=root, check=True)
+    subprocess.run(["git", "add", ".test-marker", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize fixture repository"], cwd=root, check=True)
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
@@ -190,11 +198,14 @@ def test_memory_store_query_search(tmp_path: Path):
     assert res2[0].key == "auth_token_pattern"
 
 
-def test_http_server_flat_payload_fallbacks(tmp_path: Path):
+def test_http_agent_state_uses_canonical_task_and_rejects_legacy_memory_write(tmp_path: Path):
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(f"""
+[local_ai_hub]
+config_schema_version = 1
+
 [server]
 bind = "127.0.0.1"
 port = 11498
@@ -262,14 +273,14 @@ allowed_roots = ["{tmp_path.as_posix()}"]
                 "action": "create",
                 "task_id": "budget-too-small",
                 "contract": {"goal": "Budget preflight"},
-                "response_budget_tokens": 1,
+                "response_budget_tokens": 128,
             },
         )
         assert budget_status == 413
         assert budget_error["error_code"] == "response_budget_too_small"
         assert budget_error["mutation_applied"] is False
         assert budget_error["operation_not_started"] is True
-        assert budget_error["response_budget"]["required_tokens"] > 1
+        assert budget_error["response_budget"]["required_tokens"] > 128
         missing_status, missing_task = post_json_status(
             "/api/agent-state/tasks", {"action": "get", "task_id": "budget-too-small"}
         )
@@ -292,8 +303,8 @@ allowed_roots = ["{tmp_path.as_posix()}"]
         assert r2["success"] is True
         assert r2["task"]["checkpoint"]["phase"] == "validation"
 
-        # 3. Flat memory_record
-        r3 = post_json(
+        # 3. Retired repository memory writes fail closed; Knowledge is canonical.
+        memory_status, memory_error = post_json_status(
             "/api/agent-state/memory",
             {
                 "action": "record",
@@ -304,17 +315,9 @@ allowed_roots = ["{tmp_path.as_posix()}"]
                 "provenance": {"root": str(tmp_path)},
             },
         )
-        assert r3["success"] is True
-        assert r3["record"]["key"] == "flat_k"
-        assert r3["record"]["provenance"]["root"] == str(tmp_path)
+        assert memory_status == 409
+        assert memory_error["error"] == "repository memory must be published through /api/repo/knowledge/manage"
 
-        # 4. Memory find with query
-        r4 = post_json(
-            "/api/agent-state/memory",
-            {"action": "find", "query": "flat_v", "root": str(tmp_path)},
-        )
-        assert r4["success"] is True
-        assert [record["key"] for record in r4["records"]] == ["flat_k"]
     finally:
         server.shutdown()
         server.server_close()

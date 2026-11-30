@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from local_ai_hub import ollama as ollama_module
+from local_ai_hub import ollama_benchmark
 from local_ai_hub.ollama import ModelPreparationCancelled, OllamaRuntime
 from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.tiered_ollama import TieredOllamaRuntime
@@ -699,7 +700,7 @@ def test_t12_cancel_timer_starts_after_scheduler_dispatch(monkeypatch) -> None:
 
     threading_probe = SimpleNamespace(**vars(threading))
     threading_probe.Timer = track_timer
-    monkeypatch.setattr(ollama_module, "threading", threading_probe)
+    monkeypatch.setattr(ollama_benchmark, "threading", threading_probe)
 
     def request_interruptible(endpoint, payload, should_stop, *, timeout=None, deadline=None):
         while not should_stop():

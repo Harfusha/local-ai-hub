@@ -26,6 +26,18 @@ class RAGWorkspaceMixin:
             ).fetchall()
         return [{"workspace": r[0], "chunks": r[1], "files": r[2]} for r in rows]
 
+    def list_workspaces_page(self, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+        with closing(self._connect()) as con:
+            total = con.execute("SELECT COUNT(DISTINCT workspace) FROM chunks").fetchone()[0]
+            rows = con.execute(
+                """SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks
+                   WHERE workspace IN (
+                       SELECT DISTINCT workspace FROM chunks ORDER BY workspace LIMIT ? OFFSET ?
+                   ) GROUP BY workspace ORDER BY workspace""",
+                (limit, offset),
+            ).fetchall()
+        return ([{"workspace": r[0], "chunks": r[1], "files": r[2]} for r in rows], total)
+
     def workspace_stats(self, workspaces: list[str]) -> dict[str, dict[str, int]]:
         """Return persisted file, chunk, and metadata coverage for workspaces."""
         selected = list(dict.fromkeys(str(workspace) for workspace in workspaces if str(workspace)))

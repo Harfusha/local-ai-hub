@@ -820,6 +820,48 @@ class RecoveryJournal:
             "writer_in_flight": writer_in_flight,
         }
 
+    def inventory(self, *, state: str = "", action: str = "", since_seconds: int = 0,
+                  limit: int = 50, offset: int = 0, sort: str = "updated_at", descending: bool = True) -> dict[str, Any]:
+        if not isinstance(state, str) or state not in {"", "running", "done", "failed", "abandoned"}:
+            raise ValueError("invalid recovery journal state")
+        if not isinstance(action, str) or len(action) > 128 or action != action.strip() or "\x00" in action:
+            raise ValueError("invalid recovery journal action")
+        if type(since_seconds) is not int or since_seconds not in (0, 3600, 86400, 604800, 2592000):
+            raise ValueError("invalid recovery journal time filter")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
+            raise ValueError("offset must be a non-negative 32-bit integer")
+        if not isinstance(sort, str) or sort not in {"created_at", "updated_at", "state", "action"} or type(descending) is not bool:
+            raise ValueError("invalid recovery journal sort")
+        order = "DESC" if descending else "ASC"
+        clauses: list[str] = []
+        parameters: list[Any] = []
+        if state:
+            clauses.append("state=?")
+            parameters.append(state)
+        if action:
+            clauses.append("action=?")
+            parameters.append(action)
+        if since_seconds:
+            clauses.append("created_at>=?")
+            parameters.append(time.time() - since_seconds)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with closing(self._connect()) as con:
+            total = int(con.execute("SELECT COUNT(*) FROM requests" + where, parameters).fetchone()[0])
+            rows = con.execute(
+                f"SELECT request_id,action,state,created_at,updated_at,status_code,detail FROM requests{where} ORDER BY {sort} {order}, request_id {order} LIMIT ? OFFSET ?",
+                (*parameters, limit, offset),
+            ).fetchall()
+        requests = [
+            {"request_id": r[0], "action": r[1], "state": r[2], "created_at": r[3], "updated_at": r[4],
+             "status_code": int(r[5]), "detail": r[6]}
+            for r in rows
+        ]
+        next_offset = offset + len(requests) if offset + len(requests) < total else None
+        return {"success": True, "requests": requests, "total": total, "offset": offset, "limit": limit,
+                "has_more": next_offset is not None, "next_offset": next_offset}
+
 
 class LatencyWindow:
     """Bounded rolling latency/failure window for adaptive decisions."""

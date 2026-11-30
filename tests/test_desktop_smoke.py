@@ -1,0 +1,181 @@
+"""Regression tests for native desktop display acceptance."""
+
+import ctypes
+import threading
+import pytest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from tools import desktop_smoke
+
+
+def test_linux_window_id_matches_xwininfo_tree_entry():
+    tree = '0x50d (the root window) (has no name)\n  0x200003 "Local AI Hub": ("local-ai-hub-desktop" "local-ai-hub-desktop") 1200x760+0+0  +0+0\n'
+
+    parser = getattr(desktop_smoke, "_linux_window_id", None)
+
+    assert callable(parser)
+    assert parser(tree) == "0x200003"
+
+
+def test_windows_handle_comparison_uses_numeric_handle_values():
+    matcher = getattr(desktop_smoke, "_same_windows_handle", None)
+
+    assert callable(matcher)
+    assert matcher(ctypes.c_void_p(0x1234), ctypes.c_void_p(0x1234))
+    assert not matcher(ctypes.c_void_p(0x1234), ctypes.c_void_p(0x5678))
+
+
+def test_windows_f5_input_releases_the_same_key_it_presses():
+    events = desktop_smoke._windows_f5_inputs()
+
+    assert len(events) == 2
+    assert [event.ki.wVk for event in events] == [0x74, 0x74]
+    assert [event.ki.dwFlags for event in events] == [0, 0x0002]
+    assert ctypes.sizeof(events[0]) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+
+
+def test_windows_smoke_sends_f5_through_win32_input(monkeypatch):
+    user32 = SimpleNamespace(SendInput=Mock(return_value=2))
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: user32, raising=False)
+    monkeypatch.setattr(ctypes, "set_last_error", lambda _value: None, raising=False)
+
+    desktop_smoke._send_refresh_key(SimpleNamespace(pid=123))
+
+    count, events, size = user32.SendInput.call_args.args
+    assert count == 2
+    assert [event.ki.dwFlags for event in events] == [0, 0x0002]
+    assert size == ctypes.sizeof(events[0])
+
+
+def test_macos_smoke_targets_f5_at_the_desktop_process(monkeypatch):
+    quartz = SimpleNamespace(
+        CGEventCreateKeyboardEvent=Mock(side_effect=("down", "up")),
+        CGEventPostToPid=Mock(),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "Quartz", quartz)
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "darwin")
+
+    desktop_smoke._send_refresh_key(SimpleNamespace(pid=123))
+
+    assert quartz.CGEventCreateKeyboardEvent.call_args_list[0].args == (None, 0x60, True)
+    assert quartz.CGEventCreateKeyboardEvent.call_args_list[1].args == (None, 0x60, False)
+    assert quartz.CGEventPostToPid.call_args_list[0].args == (123, "down")
+    assert quartz.CGEventPostToPid.call_args_list[1].args == (123, "up")
+
+
+def test_active_refresh_requires_observed_hub_request(monkeypatch):
+    observed = threading.Event()
+    monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: observed.set())
+
+    desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+
+    assert observed.is_set()
+
+
+def test_active_refresh_fails_when_hub_does_not_observe_refresh(monkeypatch):
+    observed = threading.Event()
+    monkeypatch.setattr(desktop_smoke, "_send_refresh_key", lambda _process: None)
+
+    with pytest.raises(RuntimeError, match="Native F5 refresh did not reach the isolated Hub"):
+        desktop_smoke._verified_refresh(object(), observed, timeout=0.01)
+
+
+def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(desktop_smoke, "time", SimpleNamespace(
+        monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+    ))
+    monkeypatch.setitem(__import__("sys").modules, "psutil", SimpleNamespace(
+        NoSuchProcess=type("NoSuchProcess", (Exception,), {}),
+        AccessDenied=type("AccessDenied", (Exception,), {}),
+    ))
+
+    class Process:
+        def poll(self):
+            return None
+
+    class Monitored:
+        def cpu_times(self):
+            return SimpleNamespace(user=1.0, system=0.5)
+
+        def memory_info(self):
+            return SimpleNamespace(rss=4096)
+
+        def children(self, recursive):
+            return []
+
+    activities = []
+    sample = desktop_smoke._sample_resources(
+        Process(), Monitored(), 0.21, activity=lambda: activities.append("refresh")
+    )
+
+    assert sample["sample_seconds"] >= 0.21
+    assert sample["rss_mean_bytes"] == 4096
+    assert sample["rss_peak_bytes"] == 4096
+    assert sample["activity_actions"] == 1
+    assert activities == ["refresh"]
+
+
+def test_windows_smoke_minimizes_and_verifies_owned_window(monkeypatch):
+    user32 = SimpleNamespace(ShowWindow=Mock(), IsIconic=Mock(return_value=1))
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: user32, raising=False)
+
+    method = desktop_smoke._minimize_window(SimpleNamespace(pid=123, poll=lambda: None), 456)
+
+    assert method == "Win32 SW_MINIMIZE"
+    user32.ShowWindow.assert_called_once_with(456, 6)
+    user32.IsIconic.assert_called_once_with(456)
+
+
+def test_macos_smoke_minimizes_with_targeted_command_m(monkeypatch):
+    quartz = SimpleNamespace(
+        CGEventCreateKeyboardEvent=Mock(side_effect=("down", "up")),
+        CGEventSetFlags=Mock(),
+        CGEventPostToPid=Mock(),
+        kCGEventFlagMaskCommand=1 << 20,
+    )
+    monkeypatch.setitem(__import__("sys").modules, "Quartz", quartz)
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "darwin")
+    monkeypatch.setattr(desktop_smoke, "_mac_window", lambda _pid: None)
+
+    method = desktop_smoke._minimize_window(SimpleNamespace(pid=123, poll=lambda: None), 456)
+
+    assert method == "macOS Command+M; window left on-screen list"
+    assert quartz.CGEventCreateKeyboardEvent.call_args_list[0].args == (None, 46, True)
+    assert quartz.CGEventCreateKeyboardEvent.call_args_list[1].args == (None, 46, False)
+    assert quartz.CGEventSetFlags.call_args_list[0].args == ("down", 1 << 20)
+    assert quartz.CGEventSetFlags.call_args_list[1].args == ("up", 1 << 20)
+    assert quartz.CGEventPostToPid.call_args_list[0].args == (123, "down")
+    assert quartz.CGEventPostToPid.call_args_list[1].args == (123, "up")
+
+
+def test_linux_smoke_minimizes_and_checks_unmapped_state(monkeypatch):
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "linux")
+    monkeypatch.setattr(desktop_smoke.subprocess, "run", Mock(side_effect=(
+        SimpleNamespace(returncode=0, stdout="", stderr=""),
+        SimpleNamespace(returncode=0, stdout="Map State: IsUnMapped", stderr=""),
+    )))
+
+    method = desktop_smoke._minimize_window(SimpleNamespace(pid=123, poll=lambda: None), "0x200003")
+
+    assert method == "X11 windowminimize; Map State: IsUnMapped"
+
+
+def test_windows_focus_failure_reports_missing_foreground(monkeypatch):
+    user32 = SimpleNamespace(
+        GetForegroundWindow=Mock(return_value=0),
+        SetForegroundWindow=Mock(return_value=0),
+    )
+    clock = iter((0.0, 0.0, 11.0))
+    monkeypatch.setattr(desktop_smoke.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: user32, raising=False)
+    monkeypatch.setattr(desktop_smoke, "time", SimpleNamespace(
+        monotonic=lambda: next(clock), sleep=Mock(),
+    ))
+
+    with pytest.raises(RuntimeError, match=r"foreground=0x0"):
+        desktop_smoke.focus_window(SimpleNamespace(poll=lambda: None), 123)

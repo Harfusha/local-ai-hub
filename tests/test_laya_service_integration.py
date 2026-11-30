@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 
 import pytest
 
-import local_ai_hub.project_config as project_config
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.services import LocalAIServices
 
@@ -106,7 +105,7 @@ def test_laya_provider_attribution_uses_stdio_provider_when_no_request_identity(
 
 
 def test_concurrent_laya_provider_attribution_stays_request_scoped(monkeypatch):
-    from local_ai_hub import http_api_auth, http_api_request, trace_context
+    from local_ai_hub import http_api_auth, http_api_request, http_server, trace_context
     from local_ai_hub.app_laya_runtime import _current_laya_provider_label
 
     requests = (
@@ -115,7 +114,7 @@ def test_concurrent_laya_provider_attribution_stays_request_scoped(monkeypatch):
         ("cursor-ide", "cursor"),
     )
     overlap = Barrier(len(requests))
-    monkeypatch.setattr(http_api_request.services_module, "APP", None)
+    monkeypatch.setattr(http_server, "APP", None)
 
     class RequestProbe(http_api_auth.HttpAuthorizationMixin, http_api_request.HttpRequestMixin):
         def __init__(self, agent_header: str):

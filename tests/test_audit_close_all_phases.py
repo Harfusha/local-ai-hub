@@ -9,7 +9,8 @@ import pytest
 
 COMPONENT_PHASES = (
     "recovery", "preprocessor", "external_tools", "work_orchestrator",
-    "async_jobs", "execution_pool", "background_gpu", "scheduler", "telemetry",
+    "async_jobs", "execution_pool", "scheduler", "embeddings", "reranker",
+    "background_gpu", "telemetry",
     "deterministic", "code_index",
 )
 CLOSE_PHASES = (
@@ -124,7 +125,7 @@ def test_app_close_does_not_duplicate_an_inflight_cleanup_owner(monkeypatch):
     )
     app._status_dependency_executor = SimpleNamespace(shutdown=lambda **_kwargs: None)
     for phase in COMPONENT_PHASES:
-        setattr(app, phase, SimpleNamespace(close=lambda: None))
+        setattr(app, phase, SimpleNamespace(close=lambda **_kwargs: None))
     app.logger = SimpleNamespace(error=lambda *_args, **_kwargs: None)
     monkeypatch.setattr(app_module, "shutdown_logging", lambda: None)
 

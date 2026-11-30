@@ -179,9 +179,9 @@ class TestSkillReferences:
 
         for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "semantic delegation is on-demand" in normalized
+            assert "required semantic second pass" in normalized
             assert "after deterministic/indexed evidence" in normalized
-            assert "never blocked by mandatory local handoffs" in normalized
+            assert "semantic output is advisory" in normalized
         assert "local_ai_status" in skill
 
     def test_references_gate_status_wording(self):
@@ -190,11 +190,12 @@ class TestSkillReferences:
         skill = generate_skill_markdown(cfg)
         policy = generate_global_policy(cfg)
 
-        for generated in (skill, refs["tools.md"], refs["workflows.md"]):
+        for generated in (skill, refs["workflows.md"]):
             normalized = generated.lower()
-            assert "semantic delegation is on-demand" in normalized
-            assert "never blocked by mandatory local handoffs" in normalized
+            assert "required semantic second pass" in normalized
+            assert "semantic output is advisory" in normalized
             assert "local_ai_status" not in generated
+        assert "for semantic task triggers and action-specific input fields" in refs["tools.md"].lower()
         assert "local_ai_status" not in policy
 
     @pytest.mark.parametrize(
@@ -210,14 +211,14 @@ class TestSkillReferences:
         for generated in (refs["tools.md"], refs["workflows.md"]):
             normalized = generated.lower()
             assert "deterministic/indexed evidence only" in normalized
-            assert "semantic delegation is on-demand" not in normalized
-            assert "local_ai_task" not in generated or "semantic delegation is on-demand" not in normalized
+            assert "required semantic second pass" not in normalized
+            assert "local_ai_task" not in generated or "required semantic second pass" not in normalized
 
     def test_references_include_semantic_handoff_in_tools_card_when_enabled(self):
         refs = generate_skill_references({"ollama": {"enabled": True}})
 
-        assert "semantic delegation is on-demand" in refs["tools.md"].lower()
-        assert "never blocked by mandatory local handoffs" in refs["tools.md"].lower()
+        assert "for semantic task triggers and action-specific input fields" in refs["tools.md"].lower()
+        assert "local_ai_task" in refs["tools.md"]
 
 
 class TestGlobalPolicyGeneration:
@@ -260,15 +261,15 @@ class TestGlobalPolicyGeneration:
         balanced = generate_skill_markdown({"features": {"search_summaries": True, "local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})
         high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
-        assert 'local_ai_task(action="compress")' in low
-        assert 'local_ai_task(action="reason")' not in low
+        assert 'local_ai_task(action="compress", text="...")' in low
+        assert 'local_ai_task(action="reason", problem="...")' not in low
         assert 'summarize_results=true' not in low
-        assert 'local_ai_task(action="reason")' in balanced
+        assert 'local_ai_task(action="reason", problem="...")' in balanced
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
         assert 'local_ai_work(action="submit"' in high
         gated_high = generate_skill_markdown({"hardware": {"profile": "high"}})
-        assert 'local_ai_task(action="reason")' not in gated_high
+        assert 'local_ai_task(action="reason", problem="...")' not in gated_high
         assert 'local_ai_work(action="submit"' not in gated_high
 
     def test_policy_reuses_fresh_evidence_and_keeps_exact_lookups_bounded(self):
@@ -301,15 +302,15 @@ class TestGlobalPolicyGeneration:
         policy = generate_skill_markdown({"ollama": {"enabled": True}})
         normalized = policy.lower()
 
-        assert "semantic delegation is on-demand" in normalized
-        assert "never blocked by mandatory local handoffs" in normalized
+        assert "required semantic second pass" in normalized
+        assert "semantic output is advisory" in normalized
         assert "local_ai_task" in policy
 
     def test_disabled_local_tasks_do_not_claim_mandatory_local_execution(self):
         policy = generate_global_policy({"features": {"tasks": False}})
 
         assert "local_ai_task" not in policy
-        assert "mandatory local handoffs" not in policy
+        assert "required semantic second pass" not in policy.lower()
         assert "mandatory local execution" not in policy
 
 
@@ -463,15 +464,15 @@ class TestMcpSchemasGeneration:
 
         for name in ("local_ai_repo", "local_ai_task"):
             normalized = schemas[name]["description"].lower()
-            assert "semantic delegation is on-demand" in normalized
-            assert "never blocked by mandatory local handoffs" in normalized
+            assert "required semantic second pass" in normalized
+            assert "semantic output is advisory" in normalized
 
     def test_schema_handoff_contract_respects_status_gate(self):
         schemas = generate_mcp_tool_schemas({"features": {"status": False}, "ollama": {"enabled": True}})
 
         for name in ("local_ai_repo", "local_ai_task"):
             description = schemas[name]["description"]
-            assert "semantic delegation is on-demand" in description.lower()
+            assert "required semantic second pass" in description.lower()
             assert "local_ai_status" not in description
 
     @pytest.mark.parametrize(
@@ -486,7 +487,7 @@ class TestMcpSchemasGeneration:
 
         normalized = schemas["local_ai_repo"]["description"].lower()
         assert "deterministic/indexed evidence only" in normalized
-        assert "semantic delegation is on-demand" not in normalized
+        assert "required semantic second pass" not in normalized
         assert "local_ai_task" not in schemas["local_ai_repo"]["description"]
 
 

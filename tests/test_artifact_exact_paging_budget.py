@@ -74,11 +74,9 @@ def test_mcp_artifact_call_returns_complete_payload_or_paged_prefix(tmp_path, mo
     if multi:
         request = {"slices": [{"offset": 25, "max_chars": 200}, {"offset": 1102, "max_chars": 150}]}
         page = store.get_slices(artifact_id, **request)
-        exact_fields = ("slices", "truncated", "budget_limited")
     else:
         request = {"offset": 13, "max_chars": 350}
         page = store.get(artifact_id, **request)
-        exact_fields = ("offset", "text", "next_offset")
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_args, **_kwargs: page)
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     if action is not None:

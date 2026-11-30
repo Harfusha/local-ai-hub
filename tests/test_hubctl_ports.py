@@ -59,7 +59,6 @@ def test_cleanup_preserves_online_endpoint_without_autostart_or_unowned_signals(
     monkeypatch.setattr(hubctl, "_config_arg", lambda explicit: f"resolved:{explicit}")
     monkeypatch.setattr(process_utils, "find_listening_pid", listener)
     monkeypatch.setattr(process_utils, "terminate_tree", forbidden_signal)
-    monkeypatch.setattr(hubctl, "terminate_tree", forbidden_signal)
     monkeypatch.setattr(sys, "argv", [
         "hubctl.py", "cleanup", "--ports", "--config", "test-config.toml",
     ])

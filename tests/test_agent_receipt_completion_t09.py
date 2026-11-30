@@ -3,8 +3,12 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
+<<<<<<< HEAD
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+=======
+from contextlib import closing
+>>>>>>> origin/feat/native-desktop-hub
 from dataclasses import replace
 from pathlib import Path
 from threading import Event

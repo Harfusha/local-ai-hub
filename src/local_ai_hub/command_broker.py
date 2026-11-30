@@ -22,7 +22,7 @@ import tempfile as tempfile
 import threading
 import time as time
 import uuid as uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -273,16 +273,6 @@ from .command_output import CommandOutputMixin
 class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, CommandCacheMixin, CommandDiagnosticsMixin, CommandPatchMixin, CommandOutputMixin, CommandRunMixin, CommandExecuteMixin, CommandRepairMixin, CommandTransactionJournalMixin, CommandTransactionExecuteMixin, CommandVerificationMixin, CommandDaemonLifecycleMixin, CommandDaemonRegistryMixin):
     """Safe shared command runner with repo-state-aware cache and single-flight."""
 
-    # Keep the historical class-level surface while policy data lives separately.
-    READ_ONLY = READ_ONLY
-    READ_FILTERS = READ_FILTERS
-    VOLATILE_READS = VOLATILE_READS
-    VALIDATORS = VALIDATORS
-    PURE_VALIDATORS = PURE_VALIDATORS
-    KNOWN_PYTHON_MODULES = KNOWN_PYTHON_MODULES
-    MUTATING_WORDS = MUTATING_WORDS
-    DANGEROUS_EXES = DANGEROUS_EXES
-
     def __init__(self, config: dict[str, Any], artifacts: Any = None, repo_state: Any = None):
         self.config = config
         self.artifacts = artifacts
@@ -379,6 +369,7 @@ class CommandBroker(CommandAuthorizationMixin, CommandClassificationMixin, Comma
         self.cancelled = 0
         self._blocked_by_reason: dict[str, int] = {}
         self._active_commands: dict[str, dict[str, Any]] = {}
+        self._recent_commands = deque(maxlen=24)
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_cancel_keys: dict[str, tuple[str, str]] = {}
         self._daemons: dict[str, dict[str, Any]] = {}

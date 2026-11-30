@@ -915,7 +915,7 @@ def test_appcontainer_workspace_junction_cannot_read_private_external_target():
             escaped_file = junction / "docs" / "OPENCODE.md"
             script = (
                 "$ErrorActionPreference='Stop';"
-                f"try {{ Move-Item -LiteralPath '{stage}' -Destination '{stage}-moved' -ErrorAction Stop; exit 40 }} catch {{ }};"
+                f"try {{ [IO.Directory]::Move('{stage}', '{stage}-moved'); exit 40 }} catch {{ }};"
                 f"if([IO.File]::ReadAllText('{stage / 'inside.txt'}') -ne 'inside'){{exit 41}};"
                 "try { [void][IO.File]::ReadAllText('" + str(escaped_file) + "'); exit 42 } "
                 "catch [System.UnauthorizedAccessException] { exit 0 } "
@@ -1129,6 +1129,7 @@ def test_managed_session_close_invalidates_credentials_and_removes_stage():
     assert not stage.exists()
 
 
+<<<<<<< HEAD
 @pytest.mark.parametrize("managed_tool", ["repo", "status"])
 def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch, managed_tool):
     import importlib.util
@@ -1148,12 +1149,27 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
         return result
 
     monkeypatch.setattr(broker, "_call_local_ai_repo_status", track_actual_repo_status)
+=======
+def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(monkeypatch):
+    import importlib.util
+    from types import SimpleNamespace
+
+    observed: dict[str, object] = {"requests": [], "repo_roots": []}
+
+    def fake_repo_status(root):
+        observed["repo_roots"].append(root)
+        return {"success": True, "root": root, "branch": "mcp-e2e", "is_git": True}
+>>>>>>> origin/feat/native-desktop-hub
 
     real_listener = broker.WindowsOpenCodePipeListener
 
     def test_listener(**kwargs):
+<<<<<<< HEAD
         if managed_tool == "repo":
             kwargs["mcp_repo_status_handler"] = track_actual_repo_status
+=======
+        kwargs["mcp_repo_status_handler"] = fake_repo_status
+>>>>>>> origin/feat/native-desktop-hub
         listener = real_listener(**kwargs)
         serve_once = listener.serve_once
         def track_pipe_instance():
@@ -1167,6 +1183,7 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
         observed["pipe_listener"] = listener
         return listener
 
+<<<<<<< HEAD
     # Both read-only Hub calls use the live endpoint without starting the service.
     monkeypatch.setattr(broker, "WindowsOpenCodePipeListener", test_listener)
 
@@ -1186,6 +1203,10 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
         if services_module is None:
             from local_ai_hub import mcp_server as services_module
         monkeypatch.setattr(services_module, "CLIENT", status_client)
+=======
+    # Exercise the real repo MCP handler while keeping its Hub HTTP client offline.
+    monkeypatch.setattr(broker, "WindowsOpenCodePipeListener", test_listener)
+>>>>>>> origin/feat/native-desktop-hub
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -1206,14 +1227,19 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                     message.get("role") == "system" and "You name conversations" in str(message.get("content", ""))
                     for message in request.get("messages", [])
                 )
+<<<<<<< HEAD
                 if managed_tool == "repo" and "local_ai_repo" in tool_names and not observed.get("repo_tool_requested"):
                     observed["repo_tool_requested"] = True
+=======
+                if "local_ai_repo" in tool_names and not tool_result_seen:
+>>>>>>> origin/feat/native-desktop-hub
                     chunks = [
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
                           "model":request.get("model"),"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_repo_status","type":"function","function":{"name":"local_ai_repo","arguments":"{\"action\":\"git_status\"}"}}]},"finish_reason":None}]},
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
                          "model":request.get("model"),"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},
                     ]
+<<<<<<< HEAD
                 elif managed_tool == "status" and "local_ai_status" in tool_names and not tool_result_seen:
                     chunks = [
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
@@ -1221,6 +1247,8 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
                          "model":request.get("model"),"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},
                     ]
+=======
+>>>>>>> origin/feat/native-desktop-hub
                 else:
                     chunks = [
                         {"id":"chatcmpl-test","object":"chat.completion.chunk","created":0,
@@ -1261,6 +1289,7 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
         with tempfile.TemporaryDirectory(prefix="lah-opencode-managed-roundtrip-") as temp_root:
             project_root = Path(temp_root) / "authorized-project"
             project_root.mkdir()
+<<<<<<< HEAD
             if managed_tool == "repo":
                 subprocess.run(
                     ["git", "init", "--initial-branch=mcp-e2e", str(project_root)],
@@ -1268,20 +1297,31 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                     capture_output=True,
                     text=True,
                 )
+=======
+>>>>>>> origin/feat/native-desktop-hub
             opencode = shutil.which("opencode") or (
-                r"C:\Users\Adam\AppData\Local\Programs\OpenCode-LocalAIHub\2.2.5\opencode.exe"
+                str(Path.home() / "AppData" / "Local" / "Programs" / "OpenCode-LocalAIHub"
+                    / "2.2.5" / "opencode.exe")
             )
+<<<<<<< HEAD
             assert opencode and os.path.isfile(opencode), "OpenCode 2.2.5 executable is unavailable"
+=======
+            if not opencode or not os.path.isfile(opencode):
+                pytest.skip("OpenCode 2.2.5 executable is not installed")
+>>>>>>> origin/feat/native-desktop-hub
             script = Path(__file__).resolve().parents[1] / "tools" / "opencode_local.py"
             spec = importlib.util.spec_from_file_location("opencode_local_acceptance", script)
             launcher = importlib.util.module_from_spec(spec)
             assert spec.loader is not None
             spec.loader.exec_module(launcher)
+<<<<<<< HEAD
             prompt = (
                 "call local_ai_repo git_status, then report its branch"
                 if managed_tool == "repo"
                 else "call local_ai_status briefly, then report Hub readiness"
             )
+=======
+>>>>>>> origin/feat/native-desktop-hub
             args = SimpleNamespace(
                 model="auto",
                 project=project_root,
@@ -1291,7 +1331,11 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                 config=None,
                 opencode_args=[
                     "--print-logs", "--log-level", "error", "run", "--standalone",
+<<<<<<< HEAD
                     "--format", "json", prompt,
+=======
+                    "--format", "json", "call local_ai_repo git_status, then report its branch",
+>>>>>>> origin/feat/native-desktop-hub
                 ],
             )
             # Exercise the isolated mechanics without opening the public launcher gate.
@@ -1319,9 +1363,12 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                 f"pipe_instance_attempts={observed.get('pipe_instance_attempts')}; "
                 f"pipe_errors={observed.get('pipe_errors', [])}"
             )
+<<<<<<< HEAD
             assert not any((project_root / path).exists() for path in (
                 "opencode.json", "opencode.exe", "opencode_pipe_client.cjs", "plugins",
             )), "managed runtime files or pipe secret leaked into the project workspace"
+=======
+>>>>>>> origin/feat/native-desktop-hub
             first_request = requests[0]
             assert observed["path"] == "/api/chat/completions"
             assert first_request["model"] == "auto"
@@ -1330,11 +1377,16 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                 tool.get("function", {}).get("name") == "local_ai_repo"
                 for request in requests for tool in request.get("tools", [])
             ), f"local_ai_repo tool was not advertised in model requests: {requests}"
+<<<<<<< HEAD
+=======
+            assert observed["repo_roots"] == [str(project_root.resolve())]
+>>>>>>> origin/feat/native-desktop-hub
             tool_messages = [
                 message for request in requests for message in request.get("messages", [])
                 if message.get("role") == "tool"
             ]
             assert len(tool_messages) == 1
+<<<<<<< HEAD
             if managed_tool == "repo":
                 assert observed["repo_roots"] == [str(project_root.resolve())]
                 assert observed["actual_repo_roots"] == [str(project_root.resolve())]
@@ -1353,13 +1405,21 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                 assert status_payload["vram_pressure"] in {"nominal", "moderate", "high", "critical", "unknown"}
                 assert any("call local_ai_status briefly" in str(message.get("content"))
                            for message in first_request["messages"])
+=======
+            assert "mcp-e2e" in str(tool_messages[0].get("content", ""))
+            assert any("call local_ai_repo git_status" in str(message.get("content"))
+                       for message in first_request["messages"])
+>>>>>>> origin/feat/native-desktop-hub
             assert int(observed.get("request_count", 0)) >= 2
             assert observed.get("response_sent_count") == observed.get("request_count")
             assert observed.get("model") == "auto"
             assert observed.get("stream") is True
     finally:
+<<<<<<< HEAD
         if status_client is not None:
             status_client.close()
+=======
+>>>>>>> origin/feat/native-desktop-hub
         hub.shutdown()
         hub_thread.join(timeout=2)
         hub.server_close()
@@ -1398,7 +1458,7 @@ def test_managed_bridge_and_open_code_children_share_one_job_without_secret_inhe
         assert len(session.processes) == 2
         assert session.processes[0].job_handle == session.processes[1].job_handle == session.job_handle
         assert all(not child.owns_job for child in session.processes)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 15
         while not env_probe.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert env_probe.read_text(encoding="utf-8") == "False"

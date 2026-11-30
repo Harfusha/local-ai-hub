@@ -117,7 +117,7 @@ class HTTPPostRoutesMixin:
         if not self._require_authorized():
             return
         if path == "/api/updates":
-            self._handle_dashboard_updates(mutate=True)
+            self._handle_desktop_updates(mutate=True)
             return
         early_mode_rejection = None
         if path != "/api/context/pack":
@@ -812,13 +812,14 @@ class HTTPPostRoutesMixin:
             if 'post_repo_knowledge_manage_1' in post_route_ids:
                 from .repo_knowledge_management import manage_repository_knowledge
                 def knowledge_operator_write() -> bool:
-                    # Local-owner trust is established by normal Host/Origin and
-                    # loopback checks above; the dashboard marker is not identity.
+                    # Native-owner trust requires loopback and the desktop client marker.
                     return (
                         getattr(self, "_authorization_actor", "") == "local"
-                        and self.headers.get("X-LocalAI-Client", "") == "dashboard"
-                        and self.headers.get("Sec-Fetch-Site", "").lower() == "same-origin"
-                        and bool(self.headers.get("Origin", "").strip())
+                        and self.headers.get("X-LocalAI-Client", "") == "desktop"
+                        and not self.headers.get("Origin")
+                        and not any(self.headers.get(name) for name in (
+                            "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
+                        ))
                     )
                 result = manage_repository_knowledge(
                     services_module.APP.config, payload, authorize_operator_write=knowledge_operator_write,

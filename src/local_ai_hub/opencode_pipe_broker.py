@@ -11,6 +11,10 @@ import re
 import time
 import threading
 from collections.abc import Callable
+<<<<<<< HEAD
+=======
+from typing import Any
+>>>>>>> origin/feat/native-desktop-hub
 
 
 MAX_PIPE_FRAME_BYTES = 65_536

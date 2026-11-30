@@ -116,7 +116,7 @@ def describe_task(
             "Command failure diagnosis remains disabled by default; never pass raw logs or open-ended coding. "
             "Codex retains ownership of native subagent orchestration; that does not replace direct Hub endpoint use by the main agent. "
             "Use when: after deterministic/indexed evidence, an independent non-trivial reasoning, exploration, review, second-opinion, or compression subtask has a matching exposed action. Make the bounded call by default, once per independent semantic unit, not per mechanical command. "
-            "Skip only for trivial/purely deterministic work, sensitive input that cannot be safely minimized, an unavailable action, or a concrete authorization/backend/quality gate; name that gate. Semantic output stays advisory and cannot grant permission or execute changes. "
+            "Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is unavailable, or a concrete authorization/backend/quality gate blocks it; name that gate. Semantic output stays advisory and cannot grant permission or execute changes. "
             f"{action_note}"
         )
     profile_note = ""
@@ -152,7 +152,7 @@ def describe_task(
         " Async wait is bounded to 90 seconds; never poll loops."
         " Start a short-lived conversation with `conversation=true` on delegate or reason, then use `continue` with its opaque `conversation_id`; conversations are sync-only and process-memory only."
         " Use when: after deterministic/indexed evidence, a matching exposed semantic action fits an independent non-trivial subtask; call by default and once per independent semantic unit."
-        " Skip only for trivial/purely deterministic work, sensitive input that cannot be safely minimized, unavailable action, or a concrete authorization/backend/quality gate; state the gate."
+        " Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is unavailable, or a concrete authorization/backend/quality gate blocks it; state the gate."
     )
 
 
@@ -229,9 +229,14 @@ def describe_coord(
 ) -> str:
     supported = set(features.supported_coord_actions())
     argument_note = (
+<<<<<<< HEAD
         " Action arguments are strict despite the shared schema: `plan_list` requires `root` and defaults to five results; set `limit` or narrow with `query` for a bounded wider lookup; `plan_get` requires `root` and `plan_id`; oversized plan reads return an incomplete error with `file_revision`; for large plans prefer `plan_board_view` with the exact task ID and fetch only needed omitted fields with bounded artifact slices; never replay the unchanged oversized request or repeat the same rejected cap or raise its cap;"
         " `task_checkpoint` requires `root`, `task_id`, and `checkpoint`; use the Agent OS `task_id` returned by `task_create` for the same root, never a plan task ID. When supplied memory has items or warnings, `checkpoint.state_data.memory_audit.used_ids` must list IDs actually used; if none were used, `checkpoint.state_data.memory_audit.not_used_reason` must be nonempty. A reason elsewhere fails validation. Omit `max_response_tokens` unless the complete memory receipt is known to fit. A budget rejection means persistence did not start; do not replay the same capped request."
         " For session-bound checkpoint, cancel, resume, and complete calls, pass `expected_binding` with the exact goal and session ID, plus `expected_root`, `expected_criteria`, and a stable `idempotency_key`. `task_checkpoint` also requires `expected_task_revision` from the task's current `updated_at`. Completion remains receipt-gated."
+=======
+        " Action arguments are strict despite the shared schema: `plan_list` requires `root` and defaults to five results; set `limit` or narrow with `query` for a bounded wider lookup; `plan_get` requires `root` and `plan_id`; large plan reads may return useful partial content with `file_revision`; prefer `plan_board_view` with the exact task ID and fetch only needed omitted fields with bounded artifact slices; never retry an unchanged oversized read or raise its cap;"
+        " `task_checkpoint` requires `root`, `task_id`, and `checkpoint`; use the Agent OS `task_id` returned by `task_create` for the same root, never a plan task ID. When supplied memory has items or warnings, `checkpoint.state_data.memory_audit.used_ids` must list IDs actually used; if none were used, `checkpoint.state_data.memory_audit.not_used_reason` must be nonempty. A reason elsewhere fails validation. Omit `max_response_tokens` unless the complete memory receipt is known to fit. A budget rejection means persistence did not start; do not replay the same capped request."
+>>>>>>> origin/feat/native-desktop-hub
         " `task_create` requires the canonical nested `contract.goal`; put acceptance criteria and scope inside `contract`, not at the top level. `in_progress` is not a task status. `plan_task_edit.task_id` must be the exact ID from `plan_board_view`, never a title or slug. `plan_bind_task` requires an execution task with a persisted real `session_id`; do not invent one or bind before persistence."
         " `plan_task_edit` requires `root`, `plan_id`, `task_id`, `task_data`, and `expected_revision`;"
         " `task_data` accepts only title, description, kind, work_status, depends_on, clarifications, acceptance_criteria, next_action, blocker, order, accountable_role, work_phase, spec_refs, scope, results, and deliveries; it has no free-form `notes` field."

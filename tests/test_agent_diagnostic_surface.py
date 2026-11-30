@@ -6,6 +6,11 @@ from local_ai_hub.agent_diagnostics import (
     detailed_diagnostics_enabled,
     project_agent_response,
 )
+from local_ai_hub.agent_surface import diagnostics_disabled_response
+
+
+def test_disabled_diagnostics_point_to_desktop_settings():
+    assert "desktop settings" in diagnostics_disabled_response()["error"].casefold()
 
 
 def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics():
@@ -25,7 +30,7 @@ def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics()
     projected = project_agent_response(result, enabled=False)
     assert projected == {
         key: value for key, value in result.items()
-        if key not in {"_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
+        if key not in {"request_id", "_token_accounting", "phase_timings_ms", "token_efficiency", "pipeline", "results"}
     } | {"results": [{"path": "a.py", "line": 7}]}
     assert projected["duration_ms"] == 12.5
     assert result["results"][0]["model_debug"] == "hidden"
@@ -47,6 +52,13 @@ def test_request_history_keeps_latency_when_detailed_diagnostics_are_disabled():
     assert "trace" not in projected
 
 
+def test_recovery_inventory_can_preserve_record_ids_through_agent_projection():
+    result = {"requests": [{"request_id": "req-record-1", "action": "/api/status"}]}
+    assert "request_id" not in project_agent_response(result, enabled=False)["requests"][0]
+    projected = project_agent_response(result, enabled=False, extra_fields=["request_id"])
+    assert projected["requests"][0]["request_id"] == "req-record-1"
+
+
 def test_diagnostic_mode_keeps_detail_but_never_exposes_private_accounting():
     result = {"success": True, "debug": {"trace": "complete"}, "_token_accounting": {"internal": 1}}
     assert project_agent_response(result, enabled=True) == {
@@ -64,6 +76,7 @@ def test_user_memory_settings_and_compiler_diagnostics_remain_intact():
     assert project_agent_response(result, enabled=False) == result
 
 
+<<<<<<< HEAD
 def test_plan_documents_preserve_spec_revision_identity():
     result = {
         "success": True,
@@ -77,6 +90,29 @@ def test_plan_documents_preserve_spec_revision_identity():
 
     assert projected["plan"]["spec_refs"][0]["revision"]["content_sha256"] == "a" * 64
     assert "content_sha256" not in projected
+=======
+def test_task_handoff_ancestry_survives_projection_without_other_private_state():
+    lineage = {
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "handoff_id": "handoff-original", "handoff_revision": "a" * 64,
+        "origin_task_id": "original-task", "attempt_id": "resumed-task",
+        "preview_digest": "b" * 64,
+    }
+    state = {
+        "_portable_attempt": lineage, "_agent_task_scope": {"version": 4},
+        "contract_revision": 1, "_private_state": {"secret": "private-value"},
+        "_pending_fenced_work": {"lease_id": "private-lease"},
+    }
+    source = {"success": True, "task": {"checkpoint": {"state_data": state}}}
+
+    projected = project_agent_response(source, enabled=False)
+
+    assert projected["task"]["checkpoint"]["state_data"] == {
+        "_portable_attempt": lineage, "_agent_task_scope": {"version": 4}, "contract_revision": 1,
+    }
+    assert source["task"]["checkpoint"]["state_data"] == state
+    assert "private-value" not in str(projected) and "private-lease" not in str(projected)
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_pipeline_failure_and_requested_step_results_are_actionable():

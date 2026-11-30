@@ -421,10 +421,8 @@ def test_http_route_evidence_status_captures_dynamic_and_backend_gates(tmp_path)
             if not getattr(APP, "agent_state", None) or not APP.agent_state.enabled:
                 return self._send(403, {"error": "agent state disabled"})
             return self.events()
-        if self.path in {"/", "/dashboard"}:
-            if not bool(APP.config.get("features", {}).get("dashboard", True)):
-                return self._send(404, {"error": "dashboard disabled"})
-            return self.dashboard()
+        if self.path == "/":
+            return self._send(404, {"error": "not found"})
         if self.path == "/api/browser/capability":
             if not APP.config.get("browser_bridge", {}).get("enabled", True):
                 return self._send(501, {"error": "browser bridge disabled"})
@@ -441,7 +439,6 @@ def test_http_route_evidence_status_captures_dynamic_and_backend_gates(tmp_path)
     assert routes[("GET", "/api/jobs/")]["evidence_status"] == "confirmed"
     for path, gate in (
         ("/api/agent-state/events", "agent_state.enabled"),
-        ("/dashboard", "features"),
         ("/api/browser/capability", "browser_bridge"),
     ):
         route = routes[("GET", path)]
@@ -2226,7 +2223,7 @@ def test_hubclient_target_links_match_the_client_method_handler():
         and finding["handler"] == "coord"
     ]
 
-    assert len(incident_coord_targets) == 3
+    assert len(incident_coord_targets) == 2
     assert all(
         incident_selector not in finding.get("behavioral_test_ids", [])
         for finding in incident_coord_targets

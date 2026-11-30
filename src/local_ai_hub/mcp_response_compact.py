@@ -405,7 +405,15 @@ def _compact(
     if artifact_page and exact_artifact_text is not None:
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None
         marker = " […truncated…]"
+<<<<<<< HEAD
         if isinstance(returned_text, str) and returned_text.endswith(marker):
+=======
+        if (
+            isinstance(returned_text, str)
+            and not exact_artifact_text.startswith(returned_text)
+            and returned_text.endswith(marker)
+        ):
+>>>>>>> origin/feat/native-desktop-hub
             returned_text = returned_text[:-len(marker)]
         if (
             not isinstance(compacted, dict)
@@ -416,6 +424,7 @@ def _compact(
             compacted = {key: raw_value[key] for key in (
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
             ) if key in raw_value}
+<<<<<<< HEAD
             compacted.update(text=exact_artifact_text[:max(1, requested // 16)],
                              next_offset=raw_value["offset"] + min(len(exact_artifact_text), max(1, requested // 16)), partial=True,
                              truncated=True, complete=False, has_more=True, budget_limited=True)
@@ -428,6 +437,23 @@ def _compact(
             compacted["next_offset"] = next_offset if has_more or type(raw_next_offset) is int else None
             if has_more:
                 compacted.update(partial=True, truncated=True, complete=False, has_more=True)
+=======
+            returned_text = exact_artifact_text[:max(1, requested // 16)]
+            compacted["budget_limited"] = True
+        compacted["text"] = returned_text
+        if len(returned_text) < len(exact_artifact_text):
+            compacted["next_offset"] = raw_value["offset"] + len(returned_text)
+            compacted.update(partial=True, truncated=True, complete=False, has_more=True)
+        else:
+            # None is the artifact store's canonical EOF cursor. Preserve the
+            # source cursor once the entire source page has survived compaction.
+            compacted["next_offset"] = raw_value.get("next_offset")
+            for key in ("partial", "truncated", "complete", "has_more"):
+                if key in raw_value:
+                    compacted[key] = raw_value[key]
+            if compacted["next_offset"] is None and "has_more" in compacted:
+                compacted["has_more"] = False
+>>>>>>> origin/feat/native-desktop-hub
     if source_slice and raw_value.get("success") is True and exact_source_text is not None:
         identity_fields = tuple(key for key in SOURCE_SLICE_FIELDS if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None

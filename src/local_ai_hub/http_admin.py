@@ -16,9 +16,61 @@ def _installed_hub_version() -> str | None:
 
 
 class HTTPAdminMixin:
+    @staticmethod
+    def _operator_settings_provenance(config: dict[str, Any]) -> dict[str, Any]:
+        from .config import _read_toml
+        from .operator_settings_contracts import operator_settings_provenance
+
+        paths = (config.get("_defaults_path"), config.get("_config_path"),
+                 config.get("_runtime_override_path"))
+        if not all(isinstance(path, str) and path for path in paths):
+            return {"available": False, "entries": []}
+        try:
+            defaults = _read_toml(Path(paths[0]), required=True)
+            user = _read_toml(Path(paths[1]))
+            runtime = _read_toml(Path(paths[2]))
+            result = operator_settings_provenance(
+                defaults=defaults, user=user, runtime=runtime, effective=config,
+            )
+            from .config import runtime_override_revision
+            result["revision"] = runtime_override_revision(paths[1])
+            return result
+        except Exception:
+            # Configuration provenance is advisory; never fail a safe config read.
+            return {"available": False, "entries": []}
+
+    def _handle_post_project_config(self, payload: dict[str, Any]) -> None:
+        from .project_config import ProjectConfigError, patch_project_config
+
+        if not self._bind_repository_root_payload(payload):
+            return
+        if payload.get("confirmed") is not True:
+            self._send(400, {"success": False, "error": "explicit confirmation required", "terminal": True, "retryable": False})
+            return
+        expected_revision = payload.get("expected_revision")
+        patch = payload.get("patch")
+        if not isinstance(expected_revision, str) or not isinstance(patch, dict):
+            self._send(400, {"success": False, "error": "expected_revision and patch are required", "terminal": True, "retryable": False})
+            return
+        try:
+            result = patch_project_config(
+                payload["root"], expected_revision=expected_revision, patch=patch
+            )
+        except ProjectConfigError as exc:
+            conflict = exc.code == "revision_conflict"
+            self._send(409 if conflict else 400, {
+                "success": False,
+                "error": exc.code,
+                "error_code": exc.code,
+                "terminal": not conflict,
+                "retryable": conflict,
+            })
+            return
+        self._send(200, result)
+
     def _handle_post_config_update(self, payload: dict[str, Any]) -> None:
         from . import http_server as services_module
-        from .dashboard_contracts import dashboard_settings_patch
+        from .operator_settings_contracts import operator_settings_patch
 
         app = services_module.APP
         action = str(payload.get("action", "update")).strip().lower()
@@ -26,11 +78,29 @@ class HTTPAdminMixin:
         if not config_path:
             self._send(500, {"success": False, "error": "active config path unavailable"})
             return
+        expected_revision = payload.get("expected_revision")
+        if (expected_revision is not None and
+                (not isinstance(expected_revision, str) or len(expected_revision) != 64
+                 or any(char not in "0123456789abcdef" for char in expected_revision))):
+            self._send(400, {"success": False, "error": "invalid settings revision", "error_code": "revision_invalid", "terminal": True, "retryable": False})
+            return
         if action == "reset":
-            target = services_module.save_runtime_overrides(config_path, {}, reset=True)
+            try:
+                target = services_module.save_runtime_overrides(
+                    config_path, {}, reset=True, expected_revision=expected_revision
+                )
+            except (services_module.ConfigError, OSError) as exc:
+                if isinstance(exc, getattr(services_module, "RuntimeOverrideConflict", ())):
+                    self._send(409, {"success": False, "error": "Settings changed since they were loaded; reload before editing.", "error_code": "revision_conflict", "terminal": False, "retryable": True})
+                    return
+                failure = services_module._config_update_failure_payload(exc)
+                failure["failure_stage"] = "persistence"
+                self._send(400, failure)
+                return
             self._send(200, {
                 "success": True, "restart_required": True,
                 "runtime_override_path": services_module._safe_config_file_label(target),
+                "revision": services_module.runtime_override_revision(config_path),
                 "reset": True,
             })
             return
@@ -39,7 +109,7 @@ class HTTPAdminMixin:
             self._send(400, {"success": False, "error": "settings must be an object"})
             return
         try:
-            patch = dashboard_settings_patch(requested)
+            patch = operator_settings_patch(requested)
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc)})
             return
@@ -48,8 +118,13 @@ class HTTPAdminMixin:
             prospective = services_module.deep_merge(app.config, patch)
             services_module.validate_config(prospective)
             failure_stage = "persistence"
-            target = services_module.save_runtime_overrides(config_path, patch)
+            target = services_module.save_runtime_overrides(
+                config_path, patch, expected_revision=expected_revision
+            )
         except (services_module.ConfigError, OSError, ValueError) as exc:
+            if isinstance(exc, getattr(services_module, "RuntimeOverrideConflict", ())):
+                self._send(409, {"success": False, "error": "Settings changed since they were loaded; reload before editing.", "error_code": "revision_conflict", "terminal": False, "retryable": True})
+                return
             logger = getattr(app, "logger", None)
             if logger is not None:
                 logger.error(
@@ -67,6 +142,7 @@ class HTTPAdminMixin:
             "restart_required": not live_trace_toggle,
             "applied_live": live_trace_toggle,
             "runtime_override_path": services_module._safe_config_file_label(target),
+            "revision": services_module.runtime_override_revision(config_path),
             "settings": requested,
         })
 
@@ -344,12 +420,11 @@ class HTTPAdminMixin:
                     if self._task_matches_request(task, scoped_root)
                 ]
                 active_tasks = [getattr(t, "task_id", "") for t in scoped_tasks if getattr(t, "status", None) == services_module.TaskStatus.ACTIVE]
-                incidents = read_agent_detail("incidents", services_module.APP.agent_incidents.list_incidents, []) if getattr(services_module.APP, "agent_incidents", None) else []
-                repository_key = services_module._incident_scope_key("repository", scoped_root)
-                scoped_incidents = [
-                    incident for incident in incidents
-                    if getattr(incident, "repository_key", "") == repository_key
-                ]
+                scoped_incidents = read_agent_detail(
+                    "incidents",
+                    lambda: services_module.APP.agent_incidents.list_incidents(root=scoped_root),
+                    [],
+                ) if getattr(services_module.APP, "agent_incidents", None) else []
                 # Candidates lack repository provenance; do not project
                 # the owner's global candidates into a repository view.
                 scoped_candidates: list[services_module.Any] = []
@@ -517,6 +592,7 @@ class HTTPAdminMixin:
                 "config": services_module._redact_config_secrets(app.config),
                 "config_path": services_module._safe_config_file_label(app.config.get("_config_path", "")),
                 "runtime_override_path": services_module._safe_config_file_label(app.config.get("_runtime_override_path", "")),
+                "settings_provenance": self._operator_settings_provenance(app.config),
             })
         elif path == "/api/logs/tail":
             try:
@@ -556,29 +632,43 @@ class HTTPAdminMixin:
             req = services_module.urllib.request.Request(f"{ollama_url}/api/tags")
             with services_module.urllib.request.urlopen(req, timeout=3) as resp:
                 tags_data = services_module.json.loads(resp.read().decode("utf-8"))
-            models = tags_data.get("models", [])
+            models = tags_data.get("models")
+            if not isinstance(models, list) or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"] for item in models):
+                return {"success": False, "error": "Invalid Ollama model inventory", "models": []}
             running: dict[str, services_module.Any] = {}
+            running_status_available = False
             try:
                 req_ps = services_module.urllib.request.Request(f"{ollama_url}/api/ps")
                 with services_module.urllib.request.urlopen(req_ps, timeout=2) as resp_ps:
                     ps_data = services_module.json.loads(resp_ps.read().decode("utf-8"))
-                    running = {m.get("model"): m for m in ps_data.get("models", [])}
+                    records = ps_data.get("models")
+                    if isinstance(records, list) and all(
+                        isinstance(item, dict) and isinstance(item.get("model"), str) and item["model"]
+                        for item in records
+                    ):
+                        running = {m["model"]: m for m in records}
+                        running_status_available = True
             except Exception:
                 pass
 
             enriched = []
             for m in models:
                 name = str(m.get("name", ""))
-                is_running = name in running or any(name.startswith(k) for k in running)
+                # Ollama names include tags. Prefix matches confuse distinct
+                # models (e.g. qwen:7b and qwen:7b-large).
+                is_running = (name in running) if running_status_available else None
                 run_info = running.get(name, {})
                 enriched.append({
                     "name": name,
                     "size_gb": round(m.get("size", 0) / (1024**3), 2),
                     "modified_at": m.get("modified_at", ""),
                     "running": is_running,
-                    "vram_mb": round(run_info.get("size_vram", 0) / (1024**2), 1) if is_running else 0,
+                    "vram_mb": (round(run_info["size_vram"] / (1024**2), 1)
+                                if is_running and type(run_info.get("size_vram")) in (int, float)
+                                else 0 if is_running is False else None),
                 })
-            return {"success": True, "models": enriched, "count": len(enriched)}
+            return {"success": True, "models": enriched, "count": len(enriched),
+                    "running_status_available": running_status_available}
         except Exception as exc:
             return {"success": False, "error": f"Ollama query failed: {exc}", "models": []}
 
@@ -591,9 +681,32 @@ class HTTPAdminMixin:
         ollama_url = services_module.APP.config.get("ollama", {}).get("url", "http://localhost:11434")
         try:
             if action == "delete":
-                req = services_module.urllib.request.Request(f"{ollama_url}/api/delete", data=services_module.json_dumps({"name": model_name}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="DELETE")
-                with services_module.urllib.request.urlopen(req, timeout=5):
-                    return {"success": True, "deleted": model_name}
+                async_jobs = getattr(services_module.APP, "async_jobs", None)
+                begin_release = getattr(async_jobs, "begin_resource_release", None)
+                end_release = getattr(async_jobs, "end_resource_release", None)
+                inference_active = getattr(async_jobs, "inference_actions_active", None)
+                if not all(callable(method) for method in (begin_release, end_release, inference_active)):
+                    return {"success": False, "error": "Model deletion cannot verify inference ownership"}
+                release_token = begin_release()
+                try:
+                    if inference_active():
+                        return {"success": False, "retryable": True, "error": "Model deletion deferred while inference is active"}
+                    inventory = self._handle_models_list()
+                    rows = inventory.get("models")
+                    matches = [
+                        row for row in rows
+                        if isinstance(row, dict) and row.get("name") == model_name
+                    ] if isinstance(rows, list) else []
+                    if (inventory.get("success") is not True
+                            or inventory.get("running_status_available") is not True
+                            or len(matches) != 1
+                            or matches[0].get("running") is not False):
+                        return {"success": False, "error": "Model deletion requires a verified non-resident installed model"}
+                    req = services_module.urllib.request.Request(f"{ollama_url}/api/delete", data=services_module.json_dumps({"name": model_name}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="DELETE")
+                    with services_module.urllib.request.urlopen(req, timeout=5):
+                        return {"success": True, "deleted": model_name}
+                finally:
+                    end_release(release_token)
             elif action == "pull":
                 req = services_module.urllib.request.Request(f"{ollama_url}/api/pull", data=services_module.json_dumps({"name": model_name, "stream": False}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
                 timeout = max(0.001, min(float(services_module._MODEL_PULL_TIMEOUT_SECONDS), 600.0))

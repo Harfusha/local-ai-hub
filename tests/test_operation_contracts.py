@@ -658,8 +658,13 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "action" not in status
     assert "graph" not in repo["action"]["enum"]
     assert "dry_run" not in repo and "edits" not in repo
+<<<<<<< HEAD
     assert "" in repo["phase"]["enum"]
     assert {"plan", "discover", "edit", "implementation", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
+=======
+    assert "" not in repo["phase"]["enum"]
+    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
+>>>>>>> origin/feat/native-desktop-hub
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]

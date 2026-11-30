@@ -17,6 +17,7 @@ from .agent_task_models import (
     CheckpointResponseBudgetError,
     CompletionGateError,
     ConcurrentTaskUpdateError,
+    GoalContract,
     InvalidTransitionError,
     TaskCheckpoint,
     TaskState,
@@ -1113,19 +1114,22 @@ class TaskLifecycleMixin:
     def revise_contract(
         self,
         task_id: str,
-        acceptance_criteria: list[str] | tuple[str, ...],
+        contract: GoalContract,
         *,
         actor: str,
         reason: str,
         expected_revision: int,
+        session_id: str | None = None,
     ) -> TaskState:
-        """Persist a requirements revision and invalidate prior receipt mappings by CAS."""
+        """Persist an owner-bound contract revision and invalidate prior receipts by CAS."""
         if type(expected_revision) is not int or expected_revision < 1:
             raise ValueError("expected_revision must be a positive contract revision")
         if type(reason) is not str or not reason.strip() or "\x00" in reason:
             raise ValueError("reason must be a nonempty string")
-        if type(acceptance_criteria) not in (list, tuple):
-            raise ValueError("acceptance_criteria must be an array of strings")
+        if type(contract) is not GoalContract:
+            raise ValueError("contract must be a canonical GoalContract")
+        if session_id is not None and type(session_id) is not str:
+            raise ValueError("session_id must be a string")
         current = self.get(task_id)
         if current is None:
             raise KeyError(f"Task {task_id} not found")
@@ -1138,29 +1142,31 @@ class TaskLifecycleMixin:
         revision = state_data.get("contract_revision", 1)
         if type(revision) is not int or revision != expected_revision:
             raise ConcurrentTaskUpdateError("contract revision changed; reload and retry")
+        context = replace(current.context, session_id=session_id) if session_id is not None else current.context
+        if contract == current.contract and context == current.context:
+            raise ValueError("task contract revision has no changes")
         history = state_data.get("contract_history", [])
         if not isinstance(history, list) or len(history) >= 100:
             raise ValueError("contract history is corrupt or reached its 100-entry limit")
         history = [*history, {
             "revision": revision,
             "contract": current.contract.to_dict(),
+            "context": current.context.to_dict(),
             "receipt_ids": dict(current.verification_receipts),
             "recorded_at": time.time(),
             "reason": reason.strip(),
         }]
-        criteria = tuple(acceptance_criteria)
-        contract = replace(current.contract, acceptance_criteria=criteria)
         state_data["contract_history"] = history
         state_data["contract_revision"] = revision + 1
         checkpoint = replace(current.checkpoint, state_data=state_data)
         status = TaskStatus.VERIFYING if current.status == TaskStatus.COMPLETED else current.status
-        updated = replace(current, contract=contract, checkpoint=checkpoint,
+        updated = replace(current, contract=contract, context=context, checkpoint=checkpoint,
                           verification_receipts={}, status=status, updated_at=time.time())
         event = AgentEvent.create(
             stream_id=f"task:{task_id}",
             kind="task.contract_revised",
             payload={"task_id": task_id, "contract_revision": revision + 1,
-                     "acceptance_criteria": list(contract.acceptance_criteria),
+                     "contract": contract.to_dict(), "session_id": context.session_id,
                      "reason": reason.strip()},
             idempotency_key=f"contract_revision_{task_id}_{revision + 1}",
             actor=actor,

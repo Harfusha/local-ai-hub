@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+<<<<<<< HEAD
 import os
+=======
+>>>>>>> origin/feat/native-desktop-hub
 from pathlib import Path
 import subprocess
 import uuid
@@ -107,6 +110,7 @@ def worktree_scope_id(repo_root: str | Path) -> str:
     return hashlib.sha256(str(root).casefold().encode("utf-8")).hexdigest()
 
 
+<<<<<<< HEAD
 def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
     """Build a non-addressable scope for preserving tasks whose checkout is gone."""
     root = Path(repo_root).expanduser()
@@ -123,6 +127,8 @@ def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
     }
 
 
+=======
+>>>>>>> origin/feat/native-desktop-hub
 def repository_snapshot_id(repo_root: str | Path) -> str:
     """Return a local fence identity for the current Git branch and HEAD."""
     root = Path(repo_root).expanduser().resolve(strict=True)

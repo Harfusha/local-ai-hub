@@ -430,37 +430,38 @@ def test_task_scaffold(tmp_path: Path):
     ("framework", "required", "forbidden"),
     [
         ("pytest", "@pytest.mark.skip", "assert True"),
-        ("nunit", "[Ignore(", "Assert.Pass()"),
+            ("nunit", "[Test, Ignore(", "Assert.Pass()"),
         ("jest", "test.todo(", "expect(true).toBe(true)"),
         ("other", "NotImplementedError(", "assert True"),
     ],
 )
-def test_generate_tests_fast_scaffold_is_explicitly_incomplete(
+def test_generate_tests_template_scaffold_is_explicitly_incomplete(
     tmp_path: Path, framework: str, required: str, forbidden: str,
 ):
     services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
 
     result = services.generate_tests(
-        {"symbol": "calculate_total", "framework": framework, "fast_scaffold": True},
+        {"symbol": "calculate_total", "framework": framework, "template_only": True},
     )
 
     assert result["success"] is True
-    assert result["method"] == "fast-scaffold"
+    assert result["method"] == "template-scaffold"
     assert result["complete"] is False
     assert result["requires_review"] is True
     assert required in result["test_code"]
     assert forbidden not in result["test_code"]
 
 
-def test_generate_tests_fast_jest_scaffold_escapes_symbol(tmp_path: Path):
+def test_generate_tests_template_jest_scaffold_escapes_symbol(tmp_path: Path):
     services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
     symbol = "name'); process.exit(1); //"
 
     result = services.generate_tests(
-        {"symbol": symbol, "framework": "jest", "fast_scaffold": True},
+        {"symbol": symbol, "framework": "jest", "template_only": True},
     )
 
-    assert json.dumps(symbol) in result["test_code"]
+    assert "name____process_exit_1_____" in result["test_code"]
+    assert "process.exit(1)" not in result["test_code"]
 
 
 def test_treesitter_go_and_rust():

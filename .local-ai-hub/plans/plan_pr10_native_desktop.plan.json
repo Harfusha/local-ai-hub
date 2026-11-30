@@ -1,0 +1,387 @@
+{
+  "default_target_ref": "refs/heads/master",
+  "description": "Complete sections 1–35 of the supplied PR #10 goal. No backward compatibility or legacy behavior; only a one-time migration during update. Verify implementation, tests, CI, release and merge evidence.",
+  "id": "plan_pr10_native_desktop",
+  "lifecycle": "active",
+  "schema_version": 1,
+  "spec_refs": [
+    {
+      "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+      "revision": {
+        "content_sha256": "ce376e36837fa71460670941086d55341a1826ecf81189f88af4be7b57a5f4a5",
+        "kind": "working"
+      }
+    },
+    {
+      "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+      "revision": {
+        "content_sha256": "4d21ad5073e49de4a9144c249be860e0dfc95bd0c3d040912dfb5f6c48de9385",
+        "kind": "working"
+      }
+    }
+  ],
+  "tasks": {
+    "task_pr10_completion": {
+      "acceptance_criteria": [
+        "All explicit requirements in the supplied document and the active PR #10 plan are mapped to verified native behavior or a documented external blocker.",
+        "No legacy runtime behavior or backward-compatibility path remains; only a one-time update migration is retained.",
+        "The native Rust application replaces the web dashboard while preserving supported canonical HTTP, MCP and CLI contracts.",
+        "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
+        "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
+      ],
+      "blocker": "The latest modern UI overhaul passes local source and bounded Linux native gates documented in docs/DESKTOP_PARITY.md; fresh published-candidate CI is pending. Complete historical workflow parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. No fresh Hub model semantic-review receipt was produced in this environment.",
+      "clarifications": [
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_no_legacy_20261127",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "ce376e36837fa71460670941086d55341a1826ecf81189f88af4be7b57a5f4a5",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "4d21ad5073e49de4a9144c249be860e0dfc95bd0c3d040912dfb5f6c48de9385",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User directs no backward compatibility or legacy runtime behavior, allowing only a one-time migration during update. This supersedes the original prompt's allowance to retain old CLI aliases or other compatibility paths.",
+          "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_targeted_tests_20261129",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "ce376e36837fa71460670941086d55341a1826ecf81189f88af4be7b57a5f4a5",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "4d21ad5073e49de4a9144c249be860e0dfc95bd0c3d040912dfb5f6c48de9385",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User directs: run targeted tests only during implementation; defer full test suites until all requested implementation is complete. Then run full suites as final verification.",
+          "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_professional_ux_20261129",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "cce5f78c2ec3d8f124362a06002d9af898f44c71a2fe22850bc5d55f1c328af1",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User adds a substantial professional UX redesign to the existing PR #10 goal. Preserve all original requirements and the no-legacy/one-time-update-migration rule. Inventory workflows with five evidence states; verify canonical PR #11/#12 work; connect project identity through plan/task/run/verification/result/trace; implement compact IA, per-operation async state and scope fencing, onboarding/resume, accessible visual states, screenshots/scenario evidence and platform performance targets. Targeted tests only until all implementation is complete; then full suites.",
+          "supersedes": []
+        }
+      ],
+      "depends_on": [],
+      "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
+      "kind": "code",
+      "next_action": "Publish the verified 2026-11-30 modern UI overhaul on feat/native-desktop-hub and inspect its exact candidate CI. Preserve the documented 332 Rust and 399 desktop Python passes (2 expected skips), actual native release screenshots and bounded recorder-trace evidence. Continue remaining historical parity/full integration and physical platform/release gates before changing draft readiness or integrating PR #10.",
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+          "revision": {
+            "content_sha256": "0a9f0ee541c370386cb74ead75c4bf7d6b0ff3d1b913c8db9ebcad077e30880a",
+            "kind": "working"
+          }
+        },
+        {
+          "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+          "revision": {
+            "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Complete PR #10 native desktop cutover",
+      "work_phase": "verification",
+      "work_status": "in_progress"
+    },
+    "task_pr10_sync_master": {
+      "acceptance_criteria": [
+        "PR branch contains current origin/master and remains on feat/native-desktop-hub.",
+        "All conflicts and overlapping edits are resolved by preserving valid behavior from both branches.",
+        "Focused tests for every overlap pass and are tied to the integrated revision."
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Integrate the latest origin/master into feat/native-desktop-hub. Preserve both sides of every overlapping change in HTTP/MCP, scheduler, configuration, setup and tests. Run focused checks for resolved contracts.",
+      "kind": "code",
+      "next_action": "Verified before commit/push: origin/master=8fa0dbf3c411618bb1b01ea86f007ea400e52fbc is an ancestor of candidate e825c0d80dc3763dc805a7478bc2153bb8ab0d79; origin/feat/native-desktop-hub=f8ef494b8ff76f33150c9458890c35d837880b11 is an ancestor of the candidate; focused overlap/parity regressions passed. Recheck origin/master and exact PR head before final integration.",
+      "title": "Synchronize PR branch with current master",
+      "work_phase": "verification",
+      "work_status": "completed"
+    },
+    "task_pr10_ux_acceptance": {
+      "acceptance_criteria": [
+        "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
+        "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
+      ],
+      "blocker": "Bounded Linux interaction and current local source gates pass. Full integration, remaining historical parity, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance evidence and signed/notarized release installation remain open. The isolated fixture establishes UI behavior, not model inference or GPU performance.",
+      "clarifications": [],
+      "depends_on": [
+        {
+          "plan_id": "plan_pr10_native_desktop",
+          "task_id": "task_pr10_ux_journeys"
+        },
+        {
+          "plan_id": "plan_pr10_native_desktop",
+          "task_id": "task_pr10_ux_operations"
+        }
+      ],
+      "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
+      "kind": "code",
+      "next_action": "Current refinement passes 358 Rust tests, format, all-target Clippy with warnings denied, locked offline debug/release builds, 345 desktop-control/release Python tests and working-checkout release check. Native Linux release interaction confirms the recorded standard/compact project, task, draft and knowledge journeys; six screenshots are in docs/images/native-workflow-refinement. Native automation disconnected before the additional light-theme pass, so earlier light captures remain historical evidence. Inspect published-candidate CI and continue the broader gates recorded in docs/DESKTOP_PARITY.md.",
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+          "revision": {
+            "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
+            "kind": "working"
+          }
+        },
+        {
+          "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+          "revision": {
+            "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Verify UX, accessibility and performance",
+      "work_phase": "verification",
+      "work_status": "in_progress"
+    },
+    "task_pr10_ux_foundation": {
+      "acceptance_criteria": [
+        "Compact navigation and project/scope identity connect project, plan, task, run and result context.",
+        "Theme, responsive panels, accessible controls, semantic empty/loading/error/offline/stale states are shared and consistent."
+      ],
+      "blocker": null,
+      "clarifications": [
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_visual_overhaul_20261130",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "0a9f0ee541c370386cb74ead75c4bf7d6b0ff3d1b913c8db9ebcad077e30880a",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User requests a complete modern UI/UX overhaul, preserving all features and replacing primary text/collapsing blocks with cards, graphs, clear elements and intuitive workflows.",
+          "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_product_polish_20261130",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "ee43ba35b906cf86de79132aa883c2b2b6153b1aac6c64871a6ef6c4387238bf",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User asks for a substantially more attractive, clear and intuitive product than the first UI overhaul. Refine navigation, visual hierarchy, primary actions, guided Home, and meaningful plan/task cards while retaining all existing features and drafts.",
+          "supersedes": []
+        },
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_workflow_refinement_20261130",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User requests more improvement and polish. Remove duplicated information and oversized controls, improve Home, projects, task inventories and Knowledge workflows while retaining all existing functions, scope and drafts. Verify actual compact and standard native layouts.",
+          "supersedes": []
+        }
+      ],
+      "depends_on": [
+        {
+          "plan_id": "plan_pr10_native_desktop",
+          "task_id": "task_pr10_ux_inventory"
+        }
+      ],
+      "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
+      "kind": "code",
+      "next_action": "Everyday-workflow refinement implemented and verified: compact Home and project chooser, project library/configuration, responsive task cards and scoped search locking, Knowledge Browse/Declarations/Advanced, and compact Results/Workspace controls. Current source passes 358 Rust desktop tests, format, all-target Clippy, debug/release builds and 345 desktop-control/release Python tests. Native Linux release journeys at 1200x760 and 800x500 and six screenshots are recorded in docs/DESKTOP_PARITY.md#everyday-workflow-refinement--2026-11-30. Broader integration/platform/release gates remain with the journey and acceptance tasks.",
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+          "revision": {
+            "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
+            "kind": "working"
+          }
+        },
+        {
+          "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+          "revision": {
+            "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Implement shared desktop UX foundation",
+      "work_phase": "verification",
+      "work_status": "completed"
+    },
+    "task_pr10_ux_inventory": {
+      "acceptance_criteria": [
+        "Five-state inventory covers historical dashboard and current native/CLI/HTTP/MCP workflows with source and verification evidence.",
+        "PR #11/#12 contributions are verified against current canonical code; no duplicate implementation."
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [],
+      "description": "Audit canonical workflows and PR #11/#12. See UX addendum in the bound PR #10 specification and implementation plan.",
+      "kind": "code",
+      "next_action": "Source-grounded inventory is in docs/DESKTOP_PARITY.md. Use it to guide UX implementation and verify all changed journeys visually.",
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+          "revision": {
+            "content_sha256": "cce5f78c2ec3d8f124362a06002d9af898f44c71a2fe22850bc5d55f1c328af1",
+            "kind": "working"
+          }
+        },
+        {
+          "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+          "revision": {
+            "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Audit canonical workflows and PR #11/#12",
+      "work_status": "completed"
+    },
+    "task_pr10_ux_journeys": {
+      "acceptance_criteria": [
+        "Home, project, work/task/run, knowledge, models, diagnostics and settings expose supported backend actions without CLI/raw JSON/internal IDs.",
+        "Ordinary navigation preserves view state and scope changes isolate data."
+      ],
+      "blocker": "Requested daily UI refinements and bounded Linux journeys are verified. Remaining historical behavior parity and full current integration are not yet established; physical Windows/macOS, OS screen-reader, installed-service/GPU/performance and release acceptance remain open.",
+      "clarifications": [],
+      "depends_on": [
+        {
+          "plan_id": "plan_pr10_native_desktop",
+          "task_id": "task_pr10_ux_inventory"
+        }
+      ],
+      "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
+      "kind": "code",
+      "next_action": "Current refinement verifies native project opening/global inventory, full-card navigation, Ctrl+F/Enter task search, exact task selection, New/Back/Resume draft retention, guarded project change, Knowledge Enter search/declaration selection and Results/Workspace return. Publish the exact tested tree to PR #10 and inspect candidate CI; continue remaining historical parity and complete integration gates. Evidence and current 358 Rust/345 Python receipts: docs/DESKTOP_PARITY.md.",
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+          "revision": {
+            "content_sha256": "7159b9cc0b75ef1543c51d993e28dc4ff951ac9b44af4d439437f080aea2f858",
+            "kind": "working"
+          }
+        },
+        {
+          "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+          "revision": {
+            "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Complete operator workflow journeys",
+      "work_phase": "verification",
+      "work_status": "in_progress"
+    },
+    "task_pr10_ux_operations": {
+      "acceptance_criteria": [
+        "Per-operation state replaces global busy blocking; conflicting actions remain fenced.",
+        "Late results are request+scope fenced, cancellation reflects actual backend cancellation, closing the window leaves Hub running."
+      ],
+      "blocker": null,
+      "clarifications": [],
+      "depends_on": [
+        {
+          "plan_id": "plan_pr10_native_desktop",
+          "task_id": "task_pr10_ux_inventory"
+        }
+      ],
+      "description": "Make operations independently navigable and cancellable. See UX addendum in the bound PR #10 specification and implementation plan.",
+      "kind": "code",
+      "next_action": "Per-operation state and close/fencing behavior are covered by focused native tests; revisit if UI scenarios expose missed scope leakage.",
+      "spec_refs": [
+        {
+          "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+          "revision": {
+            "content_sha256": "cce5f78c2ec3d8f124362a06002d9af898f44c71a2fe22850bc5d55f1c328af1",
+            "kind": "working"
+          }
+        },
+        {
+          "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+          "revision": {
+            "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+            "kind": "working"
+          }
+        }
+      ],
+      "title": "Make operations independently navigable and cancellable",
+      "work_status": "completed"
+    }
+  },
+  "title": "PR #10 — Native desktop replacement"
+}

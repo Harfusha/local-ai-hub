@@ -461,8 +461,6 @@ def _generated_mcp_schemas(
                 registry = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(registry)
                 for name, payload in schemas.items():
-                    if isinstance(payload.get("x-operation-contract"), dict):
-                        continue
                     metadata = registry.operation_metadata(name)
                     if metadata:
                         payload["x-operation-contract"] = metadata

@@ -116,6 +116,7 @@ def test_source_budget_trimming_returns_partial_page_with_cursor(tmp_path, monke
     assert payload["partial"] is True and payload["truncated"] is True
     assert ("x" * 10000 + "\n").startswith(payload["text"])
     assert payload["next_offset"] == len(payload["text"])
+<<<<<<< HEAD
 
 
 def test_source_slice_honors_small_page_size_and_advances_offset(tmp_path):
@@ -127,6 +128,8 @@ def test_source_slice_honors_small_page_size_and_advances_offset(tmp_path):
     assert page["success"] is True
     assert page["text"] == "a"
     assert page["next_offset"] == 1
+=======
+>>>>>>> origin/feat/native-desktop-hub
 
 
 def test_source_paginates_long_unicode_line_and_fences_revisions(tmp_path, monkeypatch):
@@ -255,8 +258,14 @@ def test_source_symlink_escape_is_rejected(tmp_path):
     assert read_source_slice(str(root), str(link))["success"] is False
 
 
-def test_code_index_null_boolean_returns_typed_field_diagnostic(tmp_path, monkeypatch):
+@pytest.mark.parametrize("detailed", [False, True])
+def test_code_index_null_boolean_returns_typed_field_diagnostic(tmp_path, monkeypatch, detailed):
     from local_ai_hub import mcp_server
+    monkeypatch.setattr(mcp_server, "CFG", {
+        **mcp_server.CFG,
+        "agent_output": {"detailed_diagnostics": detailed},
+        "telemetry": {**mcp_server.CFG.get("telemetry", {}), "agent_diagnostics": False},
+    })
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *args, **kwargs: {
         "success": True, "symbols": [], "stale": None, "request_id": "req_fixture",
     })

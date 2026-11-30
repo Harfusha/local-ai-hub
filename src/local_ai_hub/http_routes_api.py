@@ -12,7 +12,6 @@ from typing import Any
 from . import __version__
 from .http_admin_modes import HTTPAdminModesMixin
 from .http_admin import HTTPAdminMixin
-from .http_routes_ui import HTTPRoutesUIMixin
 from .http_routes_post import HTTPPostRoutesMixin
 
 
@@ -29,7 +28,7 @@ from .http_api_stream import HttpStreamMixin
 from . import http_api_get as _http_api_get
 from .http_api_get import HttpGetMixin
 
-class Handler(HttpRequestMixin, HttpIdentityMixin, HttpAuthorizationMixin, HttpPostHelpersMixin, HttpStreamMixin, HttpGetMixin, HTTPPostRoutesMixin, HTTPAdminModesMixin, HTTPAdminMixin, HTTPRoutesUIMixin, BaseHTTPRequestHandler):
+class Handler(HttpRequestMixin, HttpIdentityMixin, HttpAuthorizationMixin, HttpPostHelpersMixin, HttpStreamMixin, HttpGetMixin, HTTPPostRoutesMixin, HTTPAdminModesMixin, HTTPAdminMixin, BaseHTTPRequestHandler):
     _ADMIN_ACTIONS = {
         "db.query": ({"GET", "POST"}, "/api/db/query", None),
         "debug_traces.list": ({"GET"}, "/api/debug-traces", None),
@@ -37,6 +36,7 @@ class Handler(HttpRequestMixin, HttpIdentityMixin, HttpAuthorizationMixin, HttpP
         "config.read": ({"GET"}, "/api/config", None),
         "config.update": ({"POST"}, "/api/config/update", "update"),
         "config.reset": ({"POST"}, "/api/config/update", "reset"),
+        "project.config.update": ({"POST"}, "/api/project/config", "update"),
         "maintenance.optimize_db": ({"POST"}, "/api/maintenance/optimize_db", None),
         "maintenance.purge_cache": ({"POST"}, "/api/maintenance/purge_cache", None),
         "maintenance.resolve_errors": ({"POST"}, "/api/maintenance/resolve_errors", None),

@@ -142,7 +142,8 @@ def test_api_search_route_consumes_t03_hint_and_returns_repository_hit(
     server_thread.start()
     client_config = tmp_path / "client.toml"
     client_config.write_text(
-        f"[server]\nport={server.server_port}\nstate_dir='{state_dir.as_posix()}'\n",
+        "[local_ai_hub]\nconfig_schema_version=1\n\n"
+        + f"[server]\nport={server.server_port}\nstate_dir='{state_dir.as_posix()}'\n",
         encoding="utf-8",
     )
     client = HubClient(config_path=str(client_config), auto_start=False)

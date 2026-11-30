@@ -155,8 +155,10 @@ def test_merged_host_manifest_entry_performs_initialize_and_complete_tools_list(
     asyncio.run(asyncio.wait_for(_handshake(manifest_entry), timeout=45))
 
 
-def test_gemini_cli_mcp_entries_omit_unsupported_server_options():
-    cfg = load_config(str(ROOT / "config.toml"))
+def test_gemini_cli_mcp_entries_omit_unsupported_server_options(tmp_path: Path):
+    config_path = tmp_path / "config.toml"
+    config_path.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    cfg = load_config(str(config_path))
     generated = generate_mcp_configs(cfg, ROOT, Path(sys.executable), agent="gemini")
     installed = setup.build_mcp_entries(ROOT, Path(sys.executable), None, "gemini", cfg)
 

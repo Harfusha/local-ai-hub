@@ -20,7 +20,11 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         cleanup.callback(server.server_close)
         config = tmp_path / "public-hub.toml"
         config.write_text(
+<<<<<<< HEAD
             '[local_ai_hub]\nconfig_schema_version=1\n'
+=======
+            '[local_ai_hub]\nconfig_schema_version = 1\n\n'
+>>>>>>> origin/feat/native-desktop-hub
             f'[server]\nbind="127.0.0.1"\nport={server.server_address[1]}\n'
             f'state_dir="{(tmp_path / "state").as_posix()}"\nmax_stream_duration_seconds=5\n'
             '[hardware]\nprofile="balanced"\n[features]\nlocal_semantic_analysis=true\n'

@@ -24,18 +24,31 @@ from local_ai_hub.command_broker import CommandBroker
 @pytest.fixture
 def isolated_hub(tmp_path, monkeypatch):
     roots = [tmp_path / "repository-a", tmp_path / "repository-b"]
-    for root in roots:
+    for index, root in enumerate(roots):
         root.mkdir()
+        metadata = root / ".local-ai-hub"
+        metadata.mkdir()
+        project_id = f"00000000-0000-0000-0000-{index + 1:012d}"
+        (metadata / "project.json").write_text(json.dumps({
+            "schema_version": 1,
+            "project_id": project_id,
+            "mode": "read_only",
+        }), encoding="utf-8")
     config = tmp_path / "config.toml"
 
     def write_config(port):
         config.write_text(
             '[local_ai_hub]\nconfig_schema_version = 1\n'
             f'[server]\nbind = "127.0.0.1"\nport = {port}\n'
+            'auto_start_ollama = false\n'
             f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
             '[agent_state]\nenabled = true\n'
             '[prewarm]\nenabled = false\n'
             '[headless]\nmanage_ollama = false\n'
+            '[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false\n'
+            '[setup]\ninstall_optional_tools = false\n'
+            f'install_dir = "{(tmp_path / "optional-tools").as_posix()}"\n'
+            '[models]\nallow_hf_downloads = false\n'
             '[security]\n'
             f'allowed_roots = ["{tmp_path.as_posix()}"]\n', encoding="utf-8",
         )
@@ -86,7 +99,12 @@ def isolated_hub(tmp_path, monkeypatch):
     try:
         for index, root in enumerate(roots):
             payload = {
+<<<<<<< HEAD
                 "root": str(root), "action": "create", "task_id": f"isolated-task-{index}",
+=======
+                "root": str(root), "repo_root": str(root), "action": "create",
+                "task_id": f"isolated-task-{index}",
+>>>>>>> origin/feat/native-desktop-hub
                 "context": {"session_id": f"isolated-chat-{index}"},
                 "contract": {"goal": "Isolated fixture task", "acceptance_criteria": []},
             }
@@ -225,6 +243,11 @@ def test_repository_memory_direct_write_is_blocked_for_two_active_chats(isolated
             "root": str(root), "action": "find", "scope": "repository",
             "query": "isolation-marker", "semantic": False, "limit": 10,
         })
+<<<<<<< HEAD
         assert status == 400 and found["success"] is False, found
         assert found["error"] == "Knowledge file unavailable", found
+=======
+        assert status == 200 and found["success"] is True, found
+        assert found["records"] == []
+>>>>>>> origin/feat/native-desktop-hub
         assert f"repository-{1 - index}-private-value" not in json.dumps(found)

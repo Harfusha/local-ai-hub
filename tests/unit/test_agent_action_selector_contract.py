@@ -32,6 +32,7 @@ def test_agent_state_post_rejects_noncanonical_action_selectors(action):
                 "state_revision": "r1",
             },
         ),
+        ("/api/agent-state/incidents", "inventory", {"root": ".", "limit": 25}),
         ("/api/agent-state/swarm/cancel", "cancel", {}),
     ],
 )

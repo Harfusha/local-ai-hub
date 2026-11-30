@@ -35,7 +35,8 @@ def test_serena_search_timeout_uses_real_index_api(tmp_path, monkeypatch, index_
             index.find_symbol.assert_called_once_with(root, "example", relative_path=None, limit=7, substring_matching=True)
         assert result["success"] is index_success
         assert result["fallback_used"] is True
-        assert result["matches"] == index.query.return_value["symbols"]
+        result_key = "symbols" if action == "find_symbol" else "results"
+        assert result[result_key] == index.query.return_value["symbols"]
         assert telemetry.record_error.call_args.kwargs["recovered"] is index_success
         if not index_success:
             assert result["error"] == "index unavailable"

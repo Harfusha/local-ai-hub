@@ -171,22 +171,23 @@ Local AI Hub ships with Caveman Ultra mode enabled by default on all endpoints:
    - `[token_saving].concise_local_output = true` (default in `defaults.toml`): every local model invocation automatically receives Caveman Ultra system instructions ("answer directly, payload only, grammar stripped, no filler, preserve all technical facts").
    - `[token_saving].compress_local_input = true` (default): safe whitespace compaction for plain text inputs.
 
-2. **Automated File Compression (`hubctl caveman-compress`)**:
-   Compress project-level `AGENTS.md` and installed skills/rules across Antigravity, Codex, Claude, Cursor, Copilot:
+2. **Automated File Compression (`hubctl compress-instructions`)**:
+   Stage project-level `AGENTS.md` and installed skills/rules for review before apply:
    ```bash
-   # Preview savings for current project AGENTS.md
-   python tools/hubctl.py caveman-compress --root .
+   # Stage a candidate for the current project
+   python tools/hubctl.py compress-instructions --root .
 
-   # Apply in-place with hash-verified backup in state/caveman-staging
-   python tools/hubctl.py caveman-compress --root . --apply
+   # Review the exact candidate manifest
+   python tools/hubctl.py compress-instructions review-staged --root . --manifest PATH_TO_MANIFEST
 
-   # Compress all installed instructions across all agents and user profiles
-   python tools/hubctl.py caveman-compress --all-agents --apply
+   # Apply only the reviewed bytes using the returned digest
+   python tools/hubctl.py compress-instructions apply-staged --root . --manifest PATH_TO_MANIFEST --manifest-sha256 REVIEWED_DIGEST
    ```
+   For a profile-wide stage, add `--all-agents` to the first command. Review each emitted manifest separately with its containing repository root, then apply or restore only with the digest returned by that review.
    Safety guarantees:
    - Full byte-for-byte SHA-256 backup before any candidate is generated.
    - Deterministic verification: code fences, backticks, URLs, file paths, and version numbers must match.
    - Model semantic equivalence review: local LLM verifies no meaning, condition, or negation is weakened or missing.
-   - Reversible at any time via `manifest.json`.
+   - Apply and restore use the reviewed manifest and exact digest; they do not regenerate candidate text.
 
 The telemetry ledger separates raw response estimate, projected response estimate, saved estimate, operation category, cache outcome, and budget reason. The bounded context ledger adds recent metadata-only pressure and cache summaries. This enables before/after analysis of Hub, search, command, validation, edit, artifact, and coordination context without persisting prompts or source content.

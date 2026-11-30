@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -129,3 +130,39 @@ def test_agent_state_summary_uses_exact_count_apis() -> None:
     assert summary["candidates_count"] == 307
     assert summary["memory_records_count"] == 401
     assert task_count_calls == [(TaskStatus.ACTIVE, False), (None, False)]
+
+
+def test_agent_state_status_reads_incidents_with_bound_repository_root(monkeypatch) -> None:
+    root = str(Path(__file__).resolve().parents[1])
+    incident_roots = []
+
+    def list_incidents(*, root):
+        incident_roots.append(root)
+        return [object(), object()] if root else []
+
+    monkeypatch.setattr(
+        http_server,
+        "APP",
+        SimpleNamespace(
+            _status_dependency_lock=threading.Lock(),
+            _status_dependency_inflight={},
+            _status_dependency_slots=threading.BoundedSemaphore(2),
+            agent_state=SimpleNamespace(enabled=True),
+            agent_tasks=SimpleNamespace(list_tasks=lambda: []),
+            agent_incidents=SimpleNamespace(list_incidents=list_incidents),
+        ),
+    )
+    monkeypatch.setattr(
+        http_server,
+        "_status_dependency",
+        lambda callback, fallback, **_kwargs: (callback(), True),
+    )
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler._authorization_root = root
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+
+    handler._handle_api_status("/api/status", {"detail": ["agent_state"]}, True)
+
+    assert incident_roots == [root]
+    assert responses[0][1]["incidents_count"] == 2

@@ -1,0 +1,2343 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod activity_center;
+mod contracts;
+mod drafts;
+mod feedback;
+mod history;
+mod inspector;
+mod knowledge_workflow;
+mod navigation;
+mod plan_draft;
+mod records;
+mod refresh;
+mod settings;
+mod shell;
+mod summary;
+mod theme;
+mod trace;
+mod trace_workspace;
+mod transport;
+mod views;
+mod window;
+mod work_board;
+
+use contracts::*;
+use eframe::egui;
+use inspector::{flatten, Row, MAX_ROWS};
+use navigation::*;
+use plan_draft::PlanDraft;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use transport::{Install, TransferProgress};
+
+const PRICING_PROFILE_STORAGE_KEY: &str = "telemetry_pricing_profile";
+const MAX_VIEW_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+fn load_pricing_profile(storage: Option<&dyn eframe::Storage>) -> String {
+    storage
+        .and_then(|storage| storage.get_string(PRICING_PROFILE_STORAGE_KEY))
+        .unwrap_or_default()
+}
+
+fn save_pricing_profile(storage: &mut dyn eframe::Storage, profile: &str) {
+    storage.set_string(PRICING_PROFILE_STORAGE_KEY, profile.to_owned());
+}
+
+const MAINTENANCE: &[&str] = &[
+    "Optimize databases",
+    "Purge expired cache (7 days)",
+    "Cleanup stale agent state",
+    "Purge detailed traces",
+    "Reset all statistics",
+];
+const MAINTENANCE_OPERATIONS: &[(&str, &str)] = &[
+    ("Clean build/cache files", "Clean build/cache files"),
+    (
+        "Cleanup agent state and inspect ports",
+        "Cleanup agent state and inspect ports",
+    ),
+    ("Optimize offline databases", "Optimize offline databases"),
+];
+const CLIENT_OPERATIONS: &[(&str, &str)] = &[
+    ("Client status", "Client status"),
+    ("Detect clients", "Detect client"),
+    ("Preview instruction install", "Preview client instructions"),
+    ("Install client instructions", "Inject client instructions"),
+    ("Preview instruction removal", "Preview instruction removal"),
+    ("Remove client instructions", "Remove client instructions"),
+    ("Preview client configuration", "Preview client config"),
+    ("Apply VS Code configuration", "Apply VS Code config"),
+];
+const AGENT_OPERATIONS: &[(&str, &str)] = &[
+    ("Inspect agent storage", "Agent storage inventory"),
+    ("Generate agent artifacts", "Generate agent artifacts"),
+];
+const KNOWLEDGE_OPERATIONS: &[&str] = &[
+    "Knowledge catalog",
+    "Knowledge query",
+    "Knowledge validate",
+    "Knowledge audit",
+    "Knowledge sync status",
+    "Knowledge diff",
+    "Knowledge impact",
+    "Knowledge remediation preview",
+    "Knowledge remediation apply",
+    "Initialize knowledge",
+    "Save knowledge record",
+    "Review knowledge finding",
+    "Knowledge batch preview",
+    "Knowledge batch apply",
+    "Knowledge batch recovery",
+    "Rebuild knowledge projection",
+    "List task handoffs",
+    "Handoff preflight",
+    "Handoff export preview",
+    "Handoff export apply",
+    "Handoff resume preview",
+    "Handoff resume apply",
+];
+fn knowledge_preview_values<'a>(
+    operation: &str,
+    response: &'a Value,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let response = if response.get("report").is_some() {
+        if response["success"] != true || response["exit_code"].as_i64() != Some(0) {
+            return None;
+        }
+        response.get("report")?
+    } else {
+        response
+    };
+    if !response["preview"].as_bool()? {
+        return None;
+    }
+    if operation == "Handoff resume preview" && response["resume_allowed"] != true {
+        return None;
+    }
+    let digest = response["preview_digest"].as_str()?.trim();
+    if digest.is_empty() {
+        return None;
+    }
+    let revision = match operation {
+        "Knowledge batch preview" => None,
+        "Handoff export preview" => Some(response["expected_revision"].as_str()?),
+        "Handoff resume preview" => Some(response["revision"].as_str()?),
+        _ => return None,
+    };
+    Some((digest, revision))
+}
+struct Pending {
+    label: String,
+    payload: Value,
+}
+#[derive(Clone)]
+struct Completed {
+    request_id: u64,
+    scope_id: u64,
+    view_id: u64,
+    label: String,
+    result: Result<Value, String>,
+    probe: bool,
+    live: bool,
+}
+#[derive(Clone, Default)]
+struct TaskFormState {
+    goal: String,
+    criteria: String,
+    task_contract_revision: String,
+    task_form_error: Option<String>,
+    task_scope: String,
+    task_non_goals: String,
+    task_constraints: String,
+    task_slo: String,
+    task_session: String,
+    task_risk: String,
+    baseline: Option<Value>,
+    lists: Option<drafts::TaskContractLists>,
+}
+
+#[derive(Clone)]
+struct TaskSearchState {
+    offset: i64,
+    back: Vec<i64>,
+    limit: i64,
+    status: String,
+    query: String,
+    history_cursor: i64,
+}
+
+#[derive(Clone)]
+struct CachedView {
+    snapshot: Option<Value>,
+    response_error: Option<feedback::Failure>,
+    snapshot_view: String,
+    rows: Vec<Row>,
+    visible: Vec<usize>,
+    filter: String,
+    detail: Option<usize>,
+    record_detail: Option<Value>,
+    raw_view: bool,
+    reveal_trace: bool,
+    live_telemetry_samples: Vec<summary::LiveTelemetrySample>,
+    activity_after: i64,
+    activity_events: Vec<Value>,
+    activity_follow: bool,
+    activity_gap: Option<(i64, i64)>,
+    activity_reset_from: Option<i64>,
+    live_events: Vec<Value>,
+    auto_live: bool,
+    auto_log: bool,
+    entity: String,
+    reason: String,
+    description: String,
+    prompt: String,
+    revision: String,
+    settings_draft: settings::Draft,
+    task_form: TaskFormState,
+    task_search: Option<TaskSearchState>,
+    plan_task: String,
+    plan_execution_id: String,
+    plan_draft: Option<PlanDraft>,
+    status: String,
+}
+
+impl CachedView {
+    fn estimated_bytes(&self) -> usize {
+        fn json_bytes(value: &Value) -> usize {
+            match value {
+                Value::Null => 1,
+                Value::Bool(_) | Value::Number(_) => 16,
+                Value::String(text) => text.len(),
+                Value::Array(values) => values.iter().map(json_bytes).sum(),
+                Value::Object(values) => values
+                    .iter()
+                    .map(|(key, value)| key.len() + json_bytes(value))
+                    .sum(),
+            }
+        }
+
+        std::mem::size_of::<Self>()
+            + self.snapshot.as_ref().map_or(0, json_bytes)
+            + self
+                .response_error
+                .as_ref()
+                .map_or(0, feedback::Failure::estimated_bytes)
+            + self.record_detail.as_ref().map_or(0, json_bytes)
+            + self.plan_task.len()
+            + self.plan_execution_id.len()
+            + self.plan_draft.as_ref().map_or(0, |draft| {
+                serde_json::to_vec(&draft.original).map_or(0, |bytes| bytes.len())
+                    + serde_json::to_vec(&draft.edited).map_or(0, |bytes| bytes.len())
+            })
+            + self.task_form.baseline.as_ref().map_or(0, json_bytes)
+            + self.task_search.as_ref().map_or(0, |search| {
+                search.query.len()
+                    + search.status.len()
+                    + search.back.len() * std::mem::size_of::<i64>()
+            })
+            + self.task_form.lists.as_ref().map_or(0, |lists| {
+                json_bytes(&lists.observed_task)
+                    + lists
+                        .criteria
+                        .iter()
+                        .chain(&lists.non_goals)
+                        .chain(&lists.constraints)
+                        .map(String::len)
+                        .sum::<usize>()
+            })
+            + [
+                self.task_form.goal.as_str(),
+                self.task_form.criteria.as_str(),
+                self.task_form.task_contract_revision.as_str(),
+                self.task_form.task_scope.as_str(),
+                self.task_form.task_non_goals.as_str(),
+                self.task_form.task_constraints.as_str(),
+                self.task_form.task_slo.as_str(),
+                self.task_form.task_session.as_str(),
+                self.task_form.task_risk.as_str(),
+            ]
+            .iter()
+            .map(|value| value.len())
+            .sum::<usize>()
+            + self
+                .rows
+                .iter()
+                .map(|row| row.path.len() + row.value.len())
+                .sum::<usize>()
+            + self.visible.len() * std::mem::size_of::<usize>()
+            + self
+                .live_telemetry_samples
+                .iter()
+                .map(|sample| {
+                    std::mem::size_of::<summary::LiveTelemetrySample>() + sample.scope.len()
+                })
+                .sum::<usize>()
+            + self
+                .activity_events
+                .iter()
+                .chain(&self.live_events)
+                .map(json_bytes)
+                .sum::<usize>()
+            + [
+                self.snapshot_view.as_str(),
+                self.filter.as_str(),
+                self.entity.as_str(),
+                self.reason.as_str(),
+                self.description.as_str(),
+                self.prompt.as_str(),
+                self.revision.as_str(),
+                self.status.as_str(),
+            ]
+            .iter()
+            .map(|value| value.len())
+            .sum::<usize>()
+    }
+}
+struct RunningOperation {
+    request_id: u64,
+    scope_id: u64,
+    key: String,
+    conflict_scope: String,
+    label: String,
+    mutating: bool,
+    receiver: mpsc::Receiver<Completed>,
+}
+fn request_operation_key(payload: &Value) -> (String, bool) {
+    let operation = payload["op"].as_str().unwrap_or("unknown");
+    let mutating = !matches!(operation, "read" | "probe" | "event_stream");
+    let key = if mutating {
+        format!("mutation:{operation}:{}", payload["args"]["action"])
+    } else {
+        format!("{operation}:{}", payload["args"])
+    };
+    (key, mutating)
+}
+
+fn workspace_page_request(mut request: Value, offset: usize) -> Value {
+    request["args"]["limit"] = json!(100);
+    request["args"]["offset"] = json!(offset);
+    request
+}
+
+fn identity_mismatch_status(label: &str) -> String {
+    format!("{label} response could not be matched; outcome unknown.")
+}
+
+fn retained_result_status(label: &str, outcome: &str, previous_scope: bool) -> String {
+    if previous_scope {
+        format!("{label} {outcome} for a previous repository scope; result retained.")
+    } else {
+        format!("{label} {outcome} for a previous view; result retained.")
+    }
+}
+struct Desktop {
+    install: Install,
+    page: usize,
+    view: usize,
+    repo: String,
+    project_config_revision: String,
+    project_config_baseline: Option<Value>,
+    project_config_exclude_paths: String,
+    project_config_force_include_paths: String,
+    project_config_model_profile: String,
+    project_config_skip_phases: [bool; 3],
+    project_config_text_extensions: String,
+    project_config_binary_extensions: String,
+    project_config_max_file_size_enabled: bool,
+    project_config_max_file_size_bytes: u64,
+    project_config_entry_points: String,
+    project_config_pinned_context: String,
+    project_status_filter: String,
+    project_sort: String,
+    project_group_worktrees: bool,
+    project_page: usize,
+    workspace_availability_filter: String,
+    workspace_page_offset: usize,
+    entity: String,
+    reason: String,
+    prompt: String,
+    benchmark_operation: String,
+    benchmark_model: String,
+    benchmark_prompt: String,
+    benchmark_num_tokens: i64,
+    benchmark_context_tokens: i64,
+    benchmark_suite_name: String,
+    prompt_eval_variables: String,
+    evaluation_days: i64,
+    evaluation_task_id: String,
+    evaluation_cohort: String,
+    evaluation_quality_pass: Option<bool>,
+    evaluation_test_pass: Option<bool>,
+    evaluation_duration_ms: i64,
+    mode: String,
+    appearance: settings::Appearance,
+    shell: shell::State,
+    history: history::History,
+    drafts: drafts::State,
+    knowledge_workflow: knowledge_workflow::Workflow,
+    settings_draft: settings::Draft,
+    metrics_period: String,
+    log_lines: i64,
+    auto_log: bool,
+    last_log: Instant,
+    goal: String,
+    criteria: String,
+    task_contract_revision: String,
+    task_form_error: Option<String>,
+    task_form_baseline: Option<Value>,
+    task_contract_lists: Option<drafts::TaskContractLists>,
+    memory_key: String,
+    memory_value: String,
+    memory_scope: String,
+    memory_kind: String,
+    memory_scope_id: String,
+    memory_record_id: String,
+    memory_query: String,
+    memory_search_key: String,
+    memory_status: String,
+    memory_limit: i64,
+    lease_owner: String,
+    task_scope: String,
+    task_non_goals: String,
+    task_constraints: String,
+    task_slo: String,
+    task_session: String,
+    task_risk: String,
+    incident_status: String,
+    incident_query: String,
+    incident_limit: i64,
+    incident_operation_class: String,
+    incident_error_class: String,
+    incident_message: String,
+    incident_root_cause: String,
+    incident_verified_fix: String,
+    incident_resolved: bool,
+    incident_confidence: f64,
+    plan_title: String,
+    revision: String,
+    plan_task: String,
+    plan_execution_id: String,
+    plan_draft: Option<PlanDraft>,
+    parked_plan_drafts: VecDeque<PlanDraft>,
+    description: String,
+    archive_path: String,
+    semaphore: String,
+    capacity: i64,
+    semaphore_ttl_seconds: i64,
+    semaphore_timeout: i64,
+    trace_cursor: i64,
+    trace_workspace: trace_workspace::State,
+    trace_offset: i64,
+    trace_kind: String,
+    trace_state: String,
+    trace_query: String,
+    trace_sort: String,
+    trace_action: String,
+    trace_request_id: String,
+    trace_min_ms: i64,
+    request_status: String,
+    request_action: String,
+    request_period: String,
+    request_sort: String,
+    request_desc: bool,
+    trace_before: i64,
+    trace_content_field: String,
+    trace_content_offset: i64,
+    task_offset: i64,
+    task_back: Vec<i64>,
+    task_limit: i64,
+    task_status: String,
+    task_query: String,
+    task_target: String,
+    history_cursor: i64,
+    telemetry_before: i64,
+    telemetry_page_back: Vec<i64>,
+    telemetry_limit: i64,
+    selected_pricing_profile: String,
+    work_order_offset: i64,
+    work_order_limit: i64,
+    work_order_status: String,
+    work_order_sort: String,
+    work_order_descending: bool,
+    async_job_offset: i64,
+    async_job_limit: i64,
+    async_job_state: String,
+    async_job_action: String,
+    async_job_since_seconds: i64,
+    async_job_sort: String,
+    async_job_descending: bool,
+    recovery_journal_offset: i64,
+    recovery_journal_limit: i64,
+    recovery_journal_state: String,
+    recovery_journal_action: String,
+    recovery_journal_since_seconds: i64,
+    endpoint_scope: String,
+    endpoint_type: String,
+    endpoint_sort: String,
+    endpoint_desc: bool,
+    activity_after: i64,
+    activity_events: Vec<Value>,
+    activity_follow: bool,
+    activity_gap: Option<(i64, i64)>,
+    activity_reset_from: Option<i64>,
+    stream_id: String,
+    event_cursor: i64,
+    event_kind_filter: String,
+    event_severity_filter: String,
+    event_source_filter: String,
+    live_events: Vec<Value>,
+    auto_live: bool,
+    last_live: Instant,
+    update_version: String,
+    update_revision: String,
+    plan_status: String,
+    plan_query: String,
+    plan_lifecycle: String,
+    plan_limit: i64,
+    board_plan_filter: String,
+    board_compact: bool,
+    board_filter: work_board::Filter,
+    vision_path: String,
+    filter: String,
+    operator_catalog: Vec<Value>,
+    operator_operation: String,
+    operator_values: BTreeMap<String, Value>,
+    client_name: String,
+    install_agent_artifacts: bool,
+    compression_model: String,
+    compression_all_agents: bool,
+    compression_staging_dir: String,
+    knowledge_query: String,
+    knowledge_base: String,
+    knowledge_head: String,
+    knowledge_paths: String,
+    knowledge_finding: String,
+    knowledge_subject: String,
+    knowledge_reason: String,
+    knowledge_task_id: String,
+    knowledge_project_id: String,
+    knowledge_mode: String,
+    knowledge_record_file: String,
+    knowledge_revision: String,
+    knowledge_decision: String,
+    knowledge_init_operation_id: String,
+    knowledge_save_operation_id: String,
+    knowledge_review_operation_id: String,
+    knowledge_batch_operation_id: String,
+    knowledge_preview_digest: String,
+    knowledge_limit: i64,
+    rows: Vec<Row>,
+    snapshot: Option<Value>,
+    response_error: Option<feedback::Failure>,
+    snapshot_view: String,
+    live_telemetry_samples: Vec<summary::LiveTelemetrySample>,
+    raw_view: bool,
+    reveal_trace: bool,
+    record_detail: Option<Value>,
+    visible: Vec<usize>,
+    detail: Option<usize>,
+    pending: Option<Pending>,
+    busy: Option<String>,
+    operations: Vec<RunningOperation>,
+    deferred_read_refresh: Option<refresh::DeferredReadRefresh>,
+    background_results: BTreeMap<u64, Completed>,
+    next_request_id: u64,
+    scope_id: u64,
+    view_id: u64,
+    view_cache: VecDeque<(u64, String, CachedView)>,
+    evicted_views: VecDeque<(u64, String)>,
+    operation_views: BTreeMap<u64, u64>,
+    status: String,
+    transfer_progress: Arc<Mutex<BTreeMap<u64, TransferProgress>>>,
+    service: Option<bool>,
+    last_probe: Instant,
+    auto_probe: bool,
+    installation_open: bool,
+    root_input: String,
+    python_input: String,
+    config_input: String,
+}
+impl Desktop {
+    fn new() -> Self {
+        let install = Install::from_env();
+        Self {
+            root_input: install.root.to_string_lossy().into_owned(),
+            python_input: install.python.to_string_lossy().into_owned(),
+            config_input: install
+                .config
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            install,
+            page: 0,
+            view: 0,
+            repo: String::new(),
+            project_config_revision: String::new(),
+            project_config_baseline: None,
+            project_config_exclude_paths: String::new(),
+            project_config_force_include_paths: String::new(),
+            project_config_model_profile: "balanced".into(),
+            project_config_skip_phases: [false; 3],
+            project_config_text_extensions: String::new(),
+            project_config_binary_extensions: String::new(),
+            project_config_max_file_size_enabled: false,
+            project_config_max_file_size_bytes: 1_048_576,
+            project_config_entry_points: String::new(),
+            project_config_pinned_context: String::new(),
+            project_status_filter: "all".into(),
+            project_sort: "priority".into(),
+            project_group_worktrees: true,
+            project_page: 0,
+            workspace_availability_filter: String::new(),
+            workspace_page_offset: 0,
+            entity: String::new(),
+            reason: String::new(),
+            prompt: String::new(),
+            benchmark_operation: "Hardware benchmark".into(),
+            benchmark_model: String::new(),
+            benchmark_prompt: String::new(),
+            benchmark_num_tokens: 40,
+            benchmark_context_tokens: 8192,
+            benchmark_suite_name: "default".into(),
+            prompt_eval_variables: "{}".into(),
+            evaluation_days: 30,
+            evaluation_task_id: String::new(),
+            evaluation_cohort: "hub_on".into(),
+            evaluation_quality_pass: None,
+            evaluation_test_pass: None,
+            evaluation_duration_ms: 0,
+            mode: "active".into(),
+            appearance: settings::Appearance::System,
+            shell: shell::State::default(),
+            history: history::History::default(),
+            drafts: drafts::State::default(),
+            knowledge_workflow: knowledge_workflow::Workflow::default(),
+            settings_draft: settings::Draft::default(),
+            metrics_period: "process".into(),
+            log_lines: 250,
+            auto_log: false,
+            last_log: Instant::now(),
+            goal: String::new(),
+            criteria: String::new(),
+            task_contract_revision: String::new(),
+            task_form_error: None,
+            task_form_baseline: None,
+            task_contract_lists: None,
+            memory_key: String::new(),
+            memory_value: String::new(),
+            memory_scope: "repository".into(),
+            memory_kind: "fact".into(),
+            memory_scope_id: String::new(),
+            memory_record_id: String::new(),
+            memory_query: String::new(),
+            memory_search_key: String::new(),
+            memory_status: String::new(),
+            memory_limit: 100,
+            lease_owner: String::new(),
+            task_scope: "task".into(),
+            task_non_goals: String::new(),
+            task_constraints: String::new(),
+            task_slo: String::new(),
+            task_session: String::new(),
+            task_risk: "normal".into(),
+            incident_status: String::new(),
+            incident_query: String::new(),
+            incident_limit: 100,
+            incident_operation_class: "command".into(),
+            incident_error_class: "RuntimeError".into(),
+            incident_message: String::new(),
+            incident_root_cause: String::new(),
+            incident_verified_fix: String::new(),
+            incident_resolved: false,
+            incident_confidence: 1.0,
+            plan_title: String::new(),
+            revision: String::new(),
+            plan_task: String::new(),
+            plan_execution_id: String::new(),
+            plan_draft: None,
+            parked_plan_drafts: VecDeque::new(),
+            description: String::new(),
+            archive_path: String::new(),
+            semaphore: String::new(),
+            capacity: 1,
+            semaphore_ttl_seconds: 300,
+            semaphore_timeout: 0,
+            trace_cursor: 0,
+            trace_workspace: trace_workspace::State::default(),
+            trace_offset: 0,
+            trace_kind: String::new(),
+            trace_state: String::new(),
+            trace_query: String::new(),
+            trace_sort: "newest".into(),
+            trace_action: String::new(),
+            trace_request_id: String::new(),
+            trace_min_ms: 0,
+            request_status: "all".into(),
+            request_action: String::new(),
+            request_period: String::new(),
+            request_sort: "created_at".into(),
+            request_desc: true,
+            trace_before: 0,
+            trace_content_field: "request".into(),
+            trace_content_offset: 0,
+            task_offset: 0,
+            task_back: Vec::new(),
+            task_limit: 100,
+            task_status: String::new(),
+            task_query: String::new(),
+            task_target: "active".into(),
+            history_cursor: 0,
+            telemetry_before: 0,
+            telemetry_page_back: Vec::new(),
+            telemetry_limit: 100,
+            selected_pricing_profile: String::new(),
+            work_order_offset: 0,
+            work_order_limit: 50,
+            work_order_status: String::new(),
+            work_order_sort: "created_at".into(),
+            work_order_descending: true,
+            async_job_offset: 0,
+            async_job_limit: 50,
+            async_job_state: String::new(),
+            async_job_action: String::new(),
+            async_job_since_seconds: 0,
+            async_job_sort: "created_at".into(),
+            async_job_descending: true,
+            recovery_journal_offset: 0,
+            recovery_journal_limit: 50,
+            recovery_journal_state: String::new(),
+            recovery_journal_action: String::new(),
+            recovery_journal_since_seconds: 0,
+            endpoint_scope: "all".into(),
+            endpoint_type: "all".into(),
+            endpoint_sort: "calls".into(),
+            endpoint_desc: true,
+            activity_after: 0,
+            activity_events: Vec::new(),
+            activity_follow: false,
+            activity_gap: None,
+            activity_reset_from: None,
+            stream_id: String::new(),
+            event_cursor: 0,
+            event_kind_filter: String::new(),
+            event_severity_filter: String::new(),
+            event_source_filter: String::new(),
+            live_events: Vec::new(),
+            auto_live: false,
+            last_live: Instant::now(),
+            update_version: String::new(),
+            update_revision: String::new(),
+            plan_status: "planned".into(),
+            plan_query: String::new(),
+            plan_lifecycle: String::new(),
+            plan_limit: 100,
+            board_plan_filter: String::new(),
+            board_compact: true,
+            board_filter: work_board::Filter::default(),
+            vision_path: String::new(),
+            filter: String::new(),
+            operator_catalog: Vec::new(),
+            operator_operation: String::new(),
+            operator_values: BTreeMap::new(),
+            client_name: String::new(),
+            install_agent_artifacts: false,
+            compression_model: String::new(),
+            compression_all_agents: false,
+            compression_staging_dir: String::new(),
+            knowledge_query: String::new(),
+            knowledge_base: String::new(),
+            knowledge_head: String::new(),
+            knowledge_paths: String::new(),
+            knowledge_finding: String::new(),
+            knowledge_subject: String::new(),
+            knowledge_reason: String::new(),
+            knowledge_task_id: String::new(),
+            knowledge_project_id: String::new(),
+            knowledge_mode: "shared".into(),
+            knowledge_record_file: String::new(),
+            knowledge_revision: String::new(),
+            knowledge_decision: "confirmed_issue".into(),
+            knowledge_init_operation_id: String::new(),
+            knowledge_save_operation_id: String::new(),
+            knowledge_review_operation_id: String::new(),
+            knowledge_batch_operation_id: String::new(),
+            knowledge_preview_digest: String::new(),
+            knowledge_limit: 100,
+            rows: Vec::new(),
+            snapshot: None,
+            response_error: None,
+            snapshot_view: String::new(),
+            live_telemetry_samples: Vec::new(),
+            raw_view: false,
+            reveal_trace: false,
+            record_detail: None,
+            visible: Vec::new(),
+            detail: None,
+            pending: None,
+            busy: None,
+            operations: Vec::new(),
+            deferred_read_refresh: None,
+            background_results: BTreeMap::new(),
+            next_request_id: 0,
+            scope_id: 0,
+            view_id: 0,
+            view_cache: VecDeque::new(),
+            evicted_views: VecDeque::new(),
+            operation_views: BTreeMap::new(),
+            status: "Desktop ready. Check the Hub installation and service.".into(),
+            transfer_progress: Arc::new(Mutex::new(BTreeMap::new())),
+            service: None,
+            last_probe: Instant::now() - Duration::from_secs(30),
+            auto_probe: true,
+            installation_open: false,
+        }
+    }
+
+    fn from_creation_context(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut desktop = Self::new();
+        theme::install(&cc.egui_ctx);
+        install_native_window_shortcuts(&cc.egui_ctx);
+        desktop.shell = shell::State::load(cc.storage);
+        desktop.selected_pricing_profile = load_pricing_profile(cc.storage);
+        desktop.appearance = settings::Appearance::from_preference(
+            cc.egui_ctx.options(|options| options.theme_preference),
+        );
+        cc.egui_ctx.set_theme(desktop.appearance.preference());
+        desktop
+    }
+
+    fn current(&self) -> &'static str {
+        PAGES[self.page].1[self.view]
+    }
+    fn is_task_result(&self) -> bool {
+        matches!(self.current(), "Tasks" | "Run history")
+            && matches!(
+                self.snapshot_view.as_str(),
+                "Inspect task contract" | "Run events" | "Completion gate"
+            )
+    }
+    fn sync_busy(&mut self) {
+        self.busy = match self.operations.as_slice() {
+            [] => None,
+            [operation] => Some(operation.label.clone()),
+            operations => Some(format!("{} operations", operations.len())),
+        };
+    }
+    fn cache_current_view(&mut self) -> bool {
+        let key = (self.scope_id, self.current().to_owned());
+        self.view_cache
+            .retain(|(scope_id, view, _)| (*scope_id, view.as_str()) != (key.0, key.1.as_str()));
+        self.evicted_views
+            .retain(|(scope_id, view)| (*scope_id, view.as_str()) != (key.0, key.1.as_str()));
+        self.view_cache.push_back((
+            key.0,
+            key.1.clone(),
+            CachedView {
+                snapshot: self.snapshot.clone(),
+                response_error: self.response_error.clone(),
+                snapshot_view: self.snapshot_view.clone(),
+                rows: self.rows.clone(),
+                visible: self.visible.clone(),
+                filter: self.filter.clone(),
+                detail: self.detail,
+                record_detail: self.record_detail.clone(),
+                raw_view: self.raw_view,
+                reveal_trace: self.reveal_trace,
+                live_telemetry_samples: self.live_telemetry_samples.clone(),
+                activity_after: self.activity_after,
+                activity_events: self.activity_events.clone(),
+                activity_follow: self.activity_follow,
+                activity_gap: self.activity_gap,
+                activity_reset_from: self.activity_reset_from,
+                live_events: self.live_events.clone(),
+                auto_live: self.auto_live,
+                auto_log: self.auto_log,
+                entity: self.entity.clone(),
+                reason: self.reason.clone(),
+                description: self.description.clone(),
+                prompt: self.prompt.clone(),
+                revision: self.revision.clone(),
+                settings_draft: self.settings_draft.clone(),
+                task_form: self.current_task_form(),
+                task_search: matches!(self.current(), "Tasks" | "Run history").then(|| {
+                    TaskSearchState {
+                        offset: self.task_offset,
+                        back: self.task_back.clone(),
+                        limit: self.task_limit,
+                        status: self.task_status.clone(),
+                        query: self.task_query.clone(),
+                        history_cursor: self.history_cursor,
+                    }
+                }),
+                plan_task: self.plan_task.clone(),
+                plan_execution_id: self.plan_execution_id.clone(),
+                plan_draft: self.plan_draft.clone(),
+                status: self.status.clone(),
+            },
+        ));
+        self.trim_view_cache(MAX_VIEW_CACHE_BYTES);
+        if self
+            .view_cache
+            .iter()
+            .map(|(_, _, cached)| cached.estimated_bytes())
+            .sum::<usize>()
+            > MAX_VIEW_CACHE_BYTES
+        {
+            self.view_cache
+                .retain(|(scope, view, _)| *scope != key.0 || view != &key.1);
+            self.status = "Save or discard a draft before leaving this view; retained drafts have reached the session memory limit.".into();
+            return false;
+        }
+        true
+    }
+    fn trim_view_cache(&mut self, max_bytes: usize) {
+        let max_views = PAGES.iter().map(|(_, views)| views.len()).sum::<usize>();
+        while self.view_cache.len() > max_views
+            || self
+                .view_cache
+                .iter()
+                .map(|(_, _, cached)| cached.estimated_bytes())
+                .sum::<usize>()
+                > max_bytes
+        {
+            let Some(index) = self
+                .view_cache
+                .iter()
+                .position(|(_, view, cached)| !cached.has_draft(view))
+            else {
+                break;
+            };
+            let (scope_id, view, _) = self.view_cache.remove(index).expect("cache entry exists");
+            self.evicted_views.push_back((scope_id, view));
+            while self.evicted_views.len() > max_views {
+                self.evicted_views.pop_front();
+            }
+        }
+    }
+    fn restore_view(&mut self, page: usize, view: usize) {
+        self.clear_response();
+        self.filter.clear();
+        self.entity.clear();
+        self.reason.clear();
+        self.description.clear();
+        self.prompt.clear();
+        self.revision.clear();
+        self.settings_draft = settings::Draft::default();
+        self.plan_task.clear();
+        self.plan_execution_id.clear();
+        self.plan_draft = None;
+        self.goal.clear();
+        self.criteria.clear();
+        self.task_contract_revision.clear();
+        self.task_form_error = None;
+        self.task_form_baseline = None;
+        self.task_contract_lists = None;
+        self.task_scope = "task".into();
+        self.task_non_goals.clear();
+        self.task_constraints.clear();
+        self.task_slo.clear();
+        self.task_session.clear();
+        self.task_risk = "normal".into();
+        let target = PAGES[page].1[view];
+        if matches!(target, "Tasks" | "Run history") {
+            self.task_offset = 0;
+            self.task_back.clear();
+            self.task_limit = 100;
+            self.task_status.clear();
+            self.task_query.clear();
+            self.history_cursor = 0;
+        }
+        let Some(index) = self
+            .view_cache
+            .iter()
+            .position(|(scope_id, name, _)| *scope_id == self.scope_id && name == target)
+        else {
+            if self
+                .evicted_views
+                .iter()
+                .any(|(scope_id, name)| *scope_id == self.scope_id && name == target)
+            {
+                self.status = format!(
+                    "The saved response for {target} was evicted to stay within the local cache limit. Refresh to load it again."
+                );
+            }
+            return;
+        };
+        let (_, _, cached) = self
+            .view_cache
+            .remove(index)
+            .expect("cached view index exists");
+        self.evicted_views
+            .retain(|(scope_id, name)| *scope_id != self.scope_id || name != target);
+        self.snapshot = cached.snapshot;
+        self.response_error = cached.response_error;
+        self.snapshot_view = cached.snapshot_view;
+        self.rows = cached.rows;
+        self.visible = cached.visible;
+        self.filter = cached.filter;
+        self.detail = cached.detail;
+        self.record_detail = cached.record_detail;
+        self.raw_view = cached.raw_view;
+        self.reveal_trace = cached.reveal_trace;
+        self.live_telemetry_samples = cached.live_telemetry_samples;
+        self.activity_after = cached.activity_after;
+        self.activity_events = cached.activity_events;
+        self.activity_follow = cached.activity_follow;
+        self.activity_gap = cached.activity_gap;
+        self.activity_reset_from = cached.activity_reset_from;
+        self.live_events = cached.live_events;
+        self.auto_live = cached.auto_live;
+        self.auto_log = cached.auto_log;
+        self.entity = cached.entity;
+        self.reason = cached.reason;
+        self.description = cached.description;
+        self.prompt = cached.prompt;
+        self.revision = cached.revision;
+        self.settings_draft = cached.settings_draft;
+        self.goal = cached.task_form.goal;
+        self.criteria = cached.task_form.criteria;
+        self.task_contract_revision = cached.task_form.task_contract_revision;
+        self.task_form_error = cached.task_form.task_form_error;
+        self.task_scope = cached.task_form.task_scope;
+        self.task_non_goals = cached.task_form.task_non_goals;
+        self.task_constraints = cached.task_form.task_constraints;
+        self.task_slo = cached.task_form.task_slo;
+        self.task_session = cached.task_form.task_session;
+        self.task_risk = cached.task_form.task_risk;
+        self.task_form_baseline = cached.task_form.baseline;
+        self.task_contract_lists = cached.task_form.lists;
+        if let Some(search) = cached.task_search {
+            self.task_offset = search.offset;
+            self.task_back = search.back;
+            self.task_limit = search.limit;
+            self.task_status = search.status;
+            self.task_query = search.query;
+            self.history_cursor = search.history_cursor;
+        }
+        self.plan_task = cached.plan_task;
+        self.plan_execution_id = cached.plan_execution_id;
+        self.plan_draft = cached.plan_draft;
+        self.status = cached.status;
+    }
+    fn retain_background_result(&mut self, result: Completed) {
+        self.background_results.insert(result.request_id, result);
+        while self.background_results.len() > 32 {
+            if let Some(oldest) = self.background_results.keys().next().copied() {
+                self.background_results.remove(&oldest);
+            }
+        }
+    }
+    fn submit(&mut self, ctx: &egui::Context, label: String, payload: Value) {
+        if self.pending.is_some() || self.installation_open {
+            self.deferred_read_refresh = None;
+            return;
+        }
+        let (key, mutating) = request_operation_key(&payload);
+        let conflict_scope = payload["args"]["root"]
+            .as_str()
+            .unwrap_or(&self.repo)
+            .to_owned();
+        if self.operation_conflicts_in_scope(&key, mutating, &conflict_scope) {
+            if self.queue_read_refresh(&key, &label, &payload) {
+                self.status = "Refresh queued after the current read.".into();
+            } else {
+                self.deferred_read_refresh = None;
+                self.status = format!("{label} already running in this view.");
+            }
+            return;
+        }
+        // A new explicit operation supersedes any older queued read intent.
+        if payload["op"] != "probe" {
+            self.deferred_read_refresh = None;
+        }
+        let probe = payload["op"] == "probe";
+        let live = payload["op"] == "event_stream"
+            || (payload["op"] == "read" && payload["args"]["view"] == "Activity");
+        if payload["op"] == "lifecycle" {
+            self.last_probe = Instant::now() - Duration::from_secs(30);
+        }
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        let request_id = self.next_request_id;
+        self.remember_draft_submission(request_id, &payload);
+        let scope_id = self.scope_id;
+        let view_id = self.view_id;
+        self.trace_workspace
+            .record_request(request_id, scope_id, &payload);
+        self.operation_views.insert(request_id, view_id);
+        let install = self.install.clone();
+        let progress = Arc::clone(&self.transfer_progress);
+        let progress_ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.operations.push(RunningOperation {
+            request_id,
+            scope_id,
+            key,
+            conflict_scope,
+            label: label.clone(),
+            mutating,
+            receiver: rx,
+        });
+        self.sync_busy();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = install.call(&payload, |update| {
+                if let Ok(mut progress) = progress.lock() {
+                    progress.insert(request_id, update);
+                }
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(Completed {
+                request_id,
+                scope_id,
+                view_id,
+                label,
+                result,
+                probe,
+                live,
+            });
+            ctx.request_repaint();
+        });
+    }
+    fn confirm(&mut self, label: &str, payload: Value) {
+        if !self.can_edit_context() {
+            return;
+        }
+        let (key, mutating) = request_operation_key(&payload);
+        let conflict_scope = payload["args"]["root"]
+            .as_str()
+            .unwrap_or(&self.repo)
+            .to_owned();
+        if self.operation_conflicts_in_scope(&key, mutating, &conflict_scope) {
+            self.status =
+                format!("{label} conflicts with an operation already running in this view.");
+            return;
+        }
+        self.pending = Some(Pending {
+            label: label.to_owned(),
+            payload,
+        });
+        self.deferred_read_refresh = None;
+    }
+    fn run_operator_operation(&mut self, ctx: &egui::Context, name: &str, fields: Value) {
+        let Some(operation) = self
+            .operator_catalog
+            .iter()
+            .find(|operation| operation["name"] == name)
+        else {
+            self.status = format!("Operator operation unavailable: {name}");
+            return;
+        };
+        if operation["requires_root"] == true && self.repo.trim().is_empty() {
+            self.status = "Select a repository root before running this operation.".into();
+            return;
+        }
+        let confirmed = operation["requires_confirmation"] == true;
+        let root = operator_scope_root(name, &self.repo, &fields);
+        let payload = operator_request(name, root, fields, confirmed);
+        if confirmed {
+            self.confirm(name, payload);
+        } else {
+            self.submit(ctx, name.into(), payload);
+        }
+    }
+    fn refilter(&mut self) {
+        let needle = self.filter.to_lowercase();
+        self.visible = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                (needle.is_empty()
+                    || row.path.to_lowercase().contains(&needle)
+                    || row.value.to_lowercase().contains(&needle))
+                .then_some(i)
+            })
+            .collect();
+    }
+    fn receive(&mut self) {
+        let mut ready = None;
+        for (index, operation) in self.operations.iter().enumerate() {
+            match operation.receiver.try_recv() {
+                Ok(done) => {
+                    ready = Some((index, done));
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    ready = Some((
+                        index,
+                        Completed {
+                            request_id: operation.request_id,
+                            scope_id: operation.scope_id,
+                            view_id: self
+                                .operation_views
+                                .get(&operation.request_id)
+                                .copied()
+                                .unwrap_or(self.view_id),
+                            label: operation.label.clone(),
+                            result: Err("outcome unknown: worker disconnected".into()),
+                            probe: false,
+                            live: false,
+                        },
+                    ));
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let Some((index, done)) = ready else { return };
+        let operation = self.operations.remove(index);
+        let trace_read = self.trace_workspace.take_request(operation.request_id);
+        let operation_view_id = self
+            .operation_views
+            .remove(&operation.request_id)
+            .unwrap_or(done.view_id);
+        self.sync_busy();
+        if let Ok(mut progress) = self.transfer_progress.lock() {
+            progress.remove(&operation.request_id);
+        }
+        self.finish_deferred_read_refresh(&operation, &done, operation_view_id);
+        if done.request_id != operation.request_id
+            || done.scope_id != operation.scope_id
+            || done.view_id != operation_view_id
+        {
+            let label = operation.label.clone();
+            let unknown = Completed {
+                request_id: operation.request_id,
+                scope_id: operation.scope_id,
+                view_id: operation_view_id,
+                label: label.clone(),
+                result: Err("outcome unknown: response identity mismatch".into()),
+                probe: false,
+                live: false,
+            };
+            self.retain_background_result(unknown);
+            self.status = identity_mismatch_status(&label);
+            return;
+        }
+        if done.scope_id != self.scope_id {
+            self.retain_background_result(done.clone());
+            let outcome = match &done.result {
+                Ok(value) if value["success"] == true => "completed successfully",
+                Ok(value) if value["success"] == false => "returned a failure",
+                Ok(_) => "returned a response",
+                Err(error) if error.contains("outcome unknown") => "has unknown outcome",
+                Err(_) => "failed",
+            };
+            self.status = retained_result_status(&done.label, outcome, true);
+            return;
+        }
+        let settings_write = matches!(
+            done.label.as_str(),
+            "Save settings" | "Reset configuration overrides"
+        );
+        let settings_outcome = settings_write.then(|| settings::write_disposition(&done.result));
+        if !done.probe
+            && (!settings_write || settings_outcome == Some(settings::WriteDisposition::Applied))
+        {
+            self.finish_draft_submission(
+                operation.request_id,
+                done.result.as_ref().unwrap_or(&json!({"success":false})),
+            );
+        }
+        if done.view_id != self.view_id && !done.probe {
+            self.retain_background_result(done.clone());
+            let outcome = match &done.result {
+                Ok(value) if value["success"] == true => "completed successfully",
+                Ok(value) if value["success"] == false => "returned a failure",
+                Ok(_) => "returned a response",
+                Err(error) if error.contains("outcome unknown") => "has unknown outcome",
+                Err(_) => "failed",
+            };
+            self.status = retained_result_status(&done.label, outcome, false);
+            return;
+        }
+        if done.label == "Trace detail" {
+            let matches_selection = trace_read.as_ref().is_some_and(|read| {
+                read.trace_id == self.entity
+                    && read.scope_id == self.scope_id
+                    && done.result.as_ref().map_or(true, |value| {
+                        value["session"]["trace_id"].as_str() == Some(read.trace_id.as_str())
+                    })
+            });
+            if !matches_selection {
+                if trace_read.as_ref().is_some_and(|read| {
+                    read.trace_id == self.entity && read.scope_id == self.scope_id
+                }) {
+                    self.trace_workspace.record_error("The response did not identify the selected trace. Refresh it to load matching data.");
+                }
+                self.retain_background_result(done);
+                self.status = "Trace response retained because the selected trace changed or its identity could not be matched.".into();
+                return;
+            }
+            if let Err(error) = &done.result {
+                self.trace_workspace.record_error(error);
+                self.status = "Trace refresh failed. Live updates are paused; the last recorded content is still available.".into();
+                return;
+            }
+        }
+        match done.result {
+            Ok(value) if done.probe => {
+                self.service = value["online"].as_bool();
+                self.last_probe = Instant::now();
+            }
+            Err(error) if done.probe => {
+                self.service = None;
+                self.status = format!("Status check: {error}");
+                self.last_probe = Instant::now();
+            }
+            Ok(mut value) => {
+                self.response_error = None;
+                if done.label == "Trace detail" {
+                    if let Some(read) = trace_read.as_ref() {
+                        self.trace_workspace.observe(read, &value);
+                    }
+                }
+                self.knowledge_workflow
+                    .observe(self.scope_id, &self.repo, &done.label, &value);
+                // Detail reads enrich the selected record without replacing its
+                // inventory/board. The exact observed revision fences editing.
+                if done.label == "Plan detail"
+                    && matches!(self.current(), "Plans" | "Plan board")
+                    && self.snapshot_view == self.current()
+                    && value["success"] == true
+                    && value["plan"]["id"].as_str() == Some(self.entity.as_str())
+                {
+                    self.plan_draft = PlanDraft::merge_observed(
+                        self.plan_draft.take(),
+                        PlanDraft::from_response(&value, &self.entity, &self.plan_task),
+                    );
+                    self.revision = value["file_revision"].as_str().unwrap_or_default().into();
+                    let mut record = if self.plan_task.is_empty() {
+                        value["plan"].clone()
+                    } else {
+                        value["plan"]["tasks"][&self.plan_task].clone()
+                    };
+                    if let Some(fields) = record.as_object_mut() {
+                        fields.insert("plan_id".into(), json!(self.entity));
+                        if !self.plan_task.is_empty() {
+                            fields.insert("task_id".into(), json!(self.plan_task));
+                        }
+                    }
+                    self.record_detail = Some(record);
+                    self.status =
+                        "Plan details loaded. Select Edit details to change the reviewed fields."
+                            .into();
+                    return;
+                }
+
+                if done.label == "Overview" {
+                    self.service = Some(true);
+                    summary::observe_live_telemetry(&mut self.live_telemetry_samples, &value);
+                }
+                if done.label == "Project config" {
+                    self.observe_project_settings(&value);
+                }
+                if done.label == "Service health" {
+                    self.last_log = Instant::now();
+                }
+                if done.live {
+                    self.last_live = Instant::now();
+                    if done.label == "Activity" {
+                        let requested_after = self.activity_after;
+                        let cursor = value["cursor"].as_i64().unwrap_or(requested_after);
+                        let oldest = value["oldest"].as_i64().unwrap_or(cursor);
+                        if cursor < requested_after {
+                            self.activity_reset_from = Some(requested_after);
+                            self.activity_gap = None;
+                            self.activity_events.clear();
+                        } else if let Some(gap) = records::live_event_gap(
+                            requested_after,
+                            oldest,
+                            value["events"][0]["seq"].as_i64(),
+                        ) {
+                            self.activity_gap = Some(gap);
+                        }
+                        if let Some(events) = value["events"].as_array() {
+                            records::merge_events(&mut self.activity_events, events, 500);
+                        }
+                        self.activity_after = cursor;
+                        value["events"] = Value::Array(self.activity_events.clone());
+                        value["desktop_event_buffer_limit"] = json!(500);
+                    } else {
+                        if value["controls"].as_array().is_some_and(|controls| {
+                            controls.iter().any(|c| {
+                                matches!(
+                                    c["kind"].as_str(),
+                                    Some("cursor_reset" | "replay_cursor_reset")
+                                )
+                            })
+                        }) {
+                            self.live_events.clear();
+                        }
+                        if let Some(events) = value["events"].as_array() {
+                            records::merge_events(&mut self.live_events, events, 500);
+                        }
+                        value["events"] = Value::Array(self.live_events.clone());
+                        value["desktop_event_buffer_limit"] = json!(500);
+                    }
+                }
+                self.rows.clear();
+                self.reveal_trace = false;
+                self.detail = None;
+                self.record_detail = None;
+                if done.label == "Instruction review" {
+                    let valid = value["success"] == true
+                        && value["action"] == "inspect"
+                        && value["manifest_sha256"].as_str().is_some_and(|d| {
+                            d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                        && value["manifest"].as_str().is_some_and(|p| !p.is_empty());
+                    if valid {
+                        self.entity = value["manifest"].as_str().unwrap().to_owned();
+                        self.revision = value["manifest_sha256"].as_str().unwrap().to_owned();
+                    } else {
+                        self.revision.clear();
+                    }
+                }
+                if matches!(
+                    done.label.as_str(),
+                    "Apply reviewed instructions" | "Restore original instructions"
+                ) {
+                    self.revision.clear();
+                }
+                if done.label == "Plan detail" {
+                    self.plan_draft = PlanDraft::merge_observed(
+                        self.plan_draft.take(),
+                        PlanDraft::from_response(&value, &self.entity, &self.plan_task),
+                    );
+                    self.revision = if value["plan"]["id"].as_str() == Some(self.entity.as_str())
+                        && value["success"] == true
+                    {
+                        value["file_revision"].as_str().unwrap_or("").to_owned()
+                    } else {
+                        String::new()
+                    };
+                }
+                if matches!(
+                    done.label.as_str(),
+                    "Update plan"
+                        | "Edit plan task"
+                        | "Add plan task"
+                        | "Delete plan task"
+                        | "Move plan task"
+                        | "Archive plan"
+                        | "Bind execution task"
+                ) {
+                    if value["success"] == true
+                        && self
+                            .plan_draft
+                            .as_ref()
+                            .is_some_and(|draft| draft.patch().is_empty())
+                    {
+                        self.plan_draft = None;
+                    }
+                    // A rejected write keeps the user's edits, but requires
+                    // a fresh read before another revision-bound submission.
+                    self.revision.clear();
+                }
+                if done.label == "Settings" {
+                    self.settings_draft = settings::Draft::merge_observed(
+                        std::mem::take(&mut self.settings_draft),
+                        settings::Draft::from_response(&value),
+                    );
+                }
+                if matches!(
+                    settings_outcome,
+                    Some(
+                        settings::WriteDisposition::Applied
+                            | settings::WriteDisposition::NeedsReload
+                    )
+                ) {
+                    self.settings_draft.invalidate();
+                }
+                if matches!(done.label.as_str(), "Run events" | "Trace index") {
+                    value = trace::sanitize(&value);
+                }
+                if done.label == "Trace content" {
+                    // Do not flatten arbitrary stored text into searchable or copyable rows.
+                    self.rows.clear();
+                } else if done.label == "Export encrypted diagnostics" {
+                    // Keep the password only in the explicit receipt, never
+                    // in the generic search/filter/copy field projection.
+                    let mut receipt = value.clone();
+                    if let Some(fields) = receipt.as_object_mut() {
+                        fields.remove("archive_password");
+                    }
+                    flatten(&receipt, "", 0, &mut self.rows);
+                } else if done.label == "Trace detail"
+                    || done.label == "Trace index"
+                    || done.label == "Trace metrics"
+                {
+                    flatten(&trace::sanitize(&value), "", 0, &mut self.rows);
+                } else {
+                    flatten(&value, "", 0, &mut self.rows);
+                }
+                if done.label == "Operator catalog" {
+                    self.operator_catalog =
+                        value["operations"].as_array().cloned().unwrap_or_default();
+                }
+                if let Some((digest, _revision)) = knowledge_preview_values(&done.label, &value) {
+                    self.knowledge_preview_digest = digest.into();
+                }
+                if done.label == "Updates" {
+                    self.update_version = value
+                        .pointer("/check/target_version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into();
+                    self.update_revision = value
+                        .pointer("/check/revision")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into();
+                }
+                if done.label == "Agent event stream" {
+                    if let Some(cursor) = value["next_seq"].as_i64() {
+                        self.event_cursor = cursor;
+                    }
+                }
+                self.snapshot = Some(value);
+                self.snapshot_view = done.label.clone();
+                self.refilter();
+                self.status = format!(
+                    "{}: {}{}",
+                    done.label,
+                    if self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|v| v["success"] == false)
+                    {
+                        "operation failed — inspect details"
+                    } else {
+                        "response received"
+                    },
+                    if self.rows.len() >= MAX_ROWS {
+                        " (display capped)"
+                    } else {
+                        ""
+                    }
+                );
+                if done.label == "Inspect task contract"
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|value| value["success"] == true)
+                {
+                    let task = self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|value| value.get("task"))
+                        .cloned();
+                    let loaded = task.is_some_and(|task| self.load_task_contract(&task));
+                    if loaded {
+                        self.status = format!(
+                            "Task contract loaded at revision {}",
+                            self.task_contract_revision,
+                        );
+                    } else if self.task_form_dirty() {
+                        self.status = "Task details received. Your unsaved draft was kept; save or discard it before loading another revision.".into();
+                    }
+                }
+            }
+            Err(error) => {
+                self.knowledge_workflow.observe_error(
+                    self.scope_id,
+                    &self.repo,
+                    &done.label,
+                    &error,
+                );
+                if error.contains("Hub is not reachable") {
+                    self.service = Some(false);
+                } else if done.label == "Overview" {
+                    self.service = None;
+                }
+                // A failed load/mutation must not leave a previously
+                // successful snapshot looking current or enable another
+                // write against its stale plan revision.
+                self.clear_response();
+                if done.label == "Overview" {
+                    self.live_telemetry_samples.clear();
+                }
+                // Keep the user's draft; clearing its observed revision disables writes.
+                self.revision.clear();
+                self.settings_draft.invalidate();
+                self.update_version.clear();
+                self.update_revision.clear();
+                if done.live {
+                    self.last_live = Instant::now();
+                }
+                let failure = feedback::Failure::new(&done.label, &error);
+                self.status = failure.status();
+                self.response_error = Some(failure);
+            }
+        }
+    }
+    fn lifecycle(&mut self, ctx: &egui::Context, action: &str) {
+        let data = request("lifecycle", json!({"action": action, "confirmed": true}));
+        if action == "start" {
+            self.submit(ctx, "Start Hub".into(), data);
+        } else {
+            self.confirm(&format!("{action} Hub (may interrupt active work)"), data);
+        }
+    }
+    fn clear_response(&mut self) {
+        self.trace_workspace.leave();
+        self.response_error = None;
+        self.deferred_read_refresh = None;
+        self.rows.clear();
+        self.visible.clear();
+        self.detail = None;
+        self.record_detail = None;
+        self.snapshot = None;
+        self.snapshot_view.clear();
+        self.reveal_trace = false;
+        self.activity_after = 0;
+        self.activity_events.clear();
+        self.activity_follow = false;
+        self.activity_gap = None;
+        self.activity_reset_from = None;
+        self.live_events.clear();
+        self.auto_live = false;
+        self.auto_log = false;
+    }
+    // A root or installation switch invalidates all scope-bound selection and
+    // continuation state, not just the visible rows.
+    fn reset_scope(&mut self) {
+        self.scope_id = self.scope_id.wrapping_add(1);
+        self.view_id = self.view_id.wrapping_add(1);
+        self.history = history::History::default();
+        self.shell.expanded_actions = false;
+        self.shell.open_plan_editor = false;
+        self.view_cache.clear();
+        self.evicted_views.clear();
+        self.drafts = drafts::State::default();
+        self.shell.drafts_open = false;
+        self.settings_draft = settings::Draft::default();
+        self.knowledge_workflow = knowledge_workflow::Workflow::default();
+        self.project_config_baseline = None;
+        self.project_config_revision.clear();
+        self.project_config_exclude_paths.clear();
+        self.project_config_force_include_paths.clear();
+        self.project_config_model_profile = "balanced".into();
+        self.project_config_skip_phases = [false; 3];
+        self.project_config_text_extensions.clear();
+        self.project_config_binary_extensions.clear();
+        self.project_config_max_file_size_enabled = false;
+        self.project_config_max_file_size_bytes = 1_048_576;
+        self.project_config_entry_points.clear();
+        self.project_config_pinned_context.clear();
+        self.clear_response();
+        self.pending = None;
+        self.entity.clear();
+        self.revision.clear();
+        self.plan_task.clear();
+        self.plan_draft = None;
+        self.parked_plan_drafts.clear();
+        self.plan_title.clear();
+        self.plan_query.clear();
+        self.plan_lifecycle.clear();
+        self.board_plan_filter.clear();
+        self.board_filter = work_board::Filter::default();
+        self.description.clear();
+        self.memory_scope_id.clear();
+        self.memory_record_id.clear();
+        self.memory_key.clear();
+        self.memory_value.clear();
+        self.memory_query.clear();
+        self.memory_search_key.clear();
+        self.memory_status.clear();
+        self.goal.clear();
+        self.criteria.clear();
+        self.task_contract_revision.clear();
+        self.task_form_baseline = None;
+        self.task_contract_lists = None;
+        self.task_scope = "task".into();
+        self.task_risk = "normal".into();
+        self.task_non_goals.clear();
+        self.task_constraints.clear();
+        self.task_slo.clear();
+        self.task_session.clear();
+        self.plan_execution_id.clear();
+        self.reason.clear();
+        self.prompt.clear();
+        self.benchmark_model.clear();
+        self.benchmark_prompt.clear();
+        self.benchmark_num_tokens = 40;
+        self.benchmark_context_tokens = 8192;
+        self.benchmark_suite_name = "default".into();
+        self.prompt_eval_variables = "{}".into();
+        self.evaluation_days = 30;
+        self.evaluation_task_id.clear();
+        self.evaluation_cohort = "hub_on".into();
+        self.evaluation_quality_pass = None;
+        self.evaluation_test_pass = None;
+        self.evaluation_duration_ms = 0;
+        self.incident_status.clear();
+        self.incident_query.clear();
+        self.incident_operation_class = "command".into();
+        self.incident_error_class = "RuntimeError".into();
+        self.incident_message.clear();
+        self.incident_root_cause.clear();
+        self.incident_verified_fix.clear();
+        self.incident_resolved = false;
+        self.incident_confidence = 1.0;
+        self.vision_path.clear();
+        self.archive_path.clear();
+        self.semaphore.clear();
+        self.lease_owner.clear();
+        self.stream_id.clear();
+        self.task_offset = 0;
+        self.task_back.clear();
+        self.task_status.clear();
+        self.task_query.clear();
+        self.history_cursor = 0;
+        self.reset_telemetry_paging();
+        self.work_order_offset = 0;
+        self.work_order_status.clear();
+        self.work_order_sort = "created_at".into();
+        self.work_order_descending = true;
+        self.reset_async_job_filters();
+        self.event_cursor = 0;
+        self.trace_cursor = 0;
+        self.trace_before = 0;
+        self.trace_offset = 0;
+        self.trace_request_id.clear();
+        self.trace_content_offset = 0;
+        self.update_version.clear();
+        self.update_revision.clear();
+        self.client_name.clear();
+        self.install_agent_artifacts = false;
+        self.compression_model.clear();
+        self.compression_all_agents = false;
+        self.compression_staging_dir.clear();
+        self.knowledge_query.clear();
+        self.knowledge_base.clear();
+        self.knowledge_head.clear();
+        self.knowledge_paths.clear();
+        self.knowledge_finding.clear();
+        self.knowledge_subject.clear();
+        self.knowledge_reason.clear();
+        self.knowledge_task_id.clear();
+        self.knowledge_project_id.clear();
+        self.knowledge_mode = "shared".into();
+        self.knowledge_record_file.clear();
+        self.knowledge_revision.clear();
+        self.knowledge_decision = "confirmed_issue".into();
+        self.knowledge_init_operation_id.clear();
+        self.knowledge_save_operation_id.clear();
+        self.knowledge_review_operation_id.clear();
+        self.knowledge_batch_operation_id.clear();
+        self.knowledge_preview_digest.clear();
+        self.knowledge_limit = 100;
+        self.filter.clear();
+    }
+    // Switching selected records must not silently throw away an edited plan.
+    // Park bounded drafts in memory only, fenced by the repository scope.
+    fn select_plan_target(&mut self, plan_id: &str, task_id: &str, revision: &str) -> bool {
+        let same = self
+            .plan_draft
+            .as_ref()
+            .is_some_and(|draft| draft.plan_id == plan_id && draft.task_id == task_id);
+        if !same {
+            if let Some(draft) = self
+                .plan_draft
+                .as_ref()
+                .filter(|draft| !draft.patch().is_empty())
+            {
+                let bytes = |draft: &PlanDraft| {
+                    serde_json::to_vec(&draft.edited).map_or(0, |bytes| bytes.len())
+                        + serde_json::to_vec(&draft.original).map_or(0, |bytes| bytes.len())
+                };
+                let retained: usize = self.parked_plan_drafts.iter().map(bytes).sum();
+                if self.parked_plan_drafts.len() >= 32 || retained + bytes(draft) > 4 * 1024 * 1024
+                {
+                    self.status = "Save or restore a plan draft before opening another; the draft memory limit has been reached.".into();
+                    return false;
+                }
+                self.parked_plan_drafts.retain(|saved| {
+                    saved.plan_id != draft.plan_id || saved.task_id != draft.task_id
+                });
+                self.parked_plan_drafts.push_back(draft.clone());
+            }
+            self.plan_draft = self
+                .parked_plan_drafts
+                .iter()
+                .position(|draft| draft.plan_id == plan_id && draft.task_id == task_id)
+                .and_then(|index| self.parked_plan_drafts.remove(index));
+        }
+        self.entity = plan_id.into();
+        self.plan_task = task_id.into();
+        self.revision = revision.into();
+        self.plan_title.clear();
+        self.description.clear();
+        true
+    }
+    fn load_task_contract(&mut self, task: &Value) -> bool {
+        if self.task_form_dirty() {
+            return false;
+        }
+        if task["task_id"].as_str() != Some(self.entity.as_str()) {
+            return false;
+        }
+        let Some((form, description)) = TaskFormState::from_observed(task) else {
+            return false;
+        };
+        self.apply_task_form(form, description);
+        true
+    }
+    fn navigate(&mut self, page: usize, view: usize) -> bool {
+        self.navigate_to(page, view, true)
+    }
+    fn navigate_to(&mut self, page: usize, view: usize, record_history: bool) -> bool {
+        if !self.can_navigate() {
+            return false;
+        }
+        if self.page == page && self.view == view {
+            return true;
+        }
+        if !self.cache_current_view() {
+            return false;
+        }
+        if record_history {
+            self.history.record((self.page, self.view), (page, view));
+        }
+        self.drafts.created_plan = None;
+        self.drafts.created_plan_task = None;
+        self.shell.expanded_actions = false;
+        self.shell.open_plan_editor = false;
+        self.deferred_read_refresh = None;
+        self.view_id = self.view_id.wrapping_add(1);
+        self.page = page;
+        self.view = view;
+        self.restore_view(page, view);
+        true
+    }
+    fn open_project(&mut self, ctx: &egui::Context, root: String) {
+        self.open_project_view(ctx, root, "Project config");
+    }
+    fn open_project_view(&mut self, ctx: &egui::Context, root: String, target: &str) {
+        if !self.can_navigate() {
+            return;
+        }
+        let (page, view) = view_destination(target).expect("native project target exists");
+        let target = PAGES[page].1[view];
+        if root == self.repo {
+            self.open_destination(ctx, page, view);
+        } else {
+            self.request_workspace_transition(
+                ctx,
+                drafts::Transition::Project {
+                    root,
+                    destination: Some(target),
+                },
+            );
+        }
+    }
+    fn open_linked_trace(&mut self, ctx: &egui::Context, id: String) -> bool {
+        if !self.can_navigate() {
+            return false;
+        }
+        let (page, view) = view_destination("Trace index").expect("Trace index view");
+        if !self.navigate(page, view) {
+            return false;
+        }
+        self.entity = id;
+        self.trace_cursor = 0;
+        self.trace_before = 0;
+        self.trace_content_offset = 0;
+        self.trace_offset = 0;
+        self.filter.clear();
+        self.submit(
+            ctx,
+            "Trace detail".into(),
+            request(
+                "trace_detail",
+                json!({"id": self.entity, "after": 0, "before": 0}),
+            ),
+        );
+        true
+    }
+    fn open_request_trace_search(&mut self, ctx: &egui::Context, request_id: String) -> bool {
+        if !self.can_navigate() || request_id.trim().is_empty() {
+            return false;
+        }
+        let Some((page, view)) = view_destination("Trace index") else {
+            return false;
+        };
+        if !self.navigate(page, view) {
+            return false;
+        }
+        self.trace_request_id = request_id;
+        self.trace_offset = 0;
+        self.filter.clear();
+        self.refresh(ctx);
+        true
+    }
+    fn select_failed_request_history(&mut self) {
+        self.filter.clear();
+        self.request_status = "failed".into();
+        self.request_action.clear();
+        self.request_period.clear();
+        self.request_sort = "created_at".into();
+        self.request_desc = true;
+        self.reset_telemetry_paging();
+    }
+    fn reset_telemetry_paging(&mut self) {
+        self.telemetry_before = 0;
+        self.telemetry_page_back.clear();
+    }
+    fn telemetry_page_older(&mut self, cursor: i64) {
+        self.telemetry_page_back.push(self.telemetry_before);
+        self.telemetry_before = cursor;
+    }
+    fn telemetry_page_newer(&mut self) -> bool {
+        let Some(cursor) = self.telemetry_page_back.pop() else {
+            return false;
+        };
+        self.telemetry_before = cursor;
+        true
+    }
+    fn reset_request_filters(&mut self) {
+        self.filter.clear();
+        self.request_status = "all".into();
+        self.request_action.clear();
+        self.request_period.clear();
+        self.request_sort = "created_at".into();
+        self.request_desc = true;
+        self.reset_telemetry_paging();
+    }
+    fn reset_work_order_filters(&mut self) {
+        self.work_order_status.clear();
+        self.work_order_limit = 50;
+        self.work_order_offset = 0;
+        self.work_order_sort = "created_at".into();
+        self.work_order_descending = true;
+    }
+    fn reset_async_job_filters(&mut self) {
+        self.async_job_offset = 0;
+        self.async_job_limit = 50;
+        self.async_job_state.clear();
+        self.async_job_action.clear();
+        self.async_job_since_seconds = 0;
+        self.async_job_sort = "created_at".into();
+        self.async_job_descending = true;
+    }
+    fn open_failed_request_history(&mut self, ctx: &egui::Context) {
+        let (page, view) = view_destination("Requests").expect("request history view exists");
+        if !self.navigate(page, view) {
+            return;
+        }
+        self.select_failed_request_history();
+        self.clear_response();
+        self.refresh(ctx);
+    }
+    fn can_edit_context(&self) -> bool {
+        self.pending.is_none() && !self.installation_open && self.drafts.pending.is_none()
+    }
+    fn operation_conflicts(&self, key: &str) -> bool {
+        key == "mutation" && self.operations.iter().any(|operation| operation.mutating)
+    }
+    fn operation_conflicts_in_scope(
+        &self,
+        key: &str,
+        mutating: bool,
+        conflict_scope: &str,
+    ) -> bool {
+        self.operations.iter().any(|operation| {
+            operation.key == key
+                && if mutating {
+                    operation.mutating && operation.conflict_scope == conflict_scope
+                } else {
+                    operation.scope_id == self.scope_id
+                }
+        })
+    }
+    fn can_navigate(&self) -> bool {
+        self.pending.is_none() && !self.installation_open && self.drafts.pending.is_none()
+    }
+    fn memory_args(&self, op: &str) -> Value {
+        let mut args = json!({"root": self.repo, "scope": self.memory_scope});
+        let field = match self.memory_scope.as_str() {
+            "task" => Some("task_id"),
+            "session" => Some("session_id"),
+            "clone" => Some("clone_id"),
+            "worktree" => Some("worktree_id"),
+            "branch" => Some("branch"),
+            _ => None,
+        };
+        if let Some(field) = field {
+            args[field] = json!(self.memory_scope_id);
+        }
+        match op {
+            "memory_find" => {
+                args["query"] = json!(self.memory_query);
+                args["key"] = json!(self.memory_search_key);
+                args["status"] = json!(self.memory_status);
+                args["limit"] = json!(self.memory_limit);
+            }
+            "memory_get" | "memory_quarantine" => {
+                args["record_id"] = json!(self.memory_record_id);
+                if op == "memory_quarantine" {
+                    args["reason"] = json!(self.reason);
+                    args["confirmed"] = json!(true);
+                }
+            }
+            "memory_record" => {
+                args["key"] = json!(self.memory_key);
+                args["value"] = json!(self.memory_value);
+                args["kind"] = json!(self.memory_kind);
+                args["confirmed"] = json!(true);
+            }
+            "memory_delete" => {
+                args["record_id"] = json!(self.memory_record_id);
+                args["confirmed"] = json!(true);
+            }
+            _ => {}
+        }
+        args
+    }
+    fn async_job_inventory_request(&self) -> Value {
+        request(
+            "async_job",
+            json!({
+                "action":"inventory", "root":self.repo, "state":self.async_job_state,
+                "job_action":self.async_job_action, "since_seconds":self.async_job_since_seconds,
+                "limit":self.async_job_limit, "offset":self.async_job_offset,
+                "sort":self.async_job_sort, "descending":self.async_job_descending,
+            }),
+        )
+    }
+    fn recovery_journal_inventory_request(&self) -> Value {
+        request(
+            "recovery_journal_inventory",
+            json!({
+                "limit": self.recovery_journal_limit, "offset": self.recovery_journal_offset,
+                "state": self.recovery_journal_state, "journal_action": self.recovery_journal_action,
+                "since_seconds": self.recovery_journal_since_seconds,
+                "sort": "updated_at", "descending": true,
+            }),
+        )
+    }
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let view = self.current();
+        if view == "Async jobs" && self.repo.trim().is_empty() {
+            self.status = "Select a repository root to list its async jobs.".into();
+            return;
+        }
+        if view == "Work orders" && self.repo.trim().is_empty() {
+            self.status = "Select a repository root to list its work orders.".into();
+            return;
+        }
+        let data = match view {
+            "Updates" => request("update_status", json!({})),
+            "Service health" => request("log_tail", json!({"lines": self.log_lines})),
+            "Diagnostics" => request("doctor", json!({})),
+            "Memory" => request("memory_find", self.memory_args("memory_find")),
+            "Incidents" => request(
+                "incident_list",
+                json!({"root": self.repo, "status": self.incident_status, "limit": self.incident_limit}),
+            ),
+            "Plans" => request(
+                "plans",
+                json!({"root": self.repo, "query": self.plan_query, "lifecycle": self.plan_lifecycle, "limit": self.plan_limit}),
+            ),
+            "Plan board" => request(
+                "plan_board",
+                json!({"root": self.repo, "id": self.board_plan_filter, "query": self.plan_query}),
+            ),
+            "Session briefing" => request("session_briefing", json!({"root": self.repo})),
+            "Project and diagnostics archives" => {
+                self.status = "Select an archive operation below.".into();
+                return;
+            }
+            "Telemetry history" => request(
+                "timeline_page",
+                json!({"before": self.telemetry_before, "limit": self.telemetry_limit}),
+            ),
+            "Requests" => request(
+                "timeline_page",
+                json!({"before": self.telemetry_before, "limit": self.telemetry_limit, "event_type":"http"}),
+            ),
+            "Recovery journal" => self.recovery_journal_inventory_request(),
+            "Async jobs" => self.async_job_inventory_request(),
+            "Work orders" => work_order_inventory_request(
+                &self.repo,
+                &self.work_order_status,
+                self.work_order_limit,
+                self.work_order_offset,
+                &self.work_order_sort,
+                self.work_order_descending,
+            ),
+            "Client integrations"
+            | "Agent setup"
+            | "Agent storage"
+            | "Maintenance"
+            | "Knowledge" => {
+                self.submit(
+                    ctx,
+                    "Operator catalog".into(),
+                    request("operator_catalog", json!({})),
+                );
+                return;
+            }
+            "Instruction compression" => {
+                if self.entity.trim().is_empty() {
+                    self.status = "Select a staged manifest first.".into();
+                    return;
+                }
+                self.revision.clear();
+                self.submit(
+                    ctx,
+                    "Instruction review".into(),
+                    request(
+                        "instruction_manifest",
+                        json!({"root":self.repo, "manifest":self.entity, "staging_dir":self.compression_staging_dir, "action":"inspect"}),
+                    ),
+                );
+                return;
+            }
+            "Trace index" => request(
+                "trace_page",
+                json!({"offset": self.trace_offset, "kind": self.trace_kind, "state": self.trace_state, "action": self.trace_action, "request_id": self.trace_request_id, "min_duration_ms": self.trace_min_ms, "query": self.trace_query}),
+            ),
+            "Tasks" | "Run history" => request(
+                "task_page",
+                json!({"root": self.repo, "offset": self.task_offset, "limit": self.task_limit, "status": self.task_status, "query": self.task_query}),
+            ),
+            "Agent event stream" => request(
+                "event_page",
+                json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor}),
+            ),
+            "Activity" => self.current_read_request(),
+            "Search workspaces" => {
+                workspace_page_request(self.current_read_request(), self.workspace_page_offset)
+            }
+            "Vision review" => {
+                self.status = "Choose an image and enter a prompt first.".into();
+                return;
+            }
+            _ => self.current_read_request(),
+        };
+        self.submit(ctx, view.into(), data);
+    }
+}
+
+#[cfg(test)]
+mod workspace_paging_tests {
+    use super::workspace_page_request;
+    use crate::contracts::view_request;
+
+    #[test]
+    fn desktop_workspace_read_requests_a_bounded_stable_page() {
+        let request = workspace_page_request(view_request("Search workspaces", "", ""), 200);
+
+        assert_eq!(request["op"], "read");
+        assert_eq!(request["args"]["view"], "Search workspaces");
+        assert_eq!(request["args"]["limit"], 100);
+        assert_eq!(request["args"]["offset"], 200);
+    }
+}
+#[cfg(test)]
+pub(crate) fn run_ui_frame(
+    context: &egui::Context,
+    input: egui::RawInput,
+    mut render: impl FnMut(&mut egui::Ui),
+) -> egui::FullOutput {
+    let mut output = context.run_ui(input, |ui| render(ui));
+    output.textures_delta.clear();
+    output
+}
+
+fn install_native_window_shortcuts(ctx: &egui::Context) {
+    // Winit's default macOS application menu has no Minimize item. Handle
+    // Command-M before a focused text editor can consume the window shortcut.
+    ctx.on_begin_pass(
+        "native_window_shortcuts",
+        Arc::new(|ui| {
+            if ui.ctx().os() != egui::os::OperatingSystem::Mac {
+                return;
+            }
+            let minimize = ui.input_mut(|input| {
+                if !input.focused {
+                    return false;
+                }
+                let mut minimize = false;
+                input.events.retain(|event| {
+                    let consumed = matches!(event, egui::Event::Key {
+                        key: egui::Key::M, pressed: true, modifiers, ..
+                    } if modifiers.matches_exact(egui::Modifiers::MAC_CMD));
+                    minimize |= consumed;
+                    !consumed
+                });
+                minimize
+            });
+            if minimize {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }),
+    );
+}
+
+fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 760.0])
+            .with_min_inner_size([800.0, 500.0]),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = native_options();
+    eframe::run_native(
+        "Local AI Hub",
+        options,
+        Box::new(|cc| Ok(Box::new(Desktop::from_creation_context(cc)))),
+    )
+}
+
+#[cfg(test)]
+mod request_history_tests;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod bounded_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn adapter_deadlines_cover_longest_allowed_operations_without_unbounded_probes() {
+        assert_eq!(
+            transport::adapter_timeout(&request("probe", json!({}))),
+            Duration::from_secs(15)
+        );
+        for op in ["lifecycle", "operator_run", "compare", "bundle_export"] {
+            assert_eq!(
+                transport::adapter_timeout(&request(op, json!({}))),
+                Duration::from_secs(900)
+            );
+        }
+        assert!(
+            transport::adapter_timeout(&request("plan_bind_task", json!({})))
+                > Duration::from_secs(240)
+        );
+    }
+
+    // The test executable acts as a deliberately nonresponsive child; no
+    // shell, Python dependency, or platform-specific sleep executable.
+    #[test]
+    fn adapter_fixture_child() {
+        if std::env::var_os("LAH_TEST_HUNG_ADAPTER").is_some() {
+            thread::sleep(Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn adapter_deadline_reaps_unresponsive_child_even_if_stdin_is_blocked() {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "bounded_adapter_tests::adapter_fixture_child",
+                "--nocapture",
+            ])
+            .env("LAH_TEST_HUNG_ADAPTER", "1");
+        let started = Instant::now();
+        let error = transport::adapter_exchange(
+            &mut command,
+            vec![b'x'; 65_536],
+            Duration::from_millis(250),
+            |_| {},
+        )
+        .expect_err("unresponsive child must not succeed");
+        assert!(error.contains("deadline exceeded"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "watchdog did not return promptly"
+        );
+    }
+
+    #[test]
+    fn oversized_output_is_drained_with_bounded_retention() {
+        let bytes = vec![b'x'; 100_000];
+        let mut cursor = std::io::Cursor::new(&bytes);
+        let (retained, overflow) = transport::read_bounded(&mut cursor, 1024).unwrap();
+        assert_eq!(retained.len(), 1024);
+        assert!(overflow);
+        assert_eq!(cursor.position(), bytes.len() as u64);
+    }
+
+    #[test]
+    fn exact_limit_and_empty_response_are_not_overflow() {
+        assert_eq!(
+            transport::read_bounded(&b"abc"[..], 3).unwrap(),
+            (b"abc".to_vec(), false)
+        );
+        assert_eq!(
+            transport::read_bounded(&b""[..], 0).unwrap(),
+            (Vec::new(), false)
+        );
+        assert_eq!(
+            transport::read_bounded(&b"x"[..], 0).unwrap(),
+            (Vec::new(), true)
+        );
+    }
+
+    #[test]
+    fn transfer_progress_accepts_only_bounded_upload_and_download_receipts() {
+        assert_eq!(
+            transport::parse_transfer_progress(
+                br#"LOCAL_AI_PROGRESS {"direction":"upload","completed":5,"total":10}"#
+            ),
+            Some(TransferProgress {
+                direction: "upload",
+                completed: 5,
+                total: 10,
+            })
+        );
+        assert!(transport::parse_transfer_progress(
+            br#"LOCAL_AI_PROGRESS {"direction":"delete","completed":1,"total":2}"#
+        )
+        .is_none());
+        assert!(transport::parse_transfer_progress(
+            br#"LOCAL_AI_PROGRESS {"direction":"download","completed":3,"total":2}"#
+        )
+        .is_none());
+        assert_eq!(
+            TransferProgress {
+                direction: "download",
+                completed: 11,
+                total: 10,
+            }
+            .fraction(),
+            1.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod async_status_tests {
+    use super::*;
+
+    #[test]
+    fn user_status_uses_operation_labels_without_request_ids() {
+        let mismatch = identity_mismatch_status("Plan board");
+        let previous_view = retained_result_status("Plan board", "completed successfully", false);
+        let previous_scope = retained_result_status("Plan board", "failed", true);
+
+        assert!(mismatch.contains("Plan board") && mismatch.contains("outcome unknown"));
+        assert!(previous_view.contains("previous view; result retained"));
+        assert!(previous_scope.contains("previous repository scope; result retained"));
+        for message in [mismatch, previous_view, previous_scope] {
+            assert!(!message.contains("request "));
+        }
+    }
+}

@@ -30,11 +30,11 @@ def test_default_bind_is_loopback_no_lan():
         validate_network_security({"server": {"bind": "127.0.0.1"}, "security": {"allow_remote": True}})
 
 
-def test_origin_and_host_validation_rejects_cross_origin():
-    """DoD: Origin and host validation blocks cross-origin dashboard requests."""
+def test_origin_and_host_validation_rejects_browser_metadata_on_desktop_requests():
+    """DoD: Origin and host validation rejects browser metadata on native desktop requests."""
     handler = object.__new__(Handler)
     handler.headers = {
-        "X-LocalAI-Client": "dashboard",
+        "X-LocalAI-Client": "desktop",
         "Sec-Fetch-Site": "cross-site",
     }
     sent_responses = []

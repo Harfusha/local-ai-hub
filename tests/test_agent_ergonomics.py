@@ -465,36 +465,66 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
     from unittest.mock import patch
     from local_ai_hub.mcp_server import local_ai_coord
 
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    manifest = tmp_path / ".local-ai-hub" / "project.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+
     with patch("local_ai_hub.mcp_server.CLIENT") as mock_client:
         mock_client.coord.return_value = {"success": True}
         mock_client.post.return_value = {"success": True}
 
-        local_ai_coord(action="task_checkpoint", task_id="t1", checkpoint={
+        checkpoint_result = local_ai_coord(action="task_checkpoint", root=str(tmp_path), task_id="t1", checkpoint={
             "phase": "testing", "next_action": "pytest passed", "affected_paths": ["src/a.py"],
             "evidence_ids": [], "blockers": [], "state_data": {},
         })
+        assert checkpoint_result["success"] is True
         assert mock_client.coord.called
         kwargs = mock_client.coord.call_args[1]
+        assert kwargs["root"] == str(tmp_path)
         assert "checkpoint" in kwargs
         chk = kwargs["checkpoint"]
         assert chk["phase"] == "testing"
         assert chk["next_action"] == "pytest passed"
         assert chk["affected_paths"] == ["src/a.py"]
 
+<<<<<<< HEAD
         local_ai_coord(action="negative_knowledge_preview", record={
             "message": "bug in regex", "operation_class": "ValueError", "affected_paths": ["src/re.py"],
+=======
+        preview_result = local_ai_coord(action="negative_knowledge_preview", record={
+            "redacted_message": "bug in regex", "operation_class": "tool",
+            "error_class": "ValueError", "signature_hash": "a" * 16,
+            "affected_paths": ["src/re.py"], "resolved": False,
+>>>>>>> origin/feat/native-desktop-hub
         }, root=str(tmp_path))
+        assert preview_result["success"] is True
         assert mock_client.post.called
         incident_calls = [
             call for call in mock_client.post.call_args_list
-            if call.args[0] == "/api/agent-state/incidents"
+            if call.args[0] == "/api/repo/knowledge/manage"
         ]
-        assert incident_calls
-        payload = incident_calls[-1].args[1]
+        assert len(incident_calls) == 1
+        payload = incident_calls[0].args[1]
         assert payload.get("root") == str(tmp_path), payload
-        assert payload["message"] == "bug in regex"
-        assert payload["operation_class"] == "ValueError"
-        assert payload["affected_paths"] == ["src/re.py"]
+        assert payload["action"] == "preview_batch"
+        assert len(payload["records"]) == 1
+        entry = payload["records"][0]
+        assert entry["expected_revision"] == ""
+        record = entry["record"]
+        assert record["kind"] == "incident"
+        assert record["project_id"] == project_id
+        assert record["provenance"] == {"origin_kind": "agent_preview"}
+        assert record["payload"]["redacted_message"] == "bug in regex"
+        assert record["payload"]["operation_class"] == "tool"
+        assert record["payload"]["error_class"] == "ValueError"
+        assert record["payload"]["signature_hash"] == "a" * 16
+        assert record["payload"]["affected_paths"] == ["src/re.py"]
+        assert not any(call.args[0] == "/api/agent-state/incidents"
+                       for call in mock_client.post.call_args_list)
+        assert not (manifest.parent / "agent-os").exists()
 
 
 def test_task_compress_and_review_use_canonical_inputs():
@@ -1156,9 +1186,73 @@ def test_artifact_uses_artifact_id():
         }
         res = local_ai_artifact(action="get", artifact_id="art-12345")
         assert res.get("success") is True, f"artifact with artifact_id= failed: {res}"
+        assert res["text"] == "data"
+        assert res["next_offset"] is None
+        assert res.get("has_more") is not True
         calls = [c for c in mc.post.call_args_list if "/api/artifact/get" in str(c)]
         assert len(calls) >= 1
         assert calls[0][0][1].get("artifact_id") == "art-12345"
+
+
+@pytest.mark.parametrize("text,next_offset", [
+    ("", None),
+    ("literal […truncated…]", None),
+    ("příliš žluťoučký 🦊", 37),
+])
+def test_artifact_page_preserves_exact_text_and_source_cursor(text, next_offset):
+    offset = 19
+    raw = {
+        "success": True, "artifact_id": "art-cursor", "kind": "text",
+        "text": text, "offset": offset, "next_offset": next_offset,
+        "total_chars": offset + len(text) + (5 if next_offset is not None else 0),
+        "sections": [],
+    }
+    with patch("local_ai_hub.mcp_server.CLIENT") as client:
+        client.post.return_value = raw
+        result = local_ai_artifact(action="get", artifact_id="art-cursor", offset=offset)
+
+    assert result["success"] is True
+    assert result["text"] == text
+    assert result["offset"] == offset
+    assert result["next_offset"] == next_offset
+    assert raw["text"] == text and raw["next_offset"] == next_offset
+
+
+def test_artifact_page_budget_keeps_contiguous_text_through_eof(tmp_path):
+    from local_ai_hub import mcp_server
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    text = "příliš žluťoučký 🦊\n" * 12
+    artifact_id = store.put(text, kind="text")
+    cursor = 0
+    pieces = []
+    options = mcp_server._CURRENT_RESPONSE_OPTIONS.set({
+        "tool": "local_ai_artifact", "action": "get", "max_response_tokens": 256,
+        "response_profile": "compact",
+    })
+    try:
+        for _ in range(len(text) + 1):
+            raw = store.get(artifact_id, offset=cursor, max_chars=len(text))
+            assert raw["next_offset"] is None
+            result = mcp_server._compact(raw, "artifact")
+            piece = result["text"]
+            assert piece and text[cursor:cursor + len(piece)] == piece
+            pieces.append(piece)
+            if result["next_offset"] is None:
+                assert cursor + len(piece) == len(text)
+                assert result.get("has_more") is not True
+                break
+            assert result["next_offset"] == cursor + len(piece)
+            assert result["partial"] is True and result["complete"] is False
+            if "has_more" in result:
+                assert result["has_more"] is True
+            cursor = result["next_offset"]
+        else:
+            pytest.fail("artifact pagination did not reach EOF")
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(options)
+    assert len(pieces) > 1
+    assert "".join(pieces) == text
 
 
 # ---------------------------------------------------------------------------
@@ -1556,6 +1650,8 @@ def test_coord_task_create_contract_rejects_flat_criterion_alias():
         mc.reset_mock()
         res2 = local_ai_coord(action="task_create", root="/repo", contract={"goal": "Fix bug 2"}, criterion="mypy passes")
         assert res2.get("success") is False
+        assert res2["status_code"] == 400
+        assert res2["error"] == "criterion is not valid for action='task_create'"
         assert mc.coord.call_count == 0
 
 

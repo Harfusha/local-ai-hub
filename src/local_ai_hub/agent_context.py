@@ -371,11 +371,15 @@ def _memory_record_matches_context(record: Any, request: ContextRequest) -> bool
     return normalize_context_root(record_root) == normalize_context_root(request.root)
 
 
+<<<<<<< HEAD
 def _canonical_project_memory_records(
     request: ContextRequest,
     limit: int = 20,
     warnings: list[dict[str, Any]] | None = None,
 ) -> list[MemoryRecord]:
+=======
+def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) -> list[MemoryRecord]:
+>>>>>>> origin/feat/native-desktop-hub
     if not request.root:
         return []
     from .repo_knowledge import RepoKnowledgeStore
@@ -393,6 +397,7 @@ def _canonical_project_memory_records(
         "negative_knowledge": MemoryKind.GOTCHA,
     }
     include_kinds = {str(kind).strip().lower() for kind in request.include_kinds}
+<<<<<<< HEAD
     now = time.time()
     stale_skipped = False
     for item in list_project_memory(request.root):
@@ -403,6 +408,11 @@ def _canonical_project_memory_records(
             or payload.get("status", "active") not in {"active", "confirmed"}
             or (payload.get("expires_at") is not None and float(payload["expires_at"]) <= now)
         ):
+=======
+    for item in list_project_memory(request.root):
+        payload = item.get("payload", {})
+        if item.get("project_id") != manifest.get("project_id") or payload.get("quarantine_reason"):
+>>>>>>> origin/feat/native-desktop-hub
             continue
         kind = kind_map.get(str(payload.get("kind", "fact")))
         if kind is None or (include_kinds and str(payload.get("kind", "fact")) not in include_kinds
@@ -416,7 +426,10 @@ def _canonical_project_memory_records(
         }
         freshness = store.get("memory", str(item.get("id", ""))).get("freshness", "unknown")
         if freshness == "stale":
+<<<<<<< HEAD
             stale_skipped = True
+=======
+>>>>>>> origin/feat/native-desktop-hub
             continue
         records.append(MemoryRecord(
             record_id=str(item.get("id", "")), kind=kind, scope=AgentScope.REPOSITORY,
@@ -434,8 +447,11 @@ def _canonical_project_memory_records(
         ))
         if len(records) >= max(1, min(100, limit)):
             break
+<<<<<<< HEAD
     if stale_skipped and warnings is not None:
         warnings.append({"code": "memory_stale_skipped", "message": "stale canonical project memory was skipped"})
+=======
+>>>>>>> origin/feat/native-desktop-hub
     return records
 
 
@@ -917,8 +933,12 @@ class ContextCompiler:
                     memory_records = canonical_project_memory
                     if memory_records is None:
                         memory_records = _canonical_project_memory_records(
+<<<<<<< HEAD
                             replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)),
                             max_memory, warnings,
+=======
+                            replace(request, include_kinds=tuple(str(kind) for kind in memory_kinds)), max_memory,
+>>>>>>> origin/feat/native-desktop-hub
                         )
                     memory_records = [record for record in memory_records if (
                         record.kind.value in {str(kind) for kind in memory_kinds}
@@ -1077,7 +1097,11 @@ class ContextCompiler:
                 ))
 
         try:
+<<<<<<< HEAD
             canonical_project_memory = _canonical_project_memory_records(request, 20, warnings)
+=======
+            canonical_project_memory = _canonical_project_memory_records(request, 20)
+>>>>>>> origin/feat/native-desktop-hub
         except Exception as exc:
             canonical_project_memory = []
             warnings.append(self._warning(
