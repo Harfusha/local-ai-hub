@@ -1,4 +1,4 @@
-//! Shared native presentation. Both appearances use the same readable geometry.
+//! Native design system. Components share geometry, semantic color and focus states.
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle};
 
 pub(super) fn install(ctx: &egui::Context) {
@@ -6,43 +6,43 @@ pub(super) fn install(ctx: &egui::Context) {
         ctx.style_mut_of(theme, |style| {
             let dark = theme == egui::Theme::Dark;
             let background = if dark {
-                rgb(19, 23, 32)
+                rgb(17, 19, 24)
             } else {
-                rgb(246, 248, 252)
+                rgb(244, 246, 249)
             };
             let surface = if dark {
-                rgb(27, 32, 43)
+                rgb(26, 29, 36)
             } else {
                 Color32::WHITE
             };
             let border = if dark {
-                rgb(49, 58, 75)
+                rgb(47, 52, 63)
             } else {
-                rgb(222, 228, 237)
+                rgb(224, 229, 237)
             };
             let ink = if dark {
-                rgb(227, 233, 244)
+                rgb(234, 238, 246)
             } else {
-                rgb(29, 40, 61)
+                rgb(31, 39, 55)
             };
             let secondary = if dark {
-                rgb(156, 169, 190)
+                rgb(157, 167, 186)
             } else {
-                rgb(91, 106, 127)
+                rgb(94, 108, 129)
             };
             let accent = if dark {
-                rgb(144, 178, 255)
+                rgb(148, 162, 255)
             } else {
-                rgb(44, 88, 197)
+                rgb(83, 76, 198)
             };
             let selection = if dark {
-                rgb(39, 58, 94)
+                rgb(47, 47, 76)
             } else {
-                rgb(228, 237, 255)
+                rgb(236, 234, 255)
             };
             style
                 .text_styles
-                .insert(TextStyle::Heading, FontId::proportional(24.0));
+                .insert(TextStyle::Heading, FontId::proportional(25.0));
             style
                 .text_styles
                 .insert(TextStyle::Body, FontId::proportional(14.0));
@@ -55,9 +55,9 @@ pub(super) fn install(ctx: &egui::Context) {
             style
                 .text_styles
                 .insert(TextStyle::Monospace, FontId::monospace(12.0));
-            style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-            style.spacing.button_padding = egui::vec2(11.0, 7.0);
-            style.spacing.interact_size = egui::vec2(40.0, 30.0);
+            style.spacing.item_spacing = egui::vec2(10.0, 9.0);
+            style.spacing.button_padding = egui::vec2(12.0, 8.0);
+            style.spacing.interact_size = egui::vec2(40.0, 32.0);
             style.spacing.window_margin = Margin::same(20);
             style.spacing.indent = 16.0;
             style.visuals.panel_fill = background;
@@ -65,9 +65,9 @@ pub(super) fn install(ctx: &egui::Context) {
             style.visuals.extreme_bg_color = background;
             style.visuals.text_edit_bg_color = Some(surface);
             style.visuals.faint_bg_color = if dark {
-                rgb(31, 37, 49)
+                rgb(33, 37, 45)
             } else {
-                rgb(240, 244, 250)
+                rgb(239, 242, 247)
             };
             style.visuals.code_bg_color = background;
             style.visuals.weak_text_color = Some(secondary);
@@ -94,7 +94,7 @@ pub(super) fn install(ctx: &egui::Context) {
                 &mut style.visuals.widgets.active,
                 &mut style.visuals.widgets.open,
             ] {
-                widget.corner_radius = CornerRadius::same(6);
+                widget.corner_radius = CornerRadius::same(7);
                 widget.fg_stroke = Stroke::new(1.0, ink);
                 widget.bg_stroke = Stroke::new(1.0, border);
                 widget.bg_fill = surface;
@@ -120,7 +120,7 @@ pub(super) fn card(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::new()
         .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().window_stroke)
-        .corner_radius(10)
+        .corner_radius(12)
         .inner_margin(16)
 }
 
@@ -139,5 +139,277 @@ pub(super) fn status_color(ui: &egui::Ui, state: Option<bool>) -> Color32 {
         Some(true) => rgb(30, 120, 87),
         Some(false) => ui.visuals().warn_fg_color,
         None => ui.visuals().weak_text_color(),
+    }
+}
+
+pub(super) fn accent(ui: &egui::Ui) -> Color32 {
+    ui.visuals().hyperlink_color
+}
+
+pub(super) fn muted(ui: &egui::Ui) -> Color32 {
+    ui.visuals().weak_text_color()
+}
+
+/// A compact semantic label, with readable text as well as color.
+pub(super) fn badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(if ui.visuals().dark_mode { 0.13 } else { 0.08 }))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).color(color).size(11.0).strong())
+        })
+        .inner
+}
+
+pub(super) fn section_heading(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(title).size(17.0).strong()).wrap());
+    if !subtitle.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(subtitle).color(muted(ui)).size(12.0)).wrap());
+    }
+    ui.add_space(4.0);
+}
+
+pub(super) fn metric(ui: &mut egui::Ui, label: &str, value: &str, detail: &str, color: Color32) {
+    card(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(4.0, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, color);
+            ui.add(
+                egui::Label::new(egui::RichText::new(label).color(muted(ui)).size(12.0)).truncate(),
+            )
+            .on_hover_text(label);
+        });
+        ui.add(egui::Label::new(egui::RichText::new(value).size(28.0).strong()).truncate())
+            .on_hover_text(value);
+        if !detail.is_empty() {
+            ui.add(
+                egui::Label::new(egui::RichText::new(detail).color(muted(ui)).size(11.0)).wrap(),
+            );
+        }
+    });
+}
+
+pub(super) fn empty_state(ui: &mut egui::Ui, title: &str, detail: &str) {
+    card(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(title).size(17.0).strong());
+        ui.add(egui::Label::new(egui::RichText::new(detail).color(muted(ui))).wrap());
+        ui.add_space(8.0);
+    });
+}
+
+pub(super) fn state_color(ui: &egui::Ui, state: &str) -> Color32 {
+    match state.to_ascii_lowercase().as_str() {
+        "completed" | "done" | "success" | "succeeded" | "healthy" | "online" | "verified"
+        | "ready" | "available" => status_color(ui, Some(true)),
+        "failed" | "error" | "critical" | "unhealthy" => ui.visuals().error_fg_color,
+        "blocked" | "warning" | "cancelled" | "offline" | "stale" => ui.visuals().warn_fg_color,
+        "running" | "in_progress" | "active" | "queued" | "pending" | "loading" => accent(ui),
+        _ => muted(ui),
+    }
+}
+
+/// Small vector icons keep navigation crisp at any display scale, without a font dependency.
+pub(super) fn icon(painter: &egui::Painter, rect: egui::Rect, kind: usize, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    let p = |x: f32, y: f32| {
+        egui::pos2(
+            rect.left() + x * rect.width(),
+            rect.top() + y * rect.height(),
+        )
+    };
+    let line = |points: &[(f32, f32)]| {
+        painter.add(egui::Shape::line(
+            points.iter().map(|&(x, y)| p(x, y)).collect(),
+            stroke,
+        ));
+    };
+    match kind {
+        0 => {
+            for (x, y) in [(0.08, 0.08), (0.56, 0.08), (0.08, 0.56), (0.56, 0.56)] {
+                painter.rect_stroke(
+                    egui::Rect::from_min_max(p(x, y), p(x + 0.34, y + 0.34)),
+                    2.0,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        1 => line(&[
+            (0.08, 0.80),
+            (0.08, 0.20),
+            (0.40, 0.20),
+            (0.50, 0.34),
+            (0.92, 0.34),
+            (0.92, 0.80),
+            (0.08, 0.80),
+        ]),
+        2 => {
+            for y in [0.20, 0.50, 0.80] {
+                painter.circle_filled(p(0.15, y), 1.7, color);
+                line(&[(0.35, y), (0.88, y)]);
+            }
+        }
+        3 => {
+            line(&[(0.5, 0.25), (0.5, 0.90)]);
+            line(&[
+                (0.5, 0.25),
+                (0.30, 0.12),
+                (0.08, 0.12),
+                (0.08, 0.74),
+                (0.30, 0.74),
+                (0.5, 0.90),
+                (0.70, 0.74),
+                (0.92, 0.74),
+                (0.92, 0.12),
+                (0.70, 0.12),
+                (0.5, 0.25),
+            ]);
+        }
+        4 => {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(0.23, 0.23), p(0.77, 0.77)),
+                3.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            for a in [0.36, 0.64] {
+                line(&[(a, 0.04), (a, 0.23)]);
+                line(&[(a, 0.77), (a, 0.96)]);
+                line(&[(0.04, a), (0.23, a)]);
+                line(&[(0.77, a), (0.96, a)]);
+            }
+        }
+        5 => line(&[
+            (0.04, 0.55),
+            (0.24, 0.55),
+            (0.40, 0.12),
+            (0.59, 0.88),
+            (0.75, 0.40),
+            (0.96, 0.40),
+        ]),
+        _ => {
+            for (y, x) in [(0.22, 0.65), (0.50, 0.32), (0.78, 0.60)] {
+                line(&[(0.08, y), (x - 0.12, y)]);
+                line(&[(x + 0.12, y), (0.92, y)]);
+                painter.circle_stroke(p(x, y), 2.6, stroke);
+            }
+        }
+    }
+}
+
+pub(super) fn nav_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    page: usize,
+    selected: bool,
+    compact: bool,
+) -> egui::Response {
+    let height = if compact { 52.0 } else { 40.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    let color = if selected {
+        accent(ui)
+    } else if response.hovered() {
+        ui.visuals().text_color()
+    } else {
+        muted(ui)
+    };
+    if selected || response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            if selected {
+                ui.visuals().selection.bg_fill
+            } else {
+                ui.visuals().faint_bg_color
+            },
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0, accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_rect = if compact {
+        egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 8.0), egui::vec2(17.0, 17.0))
+    } else {
+        egui::Rect::from_min_size(rect.min + egui::vec2(12.0, 11.0), egui::vec2(18.0, 18.0))
+    };
+    icon(ui.painter(), icon_rect, page, color);
+    ui.painter().text(
+        if compact {
+            egui::pos2(rect.center().x, rect.bottom() - 11.0)
+        } else {
+            egui::pos2(rect.left() + 44.0, rect.center().y)
+        },
+        if compact {
+            egui::Align2::CENTER_CENTER
+        } else {
+            egui::Align2::LEFT_CENTER
+        },
+        label,
+        FontId::proportional(if compact { 10.0 } else { 13.5 }),
+        color,
+    );
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_navigation_exposes_its_name_and_accepts_keyboard_activation() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        install(&ctx);
+        let mut clicked = false;
+        let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+            ui.set_width(68.0);
+            let response = nav_button(ui, "Knowledge", 3, false, true);
+            response.request_focus();
+        });
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .expect("Accessible navigation");
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == egui::accesskit::Role::Button
+                && node.label() == Some("Knowledge")));
+        let _ = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(68.0);
+                clicked = nav_button(ui, "Knowledge", 3, false, true).clicked();
+            },
+        );
+        assert!(
+            clicked,
+            "The vector control must remain usable without a pointer"
+        );
     }
 }

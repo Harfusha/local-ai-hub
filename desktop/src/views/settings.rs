@@ -1,5 +1,38 @@
 use super::super::*;
 
+const ACTIVITY_MODES: &[(&str, &str, &str)] = &[
+    (
+        "active",
+        "Active",
+        "Use the Hub for regular agent work and model requests.",
+    ),
+    (
+        "gaming",
+        "Gaming",
+        "Pause background work and request model unloading to free resources.",
+    ),
+    (
+        "maintenance",
+        "Maintenance",
+        "Perform maintenance while normal agent execution is paused.",
+    ),
+    (
+        "preprocessing",
+        "Preprocessing",
+        "Prepare repository indexes before returning to regular work.",
+    ),
+];
+
+fn observed_activity_mode(snapshot: Option<&Value>) -> Option<&str> {
+    let snapshot =
+        snapshot.filter(|snapshot| snapshot["success"] == true && snapshot["degraded"] != true)?;
+    let mode = snapshot["mode"].as_str()?;
+    ACTIVITY_MODES
+        .iter()
+        .any(|(value, _, _)| *value == mode)
+        .then_some(mode)
+}
+
 impl Desktop {
     fn agent_setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.small("Generate current agent integration files. Deployment is an explicit, confirmed choice.");
@@ -75,17 +108,32 @@ impl Desktop {
             ui.label("Select a repository root in the toolbar first.");
         }
 
-        ui.heading("Status and discovery");
-        for &(label, name) in &CLIENT_OPERATIONS[..2] {
-            self.client_operation_button(ui, ctx, root_ready, label, name);
-        }
-        ui.heading("Instructions");
-        for &(label, name) in &CLIENT_OPERATIONS[2..6] {
-            self.client_operation_button(ui, ctx, root_ready, label, name);
-        }
-        ui.heading("Configuration");
-        for &(label, name) in &CLIENT_OPERATIONS[6..] {
-            self.client_operation_button(ui, ctx, root_ready, label, name);
+        for (title, description, operations) in [
+            (
+                "Status and discovery",
+                "Find an installed client and inspect its current connection.",
+                &CLIENT_OPERATIONS[..2],
+            ),
+            (
+                "Instructions",
+                "Generate and manage the instructions used by your agents.",
+                &CLIENT_OPERATIONS[2..6],
+            ),
+            (
+                "Configuration",
+                "Apply the integration settings for the selected client.",
+                &CLIENT_OPERATIONS[6..],
+            ),
+        ] {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::section_heading(ui, title, description);
+                ui.horizontal_wrapped(|ui| {
+                    for &(label, name) in operations {
+                        self.client_operation_button(ui, ctx, root_ready, label, name);
+                    }
+                });
+            });
         }
     }
 
@@ -114,6 +162,102 @@ impl Desktop {
     }
 
     pub(super) fn settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if matches!(self.current(), "Settings" | "Client integrations") {
+            self.settings_content(ui, ctx);
+        } else {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.settings_content(ui, ctx);
+            });
+        }
+    }
+
+    fn activity_mode_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        theme::section_heading(
+            ui,
+            "Activity mode",
+            "Choose how the Hub uses this machine. The change applies to the whole Hub.",
+        );
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Settings — activity mode");
+        let observed = observed_activity_mode(snapshot).map(str::to_owned);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Current observed mode");
+            let label = observed
+                .as_deref()
+                .and_then(|mode| ACTIVITY_MODES.iter().find(|(value, _, _)| *value == mode))
+                .map_or("Not reported", |(_, label, _)| *label);
+            let color = if observed.is_some() {
+                theme::accent(ui)
+            } else {
+                theme::muted(ui)
+            };
+            theme::badge(ui, label, color);
+        });
+        if let Some(mode) = &observed {
+            self.mode = mode.clone();
+        } else {
+            ui.small("Refresh to read the current mode. Choosing a mode below does not change the Hub until you confirm.");
+        }
+        if snapshot.is_some_and(|snapshot| snapshot["degraded"] == true) {
+            ui.colored_label(ui.visuals().warn_fg_color, "The Hub reports invalid mode state. Review the result before choosing a recovery mode.");
+        }
+        if observed.as_deref() == Some("preprocessing") {
+            ui.small(
+                match snapshot.and_then(|value| value["preprocessing_ready"].as_bool()) {
+                    Some(true) => "Preprocessing is ready.",
+                    Some(false) => "Preprocessing is not ready yet.",
+                    None => "Preprocessing readiness has not been reported.",
+                },
+            );
+        }
+        let selection_id = egui::Id::unique(("activity_mode_choice", self.scope_id));
+        let mut selected = ctx
+            .data(|data| data.get_temp::<String>(selection_id))
+            .or_else(|| observed.clone())
+            .unwrap_or_default();
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            for (value, label, _) in ACTIVITY_MODES {
+                ui.selectable_value(&mut selected, (*value).to_owned(), *label);
+            }
+        });
+        ctx.data_mut(|data| data.insert_temp(selection_id, selected.clone()));
+        if let Some((_, _, description)) = ACTIVITY_MODES
+            .iter()
+            .find(|(value, _, _)| *value == selected)
+        {
+            ui.label(*description);
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    ACTIVITY_MODES
+                        .iter()
+                        .any(|(value, _, _)| *value == selected),
+                    egui::Button::new("Apply activity mode"),
+                )
+                .clicked()
+            {
+                self.confirm(
+                    &format!("Set Hub activity mode to {selected}"),
+                    request("mode", json!({"mode": selected, "confirmed": true})),
+                );
+            }
+            if ui.button("Refresh current mode").clicked() {
+                self.refresh(ctx);
+            }
+        });
+    }
+
+    fn settings_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.current() == "Settings — activity mode" {
+            self.activity_mode_settings(ui, ctx);
+            return;
+        }
         if self.current() == "Agent setup" {
             self.agent_setup(ui, ctx);
             return;
@@ -123,6 +267,11 @@ impl Desktop {
             return;
         }
         if self.current() == "Instruction compression" {
+            theme::section_heading(
+                ui,
+                "1. Prepare instructions",
+                "Create a candidate before applying any changes.",
+            );
             ui.small("Stage generates a local candidate and semantic review without replacing source files. Inspect the exact manifest before apply or restore; the reviewed digest must match.");
             ui.horizontal(|ui| {
                 let label = ui.label("Model override (optional)");
@@ -177,6 +326,13 @@ impl Desktop {
                     ),
                 );
             }
+            ui.add_space(12.0);
+            ui.separator();
+            theme::section_heading(
+                ui,
+                "2. Review the candidate",
+                "Select the generated manifest and inspect its exact contents.",
+            );
             if ui.button("Choose staged manifest…").clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("Instruction manifest", &["json"])
@@ -219,6 +375,13 @@ impl Desktop {
                 .unwrap_or("");
             let staged = status == "staged";
             let applied = status == "applied";
+            ui.add_space(12.0);
+            ui.separator();
+            theme::section_heading(
+                ui,
+                "3. Apply or restore",
+                "Use the reviewed candidate, or restore its original files.",
+            );
             ui.horizontal_wrapped(|ui| {
                 for (title, action, allowed) in [
                     ("Apply reviewed instructions", "apply", staged),
@@ -259,63 +422,172 @@ impl Desktop {
             return;
         }
         if self.current() == "Settings" {
-            ui.heading("Appearance");
-            ui.small("Choose Light, Dark, or follow the system theme. Your choice is remembered on this device.");
-            let previous = self.appearance;
-            egui::ComboBox::from_label("Theme")
-                .selected_text(self.appearance.label())
-                .show_ui(ui, |ui| {
-                    for appearance in [
-                        crate::settings::Appearance::System,
-                        crate::settings::Appearance::Light,
-                        crate::settings::Appearance::Dark,
-                    ] {
-                        ui.selectable_value(&mut self.appearance, appearance, appearance.label());
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::section_heading(ui, "Appearance", "Choose Light, Dark, or follow the system theme. Your choice is remembered on this device.");
+                let previous = self.appearance;
+                let label = ui.label("Theme");
+                ui.horizontal_wrapped(|ui| {
+                    for appearance in [crate::settings::Appearance::System, crate::settings::Appearance::Light, crate::settings::Appearance::Dark] {
+                        if ui.add(egui::Button::new(appearance.label()).selected(self.appearance == appearance).min_size(egui::vec2(106.0, 40.0))).labelled_by(label.id).clicked() {
+                            self.appearance = appearance;
+                        }
                     }
                 });
-            if self.appearance != previous {
-                ctx.set_theme(self.appearance.preference());
-            }
-            ui.separator();
-            ui.heading("Configuration settings");
-            ui.small("Changes are reviewed and confirmed before they are sent to the Hub.");
-            if self.settings_draft.render(ui) {
-                let patch = self.settings_draft.patch();
-                if !patch.is_empty() {
-                    self.confirm(
-                        "Save settings",
-                        request(
-                            "settings_batch",
-                            json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true}),
-                        ),
-                    );
+                if self.appearance != previous {
+                    ctx.set_theme(self.appearance.preference());
                 }
-            }
-            ui.separator();
-            ui.heading("Telemetry");
-            ui.small("Detailed telemetry may retain sensitive request content.");
-            ui.horizontal_wrapped(|ui| {
-                for (title, mode) in [
-                    ("Telemetry off", "off"),
-                    ("Minimal telemetry", "minimal"),
-                    ("Detailed telemetry", "full"),
-                ] {
-                    if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(title)).clicked() {
-                        self.confirm(
-                            &format!("{title} (may retain sensitive request content)"),
-                            request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})),
-                        );
+            });
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::section_heading(ui, "Configuration settings", "Adjust the Hub's runtime and features. Review your changes before saving.");
+                if self.settings_draft.render(ui) {
+                    let patch = self.settings_draft.patch();
+                    if !patch.is_empty() {
+                        self.confirm("Save settings", request("settings_batch", json!({"settings": patch, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
                     }
                 }
+            });
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::section_heading(ui, "Telemetry", "Choose how much detail is recorded for requests and runtime activity.");
+                ui.small("Detailed telemetry may retain sensitive request content.");
+                ui.horizontal_wrapped(|ui| {
+                    for (title, mode) in [("Telemetry off", "off"), ("Minimal telemetry", "minimal"), ("Detailed telemetry", "full")] {
+                        if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new(title)).clicked() {
+                            self.confirm(&format!("{title} (may retain sensitive request content)"), request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
+                        }
+                    }
+                });
+            });
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::section_heading(ui, "Restore defaults", "Remove configuration overrides and return to the Hub's default settings.");
                 if ui.add_enabled(!self.settings_draft.revision().is_empty(), egui::Button::new("Reset configuration overrides")).clicked() {
-                    self.confirm(
-                        "Reset configuration overrides",
-                        request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})),
-                    );
+                    self.confirm("Reset configuration overrides", request("config_reset", json!({"expected_revision": self.settings_draft.revision(), "confirmed": true})));
                 }
             });
         } else {
             ui.small("Change activity mode from the top toolbar.");
         }
+    }
+}
+
+#[cfg(test)]
+mod activity_mode_tests {
+    use super::*;
+
+    fn click_mode_control(app: &mut Desktop, ctx: &egui::Context, label: &str) {
+        let screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 500.0),
+        ));
+        let output = crate::run_ui_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| app.settings(ui, ctx),
+        );
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.role() == egui::accesskit::Role::Button && node.label() == Some(label))
+                    .then(|| node.bounds().unwrap())
+            })
+            .unwrap_or_else(|| panic!("Missing mode control: {label}"));
+        assert!(
+            bounds.x0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y1 <= 500.0,
+            "Mode control must fit the compact window: {label}"
+        );
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = crate::run_ui_frame(
+                ctx,
+                egui::RawInput {
+                    screen_rect,
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.settings(ui, ctx),
+            );
+        }
+    }
+
+    #[test]
+    fn activity_mode_controls_stage_every_canonical_mode_without_optimistic_state() {
+        for (mode, label, _) in ACTIVITY_MODES {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            let (page, view) = view_destination("Settings — activity mode").unwrap();
+            app.navigate(page, view);
+            app.snapshot_view = "Settings — activity mode".into();
+            app.snapshot =
+                Some(json!({"success":true,"mode":"maintenance","revision":4,"degraded":false}));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            click_mode_control(&mut app, &ctx, label);
+            assert!(app.pending.is_none());
+            assert_eq!(
+                app.mode, "maintenance",
+                "selection is not an observed mode change"
+            );
+            click_mode_control(&mut app, &ctx, "Apply activity mode");
+            assert_eq!(
+                app.pending.as_ref().unwrap().payload,
+                request("mode", json!({"mode":mode,"confirmed":true}))
+            );
+            assert!(
+                app.operations.is_empty(),
+                "mode writes wait for confirmation"
+            );
+            assert_eq!(app.mode, "maintenance");
+        }
+    }
+
+    #[test]
+    fn activity_mode_observation_requires_valid_successful_state() {
+        assert_eq!(observed_activity_mode(None), None);
+        assert_eq!(
+            observed_activity_mode(Some(&json!({"mode":"active"}))),
+            None
+        );
+        assert_eq!(
+            observed_activity_mode(Some(&json!({"success":false,"mode":"active"}))),
+            None
+        );
+        assert_eq!(
+            observed_activity_mode(Some(
+                &json!({"success":true,"mode":"active","degraded":true})
+            )),
+            None
+        );
+        assert_eq!(
+            observed_activity_mode(Some(&json!({"success":true,"mode":"unknown"}))),
+            None
+        );
+        assert_eq!(
+            observed_activity_mode(Some(
+                &json!({"success":true,"mode":"gaming","degraded":false})
+            )),
+            Some("gaming")
+        );
     }
 }

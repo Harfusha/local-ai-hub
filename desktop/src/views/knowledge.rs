@@ -3,20 +3,33 @@ use crate::knowledge_workflow::{choice_labels, editor, Section, RESUMED_TASK_LAB
 
 fn knowledge_text(ui: &mut egui::Ui, label: &str, value: &Value) {
     if let Some(text) = value.as_str().filter(|text| !text.trim().is_empty()) {
-        ui.strong(label);
-        ui.label(text);
+        theme::section(ui, label);
+        ui.add(egui::Label::new(text).wrap());
+        ui.add_space(5.0);
     }
 }
 
 fn knowledge_list(ui: &mut egui::Ui, label: &str, value: &Value) {
     if let Some(rows) = value.as_array().filter(|rows| !rows.is_empty()) {
-        ui.strong(label);
-        for row in rows.iter().take(64).filter_map(Value::as_str) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("•");
-                ui.label(row);
+        ui.horizontal_wrapped(|ui| {
+            theme::section(ui, label);
+            let color = theme::muted(ui);
+            theme::badge(ui, &rows.len().to_string(), color);
+        });
+        for (index, row) in rows.iter().take(64).filter_map(Value::as_str).enumerate() {
+            ui.horizontal_top(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{:02}", index + 1))
+                        .small()
+                        .weak(),
+                );
+                ui.add(egui::Label::new(row).wrap());
             });
         }
+        if rows.len() > 64 {
+            ui.small(format!("Showing 64 of {} entries", rows.len()));
+        }
+        ui.add_space(5.0);
     }
 }
 
@@ -87,24 +100,32 @@ fn handoff_outcome(
     scope: KnowledgeResultScope,
     outcome: &crate::knowledge_workflow::Outcome,
 ) {
-    ui.group(|ui| {
-        ui.strong(if outcome.confirmed {
-            "Confirmed"
-        } else {
-            "Needs verification"
+    let color = theme::status_color(ui, Some(outcome.confirmed));
+    theme::card(ui)
+        .stroke(egui::Stroke::new(1.0, color))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::badge(
+                ui,
+                if outcome.confirmed {
+                    "Confirmed"
+                } else {
+                    "Needs verification"
+                },
+                color,
+            );
+            ui.add(egui::Label::new(&outcome.message).wrap());
+            egui::CollapsingHeader::new("Response details")
+                .id_salt(("knowledge_result", scope, "response"))
+                .show(ui, |ui| {
+                    ui.monospace(
+                        serde_json::to_string_pretty(&crate::inspector::sanitized_record(
+                            &outcome.detail,
+                        ))
+                        .unwrap_or_default(),
+                    );
+                });
         });
-        ui.label(&outcome.message);
-        egui::CollapsingHeader::new("Response details")
-            .id_salt(("knowledge_result", scope, "response"))
-            .show(ui, |ui| {
-                ui.monospace(
-                    serde_json::to_string_pretty(&crate::inspector::sanitized_record(
-                        &outcome.detail,
-                    ))
-                    .unwrap_or_default(),
-                );
-            });
-    });
 }
 
 fn handoff_preview_details(
@@ -187,8 +208,8 @@ impl Desktop {
         let busy = self.knowledge_editor_busy();
         let unresolved = self.knowledge_workflow.editor.recovery_ready();
         let ready = !self.repo.trim().is_empty() && !busy;
-        ui.heading("Knowledge records");
-        ui.label("Write and review a declaration with its sources, links, and exact repository revision.");
+        theme::section_heading(ui, "Knowledge records", "Write and review a declaration with its sources, links, and exact repository revision.");
+        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if self.handoff_button(ui, "Refresh catalog", "Knowledge catalog", true, busy) {
                 self.run_operator_operation(ctx, "Knowledge catalog", json!({}));
@@ -219,7 +240,7 @@ impl Desktop {
             }
         });
         if !self.knowledge_workflow.editor.loaded {
-            ui.label("Load the repository catalog to select a record or start a declaration. New repositories can be initialized under Advanced operations.");
+            theme::empty_state(ui, "Your repository declarations", "Load the repository catalog to select a record or start a declaration. New repositories can be initialized under Advanced operations.");
         }
         if let Some(notice) = &self.knowledge_workflow.editor.notice {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
@@ -326,7 +347,8 @@ impl Desktop {
         let mut edited = false;
         if let Some(draft) = &mut self.knowledge_workflow.editor.draft {
             ui.add_space(10.0);
-            ui.group(|ui| {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.add_enabled_ui(ready && !unresolved && !switching && self.knowledge_workflow.editor.mode != "read_only", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let mut kind = draft.record["kind"].as_str().unwrap_or("requirement").to_owned();
@@ -386,8 +408,13 @@ impl Desktop {
             }
         }
         if let Some(preview) = self.knowledge_workflow.editor.preview.clone() {
-            ui.group(|ui| {
-                ui.strong("Reviewed publication");
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                theme::section_heading(
+                    ui,
+                    "Reviewed publication",
+                    "Check this exact declaration before saving.",
+                );
                 knowledge_text(ui, "Title", &preview.record["payload"]["title"]);
                 knowledge_text(ui, "Statement", &preview.record["payload"]["statement"]);
                 ui.small(if preview.revision.is_empty() {
@@ -475,13 +502,20 @@ impl Desktop {
             return;
         }
         ui.add_space(8.0);
-        ui.strong(if search.is_some() {
-            "Search results"
-        } else {
-            "Repository declarations"
-        });
+        theme::section(
+            ui,
+            if search.is_some() {
+                "Search results"
+            } else {
+                "Repository declarations"
+            },
+        );
         if rows.is_empty() {
-            ui.label("No declarations are present in this response.");
+            theme::empty_state(
+                ui,
+                "No declarations are present in this response.",
+                "Try a more specific query or create a declaration under Records & reviews.",
+            );
         }
         if search.is_some_and(|search| search["complete"] != true || search["truncated"] == true) {
             ui.colored_label(ui.visuals().warn_fg_color, "Results are bounded or incomplete. Refine the search to inspect other declarations.");
@@ -495,20 +529,60 @@ impl Desktop {
             let title = record["payload"]["title"]
                 .as_str()
                 .unwrap_or("Untitled declaration");
-            egui::CollapsingHeader::new(title)
-                .id_salt(("knowledge_result", index))
-                .show(ui, |ui| {
-                    ui.small(format!(
-                        "{} · {}",
-                        record["kind"]
-                            .as_str()
-                            .unwrap_or("Record")
-                            .replace('_', " "),
-                        record["payload"]["layer"]
-                            .as_str()
-                            .unwrap_or("Unknown layer")
+            ui.push_id(("knowledge_result", index), |ui| {
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(egui::RichText::new(title).size(17.0).strong()).wrap());
+                    ui.horizontal_wrapped(|ui| {
+                        let color = theme::accent(ui);
+                        theme::badge(
+                            ui,
+                            &record["kind"]
+                                .as_str()
+                                .unwrap_or("Record")
+                                .replace('_', " "),
+                            color,
+                        );
+                        let color = theme::muted(ui);
+                        theme::badge(
+                            ui,
+                            record["payload"]["layer"]
+                                .as_str()
+                                .unwrap_or("Unknown layer"),
+                            color,
+                        );
+                        if let Some(freshness) = item["freshness"].as_str() {
+                            let color = theme::state_color(ui, freshness);
+                            theme::badge(ui, &freshness.replace('_', " "), color);
+                        }
+                    });
+                    let statement = record["payload"]["statement"].as_str().unwrap_or_default();
+                    let expansion_id = ui.scope_id().with((
+                        "statement",
+                        self.scope_id,
+                        record["id"].as_str().unwrap_or_default(),
                     ));
-                    knowledge_text(ui, "Statement", &record["payload"]["statement"]);
+                    let mut expanded =
+                        ui.data(|data| data.get_temp::<bool>(expansion_id).unwrap_or(false));
+                    let long = statement.chars().count() > 260;
+                    let display = if long && !expanded {
+                        format!("{}…", statement.chars().take(260).collect::<String>())
+                    } else {
+                        statement.to_owned()
+                    };
+                    ui.add(egui::Label::new(display).wrap());
+                    if long
+                        && ui
+                            .small_button(if expanded {
+                                "Show less"
+                            } else {
+                                "Read full statement"
+                            })
+                            .clicked()
+                    {
+                        expanded = !expanded;
+                        ui.data_mut(|data| data.insert_temp(expansion_id, expanded));
+                    }
                     knowledge_sources(ui, record, item["freshness"].as_str());
                     if let Some(index) =
                         self.knowledge_workflow
@@ -531,6 +605,11 @@ impl Desktop {
                         }
                     }
                 });
+            });
+            ui.add_space(10.0);
+        }
+        if rows.len() > 128 {
+            ui.small(format!("Showing 128 of {} returned declarations. Refine the search to find a specific record.", rows.len()));
         }
     }
 
@@ -580,9 +659,10 @@ impl Desktop {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
         }
         ui.add_space(10.0);
-        ui.group(|ui| {
-            ui.heading("Publish a task handoff");
-            ui.label("1. Choose a task from this repository");
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section_heading(ui, "Publish a task handoff", "1. Choose a task from this repository");
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Find a task");
                 ui.add_enabled(ready, egui::TextEdit::singleline(&mut self.knowledge_workflow.task_query)
@@ -645,7 +725,8 @@ impl Desktop {
             if let Some(task) = self.knowledge_workflow.tasks.iter()
                 .find(|task| Some(&task.id) == self.knowledge_workflow.task_selection.as_ref()) {
                 ui.strong(&task.title);
-                ui.small(format!("Current state: {}", task.status));
+                let color = theme::state_color(ui, &task.status);
+                theme::badge(ui, &format!("Current state: {}", task.status), color);
                 knowledge_text(ui, "Next action", &task.detail["checkpoint"]["next_action"]);
             }
             let mut historical = self.knowledge_workflow.historical;
@@ -687,9 +768,10 @@ impl Desktop {
             if let Some(outcome) = &self.knowledge_workflow.export_outcome { handoff_outcome(ui, KnowledgeResultScope::Export, outcome); }
         });
         ui.add_space(14.0);
-        ui.group(|ui| {
-            ui.heading("Resume a shared handoff");
-            ui.label("1. Choose a handoff available in this checkout");
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section_heading(ui, "Resume a shared handoff", "1. Choose a handoff available in this checkout");
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if self.handoff_button(ui, if self.knowledge_workflow.handoffs_loaded { "Refresh handoffs" } else { "Load shared handoffs" },
                     "List task handoffs", true, busy) {
@@ -746,7 +828,9 @@ impl Desktop {
                 if let Some(rows) = preview.detail["dependencies"]["paths"].as_array() {
                     for row in rows.iter().take(64) {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(row["status"].as_str().unwrap_or("Unknown"));
+                            let status = row["status"].as_str().unwrap_or("Unknown");
+                            let color = theme::state_color(ui, status);
+                            theme::badge(ui, status, color);
                             ui.monospace(row["path"].as_str().unwrap_or("Source path unavailable"));
                         });
                     }
@@ -771,7 +855,13 @@ impl Desktop {
         });
         if let Some(preflight) = &self.knowledge_workflow.preflight {
             ui.add_space(10.0);
-            ui.collapsing("Task handoff readiness report", |ui| {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                theme::section_heading(
+                    ui,
+                    "Task handoff readiness report",
+                    "Readiness of the returned tasks",
+                );
                 if let Some(rows) = preflight["tasks"]
                     .as_array()
                     .or_else(|| preflight["records"].as_array())
@@ -845,8 +935,7 @@ impl Desktop {
     pub(super) fn knowledge(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.knowledge_workflow
             .ensure_scope(self.scope_id, &self.repo);
-        ui.heading("Repository knowledge");
-        ui.label("Understand the repository, review shared knowledge, and continue work with a clear handoff.");
+        theme::section_heading(ui, "Repository knowledge", "Understand the repository, review shared knowledge, and continue work with a clear handoff.");
         if self.operator_catalog.is_empty() {
             ui.label("Knowledge actions have not been loaded.");
             if ui.button("Load knowledge actions").clicked() {
@@ -870,8 +959,28 @@ impl Desktop {
                 ui.selectable_value(&mut self.knowledge_workflow.section, section, label);
             }
         });
-        ui.separator();
+        ui.add_space(12.0);
         let section = self.knowledge_workflow.section;
+        let advanced_key = ui
+            .scope_id()
+            .with(("knowledge_advanced_panel", self.scope_id));
+        let mut advanced_panel = ui.data(|data| data.get_temp::<usize>(advanced_key).unwrap_or(0));
+        if section == Section::Advanced {
+            ui.horizontal_wrapped(|ui| {
+                for (index, label) in [
+                    "Finding remediation",
+                    "Setup, import & reviews",
+                    "Batch operations & projection",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    ui.selectable_value(&mut advanced_panel, index, *label);
+                }
+            });
+            ui.data_mut(|data| data.insert_temp(advanced_key, advanced_panel));
+            ui.add_space(10.0);
+        }
         if section == Section::Handoffs {
             self.knowledge_handoffs(ui, ctx);
             return;
@@ -882,63 +991,74 @@ impl Desktop {
         }
 
         if section == Section::Explore {
-            egui::CollapsingHeader::new("Knowledge index and search")
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        self.knowledge_button(
-                            ui,
-                            ctx,
-                            "Catalog",
-                            "Knowledge catalog",
-                            json!({}),
-                            true,
-                        );
-                        self.knowledge_button(
-                            ui,
-                            ctx,
-                            "Validate index",
-                            "Knowledge validate",
-                            json!({}),
-                            true,
-                        );
-                        self.knowledge_button(
-                            ui,
-                            ctx,
-                            "Audit index",
-                            "Knowledge audit",
-                            json!({}),
-                            true,
-                        );
-                        self.knowledge_button(
-                            ui,
-                            ctx,
-                            "Sync status",
-                            "Knowledge sync status",
-                            json!({}),
-                            true,
-                        );
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        let label = ui.label("Query");
-                        ui.text_edit_singleline(&mut self.knowledge_query)
-                            .labelled_by(label.id);
-                        let label = ui.label("Result limit");
-                        ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=32))
-                            .labelled_by(label.id);
-                    });
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                theme::section_heading(
+                    ui,
+                    "Knowledge index and search",
+                    "Find declarations, inspect their sources and check the index.",
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    self.knowledge_button(ui, ctx, "Catalog", "Knowledge catalog", json!({}), true);
                     self.knowledge_button(
-                ui,
-                ctx,
-                "Search knowledge",
-                "Knowledge query",
-                json!({"query":self.knowledge_query,"limit":self.knowledge_limit.to_string()}),
-                !self.knowledge_query.trim().is_empty() && self.knowledge_query.chars().count() <= 2000,
-            );
+                        ui,
+                        ctx,
+                        "Validate index",
+                        "Knowledge validate",
+                        json!({}),
+                        true,
+                    );
+                    self.knowledge_button(
+                        ui,
+                        ctx,
+                        "Audit index",
+                        "Knowledge audit",
+                        json!({}),
+                        true,
+                    );
+                    self.knowledge_button(
+                        ui,
+                        ctx,
+                        "Sync status",
+                        "Knowledge sync status",
+                        json!({}),
+                        true,
+                    );
                 });
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label("Query");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.knowledge_query)
+                            .hint_text("Search a behavior, requirement or source…")
+                            .desired_width(ui.available_width().min(340.0)),
+                    )
+                    .labelled_by(label.id);
+                    let label = ui.label("Result limit");
+                    ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=32))
+                        .labelled_by(label.id);
+                });
+                self.knowledge_button(
+                    ui,
+                    ctx,
+                    "Search knowledge",
+                    "Knowledge query",
+                    json!({"query":self.knowledge_query,"limit":self.knowledge_limit.to_string()}),
+                    !self.knowledge_query.trim().is_empty()
+                        && self.knowledge_query.chars().count() <= 2000,
+                );
+            });
 
             self.knowledge_catalog_results(ui);
-            ui.collapsing("Repository changes", |ui| {
+            ui.add_space(12.0);
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                theme::section_heading(
+                    ui,
+                    "Repository changes",
+                    "Compare revisions or inspect the impact of changed files.",
+                );
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Base revision");
                     ui.text_edit_singleline(&mut self.knowledge_base)
@@ -969,8 +1089,11 @@ impl Desktop {
             });
         }
 
-        if section == Section::Advanced {
-            ui.collapsing("Finding remediation", |ui| {
+        if section == Section::Advanced && advanced_panel == 0 {
+            theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section_heading(ui, "Finding remediation", "Review a finding and preview the proposed repair before applying it.");
+            ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Finding ID");
                 ui.text_edit_singleline(&mut self.knowledge_finding).labelled_by(label.id);
@@ -1000,8 +1123,14 @@ impl Desktop {
                     && !self.knowledge_task_id.trim().is_empty(),
             );
         });
+        }
 
-            egui::CollapsingHeader::new("Initialization, JSON import, and finding decisions").show(ui, |ui| {
+        if section == Section::Advanced && advanced_panel == 1 {
+            theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section_heading(ui, "Initialization, JSON import, and finding decisions", "Set up repository knowledge, import a record or record a review.");
+            ui.add_space(8.0);
+            theme::section(ui, "Initialize this repository");
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Project UUID");
                 ui.text_edit_singleline(&mut self.knowledge_project_id).labelled_by(label.id);
@@ -1027,6 +1156,9 @@ impl Desktop {
                 true,
             );
 
+            ui.add_space(14.0);
+            ui.separator();
+            theme::section(ui, "Import a knowledge record");
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Record JSON file");
                 ui.text_edit_singleline(&mut self.knowledge_record_file).labelled_by(label.id);
@@ -1062,6 +1194,9 @@ impl Desktop {
                 !self.knowledge_record_file.trim().is_empty(),
             );
 
+            ui.add_space(14.0);
+            ui.separator();
+            theme::section(ui, "Review a finding");
             ui.horizontal_wrapped(|ui| {
                 let label = ui.label("Finding ID");
                 ui.text_edit_singleline(&mut self.knowledge_finding)
@@ -1104,8 +1239,11 @@ impl Desktop {
         });
         }
 
-        if section == Section::Advanced {
-            egui::CollapsingHeader::new("Batch operations and projection").default_open(true).show(ui, |ui| {
+        if section == Section::Advanced && advanced_panel == 2 {
+            theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section_heading(ui, "Batch operations and projection", "Apply the reviewed batch, recover a save or rebuild the projection.");
+            ui.add_space(8.0);
             ui.label("Preview digest is captured from the latest successful preview.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Preview digest");
@@ -1155,6 +1293,100 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::knowledge_workflow::{ExportPreview, Outcome, ResumePreview};
+
+    #[test]
+    fn advanced_panels_keep_operations_reachable_and_preserve_inputs() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/fixture-knowledge".into();
+        app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
+        app.knowledge_workflow.section = Section::Advanced;
+        app.knowledge_finding = "finding-to-review".into();
+        app.knowledge_record_file = "/fixture/reviewed.json".into();
+        app.operator_catalog = KNOWLEDGE_OPERATIONS
+            .iter()
+            .map(|name| json!({"name":name}))
+            .collect();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 1800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.knowledge(ui, &ctx),
+            )
+        };
+        for (tab, actions) in [
+            (
+                "Finding remediation",
+                &["Preview remediation", "Apply remediation"][..],
+            ),
+            (
+                "Setup, import & reviews",
+                &[
+                    "Initialize knowledge",
+                    "Preview record batch",
+                    "Save knowledge record",
+                    "Record finding review",
+                ][..],
+            ),
+            (
+                "Batch operations & projection",
+                &["Apply batch", "Recover batch", "Rebuild projection"][..],
+            ),
+        ] {
+            let output = frame(&mut app, vec![]);
+            let update = output.platform_output.accesskit_update.unwrap();
+            let bounds = update
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(tab) && node.role() == egui::accesskit::Role::Button)
+                        .then(|| node.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing panel selector: {tab}"));
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let output = frame(&mut app, vec![]);
+            let update = output.platform_output.accesskit_update.unwrap();
+            for action in actions {
+                assert!(
+                    update
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(action)),
+                    "Missing operation {action} in {tab}"
+                );
+            }
+            assert_eq!(app.knowledge_finding, "finding-to-review");
+            assert_eq!(app.knowledge_record_file, "/fixture/reviewed.json");
+            assert!(app.operations.is_empty() && app.pending.is_none());
+        }
+    }
 
     fn rendered_text(output: &egui::FullOutput) -> String {
         fn collect(shape: &egui::epaint::Shape, text: &mut Vec<String>) {
@@ -1372,12 +1604,18 @@ mod tests {
                 |ui| app.knowledge_handoffs(ui, &context),
             );
             let text = rendered_text(&output);
+            let task_ordinal = if reverse { 1 } else { 2 };
+            let handoff_ordinal = if reverse { 2 } else { 1 };
             assert!(
-                text.contains("Continue the review · active · …B12345678"),
+                text.contains(&format!(
+                    "Continue the review · active · option {task_ordinal} of 2"
+                )),
                 "{text}"
             );
             assert!(
-                text.contains("Continue the review · previously active · …C12345678"),
+                text.contains(&format!(
+                    "Continue the review · previously active · option {handoff_ordinal} of 2"
+                )),
                 "{text}"
             );
             assert!(text.contains("Source task") && text.contains("Shared handoff"));

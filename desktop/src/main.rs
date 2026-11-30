@@ -16,6 +16,7 @@ mod shell;
 mod summary;
 mod theme;
 mod trace;
+mod trace_workspace;
 mod transport;
 mod views;
 mod window;
@@ -432,6 +433,7 @@ struct Desktop {
     semaphore_ttl_seconds: i64,
     semaphore_timeout: i64,
     trace_cursor: i64,
+    trace_workspace: trace_workspace::State,
     trace_offset: i64,
     trace_kind: String,
     trace_state: String,
@@ -668,6 +670,7 @@ impl Desktop {
             semaphore_ttl_seconds: 300,
             semaphore_timeout: 0,
             trace_cursor: 0,
+            trace_workspace: trace_workspace::State::default(),
             trace_offset: 0,
             trace_kind: String::new(),
             trace_state: String::new(),
@@ -1065,6 +1068,8 @@ impl Desktop {
         self.remember_draft_submission(request_id, &payload);
         let scope_id = self.scope_id;
         let view_id = self.view_id;
+        self.trace_workspace
+            .record_request(request_id, scope_id, &payload);
         self.operation_views.insert(request_id, view_id);
         let install = self.install.clone();
         let progress = Arc::clone(&self.transfer_progress);
@@ -1188,6 +1193,7 @@ impl Desktop {
         }
         let Some((index, done)) = ready else { return };
         let operation = self.operations.remove(index);
+        let trace_read = self.trace_workspace.take_request(operation.request_id);
         let operation_view_id = self
             .operation_views
             .remove(&operation.request_id)
@@ -1252,6 +1258,30 @@ impl Desktop {
             self.status = retained_result_status(&done.label, outcome, false);
             return;
         }
+        if done.label == "Trace detail" {
+            let matches_selection = trace_read.as_ref().is_some_and(|read| {
+                read.trace_id == self.entity
+                    && read.scope_id == self.scope_id
+                    && done.result.as_ref().map_or(true, |value| {
+                        value["session"]["trace_id"].as_str() == Some(read.trace_id.as_str())
+                    })
+            });
+            if !matches_selection {
+                if trace_read.as_ref().is_some_and(|read| {
+                    read.trace_id == self.entity && read.scope_id == self.scope_id
+                }) {
+                    self.trace_workspace.record_error("The response did not identify the selected trace. Refresh it to load matching data.");
+                }
+                self.retain_background_result(done);
+                self.status = "Trace response retained because the selected trace changed or its identity could not be matched.".into();
+                return;
+            }
+            if let Err(error) = &done.result {
+                self.trace_workspace.record_error(error);
+                self.status = "Trace refresh failed. Live updates are paused; the last recorded content is still available.".into();
+                return;
+            }
+        }
         match done.result {
             Ok(value) if done.probe => {
                 self.service = value["online"].as_bool();
@@ -1264,6 +1294,11 @@ impl Desktop {
             }
             Ok(mut value) => {
                 self.response_error = None;
+                if done.label == "Trace detail" {
+                    if let Some(read) = trace_read.as_ref() {
+                        self.trace_workspace.observe(read, &value);
+                    }
+                }
                 self.knowledge_workflow
                     .observe(self.scope_id, &self.repo, &done.label, &value);
                 // Detail reads enrich the selected record without replacing its
@@ -1415,7 +1450,10 @@ impl Desktop {
                 }
                 if matches!(
                     settings_outcome,
-                    Some(settings::WriteDisposition::Applied | settings::WriteDisposition::NeedsReload)
+                    Some(
+                        settings::WriteDisposition::Applied
+                            | settings::WriteDisposition::NeedsReload
+                    )
                 ) {
                     self.settings_draft.invalidate();
                 }
@@ -1550,6 +1588,7 @@ impl Desktop {
         }
     }
     fn clear_response(&mut self) {
+        self.trace_workspace.leave();
         self.response_error = None;
         self.deferred_read_refresh = None;
         self.rows.clear();
@@ -1801,13 +1840,13 @@ impl Desktop {
             );
         }
     }
-    fn open_linked_trace(&mut self, ctx: &egui::Context, id: String) {
+    fn open_linked_trace(&mut self, ctx: &egui::Context, id: String) -> bool {
         if !self.can_navigate() {
-            return;
+            return false;
         }
         let (page, view) = view_destination("Trace index").expect("Trace index view");
         if !self.navigate(page, view) {
-            return;
+            return false;
         }
         self.entity = id;
         self.trace_cursor = 0;
@@ -1823,21 +1862,23 @@ impl Desktop {
                 json!({"id": self.entity, "after": 0, "before": 0}),
             ),
         );
+        true
     }
-    fn open_request_trace_search(&mut self, ctx: &egui::Context, request_id: String) {
+    fn open_request_trace_search(&mut self, ctx: &egui::Context, request_id: String) -> bool {
         if !self.can_navigate() || request_id.trim().is_empty() {
-            return;
+            return false;
         }
         let Some((page, view)) = view_destination("Trace index") else {
-            return;
+            return false;
         };
         if !self.navigate(page, view) {
-            return;
+            return false;
         }
         self.trace_request_id = request_id;
         self.trace_offset = 0;
         self.filter.clear();
         self.refresh(ctx);
+        true
     }
     fn select_failed_request_history(&mut self) {
         self.filter.clear();
@@ -2165,9 +2206,9 @@ fn main() -> eframe::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod request_history_tests;
+#[cfg(test)]
+mod tests;
 #[cfg(test)]
 mod bounded_adapter_tests {
     use super::*;

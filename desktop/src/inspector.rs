@@ -58,6 +58,20 @@ pub(super) fn flatten(value: &Value, path: &str, depth: usize, rows: &mut Vec<Ro
 const MAX_DETAIL_TEXT: usize = 8_000;
 const MAX_DETAIL_ITEMS: usize = 32;
 
+/// Use the space between the application toolbar and footer, while retaining
+/// the user's position and size after the initial opening.
+pub(super) fn record_window(title: &str, available: egui::Rect) -> egui::Window<'_> {
+    let inset = egui::vec2(12.0, 12.0).min(available.size() * 0.05);
+    let bounds = available.shrink2(inset);
+    let size = egui::vec2(760.0, 620.0).min(bounds.size());
+    egui::Window::new(title)
+        .resizable(true)
+        .default_rect(egui::Rect::from_center_size(bounds.center(), size))
+        .min_size(egui::vec2(360.0, 240.0).min(bounds.size()))
+        .max_size(bounds.size())
+        .constrain_to(bounds)
+}
+
 #[derive(Debug, PartialEq)]
 struct DetailSection {
     title: &'static str,
@@ -273,24 +287,30 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
         "Activity" | "Agent event stream" | "Telemetry history" => "Event",
         _ => view,
     };
-    let title = first(
-        &safe,
-        &[
-            "/title",
-            "/name",
-            "/goal",
-            "/contract/goal",
-            "/key",
-            "/project",
-            "/action",
-            "/error_type",
-            "/component",
-            "/model",
-            "/purpose",
-        ],
-    )
-    .or_else(|| first(&safe, &["/kind", "/event_type"]).map(|kind| humanize(&kind)))
-    .unwrap_or_else(|| format!("{kind} details"));
+    let trace_action = (view == "Trace index")
+        .then(|| first(&safe, &["/title", "/name", "/action"]))
+        .flatten();
+    let title = trace_action
+        .or_else(|| {
+            first(
+                &safe,
+                &[
+                    "/title",
+                    "/name",
+                    "/goal",
+                    "/contract/goal",
+                    "/key",
+                    "/project",
+                    "/action",
+                    "/error_type",
+                    "/component",
+                    "/model",
+                    "/purpose",
+                ],
+            )
+        })
+        .or_else(|| first(&safe, &["/kind", "/event_type"]).map(|kind| humanize(&kind)))
+        .unwrap_or_else(|| format!("{kind} details"));
     let full_title = title.clone();
     let title = bounded_text(&title, 220);
     let status = if view == "Requests" {
@@ -506,15 +526,24 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
 /// navigation and server-authorized actions for this exact record and scope.
 pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
     let detail = projection(view, record);
-    ui.set_max_width(ui.available_width().min(680.0));
-    ui.label(egui::RichText::new(&detail.kind).small().weak());
-    ui.add(egui::Label::new(egui::RichText::new(&detail.title).heading()).wrap());
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(&detail.status);
-        if let Some(verification) = detail.verification {
-            ui.separator();
-            ui.label(verification);
-        }
+    ui.set_max_width(ui.available_width().min(1040.0));
+    crate::theme::card(ui).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        crate::theme::section(ui, &detail.kind);
+        ui.add(egui::Label::new(egui::RichText::new(&detail.title).size(22.0).strong()).wrap());
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let status_color = crate::theme::state_color(ui, &detail.status);
+            crate::theme::badge(ui, &detail.status, status_color);
+            if let Some(verification) = detail.verification {
+                let color = if verification == "Verified" {
+                    crate::theme::status_color(ui, Some(true))
+                } else {
+                    crate::theme::muted(ui)
+                };
+                crate::theme::badge(ui, verification, color);
+            }
+        });
     });
     let is_next_step = |section: &&DetailSection| {
         matches!(section.title, "Needs attention" | "Blockers" | "Next step")
@@ -534,9 +563,8 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
         .filter(|(label, _)| label.ends_with(" ID"))
         .collect();
     if !context.is_empty() {
-        ui.add_space(14.0);
-        ui.separator();
-        ui.strong("At a glance");
+        ui.add_space(12.0);
+        crate::theme::section(ui, "At a glance");
         render_facts(ui, "record_context", &context);
     }
     for section in detail
@@ -569,60 +597,147 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
 }
 
 fn render_facts(ui: &mut egui::Ui, id: &str, facts: &[&(&str, String)]) {
-    let width = ui.available_width();
-    if width < 420.0 {
-        for (label, value) in facts {
-            ui.small(*label);
-            ui.add(egui::Label::new(value).wrap());
-            ui.add_space(5.0);
+    let columns = if ui.available_width() >= 750.0 {
+        3
+    } else if ui.available_width() >= 440.0 {
+        2
+    } else {
+        1
+    };
+    ui.push_id(id, |ui| {
+        for row in facts.chunks(columns) {
+            ui.columns(columns.min(row.len()), |columns| {
+                for (ui, (label, value)) in columns.iter_mut().zip(row.iter().copied()) {
+                    egui::Frame::new()
+                        .fill(ui.visuals().faint_bg_color)
+                        .corner_radius(8)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.set_min_height(42.0);
+                            ui.small(*label);
+                            ui.add(egui::Label::new(egui::RichText::new(value).strong()).wrap());
+                        });
+                }
+            });
+            ui.add_space(7.0);
         }
-        return;
-    }
-    egui::Grid::new(id)
-        .num_columns(2)
-        .max_col_width((width * 0.65).max(180.0))
-        .spacing([20.0, 7.0])
-        .show(ui, |ui| {
-            for (label, value) in facts {
-                ui.label(egui::RichText::new(*label).weak());
-                ui.add(egui::Label::new(value).wrap());
-                ui.end_row();
-            }
-        });
+    });
 }
 
 fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
-    ui.add_space(14.0);
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(section.title);
-        if section.is_list && section.total > 0 {
-            ui.weak(format!("{}", section.total));
+    ui.add_space(10.0);
+    let emphasis = match section.title {
+        "Needs attention" | "Blockers" => ui.visuals().warn_fg_color,
+        "Error" => ui.visuals().error_fg_color,
+        "Next step" => crate::theme::accent(ui),
+        _ => ui.visuals().window_stroke.color,
+    };
+    crate::theme::card(ui).stroke(egui::Stroke::new(1.0, emphasis)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(section.title);
+            if section.is_list && section.total > 0 {
+                let color = crate::theme::muted(ui);
+                crate::theme::badge(ui, &section.total.to_string(), color);
+            }
+        });
+        if section.items.is_empty() {
+            ui.label(egui::RichText::new("None recorded").weak());
+        }
+        for (index, item) in section.items.iter().enumerate() {
+            if section.is_list {
+                ui.horizontal_top(|ui| {
+                    ui.label(egui::RichText::new(format!("{:02}", index + 1)).small().weak());
+                    ui.add(egui::Label::new(item).wrap());
+                });
+                ui.add_space(3.0);
+            } else {
+                ui.add(egui::Label::new(item).wrap());
+            }
+        }
+        if section.total > section.items.len() {
+            ui.small(format!("Showing {} of {} entries. See the redacted technical record for the returned collection.", section.items.len(), section.total));
         }
     });
-    if section.items.is_empty() {
-        ui.label(egui::RichText::new("None recorded").weak());
-    }
-    for item in &section.items {
-        let text = if section.is_list {
-            format!("• {item}")
-        } else {
-            item.clone()
-        };
-        ui.add(egui::Label::new(text).wrap());
-        if section.is_list {
-            ui.add_space(3.0);
-        }
-    }
-    if section.total > section.items.len() {
-        ui.small(format!("Showing {} of {} entries. See the redacted technical record for the returned collection.", section.items.len(), section.total));
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn record_window_is_centered_and_remains_inside_a_smaller_viewport() {
+        let context = egui::Context::default();
+        crate::theme::install(&context);
+        let record = json!({
+            "title":"Review the release",
+            "status":"active",
+            "checkpoint":{"next_action":"Validate the acceptance criteria"},
+            "acceptance_criteria":["The complete inspector stays scrollable"],
+            "description":"Detailed review context. ".repeat(200)
+        });
+        let frame = |viewport: egui::Vec2| {
+            let available = egui::Rect::from_min_max(
+                egui::pos2(0.0, 58.0),
+                egui::pos2(viewport.x, viewport.y - 40.0),
+            );
+            let mut result = None;
+            let _ = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| {
+                    result = record_window("Record detail", available)
+                        .show(ui.ctx(), |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| render_record(ui, "Tasks", &record));
+                        })
+                        .map(|window| window.response.rect);
+                },
+            );
+            (available, result.unwrap())
+        };
+        let _ = frame(egui::vec2(1200.0, 760.0));
+        let (available, window) = frame(egui::vec2(1200.0, 760.0));
+        assert!((window.size() - egui::vec2(760.0, 620.0)).length() < 2.0);
+        assert!((window.center() - available.center()).length() < 2.0);
+        assert!(available.contains_rect(window));
+
+        let _ = frame(egui::vec2(640.0, 420.0));
+        let (available, window) = frame(egui::vec2(640.0, 420.0));
+        assert!(
+            available.contains_rect(window),
+            "{window:?} exceeded {available:?}"
+        );
+        assert!(window.width() >= 580.0 && window.height() >= 280.0);
+    }
+
+    #[test]
+    fn trace_projection_titles_the_action_and_keeps_exact_identity_in_facts() {
+        let record = json!({
+            "action":"/api/native-qa/progressive-fixture",
+            "project":"Workspace sample",
+            "trace_id":"trace_exact_42",
+            "request_id":"request_exact_42",
+            "status":"running"
+        });
+        let detail = projection("Trace index", &record);
+        assert_eq!(detail.title, "/api/native-qa/progressive-fixture");
+        assert!(detail
+            .facts
+            .contains(&("Project", "Workspace sample".into())));
+        assert!(detail
+            .facts
+            .contains(&("Trace ID", "trace_exact_42".into())));
+        assert!(detail
+            .facts
+            .contains(&("Request ID", "request_exact_42".into())));
+    }
 
     #[test]
     fn task_projection_keeps_goal_blocker_next_step_and_verified_state_distinct() {

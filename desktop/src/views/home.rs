@@ -84,31 +84,38 @@ impl Desktop {
         let entry = settings::HubEntryStatus::from_signals(reported_online, checking, check_failed);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                theme::section(ui, "YOUR WORKSPACE");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(entry.label())
-                            .color(theme::status_color(ui, reported_online)),
-                    );
-                });
-            });
             let title = if self.repo.is_empty() {
-                "Everything starts with a project"
+                "Your workspace, ready when you are"
             } else {
                 shell::repository_name(&self.repo)
             };
-            ui.add(egui::Label::new(egui::RichText::new(title).size(22.0).strong()).truncate())
-                .on_hover_text(if self.repo.is_empty() {
-                    title
-                } else {
-                    &self.repo
+            ui.horizontal(|ui| {
+                let title_width = (ui.available_width() - 100.0).max(60.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(title_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(title_width);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(title).size(22.0).strong())
+                                .truncate(),
+                        )
+                        .on_hover_text(if self.repo.is_empty() {
+                            title
+                        } else {
+                            &self.repo
+                        });
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::badge(ui, entry.label(), theme::status_color(ui, reported_online));
                 });
+            });
             ui.add(
                 egui::Label::new(if self.repo.is_empty() {
                     "Choose a repository to plan work, run agents, and build shared knowledge."
                 } else {
-                    "Pick up your work, inspect a result, or see what needs attention."
+                    "Your projects, active work and local models in one place."
                 })
                 .wrap(),
             );
@@ -199,7 +206,7 @@ impl Desktop {
             ),
         ];
         let mut target = None;
-        let metric_columns = if ui.available_width() < 600.0 { 1 } else { 3 };
+        let metric_columns = if ui.available_width() < 450.0 { 1 } else { 3 };
         ui.columns(metric_columns, |columns| {
             for (index, (label, value, destination)) in values.into_iter().enumerate() {
                 let ui = &mut columns[index % metric_columns];
@@ -208,7 +215,13 @@ impl Desktop {
                 }
                 theme::card(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    theme::section(ui, label);
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(rect.center(), 3.0, theme::accent(ui));
+                        theme::section(ui, label);
+                    });
                     ui.add(
                         egui::Label::new(egui::RichText::new(&value).size(30.0).strong())
                             .truncate(),
@@ -248,14 +261,43 @@ impl Desktop {
                 "These observations are stale or warming. Refresh before acting on them.",
             );
         }
-        ui.add_space(12.0);
-        theme::section(ui, "EXPLORE YOUR HUB");
-        let mut target = None;
-        ui.columns(2, |columns| {
-            for (ui, (heading, detail, destinations)) in columns.iter_mut().zip([
+        if let Some(snapshot) = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Overview")
+        {
+            ui.add_space(18.0);
+            summary::render_live_telemetry(ui, &self.live_telemetry_samples, self.auto_probe);
+            if summary::render(
+                ui,
+                "Overview",
+                snapshot,
+                &mut self.selected_pricing_profile,
+                &mut self.request_period,
+            ) {
+                target = Some("Requests");
+            }
+        } else if !checking {
+            ui.add_space(14.0);
+            theme::empty_state(
+                ui,
+                "Connect to see your Hub",
+                "Refresh to load service health, hardware capacity and activity.",
+            );
+        }
+        ui.add_space(18.0);
+        theme::section_heading(
+            ui,
+            "Jump back in",
+            "Everything you need to plan, run and understand your work.",
+        );
+        let quick_columns = if ui.available_width() < 560.0 { 1 } else { 2 };
+        ui.columns(quick_columns, |columns| {
+            for (index, (heading, detail, icon, destinations)) in [
                 (
                     "Work & knowledge",
-                    "Plan, execute, and keep context together.",
+                    "Plans, tasks and shared context",
+                    2,
                     &[
                         ("Tasks", "Tasks"),
                         ("Plans", "Plans"),
@@ -265,7 +307,8 @@ impl Desktop {
                 ),
                 (
                     "Models & operations",
-                    "Understand what is running and why.",
+                    "Your local runtime at a glance",
+                    4,
                     &[
                         ("Models", "Models & search"),
                         ("Health", "Runtime health"),
@@ -273,12 +316,20 @@ impl Desktop {
                         ("Settings", "Settings"),
                     ][..],
                 ),
-            ]) {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ui = &mut columns[index % quick_columns];
                 theme::card(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.strong(heading);
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                        theme::icon(ui.painter(), rect, icon, theme::accent(ui));
+                        ui.strong(heading);
+                    });
                     ui.small(detail);
-                    ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         for &(label, destination) in destinations {
                             if ui.button(label).clicked() {
@@ -287,56 +338,20 @@ impl Desktop {
                         }
                     });
                 });
+                ui.add_space(8.0);
             }
         });
-        if let Some(target) = target {
-            let (page, view) = view_destination(target).unwrap();
-            self.open_destination(ctx, page, view);
-            return;
-        }
-        if let Some(snapshot) = self
-            .snapshot
-            .as_ref()
-            .filter(|_| self.snapshot_view == "Overview")
-        {
-            ui.add_space(12.0);
-            theme::card(ui).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                egui::CollapsingHeader::new("Health, capacity & telemetry")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        let open_requests = summary::render(
-                            ui,
-                            "Overview",
-                            snapshot,
-                            &mut self.selected_pricing_profile,
-                            &mut self.request_period,
-                        );
-                        summary::render_live_telemetry(
-                            ui,
-                            &self.live_telemetry_samples,
-                            self.auto_probe,
-                        );
-                        if open_requests {
-                            target = Some("Requests");
-                        }
-                    });
-            });
-        } else if !checking {
-            ui.add_space(10.0);
-            ui.small("Refresh to load service health, hardware capacity, and telemetry.");
-        }
         ui.add_space(10.0);
-        ui.collapsing("All overview destinations", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for &(label, destination) in OVERVIEW_DRILLDOWNS {
-                    if ui.button(label).clicked() {
-                        target = Some(destination);
-                    }
+        ui.menu_button("More overview destinations", |ui| {
+            for &(label, destination) in OVERVIEW_DRILLDOWNS {
+                if ui.button(label).clicked() {
+                    target = Some(destination);
+                    ui.close();
                 }
-            });
+            }
             if ui.button("Failed request history").clicked() {
                 self.open_failed_request_history(ctx);
+                ui.close();
             }
         });
         if let Some(target) = target {

@@ -1,6 +1,6 @@
 //! Local task discovery over the exact board snapshot returned by the Hub.
 
-use super::{board_density, egui, inspector, records, Value};
+use super::{board_density, egui, inspector, records, theme, Value};
 
 const MAX_SHOWN_PER_COLUMN: usize = 500;
 
@@ -46,6 +46,16 @@ impl Filter {
             Self::Blocked => state == State::Blocked,
             Self::Completed => state == State::Completed,
         }
+    }
+}
+
+fn state_color(ui: &egui::Ui, state: State) -> egui::Color32 {
+    match state {
+        State::InProgress | State::Ready => theme::accent(ui),
+        State::Blocked => ui.visuals().warn_fg_color,
+        State::Completed => theme::status_color(ui, Some(true)),
+        State::SourceReady => egui::Color32::from_rgb(167, 139, 250),
+        State::Cancelled | State::Other | State::Planned => theme::muted(ui),
     }
 }
 
@@ -327,14 +337,48 @@ pub(super) fn render(
             projection.matching,
         ));
     }
+    // A distribution of observed states, not a claim of verified completion.
+    if projection.loaded > 0 {
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::hover());
+        let mut x = rect.left();
+        for state in State::ORDER {
+            let count = board
+                .cards
+                .iter()
+                .filter(|card| card.state == state)
+                .count();
+            if count == 0 {
+                continue;
+            }
+            let width = rect.width() * count as f32 / projection.loaded as f32;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(x, rect.top()),
+                    egui::vec2(width, rect.height()),
+                ),
+                2,
+                state_color(ui, state),
+            );
+            x += width;
+        }
+        response.on_hover_text("Distribution of reported states across all loaded tasks. Verification is shown separately on each completed task.");
+        ui.add_space(10.0);
+    }
     if projection.matching == 0 {
         ui.add_space(12.0);
         if projection.loaded == 0 {
-            ui.strong("No tasks loaded in this board.");
-            ui.weak("Create a task or adjust the plan filters above.");
+            theme::empty_state(
+                ui,
+                "No tasks loaded in this board.",
+                "Create a task or adjust the plan filters above.",
+            );
         } else {
-            ui.strong("No tasks match these filters.");
-            ui.weak("Try another task or plan name, or clear these filters.");
+            theme::empty_state(
+                ui,
+                "No tasks match these filters.",
+                "Try another task or plan name, or clear these filters.",
+            );
             ui.push_id("work_board_empty", |ui| {
                 if ui.button("Clear filters").clicked() {
                     *filter = Filter::All;
@@ -345,15 +389,20 @@ pub(super) fn render(
         }
         return Some(response);
     }
-    let (base_width, title_chars, item_spacing) = board_density(*compact);
-    let column_width = base_width + 16.0;
+    let (base_width, minimum_title_chars, item_spacing) = board_density(*compact);
+    let visible_columns = projection.columns.len().clamp(1, 3) as f32;
+    let gaps = (visible_columns - 1.0) * ui.spacing().item_spacing.x;
+    let column_width =
+        ((ui.available_width() - gaps) / visible_columns - 22.0).max(base_width + 16.0);
+    let title_chars = ((column_width / 6.0) as usize * if *compact { 1 } else { 2 })
+        .clamp(minimum_title_chars, 220);
     egui::ScrollArea::both().id_salt("kanban").show(ui, |ui| {
         ui.horizontal_top(|ui| {
             for column in projection.columns {
                 ui.push_id(column.state, |ui| {
                     egui::Frame::new()
                         .fill(ui.visuals().faint_bg_color)
-                        .corner_radius(8)
+                        .corner_radius(12)
                         .inner_margin(10)
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
@@ -361,81 +410,114 @@ pub(super) fn render(
                                 ui.set_min_height(220.0);
                                 ui.spacing_mut().item_spacing.y = item_spacing.max(8.0);
                                 let shown = column.indices.len().min(MAX_SHOWN_PER_COLUMN);
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} · {shown}/{}",
+                                ui.horizontal(|ui| {
+                                    theme::badge(
+                                        ui,
                                         column.state.label(),
-                                        column.loaded
-                                    ))
-                                    .size(13.0)
-                                    .strong(),
-                                )
-                                .on_hover_text("Shown / loaded in this state");
+                                        state_color(ui, column.state),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.small(format!("{shown}/{}", column.loaded))
+                                                .on_hover_text("Shown / loaded in this state");
+                                        },
+                                    );
+                                });
+                                ui.add_space(4.0);
                                 for index in column.indices.into_iter().take(MAX_SHOWN_PER_COLUMN) {
                                     let card = &board.cards[index];
                                     ui.push_id(index, |ui| {
-                                        if ui
-                                            .add_enabled_ui(
-                                                can_select && card.original.is_object(),
-                                                |ui| {
-                                                    ui.add_sized(
-                                                        [
-                                                            column_width,
-                                                            if *compact { 48.0 } else { 64.0 },
-                                                        ],
-                                                        egui::Button::new(
-                                                            egui::RichText::new(shorten(
-                                                                card.title(),
-                                                                title_chars,
-                                                            ))
-                                                            .size(13.0),
+                                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                                            ui.set_width((column_width - 24.0).max(100.0));
+                                            if ui
+                                                .add_enabled_ui(
+                                                    can_select && card.original.is_object(),
+                                                    |ui| {
+                                                        ui.add_sized(
+                                                            [
+                                                                ui.available_width(),
+                                                                if *compact { 32.0 } else { 44.0 },
+                                                            ],
+                                                            egui::Button::new(
+                                                                egui::RichText::new(shorten(
+                                                                    card.title(),
+                                                                    title_chars,
+                                                                ))
+                                                                .size(14.0)
+                                                                .strong(),
+                                                            )
+                                                            .frame(false)
+                                                            .wrap(),
                                                         )
-                                                        .wrap(),
-                                                    )
-                                                },
-                                            )
-                                            .inner
-                                            .on_hover_text(card.tooltip())
-                                            .clicked()
-                                        {
-                                            response.selected = Some(card.original.clone());
-                                        }
-                                        if let Some(plan) =
-                                            card.text("plan_title").or_else(|| card.text("plan_id"))
-                                        {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(plan).small().weak(),
+                                                    },
                                                 )
-                                                .truncate(),
-                                            )
-                                            .on_hover_text(plan);
-                                        }
-                                        if card.state == State::Completed {
-                                            ui.small(match card.original["verified"].as_bool() {
-                                                Some(true) => "Verified complete",
-                                                Some(false) => "Marked complete · unverified",
-                                                None => "Verification not reported",
-                                            });
-                                        } else if !*compact {
-                                            let (label, field) = if card.state == State::Blocked {
-                                                ("Blocker", "blocker")
-                                            } else {
-                                                ("Next", "next_action")
-                                            };
-                                            if let Some(text) = card.text(field) {
+                                                .inner
+                                                .on_hover_text(card.tooltip())
+                                                .clicked()
+                                            {
+                                                response.selected = Some(card.original.clone());
+                                            }
+                                            if let Some(plan) = card
+                                                .text("plan_title")
+                                                .or_else(|| card.text("plan_id"))
+                                            {
                                                 ui.add(
                                                     egui::Label::new(
-                                                        egui::RichText::new(format!(
-                                                            "{label}: {text}"
-                                                        ))
-                                                        .small(),
+                                                        egui::RichText::new(plan).small().weak(),
                                                     )
                                                     .truncate(),
                                                 )
-                                                .on_hover_text(text);
+                                                .on_hover_text(plan);
                                             }
-                                        }
+                                            if card.state == State::Completed {
+                                                let verification =
+                                                    card.original["verified"].as_bool();
+                                                theme::badge(
+                                                    ui,
+                                                    match verification {
+                                                        Some(true) => "Verified complete",
+                                                        Some(false) => {
+                                                            "Marked complete · unverified"
+                                                        }
+                                                        None => "Verification not reported",
+                                                    },
+                                                    theme::status_color(ui, verification),
+                                                );
+                                            } else {
+                                                let (label, field) = if card.state == State::Blocked
+                                                {
+                                                    ("Blocker", "blocker")
+                                                } else {
+                                                    ("Next", "next_action")
+                                                };
+                                                if let Some(text) = card.text(field) {
+                                                    let label = egui::Label::new(
+                                                        egui::RichText::new(format!(
+                                                            "{label}: {}",
+                                                            if *compact {
+                                                                text.to_owned()
+                                                            } else {
+                                                                shorten(text, 180)
+                                                            }
+                                                        ))
+                                                        .small(),
+                                                    );
+                                                    ui.add(if *compact {
+                                                        label.truncate()
+                                                    } else {
+                                                        label.wrap()
+                                                    })
+                                                    .on_hover_text(text);
+                                                }
+                                            }
+                                            if !*compact {
+                                                if let Some(owner) = card.text("accountable_role") {
+                                                    ui.add_space(4.0);
+                                                    ui.small(format!("Owner · {owner}"));
+                                                }
+                                            }
+                                        });
                                     });
                                 }
                             })
@@ -451,6 +533,58 @@ pub(super) fn render(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn populated_columns_use_the_workspace_and_compact_cards_keep_next_steps() {
+        let snapshot = json!({"columns":{
+            "planned":[{"title":"Planned task","next_action":"Start the review"}],
+            "in_progress":[{"title":"Active task","next_action":"Check the result"}],
+            "blocked":[{"title":"Blocked task","blocker":"Needs evidence"}]
+        }});
+        for mut compact in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut filter = Filter::All;
+            let mut query = String::new();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(1000.0);
+                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, true);
+                },
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            for title in ["Planned task", "Active task", "Blocked task"] {
+                let bounds = update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button && node.label() == Some(title)
+                    })
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap();
+                assert!(
+                    bounds.x1 - bounds.x0 > 230.0,
+                    "Column should use its available share: {bounds:?}"
+                );
+                assert!(bounds.x1 <= 1008.0, "Three columns should fit: {bounds:?}");
+            }
+            let labels: Vec<_> = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(labels.contains(&"Next: Start the review"));
+            assert!(labels.contains(&"Blocker: Needs evidence"));
+        }
+    }
 
     #[test]
     fn state_filters_use_reported_work_status_without_inventing_verification() {

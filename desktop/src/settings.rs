@@ -244,68 +244,116 @@ impl Draft {
             return false;
         }
         ui.small("Edit loaded settings. Saving writes only changed overrides; server validates the batch. Telemetry changes use separate live controls.");
-        if !self.provenance.is_empty() {
-            egui::CollapsingHeader::new("Defaults and active sources").show(ui, |ui| {
-                egui::Grid::new("settings_provenance")
-                    .num_columns(4)
-                    .show(ui, |ui| {
-                        for heading in ["Setting", "Default", "Effective", "Source"] {
-                            ui.strong(heading);
-                        }
-                        ui.end_row();
-                        for (key, default, effective, source) in &self.provenance {
-                            ui.label(key);
-                            ui.label(default);
-                            ui.label(effective);
-                            ui.label(source);
-                            ui.end_row();
-                        }
-                    });
-            });
-        } else {
-            ui.small("Setting source details are unavailable.");
-        }
+        let pane_id = ui.scope_id().with("settings_draft_pane");
+        let mut show_sources = ui
+            .data(|data| data.get_temp::<bool>(pane_id))
+            .unwrap_or(false);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut show_sources, false, "Feature switches");
+            ui.selectable_value(&mut show_sources, true, "Defaults and active sources");
+        });
+        ui.data_mut(|data| data.insert_temp(pane_id, show_sources));
+        ui.add_space(8.0);
         if self.revision.is_empty() {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 "This draft has no current save revision. Refresh to recheck; if the source changed, review your edits, discard them, and refresh again.",
             );
         }
-        if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
-            ui.horizontal(|ui| {
-                ui.label("Hardware profile");
-                egui::ComboBox::from_label("Draft profile")
-                    .selected_text(profile.as_str())
-                    .show_ui(ui, |ui| {
-                        for candidate in PROFILES {
-                            ui.selectable_value(profile, (*candidate).into(), *candidate);
-                        }
+        if show_sources {
+            if self.provenance.is_empty() {
+                crate::theme::empty_state(
+                    ui,
+                    "No source details",
+                    "Setting source details are unavailable.",
+                );
+            } else {
+                for (key, default, effective, source) in &self.provenance {
+                    crate::theme::card(ui).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(egui::RichText::new(key).strong()).wrap());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(format!("Default: {default}"));
+                            ui.strong(format!("Effective: {effective}"));
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Source: {source}")).small(),
+                            )
+                            .wrap(),
+                        );
                     });
-            });
+                }
+            }
         } else {
-            ui.label("Hardware profile: unavailable");
-        }
-        egui::CollapsingHeader::new("Feature switches")
-            .default_open(true)
-            .show(ui, |ui| {
-                egui::Grid::new("draft_flags")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        for (index, (key, label)) in FLAGS.iter().enumerate() {
-                            if let Some(Value::Bool(value)) = self.edited.get_mut(*key) {
-                                ui.checkbox(value, *label);
-                            } else {
-                                ui.label(format!("{label}: unavailable"));
+            if let Some(Value::String(profile)) = self.edited.get_mut("hardware.profile") {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Hardware profile");
+                    egui::ComboBox::from_label("Draft profile")
+                        .selected_text(profile.as_str())
+                        .show_ui(ui, |ui| {
+                            for candidate in PROFILES {
+                                ui.selectable_value(profile, (*candidate).into(), *candidate);
                             }
-                            if index % 2 == 1 {
-                                ui.end_row();
-                            }
+                        });
+                });
+            } else {
+                ui.label("Hardware profile: unavailable");
+            }
+            for (title, group) in [
+                ("Indexing & retrieval", 0),
+                ("Tools & integrations", 1),
+                ("Agent workflows", 2),
+            ] {
+                ui.add_space(10.0);
+                crate::theme::section(ui, title);
+                ui.horizontal_wrapped(|ui| {
+                    for (key, label) in FLAGS.iter().filter(|(key, _)| {
+                        let category = if key.starts_with("preprocessing.")
+                            || key.starts_with("code_intelligence.")
+                            || matches!(
+                                *key,
+                                "features.rag"
+                                    | "features.preprocessing"
+                                    | "features.code_intelligence"
+                            ) {
+                            0
+                        } else if matches!(
+                            *key,
+                            "features.tasks"
+                                | "features.coord"
+                                | "features.subagents"
+                                | "features.agent_os"
+                                | "features.work_orchestrator"
+                        ) {
+                            2
+                        } else {
+                            1
+                        };
+                        category == group
+                    }) {
+                        if let Some(Value::Bool(value)) = self.edited.get_mut(*key) {
+                            ui.add_sized(
+                                egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
+                                egui::Checkbox::new(value, *label),
+                            );
+                        } else {
+                            ui.add_sized(
+                                egui::vec2(240.0_f32.min(ui.available_width()), 32.0),
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{label}: unavailable")).small(),
+                                ),
+                            );
                         }
-                    });
-            });
+                    }
+                });
+            }
+        }
+        ui.add_space(10.0);
+        ui.separator();
         let count = self.patch().len();
         let mut save = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(format!("{count} changed fields"));
             if ui
                 .add_enabled(count > 0, egui::Button::new("Discard edits"))
@@ -465,7 +513,7 @@ mod tests {
 
 #[cfg(test)]
 mod write_outcome_tests {
-    use super::{WriteDisposition, write_disposition};
+    use super::{write_disposition, WriteDisposition};
     use serde_json::json;
 
     #[test]

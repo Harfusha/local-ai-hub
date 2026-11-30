@@ -4,8 +4,30 @@ use std::collections::BTreeSet;
 impl Desktop {
     pub(super) fn activity(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Activity" {
-            ui.heading("Home activity");
-            ui.small("Recent Hub status and process-local activity. Follow is opt-in and pauses while this window is unfocused; older events may be unavailable.");
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("Home activity");
+                theme::badge(
+                    ui,
+                    if self.activity_follow {
+                        "Following"
+                    } else {
+                        "Paused"
+                    },
+                    if self.activity_follow {
+                        theme::status_color(ui, Some(true))
+                    } else {
+                        theme::muted(ui)
+                    },
+                );
+                ui.small(format!(
+                    "{} events retained in this window",
+                    self.activity_events.len()
+                ));
+            });
+            ui.small(
+                "Follow recent Hub activity. Live updates pause when this window loses focus.",
+            );
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Resume after sequence");
                 if ui
@@ -57,7 +79,11 @@ impl Desktop {
                     );
                 }
             } else {
-                ui.label("Status has not been loaded for this view yet.");
+                theme::empty_state(
+                    ui,
+                    "Status has not been loaded for this view yet.",
+                    "Refresh to load Hub status and recent events.",
+                );
             }
             if let Some(previous) = self.activity_reset_from {
                 ui.colored_label(ui.visuals().warn_fg_color,
@@ -83,6 +109,11 @@ impl Desktop {
             return;
         }
         if self.current() == "Agent event stream" {
+            theme::section_heading(
+                ui,
+                "Event stream",
+                "Read a recorded page or collect live activity for the selected stream.",
+            );
             let label = ui.label("Scoped agent event stream ID (repository root required)");
             if ui
                 .text_edit_singleline(&mut self.stream_id)

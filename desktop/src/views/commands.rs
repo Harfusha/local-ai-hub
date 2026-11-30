@@ -49,8 +49,8 @@ fn approved_operation_fields_complete(operation: &Value, values: &BTreeMap<Strin
                 let Ok(value) = value.trim().parse::<i64>() else {
                     return false;
                 };
-                return field["min"].as_i64().map_or(true, |min| value >= min)
-                    && field["max"].as_i64().map_or(true, |max| value <= max);
+                return field["min"].as_i64().is_none_or(|min| value >= min)
+                    && field["max"].as_i64().is_none_or(|max| value <= max);
             }
             if !required {
                 return true;
@@ -182,14 +182,67 @@ fn path_picker_label(kind: &str) -> Option<&'static str> {
     }
 }
 
+fn command_feed(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    rows: Option<Vec<String>>,
+    empty: &str,
+    unavailable: &str,
+) {
+    theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_heading(ui, title, subtitle);
+        match rows {
+            Some(rows) if rows.is_empty() => {
+                ui.small(empty);
+            }
+            Some(rows) => {
+                for (index, row) in rows.iter().enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    let parts: Vec<_> = row.split(" · ").collect();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(parts.first().copied().unwrap_or(row));
+                        if let Some(status) = parts.get(1) {
+                            let color = match *status {
+                                "succeeded" => theme::status_color(ui, Some(true)),
+                                "failed" | "timed out" => ui.visuals().error_fg_color,
+                                "running" => theme::accent(ui),
+                                _ => theme::muted(ui),
+                            };
+                            theme::badge(ui, status, color);
+                        }
+                        for detail in parts.iter().skip(2) {
+                            ui.small(*detail);
+                        }
+                    });
+                }
+            }
+            None => {
+                ui.small(unavailable);
+            }
+        }
+    });
+}
+
 impl Desktop {
     pub(super) fn commands(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Commands" {
-            ui.heading("Command broker activity");
+            theme::section_heading(
+                ui,
+                "Command broker activity",
+                "Running work, execution history and the reasons commands were blocked.",
+            );
             if catalog_has_operation(&self.operator_catalog, "Supervisor status")
                 && ui.button("Read supervisor status").clicked()
             {
-                self.run_operator_operation(ctx, "Supervisor status", Value::Object(Default::default()));
+                self.run_operator_operation(
+                    ctx,
+                    "Supervisor status",
+                    Value::Object(Default::default()),
+                );
             }
             let snapshot = self
                 .snapshot
@@ -197,56 +250,90 @@ impl Desktop {
                 .filter(|_| self.snapshot_view == "Commands");
             let metrics = snapshot.map(command_metrics).unwrap_or_default();
             if metrics.is_empty() {
-                ui.label("Command counters unavailable in the current snapshot.");
+                theme::empty_state(
+                    ui,
+                    "Waiting for command counters",
+                    "Command counters unavailable in the current snapshot.",
+                );
             } else {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, count) in metrics {
-                        ui.label(format!("{label}: {count}"));
+                let metric_columns = if ui.available_width() >= 600.0 {
+                    metrics.len()
+                } else {
+                    1
+                };
+                ui.columns(metric_columns, |columns| {
+                    for (index, (label, count)) in metrics.into_iter().enumerate() {
+                        let ui = &mut columns[index % metric_columns];
+                        let color = if label == "Blocked" {
+                            ui.visuals().warn_fg_color
+                        } else {
+                            theme::accent(ui)
+                        };
+                        theme::metric(ui, label, &count, "Reported by the command broker", color);
                     }
                 });
             }
-            ui.heading("Running commands");
-            match snapshot.and_then(command_active_rows) {
-                Some(rows) if rows.is_empty() => {
-                    ui.label("No commands running.");
-                }
-                Some(rows) => {
-                    for row in rows {
-                        ui.label(row);
+            command_feed(
+                ui,
+                "Running commands",
+                "Commands currently executing",
+                snapshot.and_then(command_active_rows),
+                "No commands running.",
+                "Running command details unavailable in the current snapshot.",
+            );
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::section_heading(
+                    ui,
+                    "Blocked command reasons",
+                    "Share of the reported blocked commands, grouped by reason.",
+                );
+                match snapshot.and_then(command_blocked_reasons) {
+                    Some(rows) if rows.is_empty() => {
+                        ui.small("No blocked commands reported.");
+                    }
+                    Some(rows) => {
+                        let counts: Vec<_> = rows
+                            .iter()
+                            .filter_map(|row| {
+                                row.rsplit_once(": ").and_then(|(reason, count)| {
+                                    count.parse::<u64>().ok().map(|count| (reason, count))
+                                })
+                            })
+                            .collect();
+                        let total: f64 = counts.iter().map(|(_, count)| *count as f64).sum();
+                        for (reason, count) in counts {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(reason);
+                                let presentation_color = ui.visuals().warn_fg_color;
+                                theme::badge(ui, &count.to_string(), presentation_color);
+                            });
+                            let fraction = if total > 0.0 {
+                                count as f64 / total
+                            } else {
+                                0.0
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(fraction as f32)
+                                    .desired_width(ui.available_width())
+                                    .desired_height(7.0)
+                                    .fill(ui.visuals().warn_fg_color),
+                            );
+                        }
+                    }
+                    None => {
+                        ui.small("Blocked command reasons unavailable in the current snapshot.");
                     }
                 }
-                None => {
-                    ui.label("Running command details unavailable in the current snapshot.");
-                }
-            }
-            ui.heading("Blocked command reasons");
-            match snapshot.and_then(command_blocked_reasons) {
-                Some(rows) if rows.is_empty() => {
-                    ui.label("No blocked commands reported.");
-                }
-                Some(rows) => {
-                    for row in rows {
-                        ui.label(row);
-                    }
-                }
-                None => {
-                    ui.label("Blocked command reasons unavailable in the current snapshot.");
-                }
-            }
-            ui.heading("Recent executions");
-            match snapshot.and_then(command_recent_rows) {
-                Some(rows) if rows.is_empty() => {
-                    ui.label("No recent command executions.");
-                }
-                Some(rows) => {
-                    for row in rows {
-                        ui.label(row);
-                    }
-                }
-                None => {
-                    ui.label("Command execution history unavailable in the current snapshot.");
-                }
-            }
+            });
+            command_feed(
+                ui,
+                "Recent executions",
+                "Latest retained command results",
+                snapshot.and_then(command_recent_rows),
+                "No recent command executions.",
+                "Command execution history unavailable in the current snapshot.",
+            );
         }
         if self.current() == "Worktrees" {
             self.worktrees(ui);
@@ -257,6 +344,18 @@ impl Desktop {
     }
 
     fn approved_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_heading(
+                ui,
+                "Run an action",
+                "Choose an operation, fill its inputs and review the result.",
+            );
+            self.approved_action_form(ui, ctx);
+        });
+    }
+
+    fn approved_action_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.small("Run named local operator actions from the fixed catalog. No shell or executable input.");
         if self.operator_catalog.is_empty() {
             if ui.button("Load approved actions").clicked() {
@@ -355,7 +454,11 @@ impl Desktop {
                         .unwrap_or("")
                         .to_owned();
                     ui.label(label);
-                    ui.add(egui::TextEdit::multiline(&mut value).desired_rows(4));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut value)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY),
+                    );
                     self.operator_values
                         .insert(name.to_owned(), Value::String(value));
                 }

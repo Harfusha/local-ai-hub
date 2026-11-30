@@ -10,6 +10,18 @@ fn endpoint_latency_ms(value: &Value) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+fn request_state_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
+    match state {
+        "done" | "complete" | "completed" | "Succeeded" => theme::status_color(ui, Some(true)),
+        "running" | "executing" | "integrating" | "verifying" | "planning" => theme::accent(ui),
+        "failed" | "Failed" | "Error" => ui.visuals().error_fg_color,
+        "cancelled" | "expired" | "outcome_unknown" | "Outcome unknown" | "needs_agent" => {
+            ui.visuals().warn_fg_color
+        }
+        _ => theme::muted(ui),
+    }
+}
+
 fn retained_result_outcome(result: &Result<Value, String>) -> &'static str {
     match result {
         Ok(value) if value["success"] == true => "Succeeded",
@@ -46,10 +58,18 @@ impl Desktop {
         if self.background_results.is_empty() {
             return;
         }
-        ui.collapsing(
-            format!("Retained background results ({})", self.background_results.len()),
-            |ui| {
-                ui.small("Results from requests that finished after you left their view. Open an entry to inspect its summary without replacing this screen.");
+        theme::section_heading(
+            ui,
+            &format!(
+                "Retained background results ({})",
+                self.background_results.len()
+            ),
+            "Operations that finished while you were elsewhere.",
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("request_retained_results")
+            .max_height(180.0)
+            .show(ui, |ui| {
                 for result in self.background_results.values().rev().take(8) {
                     let outcome = retained_result_outcome(&result.result);
                     let scope = if result.scope_id != self.scope_id {
@@ -59,29 +79,24 @@ impl Desktop {
                     } else {
                         "previous view"
                     };
-                    ui.collapsing(
-                        format!("{} · {outcome} · {scope}", result.label),
-                        |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!("Outcome: {outcome}"));
-                                ui.label(format!("Scope: {scope}"));
-                            });
-                            ui.strong("Operation details");
-                            let mut summary = retained_result_summary(&result.result);
-                            ui.add(
-                                egui::TextEdit::multiline(&mut summary)
-                                    .desired_rows(8)
-                                    .interactive(false),
-                            );
-                        },
-                    );
+                    theme::card(ui).inner_margin(12).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&result.label);
+                            theme::badge(ui, outcome, request_state_color(ui, outcome));
+                            ui.small(scope);
+                        });
+                        ui.add(egui::Label::new(retained_result_summary(&result.result)).wrap());
+                    });
                 }
                 let remaining = self.background_results.len().saturating_sub(8);
                 if remaining > 0 {
-                    ui.small(format!("{remaining} older results omitted from this panel."));
+                    ui.small(format!(
+                        "{remaining} older results omitted from this panel."
+                    ));
                 }
-            },
-        );
+            });
+        ui.add_space(12.0);
     }
 
     fn render_endpoint_benchmarks(&self, ui: &mut egui::Ui) {
@@ -549,47 +564,88 @@ impl Desktop {
                     .unwrap_or_default();
                 let mut linked_task = None;
                 let mut retry_job = None;
+                if jobs.is_empty() {
+                    theme::empty_state(
+                        ui,
+                        "No jobs on this page",
+                        "Adjust the state or action filter, or return to the newest jobs.",
+                    );
+                }
                 for job in jobs {
                     let job_id = job["job_id"].as_str().unwrap_or("").to_owned();
                     let task_id = job["task_id"].as_str().unwrap_or("").to_owned();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.monospace(&job_id);
-                        ui.label(job["action"].as_str().unwrap_or("Unknown action"));
-                        ui.label(job["state"].as_str().unwrap_or("Unknown state"));
-                        ui.label(format!("Attempt {}", records::display(&job["attempts"])));
-                        ui.label(format!("Created {}", records::display(&job["created_at"])));
-                        if job["progress_available"] == true {
-                            ui.label(format!("{}%", records::display(&job["progress_percent"])));
-                        } else {
-                            ui.label("Progress unavailable");
-                        }
-                        ui.label(format!("Updated {}", records::display(&job["updated_at"])));
-                        if job["cancel_requested"] == true {
-                            ui.label("Cancellation requested");
-                        }
-                        if job["error_available"] == true {
-                            ui.label("Error recorded");
-                        }
-                        if records::can_retry_async_job(&job)
-                            && ui
-                                .add_enabled(
-                                    self.can_edit_context(),
-                                    egui::Button::new("Retry safe review"),
-                                )
-                                .clicked()
-                        {
-                            retry_job = Some(job_id.clone());
-                        }
-                        if ui.button("Select").clicked() {
-                            self.entity = job_id.clone();
-                        }
-                        if !task_id.is_empty() {
-                            ui.monospace(&task_id);
-                            if ui.button("Open task").clicked() {
-                                linked_task =
-                                    Some((self.repo.clone(), self.scope_id, task_id.clone()));
+                    ui.push_id(&job_id, |ui| {
+                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(job["action"].as_str().unwrap_or("Unknown action"));
+                                let state = job["state"].as_str().unwrap_or("Unknown state");
+                                theme::badge(ui, state, request_state_color(ui, state));
+                                ui.small(format!("Attempt {}", records::display(&job["attempts"])));
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small(format!(
+                                    "Created {}",
+                                    records::display(&job["created_at"])
+                                ));
+                                ui.small(format!(
+                                    "Updated {}",
+                                    records::display(&job["updated_at"])
+                                ));
+                            });
+                            if job["progress_available"] == true {
+                                if let Some(progress) =
+                                    job["progress_percent"].as_f64().filter(|value| {
+                                        value.is_finite() && (0.0..=100.0).contains(value)
+                                    })
+                                {
+                                    ui.add(
+                                        egui::ProgressBar::new(progress as f32 / 100.0)
+                                            .fill(theme::accent(ui))
+                                            .desired_height(8.0)
+                                            .text(format!("{progress:.0}%")),
+                                    );
+                                } else {
+                                    ui.small("Progress unavailable");
+                                }
+                            } else {
+                                ui.small("Progress unavailable");
                             }
-                        }
+                            ui.horizontal_wrapped(|ui| {
+                                if job["cancel_requested"] == true {
+                                    theme::badge(
+                                        ui,
+                                        "Cancellation requested",
+                                        ui.visuals().warn_fg_color,
+                                    );
+                                }
+                                if job["error_available"] == true {
+                                    theme::badge(ui, "Error recorded", ui.visuals().error_fg_color);
+                                }
+                                if records::can_retry_async_job(&job)
+                                    && ui
+                                        .add_enabled(
+                                            self.can_edit_context(),
+                                            egui::Button::new("Retry safe review"),
+                                        )
+                                        .clicked()
+                                {
+                                    retry_job = Some(job_id.clone());
+                                }
+                                if ui.button("Select").clicked() {
+                                    self.entity = job_id.clone();
+                                }
+                                if !task_id.is_empty() && ui.button("Open task").clicked() {
+                                    linked_task =
+                                        Some((self.repo.clone(), self.scope_id, task_id.clone()));
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&job_id).small().weak())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&job_id);
+                        })
                     });
                 }
                 if let Some((root, scope_id, task_id)) = linked_task {
@@ -731,23 +787,48 @@ impl Desktop {
                     .cloned()
                     .unwrap_or_default();
                 let mut linked_task = None;
+                if orders.is_empty() {
+                    theme::empty_state(
+                        ui,
+                        "No work orders on this page",
+                        "Adjust the status filter or return to the newest work orders.",
+                    );
+                }
                 for order in orders {
                     let work_id = order["work_id"].as_str().unwrap_or("").to_owned();
                     let task_id = order["task_id"].as_str().unwrap_or("").to_owned();
-                    ui.horizontal(|ui| {
-                        ui.monospace(&work_id);
-                        ui.label(order["state"].as_str().unwrap_or("Unknown state"));
-                        ui.label(format!("Updated {}", order["updated_at"]));
-                        if ui.button("Select").clicked() {
-                            self.entity = work_id.clone();
-                        }
-                        if !async_job && !task_id.is_empty() {
-                            ui.monospace(&task_id);
-                            if ui.button("Open task").clicked() {
-                                linked_task =
-                                    Some((self.repo.clone(), self.scope_id, task_id.clone()));
-                            }
-                        }
+                    ui.push_id(&work_id, |ui| {
+                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(
+                                    order["goal"]
+                                        .as_str()
+                                        .or_else(|| order["title"].as_str())
+                                        .unwrap_or("Work order"),
+                                );
+                                let state = order["state"].as_str().unwrap_or("Unknown state");
+                                theme::badge(ui, state, request_state_color(ui, state));
+                                ui.small(format!("Updated {}", order["updated_at"]));
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Select").clicked() {
+                                    self.entity = work_id.clone();
+                                }
+                                if !async_job
+                                    && !task_id.is_empty()
+                                    && ui.button("Open task").clicked()
+                                {
+                                    linked_task =
+                                        Some((self.repo.clone(), self.scope_id, task_id.clone()));
+                                }
+                            });
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&work_id).small().weak())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&work_id);
+                        })
                     });
                 }
                 if let Some((root, scope_id, task_id)) = linked_task {

@@ -70,6 +70,10 @@ pub(super) fn project_config_lines(value: &str) -> Vec<String> {
         .collect()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The flat editor fields mirror the existing project-config update contract."
+)]
 pub(super) fn project_config_update_patch(
     baseline: &Value,
     exclude_paths: &str,

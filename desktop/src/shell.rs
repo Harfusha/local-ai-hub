@@ -179,7 +179,10 @@ impl Desktop {
                     {
                         self.shell.collapsed = !self.shell.collapsed;
                     }
-                    ui.strong("Local AI Hub");
+                    let (mark, _) =
+                        ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                    theme::icon(ui.painter(), mark, 4, theme::accent(ui));
+                    ui.label(egui::RichText::new("Local AI Hub").size(15.0).strong());
                     ui.separator();
                     ui.add_enabled_ui(self.can_edit_context(), |ui| {
                         if ui
@@ -267,81 +270,114 @@ impl Desktop {
     }
 
     pub(super) fn shell_navigation(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let compact = self.shell.collapsed || ctx.input(|i| i.content_rect().width() < 1000.0);
-        let width = if compact { 112.0 } else { 222.0 };
+        let compact = self.shell.collapsed || ctx.input(|i| i.content_rect().width() < 1060.0);
+        let width = if compact { 84.0 } else { 286.0 };
         egui::Panel::left("navigation")
             .resizable(false)
             .exact_size(width)
             .frame(
                 egui::Frame::new()
                     .fill(ui.visuals().window_fill)
-                    .inner_margin(12),
+                    .inner_margin(8),
             )
             .show(ui, |ui| {
-                theme::section(ui, if compact { "HUB" } else { "WORKSPACE" });
-                ui.add_space(4.0);
                 ui.add_enabled_ui(self.can_navigate(), |ui| {
-                    for (page, (name, _)) in PAGES.iter().enumerate() {
-                        let active = self.page == page;
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 30.0],
-                                egui::Button::selectable(
-                                    active,
-                                    egui::RichText::new(*name).size(if compact {
-                                        11.0
-                                    } else {
-                                        14.0
-                                    }),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(*name)
-                            .clicked()
-                            && !active
-                        {
-                            self.open_destination(ctx, page, default_view(page));
-                        }
-                    }
-                    if !compact {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-                        let views = PAGES[self.page].1;
-                        let mut previous_group = "";
-                        egui::ScrollArea::vertical()
-                            .id_salt(("section_navigation", self.page))
-                            .show(ui, |ui| {
-                                for index in ordered_view_indices(self.page) {
-                                    let view = views[index];
-                                    let group = view_group(view);
-                                    if group != previous_group {
-                                        previous_group = group;
-                                        ui.add_space(7.0);
-                                        theme::section(ui, group);
-                                    }
-                                    if ui
-                                        .add_sized(
-                                            [ui.available_width(), 27.0],
-                                            egui::Button::selectable(
-                                                self.view == index,
-                                                view_label(view),
-                                            ),
-                                        )
-                                        .on_hover_text(view_description(view))
-                                        .clicked()
-                                    {
-                                        self.open_destination(ctx, self.page, index);
-                                    }
-                                }
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(68.0, ui.available_height()),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(68.0);
+                                ui.spacing_mut().item_spacing.y = 5.0;
+                                egui::ScrollArea::vertical()
+                                    .id_salt("primary_navigation")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for (page, (name, _)) in PAGES.iter().enumerate() {
+                                            if theme::nav_button(
+                                                ui,
+                                                name,
+                                                page,
+                                                self.page == page,
+                                                true,
+                                            )
+                                            .on_hover_text(*name)
+                                            .clicked()
+                                                && self.page != page
+                                            {
+                                                self.open_destination(
+                                                    ctx,
+                                                    page,
+                                                    default_view(page),
+                                                );
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+                        if !compact {
+                            ui.separator();
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(PAGES[self.page].0).size(17.0).strong(),
+                                );
+                                ui.add_space(6.0);
+                                let views = PAGES[self.page].1;
+                                let mut previous_group = "";
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("section_navigation", self.page))
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        for index in ordered_view_indices(self.page) {
+                                            let view = views[index];
+                                            let group = view_group(view);
+                                            if group != previous_group {
+                                                previous_group = group;
+                                                ui.add_space(12.0);
+                                                theme::section(ui, group);
+                                                ui.add_space(2.0);
+                                            }
+                                            let active = self.view == index;
+                                            let color = if active {
+                                                theme::accent(ui)
+                                            } else {
+                                                ui.visuals().text_color()
+                                            };
+                                            let response = ui
+                                                .add_sized(
+                                                    [ui.available_width(), 32.0],
+                                                    egui::Button::selectable(
+                                                        active,
+                                                        egui::RichText::new(view_label(view))
+                                                            .color(color)
+                                                            .size(12.0),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(view_description(view));
+                                            if active {
+                                                let marker = egui::Rect::from_min_size(
+                                                    response.rect.min + egui::vec2(1.0, 9.0),
+                                                    egui::vec2(3.0, 14.0),
+                                                );
+                                                ui.painter().rect_filled(marker, 1.5, color);
+                                            }
+                                            if response.clicked() {
+                                                self.open_destination(ctx, self.page, index);
+                                            }
+                                        }
+                                    });
                             });
-                    }
+                        }
+                    });
                 });
             });
     }
 
     pub(super) fn shell_page_heading(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let compact = self.shell.collapsed || ctx.input(|i| i.content_rect().width() < 1000.0);
+        let compact = self.shell.collapsed || ctx.input(|i| i.content_rect().width() < 1060.0);
         let short = ctx.input(|i| i.content_rect().height() < 650.0);
         ui.horizontal(|ui| {
             for (label, direction, shortcut) in [
@@ -394,7 +430,7 @@ impl Desktop {
                 {
                     self.refresh(ctx);
                 }
-                if self.is_task_result() {
+                if self.is_task_result() || self.current() == "Overview" {
                     ui.checkbox(&mut self.raw_view, "Technical data")
                         .on_hover_text("Inspect the redacted response fields");
                 }

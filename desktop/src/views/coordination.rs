@@ -73,6 +73,11 @@ impl NewPlanItem {
 impl Desktop {
     pub(super) fn coordination(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Semaphores" {
+            theme::section_heading(
+                ui,
+                "Coordinate capacity",
+                "Inspect or release a recorded lease, or reserve available slots.",
+            );
             let label = ui.label("Semaphore name");
             ui.text_edit_singleline(&mut self.semaphore)
                 .labelled_by(label.id);
@@ -116,6 +121,11 @@ impl Desktop {
             return;
         }
         if self.current() == "File leases" {
+            theme::section_heading(
+                ui,
+                "File lease",
+                "Use the recorded lease and writer to release ownership.",
+            );
             let label = ui.label("Lease ID");
             ui.text_edit_singleline(&mut self.entity)
                 .labelled_by(label.id);
@@ -315,7 +325,8 @@ impl Desktop {
             }
         });
         if !self.plan_task.is_empty() {
-            ui.collapsing("Link an execution task", |ui| {
+            theme::card(ui).inner_margin(12).show(ui, |ui| {
+            theme::section_heading(ui, "Link an execution task", "Connect this plan task to its execution and evidence.");
             ui.small("Select an execution task from the repository Tasks list. The server checks its persisted session and matching acceptance criteria before binding.");
             let ready = self.plan_draft.as_ref().is_some_and(|draft|
                 !draft.task_id.is_empty() && draft.matches(&self.entity, &self.plan_task, &self.revision)
@@ -349,11 +360,10 @@ impl Desktop {
             if self.shell.open_plan_editor {
                 ui.scroll_to_cursor(Some(egui::Align::Min));
             }
-            egui::CollapsingHeader::new(if draft.task_id.is_empty() { "Plan details" } else { "Task details" })
-                .id_salt(("plan_editor", &draft.plan_id, &draft.task_id))
-                .default_open(true)
-                .open(self.shell.open_plan_editor.then_some(true))
-                .show(ui, |ui| {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                theme::section_heading(ui, if draft.task_id.is_empty() { "Plan details" } else { "Task details" },
+                    "Edit the selected item. Your draft is kept while you navigate.");
                 if !current_revision {
                     ui.colored_label(ui.visuals().warn_fg_color,
                         "This draft is preserved, but its saved revision is no longer current. Review or copy your changes before reloading.");
@@ -411,9 +421,48 @@ impl Desktop {
                 self.plan_draft = PlanDraft::from_response(&value, &self.entity, "");
             }
         }
-        egui::CollapsingHeader::new("Create a plan")
-            .open(self.drafts.open_new_plan.then_some(true))
-            .show(ui, |ui| {
+        let composer_id = egui::Id::unique(("plan_composer", self.scope_id, &self.entity));
+        let mut composer = ui
+            .data_mut(|data| data.get_temp::<u8>(composer_id))
+            .unwrap_or_default();
+        if self.drafts.open_new_plan {
+            composer = 1;
+        }
+        if self.drafts.open_new_task {
+            composer = 2;
+        }
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(egui::Button::new("Create a plan").selected(composer == 1))
+                .clicked()
+            {
+                composer = if composer == 1 { 0 } else { 1 };
+            }
+            if !self.entity.is_empty()
+                && ui
+                    .add(egui::Button::new("Add a task to this plan").selected(composer == 2))
+                    .clicked()
+            {
+                composer = if composer == 2 { 0 } else { 2 };
+            }
+            if composer != 0
+                && ui
+                    .small_button("Close editor")
+                    .on_hover_text("Keep your draft and return to the plan.")
+                    .clicked()
+            {
+                composer = 0;
+            }
+        });
+        ui.data_mut(|data| data.insert_temp(composer_id, composer));
+        if composer == 1 {
+            theme::card(ui).show(ui, |ui| {
+                theme::section_heading(
+                    ui,
+                    "New plan",
+                    "Give the outcome a clear name, then add the work it needs.",
+                );
                 if self.drafts.open_new_plan {
                     ui.scroll_to_cursor(Some(egui::Align::Min));
                 }
@@ -439,6 +488,7 @@ impl Desktop {
                     new_plan = NewPlanItem::default();
                 }
             });
+        }
         self.drafts.open_new_plan = false;
         self.drafts.new_plan = new_plan;
         if !self.entity.is_empty()
@@ -461,9 +511,13 @@ impl Desktop {
                     );
                 }
             }
-            egui::CollapsingHeader::new("Add a task to this plan")
-                .open(self.drafts.open_new_task.then_some(true))
-                .show(ui, |ui| {
+            if composer == 2 {
+                theme::card(ui).show(ui, |ui| {
+                    theme::section_heading(
+                        ui,
+                        "New plan task",
+                        "Describe the deliverable and how to verify it.",
+                    );
                     if self.drafts.open_new_task {
                         ui.scroll_to_cursor(Some(egui::Align::Min));
                     }
@@ -501,6 +555,7 @@ impl Desktop {
                         task = NewPlanItem::default();
                     }
                 });
+            }
             self.drafts.open_new_task = false;
             if task.is_dirty() || !task.pending_id.is_empty() {
                 self.drafts.new_plan_tasks.insert(self.entity.clone(), task);
@@ -509,8 +564,8 @@ impl Desktop {
             ui.small("Save or discard one of your retained task drafts before starting another.");
         }
         if !self.plan_task.is_empty() {
-            ui.group(|ui| {
-            ui.strong("Work status");
+            theme::card(ui).inner_margin(12).show(ui, |ui| {
+            theme::section_heading(ui, "Work status", "Update where this task is in the plan.");
             ui.small("Completion is verified through the linked execution task and its recorded evidence.");
             ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_label("Move to")
@@ -689,6 +744,47 @@ mod plan_navigation_tests {
     #[test]
     fn selected_plan_has_an_existing_board_destination() {
         assert!(view_destination("Plan board").is_some());
+    }
+
+    #[test]
+    fn plan_composer_can_close_and_reopen_without_losing_the_draft_or_submitting_it() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        (app.page, app.view) = view_destination("Plans").unwrap();
+        app.drafts.new_plan = NewPlanItem {
+            title: "Ship the readable workspace".into(),
+            description: "Keep this exact unfinished draft.".into(),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        click_plan_link(&mut app, &ctx, "Create a plan", false);
+        click_plan_link(&mut app, &ctx, "Close editor", false);
+        assert_eq!(app.drafts.new_plan.title, "Ship the readable workspace");
+        assert_eq!(
+            app.drafts.new_plan.description,
+            "Keep this exact unfinished draft."
+        );
+        assert!(app.pending.is_none());
+        assert!(app.operations.is_empty());
+        click_plan_link(&mut app, &ctx, "Create a plan", false);
+        click_plan_link(&mut app, &ctx, "Create plan", false);
+        let pending = app
+            .pending
+            .as_ref()
+            .expect("Creation must still be reviewed");
+        assert_eq!(pending.payload["args"]["root"], "/repo");
+        assert_eq!(
+            pending.payload["args"]["title"],
+            "Ship the readable workspace"
+        );
+        assert_eq!(
+            pending.payload["args"]["description"],
+            "Keep this exact unfinished draft."
+        );
+        assert!(app.operations.is_empty());
     }
 
     #[test]

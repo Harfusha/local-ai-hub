@@ -502,11 +502,15 @@ mod tests {
     fn blocked_cache_transition_cannot_retarget_the_current_editor() {
         let mut app = app();
         dirty_plan(&mut app);
+        let record = json!({"task_id":"task_ui", "title":"Keep this inspector open"});
+        app.record_detail = Some(record.clone());
         app.plan_draft.as_mut().unwrap().edited.insert(
             "description".into(),
             json!("x".repeat(MAX_VIEW_CACHE_BYTES + 1)),
         );
-        app.open_linked_trace(&egui::Context::default(), "other-trace".into());
+        assert!(!app.open_linked_trace(&egui::Context::default(), "other-trace".into()));
+        assert!(!app.open_request_trace_search(&egui::Context::default(), "other-request".into()));
+        assert_eq!(app.record_detail, Some(record));
         assert_eq!(app.current(), "Plans");
         assert_eq!(app.entity, "plan_work");
         assert_eq!(app.plan_task, "task_ui");

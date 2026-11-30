@@ -89,10 +89,176 @@ fn workspace_page_bounds(offset: usize, returned: usize, total: usize) -> (usize
     }
 }
 
+type ModelWorkspace = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+const MODEL_WORKSPACES: &[ModelWorkspace] = &[
+    (
+        "Models",
+        "Inspect installed and resident models, then choose how work is routed.",
+        &[
+            ("Installed models", "Model inventory"),
+            ("Resident models", "Resident inventory"),
+            ("Manage Ollama", "Ollama management"),
+            ("Configured routes", "Model configuration"),
+        ],
+    ),
+    (
+        "Search & retrieval",
+        "Inspect repository indexes and the cache layers supporting search.",
+        &[
+            ("Search workspaces", "Search workspaces"),
+            ("Cache layers", "Cache layers"),
+        ],
+    ),
+    (
+        "Performance",
+        "Measure model speed, compare quality and review recorded execution.",
+        &[
+            ("Run a benchmark", "Benchmark"),
+            ("Model activity", "Model statistics"),
+            ("Execution profiles", "Execution profiles"),
+            ("Execution routes", "Execution routes"),
+        ],
+    ),
+    (
+        "Machine capacity",
+        "See reported CPU, memory and accelerator capacity.",
+        &[("Hardware", "Hardware"), ("GPU & reservations", "GPU")],
+    ),
+    (
+        "Agent runtime",
+        "Inspect agent activity and the local decision model.",
+        &[
+            ("Agent statistics", "Agent statistics"),
+            ("Laya runtime", "Laya"),
+            ("Laya capture", "Laya capture"),
+        ],
+    ),
+    (
+        "Usage & efficiency",
+        "Understand reported token usage and API activity.",
+        &[
+            ("Token efficiency", "Telemetry report"),
+            ("Endpoint analytics", "Endpoint analytics"),
+        ],
+    ),
+];
+
+fn model_overview_metric(snapshot: Option<&Value>, path: &str) -> String {
+    snapshot
+        .filter(|snapshot| snapshot["success"] != false)
+        .and_then(|snapshot| snapshot.pointer(path))
+        .and_then(Value::as_u64)
+        .map_or_else(|| "Not reported".into(), |value| value.to_string())
+}
+
 impl Desktop {
     pub(super) fn models(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.current() == "Ollama management" {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.model_workspace(ui, ctx);
+            });
+        } else {
+            self.model_workspace(ui, ctx);
+        }
+    }
+
+    fn model_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        theme::section_heading(
+            ui,
+            "Models & search",
+            "Manage your models, inspect retrieval and measure how the Hub performs.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            let color = theme::status_color(ui, self.service);
+            theme::badge(
+                ui,
+                match self.service {
+                    Some(true) => "Hub online",
+                    Some(false) => "Hub offline",
+                    None => "Connection not checked",
+                },
+                color,
+            );
+            ui.small("Inventories show installed and resident availability separately.");
+        });
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.snapshot_view == "Models & search");
+        if snapshot.is_none() || snapshot.is_some_and(|value| value["success"] == false) {
+            theme::empty_state(ui, "Runtime snapshot unavailable", "Refresh to load current activity. Model and search workspaces remain available below.");
+        }
+        let metric_columns = if ui.available_width() >= 600.0 { 3 } else { 1 };
+        ui.columns(metric_columns, |columns| {
+            for (index, (label, path, detail)) in [
+                (
+                    "Active requests",
+                    "/observability/active_request_count",
+                    "Reported API activity",
+                ),
+                (
+                    "Queued jobs",
+                    "/scheduler/pending_jobs_total",
+                    "Waiting in the scheduler",
+                ),
+                (
+                    "Running jobs",
+                    "/scheduler/inflight_jobs_total",
+                    "Reported scheduler activity",
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ui = &mut columns[index % metric_columns];
+                let value = model_overview_metric(snapshot, path);
+                let color = if value == "Not reported" {
+                    theme::muted(ui)
+                } else {
+                    theme::accent(ui)
+                };
+                theme::metric(ui, label, &value, detail, color);
+            }
+        });
+        ui.add_space(8.0);
+        let count = if ui.available_width() >= 850.0 { 2 } else { 1 };
+        let mut destination = None;
+        ui.columns(count, |columns| {
+            for (index, (title, description, links)) in MODEL_WORKSPACES.iter().enumerate() {
+                let ui = &mut columns[index % count];
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::section_heading(ui, title, description);
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, target) in *links {
+                            if ui.button(*label).clicked() {
+                                destination = view_destination(target);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+            }
+        });
+        ui.small("Open Results for this snapshot's token-efficiency and circuit-breaker details.");
+        if let Some((page, view)) = destination {
+            self.open_destination(ctx, page, view);
+        }
+    }
+
+    fn model_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.current() == "Models & search" {
+            self.model_overview(ui, ctx);
+            return;
+        }
         if self.current() == "Search workspaces" {
-            ui.heading("RAG search workspaces");
+            theme::section_heading(ui, "RAG search workspaces", "Search indexed repositories and inspect their availability, embedding model and coverage.");
             ui.small("Review the paged workspace inventory reported by the Hub. This page never changes or cleans up indexes.");
             let inventory = self
                 .snapshot
@@ -185,38 +351,59 @@ impl Desktop {
                             "No workspaces match these filters."
                         });
                     } else {
-                        egui::Grid::new("rag-workspace-inventory")
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.strong("Project / root");
-                                ui.strong("Project status");
-                                ui.strong("Index status");
-                                ui.strong("Files");
-                                ui.strong("Chunks");
-                                ui.strong("Embedding model");
-                                ui.end_row();
-                                for item in &rows {
-                                    ui.label(workspace_root_label(item));
-                                    ui.label(workspace_status(item));
-                                    ui.label(
+                        for item in &rows {
+                            theme::card(ui).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(workspace_root_label(item)).strong(),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    let status = workspace_status(item);
+                                    let color = match status {
+                                        "available" => theme::status_color(ui, Some(true)),
+                                        "missing" => ui.visuals().error_fg_color,
+                                        _ => theme::muted(ui),
+                                    };
+                                    theme::badge(ui, status, color);
+                                    let presentation_color = theme::accent(ui);
+                                    theme::badge(
+                                        ui,
                                         item["status"]
                                             .as_str()
                                             .or_else(|| item["state"].as_str())
                                             .unwrap_or("Unknown"),
+                                        presentation_color,
                                     );
-                                    ui.label(crate::records::display(
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.strong(crate::records::display(
                                         item.get("files").unwrap_or(&item["documents"]),
                                     ));
-                                    ui.label(crate::records::display(&item["chunks"]));
-                                    ui.label(
-                                        item["embedding_model"]
-                                            .as_str()
-                                            .or_else(|| item["model"].as_str())
-                                            .unwrap_or("Unknown"),
+                                    ui.small("Files");
+                                    ui.add_space(10.0);
+                                    ui.strong(crate::records::display(&item["chunks"]));
+                                    ui.small("Chunks");
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.small("Embedding model");
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(
+                                                item["embedding_model"]
+                                                    .as_str()
+                                                    .or_else(|| item["model"].as_str())
+                                                    .unwrap_or("Unknown"),
+                                            )
+                                            .monospace(),
+                                        )
+                                        .wrap(),
                                     );
-                                    ui.end_row();
-                                }
+                                });
                             });
+                        }
                     }
                     let page_offset = self.workspace_page_offset;
                     let can_next =
@@ -245,7 +432,11 @@ impl Desktop {
             return;
         }
         if self.current() == "Model configuration" {
-            ui.heading("Configured model routes and providers");
+            theme::section_heading(
+                ui,
+                "Configured model routes and providers",
+                "Review which models and providers serve each kind of work.",
+            );
             ui.small("These are redacted configuration values and model defaults. Hardware selection can change the active route; installed and resident models are shown separately.");
             if let Some(snapshot) = self
                 .snapshot
@@ -256,21 +447,47 @@ impl Desktop {
                 if entries.is_empty() {
                     ui.label("Model configuration is unavailable.");
                 } else {
-                    egui::Grid::new("model-configuration")
-                        .striped(true)
-                        .show(ui, |ui| {
-                            ui.strong("Setting");
-                            ui.strong("Configured value");
-                            ui.end_row();
-                            for (key, value) in entries {
-                                ui.add(egui::Label::new(key).wrap_mode(egui::TextWrapMode::Wrap));
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(value).monospace())
-                                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    let mut groups =
+                        std::collections::BTreeMap::<String, Vec<(String, String)>>::new();
+                    for (key, value) in entries {
+                        let category = key.split('.').next().unwrap_or("Models").to_owned();
+                        groups.entry(category).or_default().push((key, value));
+                    }
+                    let columns = if ui.available_width() >= 850.0 { 2 } else { 1 };
+                    ui.columns(columns, |columns| {
+                        let column_count = columns.len();
+                        for (index, (category, entries)) in groups.iter().enumerate() {
+                            let ui = &mut columns[index % column_count];
+                            theme::card(ui).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                theme::section_heading(
+                                    ui,
+                                    &crate::records::column_label(category),
+                                    "Configured values",
                                 );
-                                ui.end_row();
-                            }
-                        });
+                                for (index, (key, value)) in entries.iter().enumerate() {
+                                    if index > 0 {
+                                        ui.separator();
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(crate::records::column_label(
+                                                key.split_once('.')
+                                                    .map_or(key.as_str(), |(_, field)| field),
+                                            ))
+                                            .small(),
+                                        )
+                                        .wrap(),
+                                    )
+                                    .on_hover_text(key);
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(value).monospace())
+                                            .wrap(),
+                                    );
+                                }
+                            });
+                        }
+                    });
                 }
             } else {
                 ui.small("Configuration has not been loaded for this view. Use Refresh to read the current values.");
@@ -278,7 +495,11 @@ impl Desktop {
             return;
         }
         if self.current() == "Ollama management" {
-            ui.heading("Ollama model management");
+            theme::section_heading(
+                ui,
+                "Ollama model management",
+                "Download a model or remove an installed model you no longer use.",
+            );
             ui.small("Pull downloads a model through the configured backend and can take several minutes. Delete requires an exact installed model with verified non-resident status.");
             let inventory = self
                 .snapshot
@@ -295,8 +516,12 @@ impl Desktop {
                 );
             }
             let label = ui.label("Exact model name (including tag)");
-            ui.text_edit_singleline(&mut self.entity)
-                .labelled_by(label.id);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.entity)
+                    .hint_text("model:tag")
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
             let ready = !self.entity.trim().is_empty();
             let deletable = self
                 .snapshot
@@ -346,11 +571,16 @@ impl Desktop {
         if self.current() != "Benchmark" {
             return;
         }
-        ui.heading("Benchmarks and evaluations");
+        theme::section_heading(
+            ui,
+            "Benchmarks and evaluations",
+            "Measure speed, inspect quality and compare your model routes.",
+        );
         ui.small("Inference runs only after explicit confirmation. Prompts may reach the configured model provider.");
-        egui::ComboBox::from_label("Operation")
-            .selected_text(&self.benchmark_operation)
-            .show_ui(ui, |ui| {
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section(ui, "Operation");
+            ui.horizontal_wrapped(|ui| {
                 for operation in [
                     "Hardware benchmark",
                     "Evaluation suite",
@@ -363,13 +593,18 @@ impl Desktop {
                     ui.selectable_value(&mut self.benchmark_operation, operation.into(), operation);
                 }
             });
+        });
+        theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(&self.benchmark_operation).size(18.0).strong());
+        ui.add_space(6.0);
         match self.benchmark_operation.as_str() {
             "Hardware benchmark" => {
                 let label = ui.label("Model (empty uses the configured default)");
                 ui.text_edit_singleline(&mut self.benchmark_model)
                     .labelled_by(label.id);
                 let label = ui.label("Prompt sent to the benchmark model");
-                ui.text_edit_multiline(&mut self.benchmark_prompt)
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 ui.horizontal(|ui| {
                     ui.label("Output tokens");
@@ -419,10 +654,10 @@ impl Desktop {
             }
             "Prompt evaluation" => {
                 let label = ui.label("Prompt template");
-                ui.text_edit_multiline(&mut self.benchmark_prompt)
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 let label = ui.label("Variables (JSON object of scalar values)");
-                ui.text_edit_multiline(&mut self.prompt_eval_variables)
+                ui.add(egui::TextEdit::multiline(&mut self.prompt_eval_variables).desired_rows(4).desired_width(f32::INFINITY).code_editor())
                     .labelled_by(label.id);
                 let variables_valid = serde_json::from_str::<Value>(&self.prompt_eval_variables)
                     .is_ok_and(|value| value.as_object().is_some());
@@ -476,7 +711,7 @@ impl Desktop {
             "Compare model routes" => {
                 ui.small("Sends the prompt through the automatic and high-complexity routes (two inference requests).");
                 let label = ui.label("Comparison prompt");
-                ui.text_edit_multiline(&mut self.benchmark_prompt)
+                ui.add(egui::TextEdit::multiline(&mut self.benchmark_prompt).desired_rows(5).desired_width(f32::INFINITY))
                     .labelled_by(label.id);
                 let enabled = self.can_edit_context() && !self.benchmark_prompt.trim().is_empty();
                 if ui
@@ -555,27 +790,68 @@ impl Desktop {
             }
             _ => unreachable!("benchmark operation comes from the fixed selector"),
         }
+        });
         if self.snapshot_view == "Benchmark" {
             if let Some(snapshot) = self.snapshot.as_ref() {
-                ui.separator();
-                ui.heading("Latest stored hardware benchmark");
+                theme::section_heading(
+                    ui,
+                    "Latest stored hardware benchmark",
+                    "The latest saved measurement; values stay unknown until reported.",
+                );
                 if snapshot["available"] == true {
-                    for key in [
-                        "model",
-                        "ttft_ms",
-                        "call_latency_ms",
-                        "latency_basis",
-                        "tokens_per_second",
-                        "hardware_score",
-                        "timestamp",
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.label(key);
-                            ui.monospace(crate::records::display(&snapshot[key]));
+                    theme::card(ui).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(crate::records::display(&snapshot["model"]));
+                            let presentation_color = theme::accent(ui);
+                            theme::badge(ui, "Stored result", presentation_color);
                         });
-                    }
+                        let metric_columns = if ui.available_width() >= 800.0 {
+                            4
+                        } else if ui.available_width() >= 480.0 {
+                            2
+                        } else {
+                            1
+                        };
+                        ui.columns(metric_columns, |columns| {
+                            for (index, (label, key, unit)) in [
+                                ("First token", "ttft_ms", "ms"),
+                                ("Call latency", "call_latency_ms", "ms"),
+                                ("Generation speed", "tokens_per_second", "tok/s"),
+                                ("Hardware score", "hardware_score", ""),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let ui = &mut columns[index % metric_columns];
+                                let value = match snapshot[key]
+                                    .as_f64()
+                                    .filter(|value| value.is_finite())
+                                {
+                                    Some(value) => format!("{value:.1} {unit}").trim().to_owned(),
+                                    None => "Not reported".into(),
+                                };
+                                let presentation_color = theme::accent(ui);
+                                theme::metric(ui, label, &value, key, presentation_color);
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(format!(
+                                "Latency basis: {}",
+                                crate::records::display(&snapshot["latency_basis"])
+                            ));
+                            ui.small(format!(
+                                "Recorded: {}",
+                                crate::records::display(&snapshot["timestamp"])
+                            ));
+                        });
+                    });
                 } else {
-                    ui.label("No stored benchmark summary is available.");
+                    theme::empty_state(
+                        ui,
+                        "No benchmark yet",
+                        "No stored benchmark summary is available.",
+                    );
                 }
             }
         }
@@ -589,6 +865,42 @@ mod tests {
         workspace_root_label, workspace_status, WORKSPACE_REVIEW_LABEL,
     };
     use serde_json::json;
+
+    #[test]
+    fn model_overview_links_keep_all_operational_destinations_reachable() {
+        for (_, _, links) in super::MODEL_WORKSPACES {
+            for (_, target) in *links {
+                assert!(
+                    crate::view_destination(target).is_some(),
+                    "Missing model workspace {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn model_overview_metrics_preserve_unknown_and_real_zero() {
+        let path = "/scheduler/pending_jobs_total";
+        assert_eq!(super::model_overview_metric(None, path), "Not reported");
+        assert_eq!(
+            super::model_overview_metric(Some(&json!({})), path),
+            "Not reported"
+        );
+        assert_eq!(
+            super::model_overview_metric(
+                Some(&json!({"success":false,"scheduler":{"pending_jobs_total":0}})),
+                path
+            ),
+            "Not reported"
+        );
+        assert_eq!(
+            super::model_overview_metric(
+                Some(&json!({"success":true,"scheduler":{"pending_jobs_total":0}})),
+                path
+            ),
+            "0"
+        );
+    }
 
     #[test]
     fn ollama_inventory_states_do_not_infer_availability_from_configuration() {

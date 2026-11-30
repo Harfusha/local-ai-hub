@@ -29,9 +29,31 @@ The desktop has seven main sections. Their secondary views are grouped by purpos
 
 Use **Ctrl/Cmd+K** to search all views, **Ctrl/Cmd+L** to choose a project, **Ctrl/Cmd+F** to filter the current inventory, and **F5** to refresh the current view. **Back / Forward** and **Alt+Left / Alt+Right** return through this project's visited views, restoring their filters, selected records and drafts. Task and run inventories retain their own server search, status and pagination. Project selection is explicit; typing a path does not change the active scope. The selector retains up to eight recent repository paths locally.
 
-Actions and filters can be expanded above the main content. **Expand workspace** gives long forms the main content area; **Back to results** or **Escape** returns without discarding their text. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**.
+Projects, knowledge, settings, asynchronous jobs and other full workflows open in a dedicated **Workspace**. **Results** opens the last response, and **View result** highlights an operation that has returned new data. Inventory filters stay visible above their records. **Expand workspace** gives longer controls the main content area; **Back to results** or **Escape** returns without discarding their text. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**.
+
+### Read the visual workspace
+
+The navigation rail uses native vector icons; wide windows keep the active section beside it. Cards, semantic status badges, aligned tables and the same spacing and typography are shared across light, dark and system appearance. Status text remains visible alongside color.
+
+Home and operational views expose workload, request latency, hardware, model usage, token efficiency and live samples directly. Comparison bars show recorded counts; capacity gauges require a valid measured percentage. Live curves retain missing samples as gaps. No chart substitutes zero for unavailable data. Narrow windows stack panels, while larger windows show related metrics side by side.
+
+The plan board combines status columns with a distribution of the loaded tasks. Tasks and generic record details separate goals, next actions, blockers, criteria and evidence into readable cards. Project cards show repository state and measured preprocessing progress; settings use distinct editing groups. The command palette, navigation history, drafts and technical record access remain available.
+
+**Models overview** groups inventories, routing, retrieval, benchmarks, machine capacity, agent runtime and efficiency into navigable cards. Its **Results** tab retains the recorded analytics. **Settings → Activity mode** shows the observed mode separately from a proposed choice; applying a choice uses the Hub's existing operation review.
+
+### Follow a request
+
+Open a trace from a request, run or trace inventory. **Overview**, **Output**, **Thinking**, **Tools**, **Input**, **Events** and **Raw** separate the recorded content. Local input, output and thinking are displayed as captured; an empty or uncaptured field is labeled explicitly. Thinking is shown only when the backend actually records it.
+
+**Input** keeps the original captured request separate from the effective model payload. New tool events do not replace the request with their arguments. If both payloads are identical, the content is shown once with an explicit explanation.
+
+Active traces update about once a second while the window is focused and no competing operation is running. **Pause live updates** freezes polling without losing the result. **Refresh trace** reads the selected trace again. A failed update preserves the last captured content and pauses automatic reads; it never retries a write. Late responses from a different trace, project or view do not replace the selected result.
+
+The event list deduplicates sequence numbers and keeps at most 500 events within a 2 MiB display buffer. Gaps, server truncation and omitted desktop events are visible. **Next event page** follows the returned forward cursor; a backward page opened through **Trace tools** instead offers **Older event page** and pauses live updates. **First event page** reloads the start of retained history. **Trace tools** retains explicit cursor controls, content paging, metrics and redacted export. Raw/local inspection and sanitized export remain distinct operations.
 
 ### Understand a task
+
+**New task** is the first action above the inventory filters. It opens the full editor; **Close editor** returns to the inventory and **Resume task draft** restores unfinished work. Compact board cards still show a next step or blocker, and columns use the available workspace width.
 
 The task inventory starts with the goal, followed by reported status, owner and update time. Select a row to open its readable workspace. **Contract** shows the next step, blockers, goal, criteria and scope. **Run history** shows recorded events with explicit paging and retention limits. **Verification** reports the completion gate and individual evidence; reported task status is separate from verified completion. Missing observations remain unknown.
 
@@ -63,7 +85,7 @@ The Native desktop CI workflow builds locked Rust dependencies and produces port
 
 ## Operation and privacy
 
-Select a repository for scoped operations. The typed CLI operation catalog supplies the relevant knowledge, client setup, generation, inventory and maintenance forms. Reads are bounded and do not implicitly start the Hub. Settings → Instruction compression stages candidates without changing sources, then reviews an exact manifest and shows the source and candidate before use. Apply and restore require a matching manifest digest, repository/staging scope, and explicit confirmation; they do not rerun inference. Direct compression `--apply` was removed. Trace detail supports event cursors, metrics, content pages and server-redacted export. Refresh views explicitly; the focused 30-second cycle performs a lightweight health probe on other views and adds a bounded in-session telemetry sample on Overview. Activity combines live service status and cursor events; optional one-second follow pauses when unfocused. Mutations use named, validated operations and confirmation. Detailed traces may contain locally stored sensitive material; the default trace presentation redacts credential-shaped fields and explicit raw display can expose the original record. Never share raw diagnostic output inadvertently.
+Select a repository for scoped operations. The typed CLI operation catalog supplies the relevant knowledge, client setup, generation, inventory and maintenance forms. Reads are bounded and do not implicitly start the Hub. Settings → Instruction compression stages candidates without changing sources, then reviews an exact manifest and shows the source and candidate before use. Apply and restore require a matching manifest digest, repository/staging scope, and explicit confirmation; they do not rerun inference. Direct compression `--apply` was removed. Trace detail supports event cursors, metrics, content pages and server-redacted export. Refresh views explicitly; the focused 30-second cycle performs a lightweight health probe on other views and adds a bounded in-session telemetry sample on Overview. Activity combines live service status and cursor events; optional one-second follow pauses when unfocused. Mutations use named, validated operations and confirmation. The local trace workspace displays captured content literally; server-redacted export keeps its separate sanitization contract.
 
 Models → Routing & configuration shows allowlisted values from the redacted Hub configuration: configured role defaults, provider/fallback preferences, and execution-profile settings. Hardware overlays may change the active route; installed and loaded inventories and live runtime profiles are separate views.
 

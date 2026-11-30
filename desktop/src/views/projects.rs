@@ -2,10 +2,46 @@ use super::super::*;
 
 const PROJECT_PAGE_SIZE: usize = 100;
 
+fn project_status_color(ui: &egui::Ui, state: &str) -> egui::Color32 {
+    match state {
+        "error" | "failed" => ui.visuals().error_fg_color,
+        "running" | "indexing" => theme::accent(ui),
+        "ready" | "completed" | "idle" => theme::status_color(ui, Some(true)),
+        "waiting" | "paused" => ui.visuals().warn_fg_color,
+        _ => theme::muted(ui),
+    }
+}
+
+fn project_path_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
+    let label = ui.label(label);
+    ui.add(
+        egui::TextEdit::multiline(value)
+            .desired_width(f32::INFINITY)
+            .desired_rows(3),
+    )
+    .labelled_by(label.id);
+}
+
+fn project_path_pair(ui: &mut egui::Ui, first: (&str, &mut String), second: (&str, &mut String)) {
+    if ui.available_width() >= 680.0 {
+        ui.columns(2, |columns| {
+            project_path_field(&mut columns[0], first.0, first.1);
+            project_path_field(&mut columns[1], second.0, second.1);
+        });
+    } else {
+        project_path_field(ui, first.0, first.1);
+        project_path_field(ui, second.0, second.1);
+    }
+}
+
 impl Desktop {
     pub(super) fn projects(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Project config" {
-            ui.heading("Project configuration");
+            theme::section_heading(
+                ui,
+                "Project configuration",
+                "Choose what the Hub indexes and which context it keeps close.",
+            );
             if let Some(snapshot) = self
                 .snapshot
                 .as_ref()
@@ -27,51 +63,93 @@ impl Desktop {
                 }
             }
             if let Some(baseline) = self.project_config_baseline.clone() {
-                let label = ui.label("Excluded paths, one relative path per line");
-                ui.text_edit_multiline(&mut self.project_config_exclude_paths)
-                    .labelled_by(label.id);
-                let label = ui.label("Forced include paths, one relative path per line");
-                ui.text_edit_multiline(&mut self.project_config_force_include_paths)
-                    .labelled_by(label.id);
-                egui::ComboBox::from_label("Model profile")
-                    .selected_text(&self.project_config_model_profile)
-                    .show_ui(ui, |ui| {
-                        for profile in ["integrated", "balanced", "medium", "high", "max"] {
-                            ui.selectable_value(
-                                &mut self.project_config_model_profile,
-                                profile.to_owned(),
-                                profile,
-                            );
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::section_heading(
+                        ui,
+                        "Indexing scope",
+                        "Use repository-relative paths, one per line.",
+                    );
+                    project_path_pair(
+                        ui,
+                        (
+                            "Excluded paths, one relative path per line",
+                            &mut self.project_config_exclude_paths,
+                        ),
+                        (
+                            "Forced include paths, one relative path per line",
+                            &mut self.project_config_force_include_paths,
+                        ),
+                    );
+                    ui.add_space(4.0);
+                    ui.label("Skip phases");
+                    ui.horizontal_wrapped(|ui| {
+                        for (index, phase) in ["rag", "call_graph", "modules"].iter().enumerate() {
+                            ui.checkbox(&mut self.project_config_skip_phases[index], *phase);
                         }
                     });
-                ui.label("Skip phases");
-                for (index, phase) in ["rag", "call_graph", "modules"].iter().enumerate() {
-                    ui.checkbox(&mut self.project_config_skip_phases[index], *phase);
-                }
-                let label = ui.label("Text extensions, one suffix per line");
-                ui.text_edit_multiline(&mut self.project_config_text_extensions)
-                    .labelled_by(label.id);
-                let label = ui.label("Binary extensions, one suffix per line");
-                ui.text_edit_multiline(&mut self.project_config_binary_extensions)
-                    .labelled_by(label.id);
-                ui.checkbox(
-                    &mut self.project_config_max_file_size_enabled,
-                    "Limit maximum file size",
-                );
-                if self.project_config_max_file_size_enabled {
-                    let label = ui.label("Maximum file size (bytes)");
-                    ui.add(
-                        egui::DragValue::new(&mut self.project_config_max_file_size_bytes)
-                            .range(1..=u64::MAX),
-                    )
-                    .labelled_by(label.id);
-                }
-                let label = ui.label("Entry points, one repository-relative path per line");
-                ui.text_edit_multiline(&mut self.project_config_entry_points)
-                    .labelled_by(label.id);
-                let label = ui.label("Pinned context paths, one repository-relative path per line");
-                ui.text_edit_multiline(&mut self.project_config_pinned_context)
-                    .labelled_by(label.id);
+                });
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::section_heading(
+                        ui,
+                        "Model & context",
+                        "Keep the right model profile and project entry points together.",
+                    );
+                    egui::ComboBox::from_label("Model profile")
+                        .selected_text(&self.project_config_model_profile)
+                        .show_ui(ui, |ui| {
+                            for profile in ["integrated", "balanced", "medium", "high", "max"] {
+                                ui.selectable_value(
+                                    &mut self.project_config_model_profile,
+                                    profile.to_owned(),
+                                    profile,
+                                );
+                            }
+                        });
+                    project_path_pair(
+                        ui,
+                        (
+                            "Entry points, one repository-relative path per line",
+                            &mut self.project_config_entry_points,
+                        ),
+                        (
+                            "Pinned context paths, one repository-relative path per line",
+                            &mut self.project_config_pinned_context,
+                        ),
+                    );
+                });
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::section_heading(
+                        ui,
+                        "File handling",
+                        "Control file types and optional size limits.",
+                    );
+                    project_path_pair(
+                        ui,
+                        (
+                            "Text extensions, one suffix per line",
+                            &mut self.project_config_text_extensions,
+                        ),
+                        (
+                            "Binary extensions, one suffix per line",
+                            &mut self.project_config_binary_extensions,
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut self.project_config_max_file_size_enabled,
+                        "Limit maximum file size",
+                    );
+                    if self.project_config_max_file_size_enabled {
+                        let label = ui.label("Maximum file size (bytes)");
+                        ui.add(
+                            egui::DragValue::new(&mut self.project_config_max_file_size_bytes)
+                                .range(1..=u64::MAX),
+                        )
+                        .labelled_by(label.id);
+                    }
+                });
                 let patch = project_config_update_patch(
                     &baseline,
                     &self.project_config_exclude_paths,
@@ -120,8 +198,11 @@ impl Desktop {
             }
             return;
         }
-        ui.heading("Projects");
-        ui.small("Registered repository roots and their preprocessing status.");
+        theme::section_heading(
+            ui,
+            "Projects",
+            "Your repositories, indexing progress and next steps.",
+        );
         let status = self
             .snapshot
             .as_ref()
@@ -150,7 +231,6 @@ impl Desktop {
                 Some(false) => "active",
                 None => "unknown",
             };
-            ui.label(format!("Preprocessing: {enabled} · {paused}"));
             let Some(projects) = status["projects"].as_array() else {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -158,53 +238,106 @@ impl Desktop {
                 );
                 return;
             };
-            ui.label(format!("{} registered projects", projects.len()));
+            let running = projects
+                .iter()
+                .filter(|project| records::project_state(project) == "running")
+                .count();
+            let errors = projects
+                .iter()
+                .filter(|project| records::project_state(project) == "error")
+                .count();
+            let metric_columns = if ui.available_width() >= 600.0 { 3 } else { 1 };
+            ui.columns(metric_columns, |columns| {
+                for (index, (label, value, detail)) in [
+                    ("Registered projects", projects.len(), "Across this Hub"),
+                    ("Indexing now", running, "Reported running projects"),
+                    ("Need attention", errors, "Reported project errors"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let ui = &mut columns[index % metric_columns];
+                    let color = if label == "Need attention" {
+                        if errors > 0 {
+                            ui.visuals().error_fg_color
+                        } else {
+                            theme::status_color(ui, Some(true))
+                        }
+                    } else {
+                        theme::accent(ui)
+                    };
+                    theme::metric(ui, label, &value.to_string(), detail, color);
+                }
+            });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Filter by project or path");
-                ui.text_edit_singleline(&mut self.filter);
-                egui::ComboBox::from_label("Project status")
-                    .selected_text(match self.project_status_filter.as_str() {
-                        "running" => "Running",
-                        "waiting" => "Waiting",
-                        "error" => "Error",
-                        "paused" => "Paused",
-                        "ready" => "Ready",
-                        _ => "All states",
-                    })
-                    .show_ui(ui, |ui| {
-                        for (value, label) in [
-                            ("all", "All states"),
-                            ("running", "Running"),
-                            ("waiting", "Waiting"),
-                            ("error", "Error"),
-                            ("paused", "Paused"),
-                            ("ready", "Ready"),
-                        ] {
-                            ui.selectable_value(
-                                &mut self.project_status_filter,
-                                value.to_owned(),
-                                label,
-                            );
-                        }
-                    });
-                egui::ComboBox::from_label("Sort projects")
-                    .selected_text(match self.project_sort.as_str() {
-                        "name" => "Name",
-                        "progress" => "Progress",
-                        "recent" => "Recent activity",
-                        _ => "Operational priority",
-                    })
-                    .show_ui(ui, |ui| {
-                        for (value, label) in [
-                            ("priority", "Operational priority"),
-                            ("name", "Name"),
-                            ("progress", "Progress"),
-                            ("recent", "Recent activity"),
-                        ] {
-                            ui.selectable_value(&mut self.project_sort, value.to_owned(), label);
-                        }
-                    });
-                ui.checkbox(&mut self.project_group_worktrees, "Group worktrees");
+                ui.small("Preprocessing");
+                let presentation_color = theme::muted(ui);
+                theme::badge(ui, enabled, presentation_color);
+                let presentation_color = if paused == "active" {
+                    theme::status_color(ui, Some(true))
+                } else {
+                    theme::muted(ui)
+                };
+                theme::badge(ui, paused, presentation_color);
+            });
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label("Filter by project or path");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .hint_text("Search repositories…")
+                            .desired_width(240.0),
+                    )
+                    .labelled_by(label.id);
+                    egui::ComboBox::from_label("Project status")
+                        .selected_text(match self.project_status_filter.as_str() {
+                            "running" => "Running",
+                            "waiting" => "Waiting",
+                            "error" => "Error",
+                            "paused" => "Paused",
+                            "ready" => "Ready",
+                            _ => "All states",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, label) in [
+                                ("all", "All states"),
+                                ("running", "Running"),
+                                ("waiting", "Waiting"),
+                                ("error", "Error"),
+                                ("paused", "Paused"),
+                                ("ready", "Ready"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.project_status_filter,
+                                    value.to_owned(),
+                                    label,
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("Sort projects")
+                        .selected_text(match self.project_sort.as_str() {
+                            "name" => "Name",
+                            "progress" => "Progress",
+                            "recent" => "Recent activity",
+                            _ => "Operational priority",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, label) in [
+                                ("priority", "Operational priority"),
+                                ("name", "Name"),
+                                ("progress", "Progress"),
+                                ("recent", "Recent activity"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.project_sort,
+                                    value.to_owned(),
+                                    label,
+                                );
+                            }
+                        });
+                    ui.checkbox(&mut self.project_group_worktrees, "Group worktrees");
+                });
             });
             let query = self.filter.trim().to_lowercase();
             let projects = projects.clone();
@@ -276,7 +409,7 @@ impl Desktop {
             records::sort_project_groups(&mut page_groups, &self.project_sort);
             for group in &page_groups {
                 if group.len() > 1 {
-                    ui.group(|ui| {
+                    ui.vertical(|ui| {
                         ui.strong(format!(
                             "{} · {} entries on this page",
                             records::project_group_identity(&group[0]),
@@ -293,6 +426,10 @@ impl Desktop {
         } else {
             ui.label("Project inventory has not been loaded for this view.");
         }
+        theme::card(ui).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_heading(ui, "Selected project", "Manage the repository selected in the workspace toolbar.");
+        ui.add(egui::Label::new(egui::RichText::new(&self.repo).small().monospace()).wrap());
         ui.horizontal_wrapped(|ui| {
             for (title, action) in [
                 ("Register", "register"),
@@ -316,22 +453,31 @@ impl Desktop {
         if ui.button("Unregister and purge project data").clicked() {
             self.confirm("Unregister and permanently purge selected project data", request("project", json!({"root": self.repo, "action": "unregister", "purge_data": true, "confirmed": true})));
         }
-        ui.horizontal_wrapped(|ui| {
-            for (title, action) in [
-                ("Pause all", "pause"),
-                ("Resume all", "resume"),
-                ("Cleanup missing", "cleanup_deleted"),
-            ] {
-                if ui.button(title).clicked() {
-                    self.confirm(
-                        title,
-                        request(
-                            "global_preprocess",
-                            json!({"action": action, "confirmed": true}),
-                        ),
-                    );
+        });
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_heading(
+                ui,
+                "All projects",
+                "Preprocessing controls for the entire Hub.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (title, action) in [
+                    ("Pause all", "pause"),
+                    ("Resume all", "resume"),
+                    ("Cleanup missing", "cleanup_deleted"),
+                ] {
+                    if ui.button(title).clicked() {
+                        self.confirm(
+                            title,
+                            request(
+                                "global_preprocess",
+                                json!({"action": action, "confirmed": true}),
+                            ),
+                        );
+                    }
                 }
-            }
+            });
         });
     }
 
@@ -343,99 +489,159 @@ impl Desktop {
         let name = project["project"].as_str().unwrap_or("Project");
         let phase = project["phase"].as_str().unwrap_or("unknown");
         let state = project["status"].as_str().unwrap_or("unknown");
-        let progress = if project["phase_progress_measured"].as_bool() == Some(true) {
-            project["overall_progress_pct"]
-                .as_f64()
-                .map(|value| format!("{value:.0}%"))
-                .unwrap_or_else(|| "unknown".into())
-        } else {
-            "not measured".into()
-        };
-        ui.group(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(name);
-                ui.label(format!("{state} · {phase} · {progress}"));
-                if project["paused"].as_bool() == Some(true) {
-                    ui.label("paused");
-                }
-                if ui.button("Inspect configuration").clicked() {
-                    self.open_project(ctx, root.clone());
-                }
-                for (label, target) in [
-                    ("Plans", "Plans"),
-                    ("Tasks", "Tasks"),
-                    ("Results", "Run history"),
-                    ("Memory", "Memory"),
-                    ("Incidents", "Incidents"),
-                    ("Worktrees", "Worktrees"),
-                    ("Endpoint analytics", "Endpoint analytics"),
-                ] {
-                    if ui.button(label).clicked() {
-                        self.open_project_view(ctx, root.clone(), target);
+        let progress = (project["phase_progress_measured"].as_bool() == Some(true))
+            .then(|| project["overall_progress_pct"].as_f64())
+            .flatten()
+            .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+        ui.push_id(&root, |ui| {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(name).size(19.0).strong());
+                    let presentation_color = project_status_color(ui, state);
+                    theme::badge(ui, state, presentation_color);
+                    if project["paused"].as_bool() == Some(true) {
+                        let presentation_color = ui.visuals().warn_fg_color;
+                        theme::badge(ui, "paused", presentation_color);
                     }
+                    if let Some(branch) =
+                        project["branch"].as_str().filter(|value| !value.is_empty())
+                    {
+                        let presentation_color = theme::muted(ui);
+                        theme::badge(ui, branch, presentation_color);
+                    }
+                });
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("Root  {root}"))
+                            .small()
+                            .monospace()
+                            .color(theme::muted(ui)),
+                    )
+                    .wrap(),
+                );
+                if let Some(progress) = progress {
+                    ui.add(
+                        egui::ProgressBar::new(progress as f32 / 100.0)
+                            .desired_width(ui.available_width())
+                            .fill(project_status_color(ui, state))
+                            .text(format!("{phase} · {progress:.0}%")),
+                    );
+                } else {
+                    ui.small(format!("{phase} · progress not measured"));
                 }
-            });
-            ui.monospace(format!("Root  {root}"));
-            if let Some(branch) = project["branch"].as_str().filter(|value| !value.is_empty()) {
-                ui.small(format!("Branch  {branch}"));
-            }
-            if project["is_worktree"].as_bool() == Some(true) {
-                ui.small(format!(
-                    "Worktree · repository {}",
-                    project["git_common_dir"].as_str().unwrap_or("not reported")
-                ));
-            } else if let Some(common_dir) = project["git_common_dir"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-            {
-                ui.small(format!("Git common directory  {common_dir}"));
-            }
-            ui.small(format!(
-                "Files {} · cards {} · hashed {} · RAG {}",
-                project["files"]
-                    .as_u64()
-                    .map_or_else(|| "unknown".into(), |n| n.to_string()),
-                project["file_cards"]
-                    .as_u64()
-                    .map_or_else(|| "unknown".into(), |n| n.to_string()),
-                project["hashed_files"]
-                    .as_u64()
-                    .map_or_else(|| "unknown".into(), |n| n.to_string()),
-                project["rag_files"]
-                    .as_u64()
-                    .map_or_else(|| "unknown".into(), |n| n.to_string()),
-            ));
-            if let Some(reason) = project["waiting_reason"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-            {
-                ui.label(format!("Waiting: {reason}"));
-            }
-            ui.small(format!(
-                "Speed {} · ETA {} · progress age {}s · last complete {}",
-                project["speed_str"].as_str().unwrap_or("unknown"),
-                project["eta_str"].as_str().unwrap_or("unknown"),
-                project["progress_age_seconds"]
-                    .as_f64()
-                    .map_or_else(|| "unknown".into(), |n| format!("{n:.0}")),
-                project["last_complete_at"]
-                    .as_f64()
-                    .map_or_else(|| "never or unknown".into(), |n| format!("{n:.0}")),
-            ));
-            if let Some(error) = project["last_error_short"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-            {
-                ui.colored_label(egui::Color32::LIGHT_RED, format!("Error: {error}"));
-            }
-            if let Some(indexes) = project["external_indexes"].as_object() {
-                for (name, item) in indexes {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, key) in [
+                        ("Files", "files"),
+                        ("Cards", "file_cards"),
+                        ("Hashed", "hashed_files"),
+                        ("RAG", "rag_files"),
+                    ] {
+                        ui.label(
+                            egui::RichText::new(
+                                project[key]
+                                    .as_u64()
+                                    .map_or_else(|| "—".into(), |count| count.to_string()),
+                            )
+                            .strong(),
+                        );
+                        ui.small(label);
+                        ui.add_space(10.0);
+                    }
+                });
+                if let Some(reason) = project["waiting_reason"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("Waiting: {reason}"));
+                }
+                if let Some(error) = project["last_error_short"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                {
+                    ui.colored_label(ui.visuals().error_fg_color, format!("Error: {error}"));
+                }
+                ui.horizontal_wrapped(|ui| {
                     ui.small(format!(
-                        "{name}: {}",
-                        item["status"].as_str().unwrap_or("unknown")
+                        "Speed {}",
+                        project["speed_str"].as_str().unwrap_or("unknown")
                     ));
+                    ui.small(format!(
+                        "ETA {}",
+                        project["eta_str"].as_str().unwrap_or("unknown")
+                    ));
+                    ui.small(format!(
+                        "Progress age {}s",
+                        project["progress_age_seconds"]
+                            .as_f64()
+                            .map_or_else(|| "unknown".into(), |n| format!("{n:.0}"))
+                    ));
+                    ui.small(format!(
+                        "Last complete {}",
+                        project["last_complete_at"]
+                            .as_f64()
+                            .map_or_else(|| "never or unknown".into(), |n| format!("{n:.0}"))
+                    ));
+                });
+                if project["is_worktree"].as_bool() == Some(true) {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "Worktree · repository {}",
+                                project["git_common_dir"].as_str().unwrap_or("not reported")
+                            ))
+                            .small(),
+                        )
+                        .wrap(),
+                    );
+                } else if let Some(common_dir) = project["git_common_dir"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("Git common directory  {common_dir}"))
+                                .small(),
+                        )
+                        .wrap(),
+                    );
                 }
-            }
+                if let Some(indexes) = project["external_indexes"].as_object() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, item) in indexes {
+                            let presentation_color = theme::muted(ui);
+                            theme::badge(
+                                ui,
+                                &format!(
+                                    "{name}: {}",
+                                    item["status"].as_str().unwrap_or("unknown")
+                                ),
+                                presentation_color,
+                            );
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Inspect configuration").clicked() {
+                        self.open_project(ctx, root.clone());
+                    }
+                    for (label, target) in [
+                        ("Plans", "Plans"),
+                        ("Tasks", "Tasks"),
+                        ("Results", "Run history"),
+                        ("Memory", "Memory"),
+                        ("Incidents", "Incidents"),
+                        ("Worktrees", "Worktrees"),
+                        ("Endpoint analytics", "Endpoint analytics"),
+                    ] {
+                        if ui.small_button(label).clicked() {
+                            self.open_project_view(ctx, root.clone(), target);
+                        }
+                    }
+                });
+            });
         });
     }
 }

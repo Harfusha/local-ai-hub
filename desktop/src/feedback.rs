@@ -195,7 +195,9 @@ mod tests {
                 let workspace = tree
                     .nodes
                     .iter()
-                    .find_map(|(_, node)| (node.value() == Some("YOUR WORKSPACE")).then_some(node))
+                    .find_map(|(_, node)| {
+                        (node.value() == Some(shell::repository_name(&app.repo))).then_some(node)
+                    })
                     .expect("Home workspace follows feedback");
                 assert!(failure_bounds.y1 < workspace.bounds().unwrap().y0);
                 let reload = tree

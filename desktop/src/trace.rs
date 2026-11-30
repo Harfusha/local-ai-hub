@@ -1,5 +1,5 @@
-//! Presentation rules for retained traces. The primary projection is redacted;
-//! the original server response remains separately accessible by explicit action.
+//! Retained trace projections and the separate sanitized export/technical policy.
+//! The local trace workspace presents captured model content literally.
 use serde_json::{Map, Value};
 
 fn sensitive(key: &str) -> bool {
@@ -134,6 +134,7 @@ pub struct Trace<'a> {
     pub events: &'a [Value],
     pub input: Option<&'a Value>,
     pub output: Option<&'a Value>,
+    pub thinking: Option<&'a Value>,
 }
 
 pub fn trace(value: &Value) -> Option<Trace<'_>> {
@@ -171,6 +172,7 @@ pub fn trace(value: &Value) -> Option<Trace<'_>> {
         events,
         input,
         output,
+        thinking: recorded(session.get("thinking")),
     })
 }
 

@@ -5,7 +5,91 @@ requested feature/verification matrix, not a second project plan. The authoritat
 work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
 maintained through the Local AI Hub planner API.
 
-## Current verified workspace baseline
+## Modern native UI overhaul — 2026-11-30
+
+The current PR #10 candidate on `feat/native-desktop-hub` uses a shared visual
+system with grouped navigation, vector icons, semantic status badges, responsive
+cards and explicit workspace/results areas. Primary analytics, record details
+and Knowledge workflows are visible without opening nested disclosure sections.
+Secondary identifiers, raw response content and reviewed receipts retain their
+dedicated inspection controls.
+
+Home and operational summaries expose recorded workload counts and native
+charts. The charts preserve measured zero, missing observations and signed
+token deltas, label bounded/current-session scope, and provide exact values on
+hover. Route comparisons retain the backend's route, task type and complexity
+groups. Stale aggregates, including cached-summary staleness, are explicitly
+labelled and excluded from current charts. Hardware capacity and detected RAM
+use remain distinct from live utilization.
+
+Record inspection separates status, verification, next steps, contextual facts
+and supporting evidence. Its resizable window starts centered at 760 × 620 when
+space permits, remains within the available viewport, and closes after successful
+trace navigation. Knowledge search results use declaration cards with
+readable statement previews and access to their full text. Editing, reviewed
+publication and task handoffs retain their exact record/revision contracts.
+Three Advanced panels keep remediation, setup/import/review and
+batch/projection actions reachable while preserving inputs. The existing
+operator actions, scoped navigation, draft protection and backend contracts
+remain the basis of these workflows.
+
+### Current candidate verification
+
+| Check | Confirmed result |
+| --- | --- |
+| All desktop Python test modules plus `tests/test_http_debug_trace_toggle.py` | **399 passed, 2 skipped** |
+| `python tools/release_check.py --allow-installed` | Passed |
+| `cargo test --manifest-path desktop/Cargo.toml --locked --offline` | **332 passed** |
+| `cargo fmt --manifest-path desktop/Cargo.toml --check` | Passed |
+| `cargo clippy --manifest-path desktop/Cargo.toml --locked --offline --all-targets -- -D warnings` | Passed |
+| Locked/offline desktop debug and release builds | Both passed |
+| Actual Linux native release application at 1200 × 760 and 800 × 500 | Interaction and screenshot evidence recorded below |
+
+The Python skips are the opt-in detached-supervisor Linux scenario and the
+Windows Start Menu case. The complete Rust result includes the focused route
+grouping, stale aggregates, compact layouts, inspector bounds and protected
+navigation regressions.
+
+### Actual Linux native acceptance
+
+The final release binary was exercised in the actual native window at both
+sizes. Models → Hardware navigation exposed the hardware view; the project
+chooser selected the exact sample repository path; Ctrl+K opened the Plan board
+with its responsive three-column layout. The record inspector opened centered
+at 760 × 620 in the larger window. New task → Back → Resume preserved the exact
+draft in the compact layout. Light appearance and Activity mode **Active** were
+observed. A prior native debug pass with the same source also opened the Gaming
+confirmation and cancelled it, retaining Active; no Gaming mode change is
+claimed.
+
+The final release trace flow opened a linked trace and automatically closed the
+inspector. Events advanced live; Pause held the count at **70 events**. Input
+showed the original request separately from the effective payload. Thinking
+displayed Unicode and literal content. Resume reached a completed receipt with
+**77 events and 30 chunks**, with no reported error.
+
+That trace scenario used an isolated **DebugTraceStore recorder fixture with
+model startup disabled**. It verifies native trace recording/consumption,
+incremental rendering, pause/resume and content presentation; it is not evidence
+of model inference or installed GPU execution.
+
+| Screenshot | Observed evidence |
+| --- | --- |
+| [Hardware in dark appearance](images/native-ui-overhaul/hardware-dark.png) | Final release Models → Hardware view and its capacity/telemetry presentation |
+| [Plan board in dark appearance](images/native-ui-overhaul/plan-board-dark.png) | Selected project and visible three-column Plan board |
+| [Compact task draft](images/native-ui-overhaul/task-draft-compact.png) | Task creation workspace at 800 × 500; the Back/Resume interaction retained the draft |
+| [Compact Activity mode in light appearance](images/native-ui-overhaul/activity-mode-light-compact.png) | Light appearance and observed Active mode |
+| [Trace Thinking in light appearance](images/native-ui-overhaul/trace-thinking-light.png) | Native trace workspace with Unicode and literal Thinking content |
+| [Trace output in light appearance](images/native-ui-overhaul/trace-output-light.png) | Completed recorder-fixture trace and its output/receipt |
+
+Historical receipts below apply to their stated candidates. Complete current
+integration, remaining behavioral parity, physical Windows/macOS and OS
+screen-reader acceptance, installed-service/GPU/performance evidence, and
+signed/notarized release installation retain their existing gates. The PR
+remains a draft; this UI overhaul does not establish replacement-release
+readiness.
+
+## Historical workspace baseline at eb06aae
 
 The workspace redesign and its first CI corrections are published in PR #10
 through `eb06aaee0d78a86acde6ea8cbf709e6b1b9f5154`. This revision adds the

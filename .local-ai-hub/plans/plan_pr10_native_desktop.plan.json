@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Commit e825c0d80dc3763dc805a7478bc2153bb8ab0d79 is pushed; its Native desktop workflow 46442755717 and CI workflow 46442755918 were pending at the latest exact-head check. Local candidate has 335 targeted Python passes and 7 targeted Rust passes. Semantic diff review job is accepted but still running. Remaining source-level workflow parity and physical Windows/macOS, OS screen-reader, installed-service/GPU/performance, and signed/notarized release evidence remain open.",
+      "blocker": "The latest modern UI overhaul passes local source and bounded Linux native gates documented in docs/DESKTOP_PARITY.md; fresh published-candidate CI is pending. Complete historical workflow parity, full integration, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance and signed/notarized release evidence remain open. No fresh Hub model semantic-review receipt was produced in this environment.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -101,12 +101,12 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Continue the remaining source-level parity rows from the 35-section goal while exact-head CI runs. Reuse the fresh targeted results; do not run full suites until implementation closes. Then run complete required suites, resolve exact candidate CI, obtain any available platform/release receipts, and only then update PR readiness/integrate.",
+      "next_action": "Publish the verified 2026-11-30 modern UI overhaul on feat/native-desktop-hub and inspect its exact candidate CI. Preserve the documented 332 Rust and 399 desktop Python passes (2 expected skips), actual native release screenshots and bounded recorder-trace evidence. Continue remaining historical parity/full integration and physical platform/release gates before changing draft readiness or integrating PR #10.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "cce5f78c2ec3d8f124362a06002d9af898f44c71a2fe22850bc5d55f1c328af1",
+            "content_sha256": "0a9f0ee541c370386cb74ead75c4bf7d6b0ff3d1b913c8db9ebcad077e30880a",
             "kind": "working"
           }
         },
@@ -119,7 +119,7 @@
         }
       ],
       "title": "Complete PR #10 native desktop cutover",
-      "work_phase": "implementation",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_pr10_sync_master": {
@@ -143,7 +143,7 @@
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
         "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
       ],
-      "blocker": "Current bounded Linux interaction and local gates pass. Full integration and historical parity remain open; Windows CI software rendering is not physical GPU evidence. Physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance evidence and signed/notarized installation remain open.",
+      "blocker": "Bounded Linux interaction and local source gates pass. Full integration, remaining historical parity, physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance evidence and signed/notarized release installation remain open. The isolated recorder trace does not establish model inference or GPU performance.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,12 +157,12 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Final local source passes 293 Rust tests, formatting, all-target Clippy and locked offline release build; combined seven-file Python cohort passes 518 with 6 expected skips. Actual Linux interaction covers readable task tabs, exact draft Back/Forward/Resume, retained result filters, invalid-path recovery, and final release plan-link confirmation at 1200x760/800x500. Inspect fresh native/full CI and remaining physical/accessibility/release gates; detailed evidence is in docs/DESKTOP_PARITY.md.",
+      "next_action": "Current overhaul source passes all 332 Rust desktop tests, formatting, all-target Clippy with warnings denied, locked offline debug/release builds, 399 desktop Python tests (2 expected skips), and working-checkout release checks. Actual Linux release interaction at 1200x760/800x500 covers plan cards/inspector, preserved task drafts, models/hardware, light/dark layouts and pause/resume-to-completion of a 77-event trace fixture. Six actual screenshots are under docs/images/native-ui-overhaul. Inspect published-candidate CI and continue remaining platform/accessibility/performance/release acceptance; detailed evidence is in docs/DESKTOP_PARITY.md.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "cce5f78c2ec3d8f124362a06002d9af898f44c71a2fe22850bc5d55f1c328af1",
+            "content_sha256": "0a9f0ee541c370386cb74ead75c4bf7d6b0ff3d1b913c8db9ebcad077e30880a",
             "kind": "working"
           }
         },
@@ -184,7 +184,30 @@
         "Theme, responsive panels, accessible controls, semantic empty/loading/error/offline/stale states are shared and consistent."
       ],
       "blocker": null,
-      "clarifications": [],
+      "clarifications": [
+        {
+          "adoption": "adopted",
+          "id": "change_pr10_visual_overhaul_20261130",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
+              "revision": {
+                "content_sha256": "0a9f0ee541c370386cb74ead75c4bf7d6b0ff3d1b913c8db9ebcad077e30880a",
+                "kind": "working"
+              }
+            },
+            {
+              "path": "docs/superpowers/plans/2026-11-27-pr10-native-desktop.md",
+              "revision": {
+                "content_sha256": "eb9c74bfcd559ff172d9254478ae42882cf6940831313b9b5d191856a84836f9",
+                "kind": "working"
+              }
+            }
+          ],
+          "summary": "User requests a complete modern UI/UX overhaul, preserving all features and replacing primary text/collapsing blocks with cards, graphs, clear elements and intuitive workflows.",
+          "supersedes": []
+        }
+      ],
       "depends_on": [
         {
           "plan_id": "plan_pr10_native_desktop",
@@ -193,12 +216,12 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Shared UX foundation and this iteration are verified: Home continuation from actual drafts, explicit project/installation/window-close guards, protected dirty cache and exact same-project navigation, per-view search, status-aware board filters/counts, and Knowledge switching decisions. Final 255 Rust tests, formatting, all-target Clippy, locked release build and real Linux 1200x760/800x500 interaction pass. No persisted-draft or screen-reader claim is made; remaining broader gates belong to journeys/acceptance.",
+      "next_action": "Shared modern UI foundation is implemented and verified: seven-section icon navigation, light/dark appearance, responsive cards and charts, form-first workspaces, centered inspectors and preserved scoped drafts. Final source: 332 Rust tests; fmt; all-target Clippy with warnings denied; locked offline debug/release builds; 399 desktop Python tests with 2 expected skips. Actual release interaction at 1200x760 and 800x500 and screenshots are recorded in docs/DESKTOP_PARITY.md. Broader platform and historical parity gates remain on the acceptance and completion tasks.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "cce5f78c2ec3d8f124362a06002d9af898f44c71a2fe22850bc5d55f1c328af1",
+            "content_sha256": "0a9f0ee541c370386cb74ead75c4bf7d6b0ff3d1b913c8db9ebcad077e30880a",
             "kind": "working"
           }
         },
@@ -249,7 +272,7 @@
         "Home, project, work/task/run, knowledge, models, diagnostics and settings expose supported backend actions without CLI/raw JSON/internal IDs.",
         "Ordinary navigation preserves view state and scope changes isolate data."
       ],
-      "blocker": "This bounded iteration is verified; complete historical dashboard/CLI behavior remains unestablished. Preceding c9f4b79 native matrix and critical coverage passed, while its three selected full integration cells failed. Fresh checks on the published follow-up remain required.",
+      "blocker": "The visual overhaul and bounded native journeys are verified. Complete historical dashboard/CLI behavior and the broader full-integration matrix remain unestablished; current candidate CI must be inspected after publication. The trace exercise uses an isolated recorder fixture, not model inference.",
       "clarifications": [],
       "depends_on": [
         {
@@ -259,12 +282,12 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Current iteration implements readable task contract/run/verification, exact links from jobs/orders and plan-task binding, Back/Forward preserving scoped drafts and filters, expanded editing and searchable activity results. Final local verification: 293 Rust tests and 518 Python tests (6 expected skips), with real native compact-window interaction and release plan-link confirmation. Continue remaining historical workflow parity and inspect fresh candidate CI.",
+      "next_action": "The 2026-11-30 modern UI overhaul preserves canonical actions and drafts across Home, Projects, Tasks/Plans, Knowledge, Models, Diagnostics and Settings. Added trace tabs with bounded live follow, pause/resume, exact input and tool content. Final local gates: 332 Rust passes and 399 desktop Python passes with 2 expected skips; actual release verifies responsive plan board, centered inspector, New task/Back/Resume, models-to-hardware navigation and a completed 77-event recorder trace. Continue remaining historical behavior parity and inspect CI for the published candidate; see docs/DESKTOP_PARITY.md.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
           "revision": {
-            "content_sha256": "cce5f78c2ec3d8f124362a06002d9af898f44c71a2fe22850bc5d55f1c328af1",
+            "content_sha256": "0a9f0ee541c370386cb74ead75c4bf7d6b0ff3d1b913c8db9ebcad077e30880a",
             "kind": "working"
           }
         },
