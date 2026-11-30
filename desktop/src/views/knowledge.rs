@@ -611,13 +611,13 @@ impl Desktop {
                                 for (task, label) in choices.iter().zip(&labels) {
                                     let selected = self.knowledge_workflow.task_selection.as_ref() == Some(&task.id);
                                     if ui.selectable_label(selected, label)
-                                        .on_hover_text(format!("Source task ID: {}", task.id)).clicked() {
+                                        .on_hover_text("Select this task to review its handoff export.").clicked() {
                                         self.knowledge_workflow.select_task(&task.id);
                                     }
                                 }
                             });
-                        if let Some(index) = selected_index {
-                            response.response.on_hover_text(format!("Source task ID: {}", choices[index].id));
+                        if selected_index.is_some() {
+                            response.response.on_hover_text("Selected source task for handoff export.");
                         }
                     });
                 }
@@ -715,16 +715,13 @@ impl Desktop {
                                 for (handoff, label) in choices.iter().zip(&labels) {
                                     let selected = self.knowledge_workflow.handoff_selection.as_ref() == Some(&handoff.id);
                                     if ui.selectable_label(selected, label)
-                                        .on_hover_text(format!("Shared handoff ID: {}\nOrigin task ID: {}", handoff.id,
-                                            handoff.detail["origin_task_id"].as_str().unwrap_or("Unavailable"))).clicked() {
+                                        .on_hover_text("Review current source checks before creating a local task.").clicked() {
                                         self.knowledge_workflow.select_handoff(&handoff.id);
                                     }
                                 }
                             });
-                        if let Some(index) = selected_index {
-                            let handoff = &choices[index];
-                            response.response.on_hover_text(format!("Shared handoff ID: {}\nOrigin task ID: {}", handoff.id,
-                                handoff.detail["origin_task_id"].as_str().unwrap_or("Unavailable")));
+                        if selected_index.is_some() {
+                            response.response.on_hover_text("Selected shared handoff for source revalidation.");
                         }
                     });
                 }

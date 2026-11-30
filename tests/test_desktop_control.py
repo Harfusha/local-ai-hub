@@ -1747,13 +1747,15 @@ def test_project_config_update_requires_confirmation_and_sends_revision(tmp_path
             "root": str(tmp_path), "expected_revision": "missing",
             "patch": {"model_profile": "high", "skip_phases": ["rag"],
                       "custom_extensions": {"text": [".md"], "binary": []},
-                      "file_limits": {"max_file_size_bytes": 1024}}, "confirmed": True,
+                      "file_limits": {"max_file_size_bytes": 1024},
+                      "entry_points": ["src/main.py"], "pinned_context": ["docs/start.md"]}, "confirmed": True,
         }}) == result
     post.assert_called_once_with(control, "/api/project/config", {
         "root": str(tmp_path.resolve()), "expected_revision": "missing",
         "patch": {"model_profile": "high", "skip_phases": ["rag"],
                   "custom_extensions": {"text": [".md"], "binary": []},
-                  "file_limits": {"max_file_size_bytes": 1024}}, "confirmed": True,
+                  "file_limits": {"max_file_size_bytes": 1024},
+                  "entry_points": ["src/main.py"], "pinned_context": ["docs/start.md"]}, "confirmed": True,
     })
 
     with patch.object(desktop, "checked_post") as post:

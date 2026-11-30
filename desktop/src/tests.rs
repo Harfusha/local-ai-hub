@@ -556,7 +556,9 @@ fn project_config_patch_contains_only_changed_fields_and_revision() {
         "skip_phases": [],
         "custom_extensions": [],
         "binary_extensions": [],
-        "max_file_size_bytes": null
+        "max_file_size_bytes": null,
+        "entry_points": [],
+        "pinned_context": []
     });
     let patch = project_config_update_patch(
         &baseline,
@@ -568,12 +570,15 @@ fn project_config_patch_contains_only_changed_fields_and_revision() {
         ".bin",
         true,
         2048,
+        "src/main.py",
+        "docs/start.md",
     );
     assert_eq!(
         patch,
         json!({"exclude_paths":["build", ".cache"], "skip_phases":["rag"],
             "custom_extensions":{"text":[".md"],"binary":[".bin"]},
-            "file_limits":{"max_file_size_bytes":2048}})
+            "file_limits":{"max_file_size_bytes":2048},
+            "entry_points":["src/main.py"],"pinned_context":["docs/start.md"]})
     );
     assert_eq!(
         project_config_update_patch(
@@ -585,7 +590,9 @@ fn project_config_patch_contains_only_changed_fields_and_revision() {
             "",
             "",
             false,
-            1_048_576
+            1_048_576,
+            "",
+            ""
         ),
         json!({})
     );

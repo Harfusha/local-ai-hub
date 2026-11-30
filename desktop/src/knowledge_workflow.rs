@@ -29,46 +29,30 @@ pub struct Choice {
     pub detail: Value,
 }
 
-/// Keep familiar titles unless distinct records share the same visible label.
-/// Suffixes are unique within that group and do not depend on inventory order.
+/// Keep familiar titles; use a visible ordinal when distinct records share a label.
+/// Ordinals avoid exposing internal identities in native and screen-reader labels.
 pub fn choice_labels(choices: &[Choice], status_prefix: &str) -> Vec<String> {
     let labels: Vec<_> = choices
         .iter()
         .map(|choice| format!("{} · {status_prefix}{}", choice.title, choice.status))
         .collect();
+    let mut ids_by_label: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (choice, label) in choices.iter().zip(&labels) {
+        let ids = ids_by_label.entry(label).or_default();
+        if !ids.contains(&choice.id.as_str()) {
+            ids.push(&choice.id);
+        }
+    }
     choices
         .iter()
         .zip(&labels)
         .map(|(choice, label)| {
-            let unique_width = choices
-                .iter()
-                .zip(&labels)
-                .filter(|(other, other_label)| other.id != choice.id && *other_label == label)
-                .map(|(other, _)| {
-                    choice
-                        .id
-                        .chars()
-                        .rev()
-                        .zip(other.id.chars().rev())
-                        .take_while(|(left, right)| left == right)
-                        .count()
-                        + 1
-                })
-                .max();
-            let Some(width) = unique_width else {
+            let ids = &ids_by_label[label.as_str()];
+            if ids.len() < 2 {
                 return label.clone();
-            };
-            let start = choice
-                .id
-                .char_indices()
-                .rev()
-                .nth(width.max(8) - 1)
-                .map_or(0, |(index, _)| index);
-            format!(
-                "{label} · {}{}",
-                if start == 0 { "" } else { "…" },
-                &choice.id[start..]
-            )
+            }
+            let ordinal = ids.iter().position(|id| *id == choice.id).unwrap_or(0) + 1;
+            format!("{label} · option {ordinal} of {}", ids.len())
         })
         .collect()
 }
@@ -631,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_choice_labels_expand_shared_suffixes_without_order_dependence() {
+    fn duplicate_choice_labels_use_non_identifying_ordinals() {
         let choice = |id: &str, title: &str, status: &str| Choice {
             id: id.into(),
             title: title.into(),
@@ -648,20 +632,26 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Same goal · active · …A12345678",
-                "Same goal · active · …B12345678",
+                "Same goal · active · option 1 of 2",
+                "Same goal · active · option 2 of 2",
                 "Same goal · blocked",
                 "Another goal · active",
             ]
         );
         let reversed: Vec<_> = choices.iter().rev().cloned().collect();
         assert_eq!(
-            choice_labels(&reversed, ""),
-            labels.iter().rev().cloned().collect::<Vec<_>>()
+            choice_labels(&reversed, "")[2],
+            "Same goal · active · option 1 of 2"
         );
         let historical = choice_labels(&choices, "previously ");
-        assert_eq!(historical[0], "Same goal · previously active · …A12345678");
-        assert_eq!(historical[1], "Same goal · previously active · …B12345678");
+        assert_eq!(
+            historical[0],
+            "Same goal · previously active · option 1 of 2"
+        );
+        assert_eq!(
+            historical[1],
+            "Same goal · previously active · option 2 of 2"
+        );
         assert_eq!(historical[2], "Same goal · previously blocked");
 
         // A full short identity must not force a longer identity to show the same suffix.
@@ -670,8 +660,8 @@ mod tests {
         assert_eq!(
             choice_labels(&[short, long], ""),
             [
-                "Same goal · active · 12345678",
-                "Same goal · active · …X12345678",
+                "Same goal · active · option 1 of 2",
+                "Same goal · active · option 2 of 2",
             ]
         );
         // Repeated inventory entries for one identity do not represent distinct choices.
@@ -858,3 +848,7 @@ mod tests {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'));
     }
 }
+
+#[cfg(test)]
+#[path = "knowledge_workflow_accessibility_tests.rs"]
+mod accessibility_tests;

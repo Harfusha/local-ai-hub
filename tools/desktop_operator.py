@@ -22,6 +22,8 @@ class Field:
     required: bool = False
     choices: tuple[str, ...] = ()
     allow_empty: bool = False
+    min_value: int | None = None
+    max_value: int | None = None
 
 
 @dataclass(frozen=True)
@@ -35,7 +37,7 @@ class Operation:
 
 
 CLIENT = Field("client", "Agent client (empty = auto-detect)", "choice", choices=CLIENTS)
-LIMIT = Field("limit", "Maximum records (1–1000)", "integer")
+LIMIT = Field("limit", "Maximum records (1–1000)", "integer", min_value=1, max_value=1000)
 TASK = Field("task-id", "Task ID", required=True)
 REVISION = Field("expected-revision", "Expected revision (empty for create)", required=True, allow_empty=True)
 RECORD = Field("record-file", "Local JSON record or batch file", "file", True)
@@ -91,7 +93,7 @@ OPERATIONS: dict[str, Operation] = {
     "Knowledge batch recovery": Operation(("knowledge", "batch-recover", "--apply"), (RECORD, DIGEST, REQUIRED_OP), mutation=True, root=True),
     "Rebuild knowledge projection": Operation(("knowledge", "projection-rebuild"), mutation=True, root=True, timeout=120),
     "List task handoffs": Operation(("knowledge", "handoff-list"), (LIMIT,), root=True),
-    "Handoff preflight": Operation(("knowledge", "handoff-preflight"), (Field("limit", "Maximum tasks (1–64)", "integer", True),), root=True),
+    "Handoff preflight": Operation(("knowledge", "handoff-preflight"), (Field("limit", "Maximum tasks (1–64)", "integer", True, min_value=1, max_value=64),), root=True),
     "Handoff export preview": Operation(("knowledge", "handoff-export"), (TASK, Field("include-historical-verification", "Include historical verification summaries", "bool")), root=True),
     "Handoff export apply": Operation(("knowledge", "handoff-export", "--apply"), (TASK, REVISION, DIGEST, OP_ID, Field("include-historical-verification", "Include historical verification summaries", "bool")), mutation=True, root=True),
     "Handoff resume preview": Operation(("knowledge", "handoff-resume"), (HANDOFF,), root=True),
@@ -103,7 +105,8 @@ def catalog() -> dict[str, Any]:
     return {"operations": [
         {"name": name, "requires_confirmation": op.mutation, "requires_root": op.root,
          "fields": [{"name": f.name, "label": f.label, "kind": f.kind, "required": f.required,
-                     "choices": list(f.choices), "allow_empty": f.allow_empty} for f in op.fields]}
+                     "choices": list(f.choices), "allow_empty": f.allow_empty,
+                     "min": f.min_value, "max": f.max_value} for f in op.fields]}
         for name, op in OPERATIONS.items()
     ]}
 
@@ -151,8 +154,8 @@ def build_argv(args: dict[str, Any]) -> tuple[tuple[str, ...], Operation]:
             raise ValueError(f"Invalid {field.label}")
         if field.kind == "integer":
             number = int(value)
-            maximum = 64 if name == "Handoff preflight" else 1000
-            if not 1 <= number <= maximum:
+            if ((field.min_value is not None and number < field.min_value)
+                    or (field.max_value is not None and number > field.max_value)):
                 raise ValueError(f"{field.label} outside allowed range")
             value = str(number)
         if field.kind == "choice" and value not in field.choices:

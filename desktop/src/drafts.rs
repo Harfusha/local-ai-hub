@@ -294,27 +294,36 @@ mod tests {
         let observed = |excluded: &str, revision: &str| {
             json!({"success":true,"config_revision":revision,
             "settings":{"exclude_paths":[excluded],"force_include_paths":[],"model_profile":"balanced","skip_phases":[],
-                "custom_extensions":[".foo"],"binary_extensions":[".bar"],"max_file_size_bytes":131072}})
+                "custom_extensions":[".foo"],"binary_extensions":[".bar"],"max_file_size_bytes":131072,
+                "entry_points":["src/main.py"],"pinned_context":["docs/start.md"]}})
         };
         app.observe_project_settings(&observed("old", "r1"));
         assert!(!app.project_settings_dirty());
         assert!(app.project_config_max_file_size_enabled);
         assert_eq!(app.project_config_max_file_size_bytes, 131072);
+        assert_eq!(app.project_config_entry_points, "src/main.py");
+        assert_eq!(app.project_config_pinned_context, "docs/start.md");
         app.project_config_exclude_paths = "my-new-path".into();
         app.project_config_skip_phases[2] = true;
         app.project_config_text_extensions = ".new".into();
         app.project_config_max_file_size_enabled = false;
+        app.project_config_entry_points = "src/new.py".into();
+        app.project_config_pinned_context = "docs/new.md".into();
         app.observe_project_settings(&observed("old", "r1"));
         assert_eq!(app.project_config_exclude_paths, "my-new-path");
         assert_eq!(app.project_config_skip_phases, [false, false, true]);
         assert_eq!(app.project_config_text_extensions, ".new");
         assert!(!app.project_config_max_file_size_enabled);
+        assert_eq!(app.project_config_entry_points, "src/new.py");
+        assert_eq!(app.project_config_pinned_context, "docs/new.md");
         assert_eq!(app.project_config_revision, "r1");
         app.observe_project_settings(&observed("remote-change", "r2"));
         assert_eq!(app.project_config_exclude_paths, "my-new-path");
         assert_eq!(app.project_config_skip_phases, [false, false, true]);
         assert_eq!(app.project_config_text_extensions, ".new");
         assert!(!app.project_config_max_file_size_enabled);
+        assert_eq!(app.project_config_entry_points, "src/new.py");
+        assert_eq!(app.project_config_pinned_context, "docs/new.md");
         assert!(app.project_config_revision.is_empty());
         app.observe_project_settings(&json!({"success":false}));
         assert!(app.project_settings_dirty());
@@ -770,7 +779,9 @@ impl Desktop {
             "skip_phases":skip_phases,
             "custom_extensions":{"text":text_extensions,"binary":binary_extensions},
             "max_file_size_enabled":self.project_config_max_file_size_enabled,
-            "max_file_size_bytes":self.project_config_max_file_size_bytes})
+            "max_file_size_bytes":self.project_config_max_file_size_bytes,
+            "entry_points":self.project_config_entry_points,
+            "pinned_context":self.project_config_pinned_context})
     }
 
     pub(super) fn remember_draft_submission(&mut self, request_id: u64, payload: &Value) {
@@ -980,6 +991,8 @@ impl Desktop {
         };
         self.project_config_exclude_paths = lines("exclude_paths");
         self.project_config_force_include_paths = lines("force_include_paths");
+        self.project_config_entry_points = lines("entry_points");
+        self.project_config_pinned_context = lines("pinned_context");
         self.project_config_text_extensions = lines("custom_extensions");
         self.project_config_binary_extensions = lines("binary_extensions");
         if let Some(max_file_size_bytes) = observed
@@ -1107,6 +1120,8 @@ impl Desktop {
                     &self.project_config_binary_extensions,
                     self.project_config_max_file_size_enabled,
                     self.project_config_max_file_size_bytes,
+                    &self.project_config_entry_points,
+                    &self.project_config_pinned_context,
                 )
                 .as_object()
                 .is_some_and(|patch| !patch.is_empty())

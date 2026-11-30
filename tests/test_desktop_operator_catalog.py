@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tools.desktop_operator import build_argv
+from tools.desktop_operator import build_argv, catalog
 
 
 def test_instruction_stage_all_agents_omits_irrelevant_repository_root(tmp_path) -> None:
@@ -81,3 +81,31 @@ def test_instruction_compression_uses_validated_staging_directory(tmp_path) -> N
     with pytest.raises(ValueError, match="existing directory"):
         build_argv({"name": "Review staged instructions", "root": str(tmp_path),
                     "fields": {"manifest": str(manifest), "staging-dir": str(new_stage)}})
+
+
+def test_catalog_exposes_integer_field_bounds() -> None:
+    operations = {operation["name"]: operation for operation in catalog()["operations"]}
+    regular_limit = next(field for field in operations["Knowledge query"]["fields"] if field["name"] == "limit")
+    handoff_limit = next(field for field in operations["Handoff preflight"]["fields"] if field["name"] == "limit")
+
+    assert (regular_limit["min"], regular_limit["max"]) == (1, 1000)
+    assert (handoff_limit["min"], handoff_limit["max"]) == (1, 64)
+
+
+def test_integer_operation_bounds_match_catalog(tmp_path) -> None:
+    import pytest
+
+    for name, values, valid in (
+        ("Knowledge query", ("1", "1000"), True),
+        ("Knowledge query", ("abc", "0", "1001"), False),
+        ("Handoff preflight", ("1", "64"), True),
+        ("Handoff preflight", ("abc", "0", "65"), False),
+    ):
+        for value in values:
+            request = {"name": name, "root": str(tmp_path), "fields": {"limit": value}}
+            if valid:
+                argv, _ = build_argv(request)
+                assert f"--limit={value}" in argv
+            else:
+                with pytest.raises(ValueError):
+                    build_argv(request)

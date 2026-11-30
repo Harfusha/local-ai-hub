@@ -82,7 +82,7 @@ fn workspace_inventory_state(snapshot: Option<&Value>) -> &'static str {
 }
 
 fn workspace_page_bounds(offset: usize, returned: usize, total: usize) -> (usize, usize) {
-    if returned == 0 || total == 0 {
+    if returned == 0 || total == 0 || offset >= total {
         (0, 0)
     } else {
         (offset + 1, (offset + returned).min(total))
@@ -120,12 +120,19 @@ impl Desktop {
                     let workspaces = data["workspaces"].as_array().unwrap();
                     let total = data["total"].as_u64().map(|value| value as usize);
                     if let Some(total) = total {
-                        let (first, last) = workspace_page_bounds(
-                            self.workspace_page_offset,
-                            workspaces.len(),
-                            total,
-                        );
-                        ui.label(format!("Showing {first}–{last} of {total} workspaces"));
+                        if total > 0 && self.workspace_page_offset >= total {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                "This page is beyond the current inventory. Use Previous to return.",
+                            );
+                        } else {
+                            let (first, last) = workspace_page_bounds(
+                                self.workspace_page_offset,
+                                workspaces.len(),
+                                total,
+                            );
+                            ui.label(format!("Showing {first}–{last} of {total} workspaces"));
+                        }
                     } else {
                         ui.label(format!(
                             "{} workspaces on this page; total unknown",
@@ -579,7 +586,7 @@ impl Desktop {
 mod tests {
     use super::{
         ollama_inventory_status, workspace_inventory_state, workspace_matches,
-        workspace_page_bounds, workspace_root_label, workspace_status, WORKSPACE_REVIEW_LABEL,
+        workspace_root_label, workspace_status, WORKSPACE_REVIEW_LABEL,
     };
     use serde_json::json;
 
@@ -642,14 +649,11 @@ mod tests {
     }
 
     #[test]
-    fn rag_workspace_page_bounds_cover_empty_and_last_pages() {
-        assert_eq!(workspace_page_bounds(0, 0, 0), (0, 0));
-        assert_eq!(workspace_page_bounds(200, 0, 250), (0, 0));
-        assert_eq!(workspace_page_bounds(200, 50, 250), (201, 250));
-    }
-
-    #[test]
     fn rag_workspace_review_label_discloses_page_scope() {
         assert_eq!(WORKSPACE_REVIEW_LABEL, "Review this page");
     }
 }
+
+#[cfg(test)]
+#[path = "models_paging_tests.rs"]
+mod paging_tests;

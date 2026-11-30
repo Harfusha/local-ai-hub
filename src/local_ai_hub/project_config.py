@@ -1073,7 +1073,10 @@ def patch_project_config(
             or (expected_revision != "missing" and not re.fullmatch(r"[0-9a-f]{64}", expected_revision))):
         raise ProjectConfigError("invalid_revision")
     if (not isinstance(patch, dict) or not patch
-            or set(patch) - {"exclude_paths", "force_include_paths", "model_profile", "skip_phases", "custom_extensions", "file_limits"}):
+            or set(patch) - {
+                "exclude_paths", "force_include_paths", "model_profile", "skip_phases",
+                "custom_extensions", "file_limits", "entry_points", "pinned_context",
+            }):
         raise ProjectConfigError("invalid_patch")
     try:
         project_root = Path(root).expanduser().resolve(strict=True)

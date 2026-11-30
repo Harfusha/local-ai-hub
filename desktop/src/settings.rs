@@ -108,6 +108,24 @@ pub struct Draft {
     revision: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WriteDisposition {
+    Applied,
+    Rejected,
+    NeedsReload,
+}
+
+pub(super) fn write_disposition(result: &Result<Value, String>) -> WriteDisposition {
+    match result {
+        Err(_) => WriteDisposition::NeedsReload,
+        Ok(value) if value["success"] == true => WriteDisposition::Applied,
+        Ok(value) if value["error_code"] == "revision_conflict" || value["retryable"] == true => {
+            WriteDisposition::NeedsReload
+        }
+        Ok(_) => WriteDisposition::Rejected,
+    }
+}
+
 impl Draft {
     pub fn from_response(response: &Value) -> Self {
         let mut original = Map::new();
@@ -442,5 +460,35 @@ mod tests {
             ["telemetry.mode"]
         );
         assert_eq!(draft.patch().len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod write_outcome_tests {
+    use super::{WriteDisposition, write_disposition};
+    use serde_json::json;
+
+    #[test]
+    fn settings_write_outcomes_preserve_retryable_drafts_and_fence_stale_revisions() {
+        assert_eq!(
+            write_disposition(&Ok(
+                json!({"success":false,"error_code":"validation_error","retryable":false})
+            )),
+            WriteDisposition::Rejected
+        );
+        assert_eq!(
+            write_disposition(&Ok(
+                json!({"success":false,"error_code":"revision_conflict","retryable":true})
+            )),
+            WriteDisposition::NeedsReload
+        );
+        assert_eq!(
+            write_disposition(&Err("transport outcome unknown".into())),
+            WriteDisposition::NeedsReload
+        );
+        assert_eq!(
+            write_disposition(&Ok(json!({"success":true,"restart_required":true}))),
+            WriteDisposition::Applied
+        );
     }
 }

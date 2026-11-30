@@ -712,11 +712,13 @@ class HttpGetMixin:
                     trace_min_duration = int((query.get("min_duration_ms") or [0])[0])
                     trace_action = str((query.get("action") or [""])[0])
                     trace_request_id = str((query.get("request_id") or [""])[0]).strip()
+                    trace_query = str((query.get("query") or [""])[0]).strip()
                     if (not 0 <= trace_min_duration <= 86_400_000 or len(trace_action) > 64
-                            or len(trace_request_id) > 160 or "\x00" in trace_request_id):
+                            or len(trace_request_id) > 160 or "\x00" in trace_request_id
+                            or len(trace_query) > 160 or "\x00" in trace_query):
                         raise ValueError("trace filter outside allowed bounds")
                 except (TypeError, ValueError, OverflowError):
-                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000, action of at most 64 characters, and request_id of at most 160 characters", "terminal": True, "retryable": False}); return
+                    self._send(400, {"success": False, "error": "trace filters require min_duration_ms=0..86400000, action of at most 64 characters, and request_id/query of at most 160 characters", "terminal": True, "retryable": False}); return
                 result = services_module.APP.debug_traces.list(
                     request_id=trace_request_id,
                     kind=str((query.get("kind") or [""])[0]),
@@ -725,6 +727,7 @@ class HttpGetMixin:
                     model=str((query.get("model") or [""])[0]),
                     action=trace_action.strip(),
                     min_duration_ms=trace_min_duration,
+                    query=trace_query,
                     limit=services_module._query_int(query, "limit", 50),
                     offset=services_module._query_int(query, "offset", 0),
                 )
@@ -935,6 +938,8 @@ class HttpGetMixin:
                             "skip_phases": list(settings.skip_phases),
                             "commands": {k: (list(v.argv) if hasattr(v, "argv") else str(v)) for k, v in settings.commands.items()},
                             "max_file_size_bytes": settings.max_file_size_bytes,
+                            "entry_points": list(settings.entry_points),
+                            "pinned_context": list(settings.pinned_context),
                             "model_profile": getattr(settings, "model_profile", None),
                             "system_prompt_prefix": getattr(settings, "system_prompt_prefix", None),
                         }

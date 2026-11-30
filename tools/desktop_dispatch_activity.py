@@ -70,11 +70,16 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
     if op == "trace_page":
         offset = args.get("offset", 0)
         minimum = args.get("min_duration_ms", 0)
+        query = args.get("query", "")
         if type(offset) is not int or not 0 <= offset <= (1 << 31) - 1:
             raise ValueError("Invalid trace offset")
         if type(minimum) is not int or not 0 <= minimum <= 86400000:
             raise ValueError("Invalid trace duration")
+        if not isinstance(query, str) or len(query) > 160 or "\x00" in query:
+            raise ValueError("Invalid trace query")
         params: dict[str, Any] = {"limit": 100, "offset": offset, "min_duration_ms": minimum}
+        if query.strip():
+            params["query"] = query.strip()
         for key in ("kind", "state", "agent", "model", "action", "request_id"):
             value = args.get(key, "")
             max_length = 64 if key == "action" else 160 if key == "request_id" else 200

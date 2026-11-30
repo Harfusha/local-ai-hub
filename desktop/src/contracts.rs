@@ -80,6 +80,8 @@ pub(super) fn project_config_update_patch(
     binary_extensions: &str,
     max_file_size_enabled: bool,
     max_file_size_bytes: u64,
+    entry_points: &str,
+    pinned_context: &str,
 ) -> Value {
     let mut patch = serde_json::Map::new();
     let excludes = project_config_lines(exclude_paths);
@@ -128,6 +130,14 @@ pub(super) fn project_config_update_patch(
         );
     } else if !max_file_size_enabled && saved_max_file_size.is_some() {
         patch.insert("file_limits".into(), json!({"max_file_size_bytes":null}));
+    }
+    let entry_points = project_config_lines(entry_points);
+    if baseline["entry_points"] != json!(entry_points) {
+        patch.insert("entry_points".into(), json!(entry_points));
+    }
+    let pinned_context = project_config_lines(pinned_context);
+    if baseline["pinned_context"] != json!(pinned_context) {
+        patch.insert("pinned_context".into(), json!(pinned_context));
     }
     Value::Object(patch)
 }

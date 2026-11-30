@@ -843,9 +843,12 @@ pub fn request_matches(item: &Value, status: &str, action: &str) -> bool {
     if !action.is_empty() && item["action"].as_str() != Some(action) {
         return false;
     }
+    let outcome_unknown = item["error_type"] == "outcome_unknown";
     let code = item["status_code"].as_u64();
     match status {
-        "failed" => item["success"].as_bool() == Some(false) || code.is_some_and(|n| n >= 400),
+        "failed" => !outcome_unknown
+            && (item["success"].as_bool() == Some(false) || code.is_some_and(|n| n >= 400)),
+        "outcome_unknown" => outcome_unknown,
         "2xx" => code.is_some_and(|n| (200..300).contains(&n)),
         "4xx" => code.is_some_and(|n| (400..500).contains(&n)),
         "5xx" => code.is_some_and(|n| (500..600).contains(&n)),
@@ -856,8 +859,11 @@ pub fn request_matches(item: &Value, status: &str, action: &str) -> bool {
 pub fn request_outcome(item: &Value) -> String {
     let code = item["status_code"].as_u64();
     let success = item["success"].as_bool();
-    let failed = success == Some(false) || code.is_some_and(|status| status >= 400);
-    let label = if failed {
+    let outcome_unknown = item["error_type"] == "outcome_unknown";
+    let failed = !outcome_unknown && (success == Some(false) || code.is_some_and(|status| status >= 400));
+    let label = if outcome_unknown {
+        "Outcome unknown"
+    } else if failed {
         "Failed"
     } else if success == Some(true) {
         "Succeeded"

@@ -24,6 +24,51 @@ fn catalog_has_operation(catalog: &[Value], name: &str) -> bool {
         .any(|operation| operation["name"].as_str() == Some(name))
 }
 
+fn approved_operation_fields_complete(operation: &Value, values: &BTreeMap<String, Value>) -> bool {
+    operation
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .all(|field| {
+            let required = field["required"] == true;
+            let Some(name) = field["name"].as_str() else {
+                return !required;
+            };
+            let value = values.get(name);
+            if field["kind"] == "integer" {
+                let Some(value) = value else {
+                    return !required;
+                };
+                let Some(value) = value.as_str() else {
+                    return false;
+                };
+                if value.is_empty() {
+                    return !required || field["allow_empty"] == true;
+                }
+                let Ok(value) = value.trim().parse::<i64>() else {
+                    return false;
+                };
+                return field["min"].as_i64().map_or(true, |min| value >= min)
+                    && field["max"].as_i64().map_or(true, |max| value <= max);
+            }
+            if !required {
+                return true;
+            }
+            let Some(value) = value else {
+                return false;
+            };
+            if field["allow_empty"] == true {
+                return value.is_string();
+            }
+            if field["kind"] == "bool" {
+                value.is_boolean()
+            } else {
+                value.as_str().is_some_and(|value| !value.trim().is_empty())
+            }
+        })
+}
+
 fn command_metrics(snapshot: &Value) -> Vec<(&'static str, String)> {
     let Some(stats) = snapshot.get("commands").and_then(Value::as_object) else {
         return Vec::new();
@@ -144,11 +189,7 @@ impl Desktop {
             if catalog_has_operation(&self.operator_catalog, "Supervisor status")
                 && ui.button("Read supervisor status").clicked()
             {
-                self.run_operator_operation(
-                    ctx,
-                    "Supervisor status",
-                    Value::Object(Default::default()),
-                );
+                self.run_operator_operation(ctx, "Supervisor status", Value::Object(Default::default()));
             }
             let snapshot = self
                 .snapshot
@@ -362,7 +403,13 @@ impl Desktop {
             }
         }
         let fields = approved_operation_fields(operation, &self.operator_values);
-        let enabled = !self.operation_conflicts("mutation")
+        let required_fields_complete =
+            approved_operation_fields_complete(operation, &self.operator_values);
+        if !required_fields_complete {
+            ui.label("Fill in the required fields before running this operation.");
+        }
+        let enabled = required_fields_complete
+            && !self.operation_conflicts("mutation")
             && (!required_root || !self.repo.trim().is_empty());
         if ui
             .add_enabled(enabled, egui::Button::new("Run approved action"))
@@ -377,8 +424,9 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        approved_operation_fields, catalog_has_operation, command_active_rows,
-        command_blocked_reasons, command_metrics, command_recent_rows, path_picker_label,
+        approved_operation_fields, approved_operation_fields_complete, catalog_has_operation,
+        command_active_rows, command_blocked_reasons, command_metrics, command_recent_rows,
+        path_picker_label,
     };
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -448,6 +496,47 @@ mod tests {
             approved_operation_fields(&operation, &values),
             json!({"client": "codex"})
         );
+    }
+
+    #[test]
+    fn approved_action_requires_catalog_required_fields_but_respects_allow_empty() {
+        let operation = json!({"fields": [
+            {"name": "task-id", "required": true},
+            {"name": "expected-revision", "required": true, "allow_empty": true},
+            {"name": "optional", "required": false}
+        ]});
+        let mut values = BTreeMap::from([
+            ("task-id".to_owned(), json!("task-1")),
+            ("expected-revision".to_owned(), json!("")),
+        ]);
+        assert!(approved_operation_fields_complete(&operation, &values));
+        values.insert("task-id".to_owned(), json!("   "));
+        assert!(!approved_operation_fields_complete(&operation, &values));
+        values.remove("task-id");
+        assert!(!approved_operation_fields_complete(&operation, &values));
+    }
+
+    #[test]
+    fn approved_action_validates_integer_fields_with_catalog_bounds() {
+        let operation = json!({"name": "Knowledge query", "fields": [
+            {"name": "limit", "kind": "integer", "required": false, "min": 1, "max": 1000}
+        ]});
+        let mut values = BTreeMap::from([("limit".to_owned(), json!("1"))]);
+        assert!(approved_operation_fields_complete(&operation, &values));
+        values.insert("limit".to_owned(), json!("1000"));
+        assert!(approved_operation_fields_complete(&operation, &values));
+        values.insert("limit".to_owned(), json!("abc"));
+        assert!(!approved_operation_fields_complete(&operation, &values));
+        values.insert("limit".to_owned(), json!("1001"));
+        assert!(!approved_operation_fields_complete(&operation, &values));
+
+        let handoff = json!({"name": "Handoff preflight", "fields": [
+            {"name": "limit", "kind": "integer", "required": true, "min": 1, "max": 64}
+        ]});
+        values.insert("limit".to_owned(), json!("64"));
+        assert!(approved_operation_fields_complete(&handoff, &values));
+        values.insert("limit".to_owned(), json!("65"));
+        assert!(!approved_operation_fields_complete(&handoff, &values));
     }
 
     #[test]

@@ -1278,3 +1278,11 @@ do not establish full integration success; fresh CI must assess the published
 follow-up. Historical behavioral parity, physical Windows/macOS and screen-reader
 acceptance, installed-service/GPU/performance evidence and signed/notarized
 release installation remain open. The PR remains a draft.
+
+## Focused parity repairs — 2026-11-30
+
+- Project configuration now exposes validated `entry_points` and `pinned_context` through the canonical read API and typed desktop editor. Writes keep the existing revision confirmation, preserve TOML comments, and reject absolute, traversal and glob paths.
+- Approved command fields carry integer bounds in the canonical catalog; the bridge and desktop form enforce required fields and catalog bounds. Request history distinguishes unknown outcomes from failed responses. Knowledge choices with duplicate labels no longer expose internal IDs. RAG workspace paging reports a stale offset safely when the inventory shrinks.
+- Trace search now filters the retained metadata set before count and paging, while preserving request and other filters. It searches metadata/project labels, not stored request bodies. Settings validation rejection keeps the draft and its revision for correction; revision conflict or unknown transport outcome keeps edits but fences the stale revision; success follows existing cleanup.
+- Focused verification on this working candidate: 335 Python tests across five explicitly selected modules passed; seven targeted Rust regressions passed. Scoped full-suite verification remains deferred until implementation closes. Interactive Settings, global trace-search performance, OS screen-reader, physical Windows/macOS, and installed/signed release acceptance remain unverified.
+- Workflows `46437159861` (CI) and `46437159687` (Native desktop) are for the earlier pushed commit `f8ef494b`, not these working-tree changes. They were in progress at the latest check; fresh exact-candidate CI is required after publishing this batch.

@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Remote PR head 17a2e327 has Native desktop CI passing; main CI is still in progress. Current local project-config, RAG paging/root mapping, trace-redaction and approved-operation slices pass focused checks. Broader historical parity, full suite, current-head CI, physical Windows/macOS accessibility/performance and signed release acceptance remain open.",
+      "blocker": "The focused candidate changes now pass 335 explicitly selected Python tests and 7 targeted Rust tests. Semantic review is still running. Exact-head CI for f8ef494b was in progress at the last check and does not cover these unpushed working-tree changes. Remaining workflow parity and physical platform/release evidence are open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -101,7 +101,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Review the combined diff and exact remote/PR state, preserve the local Agent OS artifact, commit and push the verified bounded changes to the draft feature branch, then continue remaining historical UI/CLI, lifecycle, security, performance, packaging and documentation gaps. Run full suites only after all implementation is complete; merge only after final exact-head CI and required release/runtime evidence.",
+      "next_action": "Finish exact-diff review and scoped formatting checks, then commit and push this verified parity batch to feat/native-desktop-hub. Continue remaining source-level rows from the 35-section goal; defer full suites until implementation closes, then run full suites and candidate-bound CI. Do not promote or merge while required behavior or external evidence remains open.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

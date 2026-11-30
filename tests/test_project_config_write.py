@@ -17,6 +17,8 @@ def test_project_config_patch_preserves_other_fields_and_returns_new_revision(tm
     original = (
         '# project defaults\nmodel_profile = "balanced" # selected locally\n'
         'skip_phases = [] # selected locally\n'
+        'entry_points = ["src/main.py"] # entry point note\n'
+        'pinned_context = ["docs/start.md"] # pinned note\n'
         'exclude_paths = [\n  # generated paths\n  "build",\n]\n'
         '# explicit verification command\n[commands.test]\n'
         'argv = ["python", "-m", "pytest"]\n'
@@ -27,13 +29,21 @@ def test_project_config_patch_preserves_other_fields_and_returns_new_revision(tm
     result = patch_project_config(
         tmp_path,
         expected_revision=hashlib.sha256(raw).hexdigest(),
-        patch={"model_profile": "high", "exclude_paths": ["build"], "skip_phases": ["rag"]},
+        patch={
+            "model_profile": "high",
+            "exclude_paths": ["build"],
+            "skip_phases": ["rag"],
+            "entry_points": ["src/entry.py"],
+            "pinned_context": ["docs/guide.md"],
+        },
     )
 
     assert result["success"] is True
     assert result["revision"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert resolve_project_config(tmp_path).settings.model_profile == "high"
     assert resolve_project_config(tmp_path).settings.skip_phases == ("rag",)
+    assert resolve_project_config(tmp_path).settings.entry_points == ("src/entry.py",)
+    assert resolve_project_config(tmp_path).settings.pinned_context == ("docs/guide.md",)
     assert resolve_project_config(tmp_path).settings.exclude_paths == ("build",)
     assert resolve_project_config(tmp_path).settings.commands["test"].argv == (
         "python", "-m", "pytest"
@@ -41,6 +51,8 @@ def test_project_config_patch_preserves_other_fields_and_returns_new_revision(tm
     updated = path.read_text(encoding="utf-8")
     assert "# project defaults" in updated
     assert "# selected locally" in updated
+    assert "# entry point note" in updated
+    assert "# pinned note" in updated
     assert "skip_phases = [\"rag\"]" in updated
     assert "# generated paths" in updated
     assert "# explicit verification command" in updated
@@ -145,6 +157,9 @@ def test_project_config_patch_rejects_executable_fields_and_invalid_settings(tmp
         {"commands": {"test": ["powershell", "-Command", "..." ]}},
         {"exclude_paths": ["../outside"]},
         {"skip_phases": ["unknown"]},
+        {"entry_points": ["../outside.py"]},
+        {"pinned_context": ["C:/private.md"]},
+        {"pinned_context": ["docs/*.md"]},
     ):
         with pytest.raises(ProjectConfigError):
             patch_project_config(tmp_path, expected_revision="missing", patch=patch)

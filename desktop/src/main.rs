@@ -351,6 +351,8 @@ struct Desktop {
     project_config_binary_extensions: String,
     project_config_max_file_size_enabled: bool,
     project_config_max_file_size_bytes: u64,
+    project_config_entry_points: String,
+    project_config_pinned_context: String,
     project_status_filter: String,
     project_sort: String,
     project_group_worktrees: bool,
@@ -585,6 +587,8 @@ impl Desktop {
             project_config_binary_extensions: String::new(),
             project_config_max_file_size_enabled: false,
             project_config_max_file_size_bytes: 1_048_576,
+            project_config_entry_points: String::new(),
+            project_config_pinned_context: String::new(),
             project_status_filter: "all".into(),
             project_sort: "priority".into(),
             project_group_worktrees: true,
@@ -1223,7 +1227,14 @@ impl Desktop {
             self.status = retained_result_status(&done.label, outcome, true);
             return;
         }
-        if !done.probe {
+        let settings_write = matches!(
+            done.label.as_str(),
+            "Save settings" | "Reset configuration overrides"
+        );
+        let settings_outcome = settings_write.then(|| settings::write_disposition(&done.result));
+        if !done.probe
+            && (!settings_write || settings_outcome == Some(settings::WriteDisposition::Applied))
+        {
             self.finish_draft_submission(
                 operation.request_id,
                 done.result.as_ref().unwrap_or(&json!({"success":false})),
@@ -1402,7 +1413,10 @@ impl Desktop {
                         settings::Draft::from_response(&value),
                     );
                 }
-                if done.label == "Save settings" || done.label == "Reset configuration overrides" {
+                if matches!(
+                    settings_outcome,
+                    Some(settings::WriteDisposition::Applied | settings::WriteDisposition::NeedsReload)
+                ) {
                     self.settings_draft.invalidate();
                 }
                 if matches!(done.label.as_str(), "Run events" | "Trace index") {
@@ -1578,6 +1592,8 @@ impl Desktop {
         self.project_config_binary_extensions.clear();
         self.project_config_max_file_size_enabled = false;
         self.project_config_max_file_size_bytes = 1_048_576;
+        self.project_config_entry_points.clear();
+        self.project_config_pinned_context.clear();
         self.clear_response();
         self.pending = None;
         self.entity.clear();
@@ -2048,7 +2064,7 @@ impl Desktop {
             }
             "Trace index" => request(
                 "trace_page",
-                json!({"offset": self.trace_offset, "kind": self.trace_kind, "state": self.trace_state, "action": self.trace_action, "request_id": self.trace_request_id, "min_duration_ms": self.trace_min_ms}),
+                json!({"offset": self.trace_offset, "kind": self.trace_kind, "state": self.trace_state, "action": self.trace_action, "request_id": self.trace_request_id, "min_duration_ms": self.trace_min_ms, "query": self.trace_query}),
             ),
             "Tasks" | "Run history" => request(
                 "task_page",
@@ -2150,6 +2166,8 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod request_history_tests;
 #[cfg(test)]
 mod bounded_adapter_tests {
     use super::*;

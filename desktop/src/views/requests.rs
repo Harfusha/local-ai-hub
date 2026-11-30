@@ -1,5 +1,7 @@
 use super::super::*;
 
+const TRACE_SEARCH_SCOPE_NOTICE: &str = "Trace search filters the full retained set before paging. Results still honor the selected request ID and other filters.";
+
 fn endpoint_latency_ms(value: &Value) -> String {
     value
         .as_f64()
@@ -782,10 +784,21 @@ impl Desktop {
             ui.small("HTTP request history is global retained telemetry; the selected repository does not filter these rows.");
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_label("Request status")
-                    .selected_text(&self.request_status)
+                    .selected_text(match self.request_status.as_str() {
+                        "outcome_unknown" => "Outcome unknown",
+                        status => status,
+                    })
                     .show_ui(ui, |ui| {
-                        for status in ["all", "failed", "2xx", "4xx", "5xx"] {
-                            ui.selectable_value(&mut self.request_status, status.into(), status);
+                        for status in ["all", "failed", "outcome_unknown", "2xx", "4xx", "5xx"] {
+                            ui.selectable_value(
+                                &mut self.request_status,
+                                status.into(),
+                                if status == "outcome_unknown" {
+                                    "Outcome unknown"
+                                } else {
+                                    status
+                                },
+                            );
                         }
                     });
                 let label = ui.label("Exact action");
@@ -894,7 +907,7 @@ impl Desktop {
             }
         }
         if self.current() == "Trace index" {
-            ui.small("Trace search uses global retained traces. Request ID links narrow results to the selected request.");
+            ui.small(TRACE_SEARCH_SCOPE_NOTICE);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Kind");
                 egui::ComboBox::from_label("Trace kind")
@@ -944,7 +957,7 @@ impl Desktop {
                 ui.label("Minimum ms");
                 ui.add(egui::DragValue::new(&mut self.trace_min_ms).range(0..=86400000));
                 let label = ui.label("Search");
-                ui.text_edit_singleline(&mut self.trace_query)
+                ui.add(egui::TextEdit::singleline(&mut self.trace_query).char_limit(160))
                     .labelled_by(label.id);
                 egui::ComboBox::from_label("Trace sort")
                     .selected_text(match self.trace_sort.as_str() {
@@ -1052,6 +1065,10 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "requests_search_tests.rs"]
+mod search_tests;
 
 #[cfg(test)]
 mod task_link_tests {

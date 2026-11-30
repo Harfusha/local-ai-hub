@@ -66,6 +66,12 @@ impl Desktop {
                     )
                     .labelled_by(label.id);
                 }
+                let label = ui.label("Entry points, one repository-relative path per line");
+                ui.text_edit_multiline(&mut self.project_config_entry_points)
+                    .labelled_by(label.id);
+                let label = ui.label("Pinned context paths, one repository-relative path per line");
+                ui.text_edit_multiline(&mut self.project_config_pinned_context)
+                    .labelled_by(label.id);
                 let patch = project_config_update_patch(
                     &baseline,
                     &self.project_config_exclude_paths,
@@ -76,6 +82,8 @@ impl Desktop {
                     &self.project_config_binary_extensions,
                     self.project_config_max_file_size_enabled,
                     self.project_config_max_file_size_bytes,
+                    &self.project_config_entry_points,
+                    &self.project_config_pinned_context,
                 );
                 if ui
                     .add_enabled(
