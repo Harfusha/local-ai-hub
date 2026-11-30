@@ -7,29 +7,43 @@ maintained through the Local AI Hub planner API.
 
 ## Current verified workspace baseline
 
-The workspace redesign is published in PR #10 through source commit
-`8a6594a4e58fea74832ee9d24e2213eeafa380f2`; the CI follow-up through
-`e1baacd74114d71b6a93e127004afe1d885f06c6` adds native macOS minimization and
-corrects the static/contract checks and Windows runner graphics environment.
+The workspace redesign and its first CI corrections are published in PR #10
+through `eb06aaee0d78a86acde6ea8cbf709e6b1b9f5154`. This revision adds the
+subsequent handoff, refresh and bounded-response corrections described below.
 The detailed [workspace evidence](#workspace-ux-and-local-acceptance--2026-11-29)
 records 370 passing focused Python tests with one existing opt-in skip, the
 additional bounded regression cohorts, and actual Linux native-window
-interaction. The follow-up Rust suite passes 218 tests. This supersedes the earlier statements that
-the work was unpushed or that Linux foreground interaction was unavailable.
+interaction. The latest local Rust suite passes 226 tests, including real egui
+input/render regressions for deferred refresh, simultaneous handoff panels and
+unambiguous selection of identically named records.
 
-The final guided Knowledge layout was also inspected against the real isolated
-Hub: its four sections, readable scoped task choices, selected task state,
-preview entry point and scrollable handoff forms were visible and usable.
-Publication/resumption of a handoff was not exercised in that visual session.
+Actual Linux native-window acceptance now also covers selecting a task,
+reviewing and publishing a handoff, loading it from the shared inventory,
+reviewing and creating a new local task, and reading that task back through the
+Hub. The final result visibly reports the goal and current task state. Both
+handoff panels render together without duplicate widget identifiers. These
+checks supplement the earlier plan edit/save/refresh and scoped draft checks.
 
-Candidate [native CI](https://github.com/Harfusha/local-ai-hub/actions/runs/46323938185)
-and [main CI](https://github.com/Harfusha/local-ai-hub/actions/runs/46323938156)
-provide the platform evidence for that candidate. Its four bridge jobs passed;
-Windows OpenGL startup and both macOS minimize checks failed. The initial main-CI
-lint and surface-audit/route-registry failures are corrected in the follow-up
-and pass locally. These local corrections are not passing platform receipts.
-The latest PR check list identifies subsequent candidates. Earlier
-snapshots below are retained as historical evidence, not current status.
+At candidate `eb06aae`, [native CI](https://github.com/Harfusha/local-ai-hub/actions/runs/46325832564)
+passed all four bridge jobs, the Rust dependency audit, and the complete Windows
+and macOS ARM native-window jobs. Each of those two platform jobs verified six
+visible, focused and minimized windows plus three online F5 refreshes and Hub
+survival after desktop exit. Windows uses the explicitly documented software
+renderer; this is not physical GPU evidence. The Intel macOS job was still
+running at the first collection and subsequently failed on repeated F5 during
+its final online sample. Its five completed samples had verified actual
+Command+M minimization; two had also verified online refresh and Hub survival.
+
+The Linux and Intel macOS online active phases exposed a dropped refresh while
+the identical read was still running; the current revision retains one
+scope-bound follow-up and does not change the smoke assertion. Its [main CI](https://github.com/Harfusha/local-ai-hub/actions/runs/46325832685)
+passed lint, typing, platform smoke and fast contracts, then exposed three
+critical-cohort regressions. The bounded context/accounting/isolation follow-up
+passes 57 tests locally. Handoff ancestry through two actual HTTP/CLI cycles and
+its adjacent regression cohort pass 40 tests. Complete current-head integration
+and Linux/Intel macOS native
+receipts remain required. The latest PR check list identifies subsequent
+candidates. Earlier snapshots below are historical evidence, not current status.
 
 ## Historical local implementation snapshot — 2026-11-29 (code at `ef9c4b8b`)
 
@@ -172,6 +186,8 @@ The candidate builds successfully and targeted native tests cover appearance per
 |---|---|---|
 | First launch with no selected repository; online/offline/unknown Hub | Online Linux entry screen visually verified; offline/unknown logic tested | Actual release window showed project onboarding and unavailable metrics without invented zeroes; complete offline first-run interaction remains open |
 | Home → Projects → Work; preserve per-view filters and selections | Core Linux navigation and task-draft return verified | Native project picker and command search were used; a changed plan-task title survived navigation to Plans and back, saved through the real bridge, and remained after F5; complete filter/selection matrix remains open |
+| Knowledge → task handoff → reviewed publication → resume → read back task | Core Linux native journey verified | Real Hub publication and task creation returned confirmed outcomes; checking the created task showed its goal and current state. Both panels render without duplicate widget IDs. The latest window verified distinct labels for same-title tasks and a resumed task's preview updating its original handoff at the reviewed revision. Two complete HTTP/CLI cycles separately verified saved ancestry and revision continuity |
+| F5 while the same view read is still running | Native repeated refresh completed; scheduling regression tested | Real F5 input returned a fresh Overview response. Focused egui-event tests prove one coalesced follow-up after the matching read, no parallel duplicate, and cancellation on context change, mutation, failure or unknown result. Full subsequent Linux and Intel macOS CI smoke remains required |
 | Change repository while a request is active; no old-scope data displayed | Logic tested; UI NOT VERIFIED | `root_scope_change_discards_cached_view_payloads_and_fences_late_results`; no screenshot |
 | Distinct operations overlap; late result remains inspectable without IDs/raw JSON | Targeted tests passed; UI NOT VERIFIED | `ui_async_*` and `retained_result_tests`; no screenshot |
 | Light/Dark/System selection survives restart and follows system preference | Light/Dark visually verified; preference conversion tested | Both appearances inspected in a real Linux window; full restart/system-preference matrix remains open |
@@ -317,14 +333,14 @@ behavior/error evidence. The historical TypeScript templates now have a separate
 | `epScopeActive` | Aktivní (0) | Native Endpoint analytics scope selector includes `active`; route rendering and telemetry scope need interactive acceptance. |
 | `epScopeAll` | Všechny (0) | Native Endpoint analytics scope selector includes `all`; route rendering and telemetry scope need interactive acceptance. |
 | `epScopeUnused` | Nepoužité (0) | Native Endpoint analytics scope selector includes `unused`; route rendering and telemetry scope need interactive acceptance. |
-| `subtabCoordBoard` | Project Board (Kanban) | Native Coordination → **Plan board** shows bounded status columns, task selection and verified-completion progress. The native destination exists; interactive navigation remains unverified. |
+| `subtabCoordBoard` | Project Board (Kanban) | Native Work → **Plan board** shows bounded status columns, readable task cards and verified-completion progress. Actual Linux navigation, card selection, semantic details and edit entry were verified; both 800×500 and 1200×760 layouts were inspected. |
 | `subtabCoordSemaphores` | Resource Semaphores | Native Coordination → **Semaphores** provides exact name/owner/capacity fields and confirmed acquire/release; interactive navigation remains unverified. |
 | `subtabCoordPlanProgress` | Plan Progress | Native **Plan board** shows total, declared-done and verified-done counts with progress bar; no separate duplicate screen. Interactive acceptance remains unverified. |
 | `subtabCoordBriefing` | Session Briefing | Native Coordination → **Session briefing** loads repository-scoped board/plans/active-task summary and marks partial responses. Interactive navigation remains unverified. |
 | `coordNewPlanBtn` | + New Plan | Native Plans → **Create new plan or task** sends the exact repository root and asks confirmation before create. Real two-root create/read acceptance exists; interactive form remains unverified. |
-| `coordEditPlanBtn` | Edit Plan | Native Plans loads the exact plan/task revision before editing; save requires that revision and confirmation. Focused stale-revision and live acceptance checks exist; interactive conflict presentation remains unverified. |
-| `coordNewCardBtn` | + Add Task | Native Plans → **Add plan task** requires selected task ID and observed plan revision, then confirms exact create request. Backend and two-root HTTP/IPC acceptance cover operation; interactive response remains unverified. |
-| `coordRefreshBoardBtn` | ↻ Refresh Board | Native **Load / refresh** and F5 reload the selected root-scoped board with current plan filter. Interactive refresh remains unverified. |
+| `coordEditPlanBtn` | Edit Plan | Native Plans loads the exact plan/task revision before editing; save requires that revision and confirmation. Actual Linux task-title editing, draft retention across navigation, confirmed save and persisted title after refresh passed. Interactive conflict presentation remains unverified. |
+| `coordNewCardBtn` | + Add Task | Native Plans → **Add plan task** generates the internal task identity and uses the observed plan revision. Typed title, criteria, constraints, dependencies and specification references are reviewed before submission. Backend and two-root HTTP/IPC acceptance cover operation; complete interactive creation acceptance remains open. |
+| `coordRefreshBoardBtn` | ↻ Refresh Board | Native **Refresh** and F5 reload the selected root-scoped board with current plan filter. Actual Linux refresh retained the saved task title; the full filter combination matrix remains open. |
 | `coordCompactBtn` | ▤ Compact (On) | Native Plan board **Compact cards** defaults on; toggle narrows columns/cards, shortens titles and reduces vertical spacing. Focused Rust density test passes 1/1; clicking remains unverified. |
 | `coordAcquireSemBtn` | + Acquire Semaphore | Native Semaphores **Acquire** requires exact owner/name/capacity and explicit confirmation; bridge validates acquired lease. Focused bridge coverage exists; interactive outcome remains unverified. |
 | `coordRefreshSemBtn` | ↻ Refresh | Native **Load / refresh** and F5 reload semaphore inventory; interactive refresh remains unverified. |
@@ -997,3 +1013,56 @@ passed. Full-repository Pyflakes (`src tools`) and Ruff (`src tools tests`), YAM
 parsing and whitespace checks passed. New platform runtime and full integration
 results must come from the subsequent candidate's checks; previous failures or
 cancelled runs are not counted as passing evidence.
+
+## Final workflow and CI corrections — 2026-11-30
+
+Actual Linux interaction exposed duplicate egui IDs when export and resume
+results appeared together. Record, export and resume receipt/response panels
+now have separate stable identities; expansion stays independent across
+render order changes. Checking a newly created task explicitly reports its
+current goal and state. Same-title, same-status choices show a stable unique
+identity suffix in both the menu and selected field, with the full identity
+available on hover. Distinct titles remain uncluttered.
+
+A repeated export/resume cycle exposed a separate transport defect. The Hub's
+normal response projection removed the server-managed portable ancestry, so
+the CLI could not recognize an existing shared handoff. The projection now
+retains that exact ancestry alongside task scope while continuing to remove
+unrelated private state. Two complete resume/export/apply cycles through a real
+isolated HTTP server and actual hubctl subprocesses preserve one handoff file,
+its original identity, exact parent revisions and attempt lineage, user
+constraints and description. Resumed tasks stay planned with empty verification
+receipts. The fixed revalidation policy occurs once; repeated user constraints
+retain their order. A final native read-only preview showed the same original
+handoff and reviewed revision for the selected resumed task.
+
+Linux and Intel macOS CI exposed a refresh arriving before an identical read's
+worker had retired. One canonical read intent is now coalesced and dispatched
+after that matching read succeeds. Context changes, mutations, confirmation,
+failed or unknown outcomes cancel it. The exact scope, view, operation and
+payload are checked; writes are never queued or replayed by this mechanism.
+The existing native smoke and its 20-second F5 verification bound are unchanged.
+
+The main CI critical cohort at `eb06aae` reported 3 failures, 1,154 passes and
+6 skips. Corrections preserve the exact context recovery decision at a tiny
+MCP response budget, assert canonical request correlation with diagnostics
+disabled, and distinguish snapshot command timeouts from the subsequent Git
+identity probe. Negative scope errors retain their own terminal outcome.
+Actual envelope size, exact artifact/request identities, contiguous page
+offsets and complete recovered content are covered by the bounded regressions.
+
+| Final local gate | Result |
+| --- | --- |
+| Complete Rust desktop suite | 226 passed |
+| Rust formatting, all-target Clippy with warnings denied, locked offline release build | Passed |
+| Critical context, correlation, session isolation and rollback cohort | 57 passed |
+| Handoff, diagnostic projection and actual HTTP/CLI acceptance cohort | 40 passed |
+| Complete response-surface audit and HTTP route registry files | 153 passed |
+| Full-repository Ruff (`src tools tests`), Pyflakes (`src tools`), whitespace checks | Passed |
+
+The completed native run at `eb06aae` is retained as platform evidence: Windows
+and macOS ARM passed all six samples each; Intel macOS passed five before the
+last online F5 failure; Linux passed its offline sample before the online F5
+failure. All four bridge jobs and the Rust dependency audit passed. These
+results establish the Windows renderer and macOS minimize corrections, but
+do not substitute for fresh native or full integration checks on this revision.
