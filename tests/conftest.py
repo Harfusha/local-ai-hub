@@ -57,6 +57,19 @@ def mcp_diagnostics_enabled(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _restore_test_config_environment():
+    """CLI helpers may change process config; that must not affect the next test."""
+    previous = os.environ.get("LOCAL_AI_CONFIG")
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("LOCAL_AI_CONFIG", None)
+        else:
+            os.environ["LOCAL_AI_CONFIG"] = previous
+
+
+@pytest.fixture(autouse=True)
 def _close_test_owned_background_services():
     """Do not carry test-created observers, pools or Hub loops into later tests."""
     with ExitStack() as resources, pytest.MonkeyPatch.context() as patcher:

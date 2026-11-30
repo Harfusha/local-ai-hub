@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .http_event_cursor import encode_agent_event_cursor, parse_agent_event_cursor
 from .http_server_proxy import services_module
 
 
@@ -57,7 +58,7 @@ class HttpStreamMixin:
         prefixed_cursor = bool(stream_id and ":" in effective_last_event_id)
 
         if stream_id and effective_last_event_id:
-            parsed = services_module._parse_agent_event_cursor(effective_last_event_id)
+            parsed = parse_agent_event_cursor(effective_last_event_id)
             if parsed is not None:
                 parsed_stream, parsed_seq = parsed
                 if parsed_stream == stream_id:
@@ -189,7 +190,7 @@ class HttpStreamMixin:
                 if seq is None:
                     return ""
                 if prefixed_cursor and stream_id:
-                    return services_module._encode_agent_event_cursor(stream_id, seq)
+                    return encode_agent_event_cursor(stream_id, seq)
                 return str(seq)
 
             def capture_sse_chunk(chunk: bytes) -> None:

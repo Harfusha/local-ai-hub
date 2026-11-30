@@ -605,10 +605,9 @@ def _redact_config_secrets(config: dict[str, Any]) -> dict[str, Any]:
     if cached is not None and cached[0] == config_stamp:
         return json.loads(cached[1])
     view = _redact_config(config)
-    if "_config_path" in view:
-        view["_config_path"] = _safe_config_file_label(view["_config_path"])
-    if "_runtime_override_path" in view:
-        view["_runtime_override_path"] = _safe_config_file_label(view["_runtime_override_path"])
+    for key in ("_defaults_path", "_config_path", "_runtime_override_path"):
+        if key in view:
+            view[key] = _safe_config_file_label(view[key])
     _redact_config_secrets._cached = (config_stamp, json_dumps(view, default=str))
     return view
 

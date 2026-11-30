@@ -196,10 +196,17 @@ def test_sse_stream_replays_and_receives_live_events(tmp_path: Path):
         http_server.APP = orig_app
 
 
-def test_sse_stream_resumes_from_last_event_id_for_explicit_stream(tmp_path: Path):
+@pytest.mark.parametrize("stream_id, cursor, expected_event_id", [
+    ("task-1", "1", "2"),
+    ("task-1", "task-1:1", "task-1:2"),
+    ("task:one", "task%3Aone:1", "task%3Aone:2"),
+])
+def test_sse_stream_resumes_from_last_event_id_for_explicit_stream(
+    tmp_path: Path, stream_id, cursor, expected_event_id,
+):
     store = AgentStateStore(tmp_path / "agent_state.sqlite3")
-    store.append(AgentEvent.create("task-1", "task.created", {"step": 1}, "k1"))
-    store.append(AgentEvent.create("task-1", "task.updated", {"step": 2}, "k2"))
+    store.append(AgentEvent.create(stream_id, "task.created", {"step": 1}, "k1"))
+    store.append(AgentEvent.create(stream_id, "task.updated", {"step": 2}, "k2"))
 
     class DummyApp:
         agent_state = store
@@ -208,12 +215,12 @@ def test_sse_stream_resumes_from_last_event_id_for_explicit_stream(tmp_path: Pat
     http_server.APP = DummyApp()
     try:
         handler = DummyHandler(DummyApp())
-        handler.headers = {"Last-Event-ID": "1"}
-        handler._stream_agent_events(stream_id="task-1", after_seq=0, timeout=0.01)
+        handler.headers = {"Last-Event-ID": cursor}
+        handler._stream_agent_events(stream_id=stream_id, after_seq=0, timeout=0.01)
 
         output = handler.wfile.getvalue().decode("utf-8")
         assert "event: task.created" not in output
-        assert "event: task.updated" in output
+        assert f"id: {expected_event_id}\nevent: task.updated\n" in output
     finally:
         http_server.APP = orig_app
 

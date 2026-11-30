@@ -86,6 +86,27 @@ def test_pytest_collection_ignores_inherited_operator_gaming(tmp_path: Path) -> 
                 assert Path(mcp_server.CFG["server"]["state_dir"]).resolve() == _DEFAULT_STATE
                 assert mcp_server._operational_mode_rejection("run") is None
 
+            def test_cli_override_can_change_the_current_process_config(tmp_path, monkeypatch):
+                import sys
+                from tools import hubctl
+
+                explicit_config = tmp_path / "offline-cli.toml"
+                monkeypatch.setattr(hubctl, "status", lambda *_args: {"running": False})
+                monkeypatch.setattr(hubctl, "load_config", lambda _path: {})
+                monkeypatch.setattr(hubctl, "_activity_mode_request", lambda **_kwargs: {
+                    "success": False, "error": "offline",
+                })
+                monkeypatch.setattr(sys, "argv", [
+                    "hubctl.py", "status", "--config", str(explicit_config),
+                ])
+
+                assert hubctl.main() == 0
+                assert os.environ["LOCAL_AI_CONFIG"] == str(explicit_config)
+
+            def test_next_test_keeps_the_original_config_after_cli_override():
+                assert os.environ["LOCAL_AI_CONFIG"] == _DEFAULT["_config_path"]
+                assert load_config()["_config_path"] == _DEFAULT["_config_path"]
+
             def test_explicit_gaming_config_still_blocks(tmp_path, monkeypatch):
                 state_dir = tmp_path / "intentional-gaming-state"
                 config_path = tmp_path / "intentional-gaming.toml"
@@ -164,7 +185,7 @@ def test_pytest_collection_ignores_inherited_operator_gaming(tmp_path: Path) -> 
     assert operator_config.read_bytes() == operator_config_bytes
     assert operator_state_path.read_bytes() == operator_state_bytes
     assert result.returncode == 0, result.stdout + "\n" + result.stderr
-    assert "2 passed" in result.stdout
+    assert "4 passed" in result.stdout
 
 
 def test_test_result_cache_invalidation_and_guards(tmp_path: Path) -> None:

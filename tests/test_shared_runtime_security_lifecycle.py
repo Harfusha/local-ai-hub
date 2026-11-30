@@ -2040,6 +2040,8 @@ def test_config_route_reports_safe_setting_defaults_effective_values_and_sources
     }
     assert entries["telemetry.mode"]["source"] == "defaults"
     assert len(responses[0][1]["settings_provenance"]["revision"]) == 64
+    assert responses[0][1]["config"]["_defaults_path"] == "defaults.toml"
+    assert app.config["_defaults_path"] == str(defaults)
     assert str(tmp_path) not in str(responses[0][1])
 
 

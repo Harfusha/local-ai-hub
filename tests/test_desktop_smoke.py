@@ -84,8 +84,10 @@ def test_active_refresh_fails_when_hub_does_not_observe_refresh(monkeypatch):
 
 def test_resource_sample_reports_usage_and_verified_activity(monkeypatch):
     clock = [0.0]
-    monkeypatch.setattr(desktop_smoke.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(desktop_smoke.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(desktop_smoke, "time", SimpleNamespace(
+        monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+    ))
     monkeypatch.setitem(__import__("sys").modules, "psutil", SimpleNamespace(
         NoSuchProcess=type("NoSuchProcess", (Exception,), {}),
         AccessDenied=type("AccessDenied", (Exception,), {}),
@@ -171,7 +173,9 @@ def test_windows_focus_failure_reports_missing_foreground(monkeypatch):
     clock = iter((0.0, 0.0, 11.0))
     monkeypatch.setattr(desktop_smoke.sys, "platform", "win32")
     monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: user32, raising=False)
-    monkeypatch.setattr(desktop_smoke.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(desktop_smoke, "time", SimpleNamespace(
+        monotonic=lambda: next(clock), sleep=Mock(),
+    ))
 
     with pytest.raises(RuntimeError, match=r"foreground=0x0"):
         desktop_smoke.focus_window(SimpleNamespace(poll=lambda: None), 123)
