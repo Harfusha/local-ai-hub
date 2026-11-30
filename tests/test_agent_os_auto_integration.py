@@ -16,7 +16,25 @@ from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.agent_incidents import IncidentStore
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub import http_server
+
+
+def _bootstrap_shared_project(root: Path, project_id: str) -> None:
+    control = root / ".local-ai-hub"
+    control.mkdir(parents=True, exist_ok=True)
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Hub test"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "add", ".local-ai-hub/.gitignore"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "initialize shared project"], cwd=root, check=True, capture_output=True)
+    RepoKnowledgeStore(root).bootstrap(
+        project_id, mode="shared", owner="test", idempotency_key="bootstrap",
+        authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap canonical project"], cwd=root, check=True, capture_output=True)
 
 
 def _init_test_repo(root: Path) -> str:
@@ -51,11 +69,15 @@ def test_task_store_get_active_task_filtering(tmp_path: Path):
     repo_b = tmp_path / "repo_b"
     repo_a.mkdir()
     repo_b.mkdir()
+    project_a = "58b9aa48-8f5c-4b57-bda1-5ab613cf1e65"
+    _bootstrap_shared_project(repo_a, project_a)
+    _bootstrap_shared_project(repo_b, "b2b5f8b2-a7dc-46bf-bf97-3ef492c7c21e")
 
     # Empty initially
     assert task_store.get_active_task(repo_root=str(repo_a)) is None
 
     # Create task 1 for repo_a (status = PLANNED by default)
+<<<<<<< HEAD
     contract1 = GoalContract(
         goal="Task 1", acceptance_criteria=("pytest test_a.py passes",),
         slo_profile={"verified_execution": {"version": 1, "units": {
@@ -63,6 +85,10 @@ def test_task_store_get_active_task_filtering(tmp_path: Path):
         }}},
     )
     context1 = ScopeContext(repository_id="coordination-repo-a")
+=======
+    contract1 = GoalContract(goal="Task 1", acceptance_criteria=("pytest test_a.py passes",))
+    context1 = ScopeContext(repository_id=project_a)
+>>>>>>> codex/pr9-v4-snapshot
     task1 = task_store.create(contract1, context1, repo_root=str(repo_a))
 
     # Should find task1 for repo_a, but not repo_b
@@ -195,6 +221,7 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     state_dir.mkdir(parents=True, exist_ok=True)
     root = tmp_path / "repo"
     root.mkdir()
+<<<<<<< HEAD
     control = root / ".local-ai-hub"
     control.mkdir()
     (control / "project.json").write_text(json.dumps({
@@ -208,6 +235,9 @@ def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True)
     subprocess.run(["git", "add", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize project identity"], cwd=root, check=True)
+=======
+    _bootstrap_shared_project(root, "b8075df8-9f84-4a87-95d3-387a074be146")
+>>>>>>> codex/pr9-v4-snapshot
     cfg_path = tmp_path / "config.toml"
     # This scope contract does not need installed code-intelligence tools or models.
     # Keep its Hub instance independent of optional tools in the user's setup.

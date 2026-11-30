@@ -36,15 +36,12 @@ def _seed_durable_rows(db_path: Path, artifact_dir: Path):
     memories = MemoryStore(state)
     memory = memories.record(MemoryRecord.create(
         kind=MemoryKind.FACT,
-        scope=AgentScope.TASK,
-        scope_id=task.task_id,
+        scope=AgentScope.SESSION,
+        scope_id="migration-session",
         key="migration-marker",
         value="keep durable memory",
         source="test",
-        provenance={
-            "root": str(db_path.parent.resolve()),
-            "task_id": task.task_id,
-        },
+        provenance={},
     ), actor="test")
 
     artifacts = ArtifactStore(artifact_dir)
@@ -87,8 +84,7 @@ def test_current_agent_state_reopens_without_changing_durable_rows(tmp_path: Pat
     restored_memory = reopened_memory.get(
         memory.record_id,
         scope=memory.scope,
-        task_id=task.task_id,
-        root=str(db_path.parent.resolve()),
+        session_id="migration-session",
     )
     assert restored_memory is not None
     assert restored_memory.value == memory.value

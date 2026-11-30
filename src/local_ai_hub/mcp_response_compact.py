@@ -49,6 +49,16 @@ def _compact(
                 memory_projection["reused"] = True
                 if profile == "delta":
                     memory_projection["unchanged"] = True
+<<<<<<< HEAD
+=======
+                    if isinstance(value.get("task"), dict):
+                        memory_projection["task"] = services_module._task_private_state_projection(
+                            {"task": value["task"]}
+                        )["task"]
+                        memory_projection.setdefault(
+                            "task_id", memory_projection["task"].get("task_id")
+                        )
+>>>>>>> codex/pr9-v4-snapshot
         projected_memory = services_module.account_projection(value, memory_projection)
         services_module._restore_checkpoint_projection_fields(value, projected_memory)
         return services_module._normalize_task_memory_response(projected_memory)
@@ -413,6 +423,7 @@ def _compact(
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None
         marker = " […truncated…]"
 <<<<<<< HEAD
+<<<<<<< HEAD
         if isinstance(returned_text, str) and returned_text.endswith(marker):
 =======
         if (
@@ -421,6 +432,9 @@ def _compact(
             and returned_text.endswith(marker)
         ):
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        if isinstance(returned_text, str) and returned_text.endswith(marker):
+>>>>>>> codex/pr9-v4-snapshot
             returned_text = returned_text[:-len(marker)]
         if (
             not isinstance(compacted, dict)
@@ -432,11 +446,15 @@ def _compact(
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
             ) if key in raw_value}
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-snapshot
             compacted.update(text=exact_artifact_text[:max(1, requested // 16)],
                              next_offset=raw_value["offset"] + min(len(exact_artifact_text), max(1, requested // 16)), partial=True,
                              truncated=True, complete=False, has_more=True, budget_limited=True)
         else:
             compacted["text"] = returned_text
+<<<<<<< HEAD
             next_offset = raw_value["offset"] + len(returned_text)
             raw_next_offset = raw_value.get("next_offset")
             end_offset = raw_next_offset if type(raw_next_offset) is int else raw_value.get("total_chars")
@@ -461,6 +479,14 @@ def _compact(
             if compacted["next_offset"] is None and "has_more" in compacted:
                 compacted["has_more"] = False
 >>>>>>> origin/feat/native-desktop-hub
+=======
+            if raw_value.get("next_offset") is None:
+                compacted["next_offset"] = None
+            else:
+                compacted["next_offset"] = raw_value["offset"] + len(returned_text)
+            if type(raw_value.get("next_offset")) is int and compacted["next_offset"] < raw_value["next_offset"]:
+                compacted.update(partial=True, truncated=True, complete=False, has_more=True)
+>>>>>>> codex/pr9-v4-snapshot
     if source_slice and raw_value.get("success") is True and exact_source_text is not None:
         identity_fields = tuple(key for key in SOURCE_SLICE_FIELDS if key not in {"text", "line_end", "truncated", "complete", "next_offset"})
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None

@@ -581,14 +581,25 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
         '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
         encoding="utf-8",
     )
+    project_dir = root / ".local-ai-hub"
+    project_dir.mkdir()
+    (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (project_dir / "project.json").write_text(
+        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
+        encoding="utf-8",
+    )
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T08 test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t08-test@example.invalid"], cwd=root, check=True)
+<<<<<<< HEAD
 <<<<<<< HEAD
     subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
 =======
     subprocess.run(["git", "add", ".local-ai.toml", "test_smoke.py"], cwd=root, check=True)
 >>>>>>> origin/feat/verified-execution-engine
+=======
+    subprocess.run(["git", "add", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
+>>>>>>> codex/pr9-v4-snapshot
     subprocess.run(["git", "commit", "--quiet", "-m", "test project config"], cwd=root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
@@ -596,15 +607,67 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
     return root, revision
 
 
+def bootstrap_shared_task_project(root: Path) -> None:
+    project = root / ".local-ai-hub"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (project / "project.json").write_text(
+        '{"schema_version":1,"project_id":"41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb","mode":"shared"}\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, capture_output=True)
+
+
 def record_test_receipt(
     store: TaskStore,
     task: TaskState,
+<<<<<<< HEAD
 ) -> tuple[ArtifactStore, CommandBroker]:
     artifacts = ArtifactStore(store.state_store.db_path.parent / "artifacts")
     verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
     broker = CommandBroker(
         {"server": {"state_dir": str(store.state_store.db_path.parent / "command-broker")}, "commands": {"enabled": True}},
         artifacts=artifacts,
+=======
+    *,
+    criterion: str = "tests",
+    repository_revision: str = "rev-1",
+    mutation_generation: int = 0,
+    artifact_store: ArtifactStore | None = None,
+) -> ArtifactStore:
+    artifacts = artifact_store or ArtifactStore(store.state_store.db_path.parent / "artifacts")
+    command_id = f"cmd-{task.task_id}-{criterion}"
+    proof = {
+        "kind": "work_command_verification",
+        "passed": True,
+        "task_id": task.task_id,
+        "owner": task.owner,
+        "criterion": criterion,
+        "command_id": command_id,
+        "exit_code": 0,
+        "repository_revision": repository_revision,
+        "mutation_generation": mutation_generation,
+        "result": {"success": True, "exit_code": 0},
+    }
+    evidence_id = artifacts.put_json(proof, kind="command_verification")
+    VerificationStore(
+        store.state_store, task_store=store, artifact_store=artifacts
+    ).record(
+        VerificationReceipt.create(
+            task.task_id,
+            criterion,
+            evidence_id=evidence_id,
+            command_id=command_id,
+            owner=task.owner,
+            repository_revision=repository_revision,
+            mutation_generation=mutation_generation,
+            evidence_type="test",
+        )
+>>>>>>> codex/pr9-v4-snapshot
     )
     broker.set_task_store(store)
     broker.set_verification_store(verifier)
@@ -1079,6 +1142,7 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
         actor="agent",
         idempotency_key="verify-revision",
     )
+<<<<<<< HEAD
     artifacts, broker = record_test_receipt(store, task)
     from local_ai_hub.project_config import resolve_project_context
 
@@ -1096,6 +1160,57 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
 
     verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
     verifier.set_command_execution_record_lookup(broker.get_command_execution_record)
+=======
+    artifact_store = record_test_receipt(store, task, repository_revision=revision)
+    project_config = ModuleType("local_ai_hub.project_config")
+    project_config.ProjectSettings = SimpleNamespace
+    project_config.resolve_project_context = lambda root, state_dir: SimpleNamespace(
+        config_digest="trusted-project-config",
+        settings=SimpleNamespace(verification_rules={}, commands={})
+    )
+    monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
+
+    class ChangingVerifier(VerificationStore):
+        def __init__(self):
+            super().__init__(store.state_store, task_store=store, artifact_store=artifact_store)
+            self.calls = 0
+
+        def completion(
+            self,
+            task_id,
+            *,
+            current_revision,
+            current_mutation_generation,
+            verification_rules,
+            configured_criteria,
+            configured_commands,
+            project_config_digest,
+            configured_environment_sha256,
+            project_root,
+        ):
+            self.calls += 1
+            assert task_id == task.task_id
+            assert current_revision
+            assert verification_rules == {}
+            assert configured_criteria == ()
+            assert configured_commands == {}
+            assert project_root == repo_root
+            if self.calls == 1:
+                return super().completion(
+                    task_id,
+                    current_revision=current_revision,
+                    current_mutation_generation=current_mutation_generation,
+                    verification_rules=verification_rules,
+                    configured_criteria=configured_criteria,
+                    configured_commands=configured_commands,
+                    project_config_digest=project_config_digest,
+                    configured_environment_sha256=configured_environment_sha256,
+                    project_root=project_root,
+                )
+            return CompletionResult(task_id, False, (), ("tests",), (), ())
+
+    verifier = ChangingVerifier()
+>>>>>>> codex/pr9-v4-snapshot
     store.set_verification_store(verifier)
     with pytest.raises(CompletionGateError, match="criterion 'test' receipt"):
         store.complete(task.task_id, actor="release-agent", idempotency_key="complete")
@@ -1538,6 +1653,7 @@ def test_completed_uses_task_context_repo_root_without_worktree_checkpoint(
 ):
     repo_root = tmp_path / "repository"
     repo_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     context = ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-context-root")
     contract = replace(
         contract_with_criteria("tests"),
@@ -1605,6 +1721,7 @@ def test_checkpoint_rejects_client_change_to_nested_worktree_repo_root(
     foreign_root = tmp_path / "foreign"
     repo_root.mkdir()
     foreign_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     task = store.create(
         contract_with_criteria("tests"),
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="task-root-guard"),
@@ -1687,6 +1804,7 @@ def test_completed_forwards_project_rules_to_supported_verification_store(
 def test_expired_active_task_becomes_abandoned_with_checkpoint(store: TaskStore, tmp_path: Path):
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     trace_token = trace_context.set_context(agent="agent-a", request_id="reap-heartbeat", trace_id="reap-heartbeat")
     try:
         task = store.create(contract_with_criteria("tests"), task_context(), task_id="t-heartbeat", repo_root=str(repo_root))
@@ -1711,6 +1829,7 @@ def test_expired_active_task_becomes_abandoned_with_checkpoint(store: TaskStore,
 def test_resume_abandoned_task(store: TaskStore, tmp_path: Path):
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
+    bootstrap_shared_task_project(repo_root)
     trace_token = trace_context.set_context(agent="agent-a", request_id="resume-heartbeat", trace_id="resume-heartbeat")
     try:
         task = store.create(contract_with_criteria("tests"), task_context(), task_id="t-resume", repo_root=str(repo_root))
@@ -2341,6 +2460,7 @@ def test_commit_update_only_refreshes_search_index_when_indexed_fields_change(
 def test_projection_restore_recovers_exact_creation_state_without_appending_event(store: TaskStore, tmp_path: Path):
     root = tmp_path / "recoverable"
     root.mkdir()
+    bootstrap_shared_task_project(root)
     task = store.create(
         GoalContract(goal="Publish the quarterly forecast", acceptance_criteria=("forecast reviewed",)),
         ScopeContext(repository_id="recovery-project", task_id="task-recovery-created-only"),
@@ -2367,8 +2487,9 @@ def test_projection_restore_recovers_exact_creation_state_without_appending_even
 def test_projection_restore_skips_stream_with_mutation_after_creation(store: TaskStore, tmp_path: Path):
     root = tmp_path / "mutated"
     root.mkdir()
+    bootstrap_shared_task_project(root)
     task = store.create(
-        GoalContract(goal="Ship the approved onboarding flow"),
+        GoalContract(goal="Ship the approved onboarding flow", acceptance_criteria=("review passes",)),
         ScopeContext(repository_id="recovery-project", task_id="task-recovery-mutated"),
         task_id="task-recovery-mutated",
         repo_root=str(root),
@@ -2394,8 +2515,10 @@ def test_projection_restore_rejects_wrong_root_and_stale_preview(store: TaskStor
     other_root = tmp_path / "other"
     root.mkdir()
     other_root.mkdir()
+    bootstrap_shared_task_project(root)
+    bootstrap_shared_task_project(other_root)
     task = store.create(
-        GoalContract(goal="Reconcile customer billing records"),
+        GoalContract(goal="Reconcile customer billing records", acceptance_criteria=("records reconcile",)),
         ScopeContext(repository_id="recovery-project", task_id="task-recovery-owner"),
         task_id="task-recovery-owner",
         repo_root=str(root),
@@ -2423,13 +2546,15 @@ def test_batched_projection_recovery_is_root_scoped_and_per_record(store: TaskSt
     foreign_root = tmp_path / "batch-foreign"
     root.mkdir()
     foreign_root.mkdir()
+    bootstrap_shared_task_project(root)
+    bootstrap_shared_task_project(foreign_root)
     owned = store.create(
-        GoalContract(goal="Prepare the customer renewal plan"),
+        GoalContract(goal="Prepare the customer renewal plan", acceptance_criteria=("plan reviewed",)),
         ScopeContext(repository_id="batch-owner", task_id="task-batch-owned"),
         task_id="task-batch-owned", repo_root=str(root),
     )
     foreign = store.create(
-        GoalContract(goal="Prepare another customer's renewal plan"),
+        GoalContract(goal="Prepare another customer's renewal plan", acceptance_criteria=("plan reviewed",)),
         ScopeContext(repository_id="batch-foreign", task_id="task-batch-foreign"),
         task_id="task-batch-foreign", repo_root=str(foreign_root),
     )

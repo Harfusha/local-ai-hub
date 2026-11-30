@@ -15,6 +15,7 @@ from .agent_events import AgentEvent
 from .agent_identity import ScopeContext
 from .agent_task_models import (
     MAX_TASK_QUERY_SCAN_ROWS,
+    ConcurrentTaskUpdateError,
     GoalContract,
     TaskCheckpoint,
     TaskIdempotencyConflictError,
@@ -24,6 +25,10 @@ from .agent_task_models import (
     TaskWorktreeError,
     _canonical_repository_root,
     _task_matches_scope,
+<<<<<<< HEAD
+=======
+    _task_scope_root,
+>>>>>>> codex/pr9-v4-snapshot
 )
 from .json_utils import dumps as json_dumps
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
@@ -31,6 +36,19 @@ from .sqlite_support import connect_sqlite, retry_busy
 
 
 TaskStore = None
+
+
+def _shared_project_task_store(repo_root: str) -> Any:
+    from .repo_knowledge import RepoKnowledgeStore
+
+    project_dir = Path(repo_root) / ".local-ai-hub"
+    if not (project_dir / "project.json").is_file():
+        raise ValueError("A stable project identity must be bootstrapped before project task operations")
+    store = RepoKnowledgeStore(repo_root)
+    manifest, _ = store.manifest()
+    if manifest["mode"] != "shared":
+        raise ValueError("Project tasks require shared Git-backed Agent OS storage")
+    return store
 
 
 class TaskCoreMixin:
@@ -45,6 +63,7 @@ class TaskCoreMixin:
         """Publish the portable task contract before creating its local projection."""
         if not repo_root:
             return True
+<<<<<<< HEAD
         from .repo_knowledge import RepoKnowledgeStore
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import build_project_task_record
@@ -59,6 +78,12 @@ class TaskCoreMixin:
         manifest, _ = store.manifest()
         if manifest["mode"] != "shared":
             return None
+=======
+        from .repo_plan.schema_validation import RepoPlanConflictError
+        from .repo_project_tasks import build_project_task_record
+        store = _shared_project_task_store(repo_root)
+        manifest, _ = store.manifest()
+>>>>>>> codex/pr9-v4-snapshot
         task_payload: dict[str, Any] = {
             "task_id": state.task_id,
             "status": state.status.value,
@@ -87,7 +112,11 @@ class TaskCoreMixin:
                 and existing_payload.get("task_id") == state.task_id
                 and existing_payload.get("contract") == record["payload"]["contract"]
             ):
+<<<<<<< HEAD
                 return False
+=======
+                return False if existing_payload == record["payload"] else None
+>>>>>>> codex/pr9-v4-snapshot
             raise RepoPlanConflictError("Canonical project task already exists with different contents")
         result = store.save(
             record, expected_revision="", owner="agent-task-create",
@@ -110,7 +139,11 @@ class TaskCoreMixin:
                     and concurrent_payload.get("task_id") == state.task_id
                     and concurrent_payload.get("contract") == record["payload"]["contract"]
                 ):
+<<<<<<< HEAD
                     return False
+=======
+                    return False if concurrent_payload == record["payload"] else None
+>>>>>>> codex/pr9-v4-snapshot
             raise RepoPlanConflictError("Canonical project task publication was not confirmed")
         return True
 
@@ -162,6 +195,7 @@ class TaskCoreMixin:
                     outcome_unknown=False,
                 ) from exc
             raise
+<<<<<<< HEAD
         from .execution_inventory import check_repository_scope, repository_scope
         from .verified_execution import EXECUTION_KEY
 
@@ -177,6 +211,10 @@ class TaskCoreMixin:
             if scope_check.get("complete") is not True:
                 raise ValueError("repository inventory does not match the current authorized scope")
 
+=======
+        if canonical_root:
+            _shared_project_task_store(canonical_root)
+>>>>>>> codex/pr9-v4-snapshot
         if _handoff_resume is not None:
             from .repo_task_handoff import validate_resume_creation
 
@@ -300,6 +338,7 @@ class TaskCoreMixin:
                 actor=actor,
                 idempotency_key=event.idempotency_key,
             )
+<<<<<<< HEAD
             if canonical_root and project_task_created is False:
                 from .repo_agent_state import rebuild_agent_state_projection
 
@@ -309,6 +348,25 @@ class TaskCoreMixin:
                         rebuilt.get("error", "Canonical project task projection refresh failed")
                     )
                 existing = self.get(t_id, repo_root=canonical_root)
+=======
+            if canonical_root and project_task_created is not True:
+                if project_task_created is False:
+                    existing = self.get(t_id)
+                    if (
+                        existing is not None
+                        and _task_matches_scope(existing, canonical_root, t_id)
+                        and existing.status == initial_state.status
+                        and existing.contract == initial_state.contract
+                        and existing.checkpoint == initial_state.checkpoint
+                    ):
+                        return existing
+                try:
+                    existing = self.get(t_id, repo_root=canonical_root)
+                except RuntimeError as exc:
+                    raise TaskIdempotencyConflictError(
+                        f"Canonical project task projection refresh failed: {exc}"
+                    ) from exc
+>>>>>>> codex/pr9-v4-snapshot
                 if existing is None:
                     raise TaskIdempotencyConflictError("Canonical project task is unavailable after projection refresh")
                 return existing
@@ -386,6 +444,21 @@ class TaskCoreMixin:
         if canonical_root is not None and not _task_matches_scope(task, canonical_root, task_id):
             return None
         return task
+<<<<<<< HEAD
+=======
+
+    def _task_for_mutation(self, task_id: str) -> TaskState | None:
+        task = self.get(task_id)
+        if task is None or task.status in {TaskStatus.ACTIVE, TaskStatus.WAITING, TaskStatus.VERIFYING}:
+            return task
+        root = _task_scope_root(task)
+        if not root:
+            return task
+        refreshed = self.get(task_id, repo_root=root)
+        if refreshed is None:
+            raise ConcurrentTaskUpdateError("task no longer belongs to its recorded repository")
+        return refreshed
+>>>>>>> codex/pr9-v4-snapshot
 
     @staticmethod
     def _normalize_search_text(value: Any) -> str:

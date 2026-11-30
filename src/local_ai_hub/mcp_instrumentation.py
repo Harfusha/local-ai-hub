@@ -386,6 +386,7 @@ def _agent_output(
             if isinstance(value.get(field), str):
                 result[field] = value[field]
 <<<<<<< HEAD
+<<<<<<< HEAD
         if tool == "local_ai_coord" and arguments.get("action") == "plan_get":
             for field in (
                 "file_revision", "rel_path", "partial", "truncated", "complete",
@@ -398,6 +399,8 @@ def _agent_output(
                 result.setdefault("plan_id", plan_id)
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
         for field in ("evidence_ids", "artifact_ids"):
             items = value.get(field)
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
@@ -405,6 +408,7 @@ def _agent_output(
         if tool == "local_ai_artifact" and arguments.get("action") == "source" and value.get("success") is True:
             from .source_slice import SOURCE_SLICE_FIELDS
             result.update({field: value[field] for field in SOURCE_SLICE_FIELDS if field in value})
+<<<<<<< HEAD
 =======
     profile = str(arguments.get("response_profile") or "").strip().lower()
     task_state = tool == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
@@ -415,6 +419,8 @@ def _agent_output(
             and isinstance(value, dict) and isinstance(result, dict)):
         result.update({key: value[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in value})
 >>>>>>> origin/feat/git-change-intelligence
+=======
+>>>>>>> codex/pr9-v4-snapshot
     operation = arguments.get("laya_operation")
     if (tool == "local_ai_coord" and arguments.get("action") == "curate_dataset"
             and isinstance(operation, dict) and operation.get("action") == "runtime_status"
@@ -432,6 +438,7 @@ def _agent_output(
     if profile == "minimal" and tool != "local_ai_status" and not source_slice and isinstance(result, dict) and result.get("success") is True:
         result = _project_minimal_agent_response(result, tool=tool, action=str(arguments.get("action", "")))
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
     return result if source_slice else services_module._reconcile_existing_budget(result) or result
@@ -473,6 +480,9 @@ def _agent_output(
 
     return services_module._reconcile_existing_budget(result) or result
 >>>>>>> origin/feat/verified-execution-engine
+=======
+    return result if source_slice else services_module._reconcile_existing_budget(result) or result
+>>>>>>> codex/pr9-v4-snapshot
 
 def _instrumented_tool(services_module: Any = None):
     if services_module is None:
@@ -491,9 +501,10 @@ def _instrumented_tool(services_module: Any = None):
                 arguments = dict(bound.arguments)
             except Exception:
                 arguments = dict(kwargs)
-            budget_rejection = services_module._explicit_budget_rejection(arguments)
+            budget_rejection = services_module._explicit_budget_rejection(arguments, fn.__name__)
             if budget_rejection is not None:
                 return services_module._agent_output(budget_rejection, fn.__name__, arguments)
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
             if (fn.__name__ == "local_ai_coord"
@@ -508,6 +519,8 @@ def _instrumented_tool(services_module: Any = None):
                     fn.__name__, arguments,
                 )
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
             # Universal MCP-level Token Economy hard guard for all connected agents
             if fn.__name__ == "local_ai_repo":
                 act = arguments.get("action")
@@ -696,10 +709,14 @@ def _instrumented_tool(services_module: Any = None):
             output_error = services_module.validate_operation_output(fn.__name__, str(contract_action), clean)
             if output_error is not None:
 <<<<<<< HEAD
+<<<<<<< HEAD
                 compacted_result = clean
 =======
                 request_id = clean.get("request_id") if isinstance(clean, dict) else None
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                compacted_result = clean
+>>>>>>> codex/pr9-v4-snapshot
                 clean = {
                     "success": False, "status_code": 502, "terminal": True, "retryable": False,
                     "error": f"MCP output contract failed: {output_error}",
@@ -707,6 +724,9 @@ def _instrumented_tool(services_module: Any = None):
                 }
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-snapshot
                 for source in (identity_source, compacted_result):
                     if not isinstance(source, dict):
                         continue
@@ -716,6 +736,7 @@ def _instrumented_tool(services_module: Any = None):
                     for field in ("evidence_ids", "artifact_ids"):
                         value = source.get(field)
                         if field not in clean and isinstance(value, list) and all(isinstance(item, str) for item in value):
+<<<<<<< HEAD
 =======
                 for source in (compacted_result,):
                     if not isinstance(source, dict):
@@ -739,6 +760,9 @@ def _instrumented_tool(services_module: Any = None):
                 if isinstance(request_id, str):
                     clean["request_id"] = request_id[:160]
 >>>>>>> origin/feat/git-change-intelligence
+=======
+                            clean[field] = value
+>>>>>>> codex/pr9-v4-snapshot
             duration_ms = (services_module.time.monotonic() - started) * 1000
             call_success = isinstance(clean, dict) and clean.get("success") is True
             services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id)

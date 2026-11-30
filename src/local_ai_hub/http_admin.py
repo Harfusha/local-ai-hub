@@ -444,11 +444,23 @@ class HTTPAdminMixin:
                     if self._task_matches_request(task, scoped_root)
                 ]
                 active_tasks = [getattr(t, "task_id", "") for t in scoped_tasks if getattr(t, "status", None) == services_module.TaskStatus.ACTIVE]
+<<<<<<< HEAD
                 scoped_incidents = read_agent_detail(
+=======
+                incidents = read_agent_detail(
+>>>>>>> codex/pr9-v4-snapshot
                     "incidents",
                     lambda: services_module.APP.agent_incidents.list_incidents(root=scoped_root),
                     [],
                 ) if getattr(services_module.APP, "agent_incidents", None) else []
+<<<<<<< HEAD
+=======
+                repository_key = services_module._incident_scope_key("repository", scoped_root)
+                scoped_incidents = [
+                    incident for incident in incidents
+                    if getattr(incident, "repository_key", "") == repository_key
+                ]
+>>>>>>> codex/pr9-v4-snapshot
                 # Candidates lack repository provenance; do not project
                 # the owner's global candidates into a repository view.
                 scoped_candidates: list[services_module.Any] = []

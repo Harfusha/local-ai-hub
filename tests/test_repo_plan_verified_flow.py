@@ -144,10 +144,13 @@ def environment(tmp_path: Path):
 <<<<<<< HEAD
         GoalContract(goal="Verify real work", acceptance_criteria=["tests pass"]),
         context=ScopeContext(repository_id=project_id, session_id="session_a"),
+<<<<<<< HEAD
 =======
         contract,
         context=ScopeContext(repository_id=str(root), session_id="session_a"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
         actor="agent_a", repo_root=str(root), task_id="execution_a",
     )
     storage = RepoPlanStorage(root)

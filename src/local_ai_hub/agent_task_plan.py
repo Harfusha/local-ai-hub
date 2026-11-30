@@ -578,7 +578,11 @@ class TaskPlanSyncMixin:
                                 (state.task_id,),
                             ).fetchone()
                             owner = con.execute(
+<<<<<<< HEAD
                                 "SELECT 1 FROM project_projection_meta.records "
+=======
+                                "SELECT 1 FROM agent_project_projection_records "
+>>>>>>> codex/pr9-v4-snapshot
                                 "WHERE repo_root = ? AND record_kind = 'task' AND record_id = ?",
                                 (canonical_project_root, state.task_id),
                             ).fetchone()
@@ -595,7 +599,11 @@ class TaskPlanSyncMixin:
                     if current:
                         if canonical_project_root:
                             con.execute(
+<<<<<<< HEAD
                                 "INSERT OR IGNORE INTO project_projection_meta.records "
+=======
+                                "INSERT OR IGNORE INTO agent_project_projection_records "
+>>>>>>> codex/pr9-v4-snapshot
                                 "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                                 (canonical_project_root, state.task_id),
                             )
@@ -628,7 +636,11 @@ class TaskPlanSyncMixin:
                 )
                 if canonical_project_root:
                     con.execute(
+<<<<<<< HEAD
                         "INSERT OR IGNORE INTO project_projection_meta.records "
+=======
+                        "INSERT OR IGNORE INTO agent_project_projection_records "
+>>>>>>> codex/pr9-v4-snapshot
                         "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                         (canonical_project_root, state.task_id),
                     )
@@ -666,11 +678,15 @@ class TaskPlanSyncMixin:
         allow_server_memory_refresh: bool = False,
         allow_server_work_update: bool = False,
 <<<<<<< HEAD
+<<<<<<< HEAD
         expected_revision: float | None = None,
 =======
         allow_server_execution_update: bool = False,
         allow_server_mutation_freshness: bool = False,
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        expected_revision: float | None = None,
+>>>>>>> codex/pr9-v4-snapshot
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
         if updated.updated_at <= current.updated_at:
@@ -832,7 +848,20 @@ class TaskPlanSyncMixin:
             latest = self.get(current.task_id)
             if latest is None or self._plan_sync_task_digest(latest) != self._plan_sync_task_digest(current):
                 raise ConcurrentTaskUpdateError(f"Task {current.task_id} changed during transition; reload and retry")
+<<<<<<< HEAD
             self._publish_project_task_update(current, updated, event, root)
+=======
+            replayed_event = (
+                self.state_store.event_by_idempotency_key(event.stream_id, event.idempotency_key)
+                if event.idempotency_key else None
+            )
+            if replayed_event is None:
+                if expected_revision is not None and current.updated_at != expected_revision:
+                    raise ConcurrentTaskUpdateError(
+                        f"Task {current.task_id} checkpoint revision changed; reload and retry"
+                    )
+                self._publish_project_task_update(current, updated, event, root)
+>>>>>>> codex/pr9-v4-snapshot
             binding = TaskBindingManager(root).get_binding(current.task_id)
             if binding is None and pending.exists():
                 raise ValueError("checkpoint recovery binding is unavailable")
@@ -892,6 +921,7 @@ class TaskPlanSyncMixin:
         self, current: TaskState, updated: TaskState, event: AgentEvent, root: str,
     ) -> None:
         """CAS-publish shared task progress before updating its SQLite projection."""
+<<<<<<< HEAD
         project_dir = Path(root) / ".local-ai-hub"
         if not project_dir.exists():
             return
@@ -910,6 +940,24 @@ class TaskPlanSyncMixin:
         scope = current.checkpoint.state_data.get("_agent_task_scope", {})
         if scope.get("project_id") != manifest["project_id"]:
             raise ValueError("Task project identity no longer matches its repository manifest")
+=======
+        from .repo_plan.schema_validation import RepoPlanConflictError
+        from .repo_project_tasks import (
+            build_historical_verification, build_project_task_record, validate_project_task_payload,
+        )
+        from .agent_task_core import _shared_project_task_store
+
+        store = _shared_project_task_store(root)
+        manifest, _ = store.manifest()
+        scope = current.checkpoint.state_data.get("_agent_task_scope", {})
+        if scope.get("project_id") != manifest["project_id"]:
+            raise ValueError("Task project identity no longer matches its repository manifest")
+        from .project_identity import repository_snapshot_id
+
+        source_snapshot_id = repository_snapshot_id(root)
+        if scope.get("snapshot_id") != source_snapshot_id:
+            raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
+>>>>>>> codex/pr9-v4-snapshot
 
         try:
             existing = store.get("task", current.task_id, verify_sources=False)
@@ -922,18 +970,42 @@ class TaskPlanSyncMixin:
             raise RepoPlanConflictError("Canonical task belongs to a different project")
 
         def durable_projection(state: TaskState) -> dict[str, Any]:
+<<<<<<< HEAD
             candidate = build_project_task_record(store, {
+=======
+            task_data: dict[str, Any] = {
+>>>>>>> codex/pr9-v4-snapshot
                 "task_id": state.task_id,
                 "status": state.status.value,
                 "contract": state.contract.to_dict(),
                 "checkpoint": state.checkpoint.to_dict(),
+<<<<<<< HEAD
             })
+=======
+            }
+            if (
+                state.status is TaskStatus.COMPLETED
+                and "completion_waiver" not in state.checkpoint.state_data
+            ):
+                export = self.verification_store.export_receipts(state.task_id, format="json")
+                if export.get("success") is not True:
+                    raise RuntimeError("Completed task verification receipts are unavailable for canonical publication")
+                task_data["verification_receipts"] = dict(state.verification_receipts)
+                task_data["historical_verification"] = build_historical_verification(
+                    task_data, export.get("receipts", []), source_snapshot_id=source_snapshot_id,
+                )
+            candidate = build_project_task_record(store, task_data)
+>>>>>>> codex/pr9-v4-snapshot
             return candidate["payload"]
 
         current_payload = durable_projection(current)
         updated_payload = durable_projection(updated)
         actual_payload = existing_record.get("payload", {})
+<<<<<<< HEAD
         durable_fields = ("task_id", "status", "contract", "checkpoint")
+=======
+        durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
+>>>>>>> codex/pr9-v4-snapshot
 
         def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
             return all(payload.get(key) == expected.get(key) for key in durable_fields)

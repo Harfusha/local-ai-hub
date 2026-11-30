@@ -260,7 +260,7 @@ class AppLayaRuntimeMixin:
             {"action", "task_id", "session_id", "evidence"},
         ):
             raise ValueError("Laya context-source evaluation fields invalid")
-        if operation["action"] != "evaluate_context_source":
+        if operation["action"] != "evaluate_decision":
             raise ValueError("unsupported Laya runtime action")
         laya_cfg = self.config.get("laya", {})
         runtime_cfg = laya_cfg.get("runtime", {}) if isinstance(laya_cfg, dict) else {}

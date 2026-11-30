@@ -52,6 +52,9 @@ def test_knowledge_auto_publish_roots_requires_bounded_absolute_paths(tmp_path):
         validate_config({"security": {"knowledge_auto_publish_roots": "*"}})
     with pytest.raises(ConfigError, match="entries must be absolute"):
         validate_config({"security": {"knowledge_auto_publish_roots": ["relative"]}})
+<<<<<<< HEAD
 =======
         validate_config(_versioned_config(server={"bind": "0.0.0.0"}))
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot

@@ -6,9 +6,11 @@ import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_incidents import IncidentFingerprint, IncidentRecord, IncidentStore, ToolOutcome
+from agent_os_test_support import bootstrap_shared_project
 
 
 def test_incident_record_persists_affected_paths(tmp_path: Path):
+    bootstrap_shared_project(tmp_path)
     state_store = AgentStateStore(tmp_path / "state.sqlite3")
     store = IncidentStore(state_store)
 
@@ -32,7 +34,10 @@ def test_incident_record_persists_affected_paths(tmp_path: Path):
     assert loaded.affected_paths == inc.affected_paths
 
     # Resolve incident with verified fix
-    resolved = store.resolve(inc.incident_id, verified_fix="Check list bounds before indexing", confidence=0.95)
+    resolved = store.resolve(
+        inc.incident_id, verified_fix="Check list bounds before indexing", confidence=0.95,
+        root=str(tmp_path.resolve()),
+    )
     assert resolved.resolved is True
     assert resolved.affected_paths == inc.affected_paths
 
@@ -53,6 +58,7 @@ def test_incident_record_persists_affected_paths(tmp_path: Path):
 def test_incident_watchdog_in_commands(tmp_path: Path):
     from local_ai_hub.command_broker import CommandBroker
 
+    bootstrap_shared_project(tmp_path)
     state_store = AgentStateStore(tmp_path / "state.sqlite3")
     inc_store = IncidentStore(state_store)
 
@@ -67,7 +73,10 @@ def test_incident_watchdog_in_commands(tmp_path: Path):
     )
     inc = inc_store.capture(outcome)
     assert inc is not None
-    inc_store.resolve(inc.incident_id, verified_fix="Guard against division by zero", confidence=0.9)
+    inc_store.resolve(
+        inc.incident_id, verified_fix="Guard against division by zero", confidence=0.9,
+        root=str(tmp_path.resolve()),
+    )
 
     # Setup command broker with incident store
     cfg = {"commands": {"enabled": True}, "server": {"state_dir": str(tmp_path)}}
@@ -91,6 +100,8 @@ def test_incident_watchdog_in_commands(tmp_path: Path):
 
 def test_regression_lookup_requires_root_and_excludes_foreign_or_unverified_incidents(tmp_path):
     root_a, root_b = str((tmp_path / "a").resolve()), str((tmp_path / "b").resolve())
+    bootstrap_shared_project(Path(root_a))
+    bootstrap_shared_project(Path(root_b))
     store = IncidentStore(AgentStateStore(tmp_path / "scope.sqlite3"))
     local = store.capture(ToolOutcome(
         tool_name="command", error="local failure", exit_code=1, state_revision="rev-1",
@@ -106,8 +117,8 @@ def test_regression_lookup_requires_root_and_excludes_foreign_or_unverified_inci
         metadata={"verified_fix": "unverified advice", "confidence": 1.0},
     ))
     assert local and foreign and unverified
-    store.resolve(local.incident_id, verified_fix="local validated fix")
-    store.resolve(foreign.incident_id, verified_fix="foreign private fix")
+    store.resolve(local.incident_id, verified_fix="local validated fix", root=root_a)
+    store.resolve(foreign.incident_id, verified_fix="foreign private fix", root=root_b)
     results = store.find_regressions(["src/common.py"], root=root_a, state_revision="rev-1")
     assert [row["incident_id"] for row in results] == [local.incident_id]
     assert results[0]["verified_fix"] == "local validated fix"
@@ -124,6 +135,7 @@ def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
     from local_ai_hub.repo_project_incidents import build_project_incident_record
 
     root_a, root_b = str((tmp_path / "a").resolve()), str((tmp_path / "b").resolve())
+<<<<<<< HEAD
     records = []
     for root, project_id, incident_id, error, fix in (
         (root_a, "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "inc-local", "local failure", "local repair"),
@@ -146,6 +158,22 @@ def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
         )
         records.append(record)
     local = records[0]
+=======
+    bootstrap_shared_project(Path(root_a))
+    bootstrap_shared_project(Path(root_b))
+    store = IncidentStore(AgentStateStore(tmp_path / "review-scope.sqlite3"))
+    local = store.capture(ToolOutcome(
+        tool_name="command", error="local failure", exit_code=1,
+        affected_paths=("src/common.py",), repository_root=root_a,
+    ))
+    foreign = store.capture(ToolOutcome(
+        tool_name="command", error="foreign failure", exit_code=1,
+        affected_paths=("src/common.py",), repository_root=root_b,
+    ))
+    assert local and foreign
+    store.resolve(local.incident_id, verified_fix="local repair", root=root_a)
+    store.resolve(foreign.incident_id, verified_fix="foreign private repair", root=root_b)
+>>>>>>> codex/pr9-v4-snapshot
     service = SimpleNamespace(
         config={}, incident_store=None,
         repo_diff=lambda *_args, **_kwargs: {"success": True, "diff": "+change", "changed_files": ["src/common.py"]},

@@ -593,6 +593,7 @@ def list_task_handoffs(store: RepoKnowledgeStore, *, limit: int = 32) -> dict[st
     store.require_read_epoch(epoch)
     return result
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 
 
@@ -668,3 +669,5 @@ def preflight_task_handoffs(
         "runtime_state_imported": False,
     }
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot

@@ -9,14 +9,14 @@
     {
       "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
       "revision": {
-        "content_sha256": "73b4c189bf51b0278657833fcecc3fdcf12858b5957079ee0acfb60209959b1e",
+        "content_sha256": "05e8082fe8b2669ba33fbb541d63e5fdb8756c6c595e402b438c190f4e2b7133",
         "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/plans/2026-11-25-git-first-unified-project-intelligence-v4.md",
       "revision": {
-        "content_sha256": "409edda429e2412e92b3dc77d8c828f11d66628384258f085ab872ea1ac558b2",
+        "content_sha256": "efaf4aaa6628866d679523ea876fa14c38fcd80a30ae11c5db86b8cbcea56dfe",
         "kind": "working"
       }
     }
@@ -57,18 +57,26 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
+<<<<<<< HEAD
       "next_action": "Source and regression contract omit runtime plan_adopt_legacy_board and legacy CLI publishers. Connected MCP server still advertises/accepts the removed board action, proving the installed runtime/schema is stale. Do not install/restart over the concurrently edited main checkout; after its owner releases it, install the verified candidate and confirm all runtime surfaces expose only the one-time update migration for old data. Then finish business-flow/provider/UI/Laya checks.",
+=======
+      "next_action": "Closed runtime SQLite fallback for durable Git-owned project memory kinds across repository/task/branch scopes; only finding/hypothesis remain as local review workflow types. Fresh targeted checks: memory/clone/lifecycle 176 passed; HTTP/business/sync/migration 23 passed; dashboard/provider bundles 28 passed; focused pyflakes and staged/unstaged diff-check pass. Remaining live provider/Laya parity, full storage/cutover inventory, E01-E18/UPS, then full validation.",
+>>>>>>> codex/pr9-v4-snapshot
       "order": 2,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
       "title": "Complete business intelligence and human workflow",
+<<<<<<< HEAD
+=======
+      "work_phase": "verification",
+>>>>>>> codex/pr9-v4-snapshot
       "work_status": "in_progress"
     },
     "task_v4_cutover": {
@@ -145,14 +153,18 @@
       "depends_on": [],
       "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
       "kind": "code",
+<<<<<<< HEAD
       "next_action": "Critical ownership gap confirmed in live candidate source: app_runtime still constructs SQLite AgentStateStore, TaskStore, MemoryStore, IncidentStore, VerificationStore, BlackboardStore, ContextCompiler and LearningStore; repo_project_tasks.py is an unconnected Git-backed helper (indexed callers=0). This violates Git-only durable ownership and the no-runtime-legacy requirement. Implement canonical task/memory/incident consumers with SQLite limited to rebuildable local attempts/projections, or remove unsupported runtime persistence; then prove old data is read only by update migration. Identity, old checkout migration, linked worktree, and cross-process CAS focused scenarios pass, but do not call the cutover complete.",
+=======
+      "next_action": "Memory cutover now fails closed for SQLite-only durable project kinds across repository/task/branch scopes while preserving local review findings; 176 focused memory/clone/lifecycle and 23 HTTP/sync/migration tests pass. Remaining: exhaustive durable-store and consumer inventory beyond agent_state.sqlite, transactional authority/cutover rollback across all stores, crash/privacy/churn matrix, and task/attempt full migration proof.",
+>>>>>>> codex/pr9-v4-snapshot
       "order": 1,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
@@ -178,18 +190,26 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
+<<<<<<< HEAD
       "next_action": "Fresh targeted scenarios: cross-process plan CAS, two real-clone semantic-conflict handling (both divergence variants), and update migration of an old checkout all pass (4 passed). Spec §40.3 says storage inventory remains incomplete; §40.4 says no complete V4-E/UPS E2E acceptance is established. Also reconcile plan's UPS-01–14 count with spec's UPS-001–018. Continue inventory and missing end-to-end cases; prior full suite still has 18,015 passed, 928 failed, 70 errors.",
+=======
+      "next_action": "Current candidate checks: handoff 62 passed/1 symlink skip; clone/migration 36; updater+HTTP/MCP 162; knowledge 66; preprocessing enrichment 63; cross-worktree 5. New red/green large-catalog publish tests 2 passed. E16 benchmark 1000-record fixture returned bounded partial 128; 25 reads p50 1.23s/p95 1.47s; 20 no-op saves kept record/manifest bytes and mtime, HEAD/index stable. Remaining complete E01-E18/UPS acceptance, inventory, crash/privacy/performance, provider/Laya, full tests/release gates.",
+>>>>>>> codex/pr9-v4-snapshot
       "order": 3,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
       "title": "Close E2E, security, quality, and release gates",
+<<<<<<< HEAD
+=======
+      "work_phase": "verification",
+>>>>>>> codex/pr9-v4-snapshot
       "work_status": "in_progress"
     },
     "task_v4_master": {
@@ -209,14 +229,18 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
+<<<<<<< HEAD
       "next_action": "Integrate only after E2E gates pass; current branch is ahead of origin/master by 9 commits and is not yet the verified master result.",
+=======
+      "next_action": "Current audit after UI fix: candidate codex/pr9-v4-completion HEAD 15f8a0f9 has 7 dirty paths (plan, spec ledger, memory source/tests, dashboard source/test). Shared master C:/Users/Adam/.local-ai-hub is 9c9b36b7, 58 ahead of origin/master, with 10 owner-dirty/untracked entries including migration temp dirs. Candidate is 13 commits ahead / 5 behind master. Do not overwrite, commit, merge, push or restart shared state before acceptance and owner-work preservation are resolved.",
+>>>>>>> codex/pr9-v4-snapshot
       "order": 4,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],

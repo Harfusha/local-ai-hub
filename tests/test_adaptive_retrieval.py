@@ -15,6 +15,10 @@ from local_ai_hub.external_candidate_paths import collect_external_candidate_pat
 from local_ai_hub.services import LocalAIServices
 
 
+def test_external_path_normalization_has_no_compatibility_alias() -> None:
+    assert not hasattr(LocalAIServices, "_external_candidate_paths")
+
+
 @pytest.mark.parametrize(
     ("query", "source_first"),
     [
@@ -461,9 +465,12 @@ def test_external_candidate_extractor_accepts_nested_backend_payload(tmp_path: P
     payload = {"data": {"matches": [{"file_path": "src/routes.py"}]}}
 
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert not hasattr(LocalAIServices, "_external_candidate_paths")
 =======
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
     result = collect_external_candidate_paths(str(tmp_path), payload)
 
     assert result == ["src/routes.py"]

@@ -551,10 +551,14 @@ class LocalAIApp(AppRuntimeMixin, AppStatusMixin, AppBundleMixin, AppLayaRuntime
             super().__init__(config_path)
         except BaseException as startup_error:
 <<<<<<< HEAD
+<<<<<<< HEAD
             if getattr(self, "_close_lock", None) is not None:
 =======
             if getattr(self, "_close_lock", None) is not None and not getattr(self, "_closed", False):
 >>>>>>> origin/feat/native-desktop-hub
+=======
+            if getattr(self, "_close_lock", None) is not None:
+>>>>>>> codex/pr9-v4-snapshot
                 try:
                     if not self.close():
                         startup_error.add_note("LocalAIApp startup cleanup could not be confirmed")

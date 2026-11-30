@@ -102,6 +102,8 @@ def _path_for(kind: Any, record_id: Any) -> str:
         return f".local-ai-hub/agent-os/memory/{record_id}.json"
     if kind == "incident":
         return f".local-ai-hub/agent-os/incidents/{record_id}.json"
+    if kind == "question":
+        return f".local-ai-hub/agent-os/questions/{record_id}.json"
     if kind not in _KINDS:
         raise _invalid()
     return f"{_DIR}/{_KINDS[kind]}/{record_id}.json"
@@ -145,6 +147,11 @@ def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
         from .repo_project_incidents import validate_project_incident_payload
 
         validate_project_incident_payload(record)
+        return record
+    if record["kind"] == "question":
+        from .repo_project_questions import validate_project_question_payload
+
+        validate_project_question_payload(record)
         return record
     payload = record["payload"]
     provenance = record["provenance"]
@@ -198,9 +205,16 @@ def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
     if not isinstance(provenance, dict) or set(provenance) - {"origin_kind", "review_ref", "generator", "generated_digest"}:
         raise _invalid()
     if "generator" in provenance or "generated_digest" in provenance:
+        generated_observation = (
+            record["kind"] == "observation" and payload["layer"] == "interpretation"
+            and provenance.get("generator") == "preprocess-card-v1"
+        )
+        generated_process = (
+            record["kind"] == "process" and payload["layer"] == "interpretation"
+            and provenance.get("generator") == "preprocess-process-v1"
+        )
         if (
-            record["kind"] != "observation" or payload["layer"] != "interpretation"
-            or provenance.get("generator") != "preprocess-card-v1"
+            not (generated_observation or generated_process)
             or not isinstance(provenance.get("generated_digest"), str)
             or re.fullmatch(r"[0-9a-f]{64}", provenance["generated_digest"]) is None
         ):
@@ -478,7 +492,7 @@ def detect_declared_claim_conflicts(catalog: Mapping[str, Any]) -> list[dict[str
                     catalog["project_id"], claim, i_record["kind"], i_record["id"],
                     o_record["kind"], o_record["id"]
                 ])[:24]
-                subject_digest = _digest_value([intended["revision"], observed["revision"]])
+                subject_digest = _digest_value([intended["record"], observed["record"]])
                 review = reviews.get(finding_id)
                 disposition = "unreviewed"
                 review_note = ""

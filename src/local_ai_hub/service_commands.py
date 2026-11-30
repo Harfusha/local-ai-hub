@@ -762,8 +762,6 @@ class ServiceCommandMixin:
         if self.incident_store:
             try:
                 resolved_incidents = self.incident_store.resolve_all(
-                    verified_fix="Resolved by operator",
-                    root_cause="Operator manual resolve",
                     timeout_seconds=remaining(),
                 )
             except TimeoutError:

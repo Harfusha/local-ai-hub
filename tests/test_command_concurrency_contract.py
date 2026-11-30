@@ -323,6 +323,19 @@ def test_success_cache_persists_across_independent_brokers(tmp_path, monkeypatch
     assert executions == ["executed"]
 
 
+def test_command_cache_uses_the_canonical_shared_cache_file(tmp_path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    retired_cache = state_dir / "cache.sqlite3"
+    retired_bytes = b"retired command cache must not be opened"
+    retired_cache.write_bytes(retired_bytes)
+
+    broker = _broker(tmp_path)
+
+    assert broker.success_cache.l2.path == state_dir / "cache.sqlite"
+    assert retired_cache.read_bytes() == retired_bytes
+
+
 def test_repository_revision_change_during_flight_uses_distinct_execution(tmp_path, monkeypatch) -> None:
     repo_state = _RevisionState()
     broker = _broker(tmp_path, repo_state)
@@ -654,12 +667,21 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch, s
             self._stream = stream
             self._raised = False
 
-        def readline(self, size=-1):
-            line = self._stream.readline(size)
-            if line or self._raised:
-                return line
+        def _read(self, reader, size):
+            chunk = reader(size)
+            if chunk or self._raised:
+                return chunk
             self._raised = True
             raise OSError(f"injected {stream_name} pipe read failure")
+
+        def read(self, size=-1):
+            return self._read(self._stream.read, size)
+
+        def read1(self, size=-1):
+            return self._read(self._stream.read1, size)
+
+        def readline(self, size=-1):
+            return self._read(self._stream.readline, size)
 
         @property
         def closed(self):
@@ -668,8 +690,16 @@ def test_pipe_read_error_fails_closed_and_is_not_cached(tmp_path, monkeypatch, s
         def close(self):
             self._stream.close()
 
+<<<<<<< HEAD
     def popen_with_pipe_read_error(argv, **kwargs):
         assert argv[1:] == ["-m", "pytest", "-q"]
+=======
+    def popen_with_stdout_read_error(*args, **kwargs):
+        requested = args[0] if args else kwargs.get("args", "")
+        requested_text = " ".join(requested) if isinstance(requested, (list, tuple)) else str(requested)
+        if "pytest" not in requested_text:
+            return real_popen(*args, **kwargs)
+>>>>>>> codex/pr9-v4-snapshot
         process = real_popen([sys.executable, str(script_path)], **kwargs)
         spawned_pids.append(process.pid)
         stream = getattr(process, stream_name)

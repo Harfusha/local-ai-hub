@@ -577,6 +577,7 @@ class HttpPostHelpersMixin:
 <<<<<<< HEAD
                 wire_data = services_module.project_agent_response(wire_data, enabled=detail_enabled)
 <<<<<<< HEAD
+<<<<<<< HEAD
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
             wire_data = {**wire_data, "request_id": data["request_id"]}
         if isinstance(wire_data, dict) and "returned_tokens" in (wire_data.get("response_budget") or {}):
@@ -597,6 +598,10 @@ class HttpPostHelpersMixin:
             if "returned_tokens" in (wire_data.get("response_budget") or {}):
                 wire_data = services_module._reconcile_existing_budget(wire_data) or wire_data
 >>>>>>> origin/feat/git-change-intelligence
+=======
+        if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):
+            wire_data = {**wire_data, "request_id": data["request_id"]}
+>>>>>>> codex/pr9-v4-snapshot
         body = raw_body if isinstance(raw_body, bytes) else services_module._json_bytes(wire_data)
         if (
             response_path in {"/api/search", "/api/repo/code-index"}

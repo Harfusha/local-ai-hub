@@ -100,11 +100,10 @@ class HubClientDouble:
 
     def coord(self, action, **_kwargs):
         if action == "memory_record":
-            return {"success": True, "record": {"record_id": "record-test"}}
-        if action == "memory_get":
-            return {"success": True, "record": {"record_id": "record-test"}}
-        if action == "memory_delete":
-            return {"success": True}
+            return {
+                "success": False,
+                "error": "repository memory must be published through /api/repo/knowledge/manage",
+            }
         raise AssertionError(f"unexpected coordination action {action}")
 
 
@@ -177,6 +176,7 @@ def test_live_smoke_uses_runtime_reason_routing_and_keeps_benchmark_model(smoke,
     assert checks["live-async-job"]["status"] == "verified"
     assert benchmark["model"] == "qwen2.5-coder:3b"
     assert checks["live-hardware-benchmark"]["response_quality"] == "not_verified"
+    assert checks["live-agent-state-rejects-sqlite-repository-memory"]["ok"] is True
     assert HubClientDouble.get_calls.count("/api/models") == 1
     assert HubClientDouble.get_calls.index("/api/models") < HubClientDouble.get_calls.index("/health")
     assert post_order.index("/api/reason") < post_order.index("/api/async-jobs")

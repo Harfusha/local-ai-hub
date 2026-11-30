@@ -229,7 +229,7 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     if "task_checkpoint" in coord_actions:
         coord_items.append('- **Milestone Progress**: Record checkpoint with affected paths -> `local_ai_coord(action="task_checkpoint", task_id="...", checkpoint={...})`')
     if "memory_find" in coord_actions or "memory_record" in coord_actions:
-        coord_items.append('- **Project Memory**: Query or store verified project learnings -> `local_ai_coord(action="memory_find"|"memory_record", root=ABS_ROOT, ...)`')
+        coord_items.append('- **Scoped Memory & Git Knowledge**: Query task/session memory with `memory_find`; record task/session-scoped findings with `memory_record`. Read durable repository knowledge with `local_ai_repo(action="knowledge_query", root=ABS_ROOT, query=...)`; publish it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.')
     if "negative_knowledge_find" in coord_actions:
         coord_items.append('- **Negative Knowledge**: Check known failure modes before repeating mistakes -> `local_ai_coord(action="negative_knowledge_find", query=...)`')
 
@@ -557,10 +557,14 @@ Use Agent OS for every non-trivial multi-step, long-running, delegated, or accep
   `local_ai_coord(action="verify_completion", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`, then `local_ai_coord(action="task_complete", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")` or `local_ai_coord(action="task_fail", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", reason="reason")`
 - **Explicit operator waiver:** Only when the user explicitly requests unverified completion for the task, `task_complete` accepts `operator_waiver={{"consent":true,"reason":"..."}}`. It records a waiver and does not create verification receipts.
 
-### 2. Scoped Memory & Learnings
-- **Store durable findings and decisions:**
-  `local_ai_coord(action="memory_record", root="/repo", scope="repository", key="convention", value="Token format must follow HMAC-SHA256")`
-- **Retrieve memories across turns:**
+### 2. Scoped Memory & Git Knowledge
+- **Record task/session-scoped findings:**
+  Use `local_ai_coord(action="memory_record", ...)` with the actual task or session scope. Do not use `memory_record` for repository scope.
+- **Read durable repository knowledge:**
+  `local_ai_repo(action="knowledge_query", root="ABSOLUTE_REPOSITORY_ROOT", query="convention")`
+- **Publish durable repository knowledge:**
+  Submit it through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`.
+- **Retrieve task/session memories across turns:**
   `local_ai_coord(action="memory_find", root="ABSOLUTE_REPOSITORY_ROOT", query="convention")`
 
 ### 3. Exact Context Compilation
@@ -744,7 +748,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         status_detail_note = ", Agent OS task/incident state" if fs.agent_os else ""
         tool_bullets.append(f"- `local_ai_status`: bounded health/cache/telemetry/debug-trace{status_detail_note} inspection; no polling loops.")
     if local_semantic_enabled:
-        tool_bullets.append("- For semantic task triggers and action-specific input fields, follow the required contract in Action routing above.")
+        tool_bullets.append(f"- {semantic_handoff}")
     else:
         tool_bullets.append("- Local model inference is disabled; use deterministic/indexed evidence only.")
 
@@ -1044,7 +1048,7 @@ def generate_global_policy(cfg: dict[str, Any]) -> str:
         )
     if fs.agent_os or fs.coord:
         prioritization_bullets.append(
-            "> - **Agent OS Lifecycle & Project Memory**: Call `local_ai_coord(action=\"task_create\"|\"task_checkpoint\"|\"memory_record\"|\"memory_find\"|\"verify_completion\", ...)`. Proactively initialize task contracts, query memory, and record findings."
+            "> - **Agent OS Lifecycle & Project Memory**: Call `local_ai_coord(action=\"task_create\"|\"task_checkpoint\"|\"memory_record\"|\"memory_find\"|\"verify_completion\", ...)`. Initialize task contracts, query and record task/session memory, and read repository knowledge with `local_ai_repo(action=\"knowledge_query\", ...)`; publish durable repository knowledge through the operator-reviewed Git workflow at `/api/repo/knowledge/manage`."
         )
     if fs.tasks and fs.has_any_model():
         task_action_list = list(_available_semantic_task_actions(fs))

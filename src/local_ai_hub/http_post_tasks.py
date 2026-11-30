@@ -4,6 +4,7 @@ from typing import Any
 
 from .agent_task_models import ConcurrentTaskUpdateError
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 def _session_bound_fields_missing(
     task: Any,
@@ -25,6 +26,8 @@ def _session_bound_fields_missing(
 
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -169,9 +172,15 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         try:
             question_id = str(payload.get("question_id", "")).strip()
             if action == "ask":
+                if task_id and "session_id" in payload:
+                    self._send(400, {
+                        "success": False,
+                        "error": "task-scoped questions must not include session_id",
+                        "terminal": True,
+                        "retryable": False,
+                    }); return
                 result = services_module.APP.agent_tasks.ask_question(
                     root=request_root,
-                    session_id=payload.get("session_id", ""),
                     question=payload.get("question", ""),
                     task_id=task_id,
                     actor=actor,
@@ -214,6 +223,15 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
             }); return
     if action == "create":
         from .repo_plan.schema_validation import RepoPlanError
+
+        declared_repo_root = str(payload.get("repo_root", "")).strip()
+        if declared_repo_root and declared_repo_root != request_root:
+            self._send(400, {
+                "success": False,
+                "error": "repo_root must match the authorized root",
+                "terminal": True,
+                "retryable": False,
+            }); return
 
         if "handoff_resume" in payload:
             from .repo_task_handoff import validate_resume_creation
@@ -276,7 +294,7 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 actor=actor,
                 idempotency_key=idempotency_key,
                 auto_worktree=auto_worktree,
-                repo_root=str(payload.get("repo_root", "")),
+                repo_root=request_root,
                 response_budget_tokens=payload.get("response_budget_tokens"),
                 **({"_handoff_resume": payload["handoff_resume"]} if "handoff_resume" in payload else {}),
             )
@@ -372,6 +390,7 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         if expected_binding is not None and target_status is not services_module.TaskStatus.CANCELLED:
             self._send(400, {"success": False, "error": "expected_binding is supported only for cancellation", "terminal": True, "retryable": False}); return
 <<<<<<< HEAD
+<<<<<<< HEAD
         if target_status is services_module.TaskStatus.CANCELLED:
             task_state = services_module.APP.agent_tasks.get(str(payload.get("task_id", "")))
             if _session_bound_fields_missing(task_state, payload, idempotency_key):
@@ -381,6 +400,8 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 }); return
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
         checkpoint_data = payload.get("checkpoint")
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return
@@ -647,10 +668,13 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
                 },
             }); return
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         except PermissionError as exc:
             self._send(403, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
         except ConcurrentTaskUpdateError as exc:
             self._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except ValueError as exc:

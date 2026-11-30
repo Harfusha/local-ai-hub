@@ -219,6 +219,8 @@ def task_memory_original_tokens(value: Any) -> int:
     reuse, debug, or private accounting metadata around the same memory bundle.
     """
     sanitized = task_private_state_projection(value)
+    if isinstance(sanitized, dict):
+        sanitized.pop("request_id", None)
     projection = task_memory_projection(sanitized)
     canonical = normalize_task_memory_response(projection if projection is not None else sanitized)
     return mcp_wire_tokens(canonical)

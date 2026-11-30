@@ -13,6 +13,7 @@ from local_ai_hub.agent_tasks import GoalContract, TaskStatus
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def _init_git_project(root: Path, project_id: str) -> None:
     import json
     import subprocess
@@ -33,6 +34,32 @@ def _transport_contract(goal: str) -> GoalContract:
         }}},
     )
 >>>>>>> origin/feat/verified-execution-engine
+=======
+def _init_git_project(root: Path, project_id: str) -> None:
+    import subprocess
+    from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (root / ".gitignore").write_text("state/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    (root / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "README.md", ".gitignore"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initialize"],
+                   check=True, timeout=15)
+    ensure_agent_os_layout(root)
+    RepoKnowledgeStore(root).bootstrap(
+        project_id, mode="shared", owner="transport-test",
+        idempotency_key=f"bootstrap-{project_id}", authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap project"],
+                   check=True, timeout=15)
+>>>>>>> codex/pr9-v4-snapshot
 
 
 @pytest.fixture
@@ -56,16 +83,21 @@ enabled = true
     client = HubClient(config_path=str(cfg_path), auto_start=False)
 
     # Pre-populate a task
+    _init_git_project(tmp_path, "2a5b3665-75c1-4c2d-b5de-7ee837263b91")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(tmp_path, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
+<<<<<<< HEAD
         GoalContract(
             goal="Test Task", acceptance_criteria=("transport request succeeds",),
             slo_profile={"verified_execution": {"version": 1, "units": {
                 "transport request succeeds": {"evidence_type": "test"},
             }}},
         ),
+=======
+        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
+>>>>>>> codex/pr9-v4-snapshot
         ScopeContext(task_id="task-1", repository_id=repository_id),
         task_id="task-1",
         repo_root=str(tmp_path),
@@ -158,7 +190,7 @@ def test_coord_task_checkpoint_and_safe_memory_find_use_agent_state(running_app_
 
 
 def test_sdk_task_checkpoint_omits_unsupplied_response_budget(running_app_client):
-    client, _app = running_app_client
+    client, app = running_app_client
     sent = {}
 
     def capture(path, payload, **kwargs):
@@ -232,7 +264,10 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
     assert not any(call[0] == "STATUS" for call in calls)
 
     # local_ai_coord actions
-    c_res1 = mcp_mod.local_ai_coord(action="task_create", task_id="t1", contract={"goal": "g"})
+    c_res1 = mcp_mod.local_ai_coord(
+        action="task_create", task_id="t1",
+        contract={"goal": "g", "acceptance_criteria": ["task creation is valid"]},
+    )
     assert c_res1["success"] is True
     c_res_contract = mcp_mod.local_ai_coord(
         action="task_create",
@@ -249,7 +284,7 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
 
     c_res2 = mcp_mod.local_ai_coord(
         action="memory_record",
-        root=str(tmp_path), scope="repository",
+        root=str(tmp_path), scope="task", task_id="t1",
         key="k",
         value="v",
         ttl_seconds=3600,
@@ -260,14 +295,31 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
         if call[0] == "COORD" and call[1] == "memory_record"
     )
     assert memory_payload["root"] == str(tmp_path)
-    assert memory_payload["scope"] == "repository"
+    assert memory_payload["scope"] == "task"
     assert memory_payload["key"] == "k"
+
+    rejected_project_memory = mcp_mod.local_ai_coord(
+        action="memory_record", root=str(tmp_path), scope="repository",
+        key="project-fact", value="must use Git publication",
+    )
+    assert rejected_project_memory["success"] is False
+    assert rejected_project_memory["error"] == (
+        "repository memory must be published through /api/repo/knowledge/manage"
+    )
+    from local_ai_hub.operation_contracts import operation_parameters_schema
+    memory_record_rule = next(
+        rule for rule in operation_parameters_schema("local_ai_coord", mcp_mod.FEATURES)["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "memory_record"
+    )
+    assert "repository" not in memory_record_rule["then"]["properties"]["scope"]["enum"]
     assert memory_payload["value"] == "v"
     assert memory_payload["ttl_seconds"] == 3600
 
+    assert "memory_reap" not in mcp_mod.FEATURES.supported_coord_actions()
+
     c_res2_default = mcp_mod.local_ai_coord(
         action="memory_record",
-        root=str(tmp_path), scope="repository",
+        root=str(tmp_path), scope="task", task_id="t1",
         key="no-expiry-by-default",
         value="v",
     )
@@ -528,6 +580,10 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
 
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
     from local_ai_hub.repo_project_memory import build_project_memory_record
+<<<<<<< HEAD
+=======
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+>>>>>>> codex/pr9-v4-snapshot
 
     project_ids = {
         repo_one: "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
@@ -540,7 +596,11 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
             "key": "shared", "value": "repo-one" if root == repo_one else "repo-two",
         })
         memory_path = root / ".local-ai-hub" / "agent-os" / "memory"
+<<<<<<< HEAD
         memory_path.mkdir(parents=True)
+=======
+        memory_path.mkdir(parents=True, exist_ok=True)
+>>>>>>> codex/pr9-v4-snapshot
         (memory_path / f"{canonical['id']}.json").write_text(json.dumps(canonical), encoding="utf-8")
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -559,10 +619,14 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
     ):
         created = app.agent_tasks.create(
 <<<<<<< HEAD
+<<<<<<< HEAD
             GoalContract(goal="Memory scope fixture", acceptance_criteria=["Isolate records by task and project"]),
 =======
             _transport_contract("Memory scope fixture"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+            GoalContract(goal="Memory scope fixture", acceptance_criteria=["Isolate records by task and project"]),
+>>>>>>> codex/pr9-v4-snapshot
             ScopeContext(
                 task_id=task_id,
                 repository_id=repo_one_id if root == repo_one else repo_two_id,
@@ -574,6 +638,33 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         assert created.context.repository_id == (repo_one_id if root == repo_one else repo_two_id)
         assert created.context.session_id == session_id
         assert app.agent_tasks.get(task_id) is not None
+    task_memory = build_project_memory_record(RepoKnowledgeStore(repo_one), {
+        "record_id": "mem-task-one-policy", "kind": "fact", "scope": "task",
+        "scope_id": "task-one", "key": "task-policy", "value": "canonical-task-value",
+    })
+    task_memory_path = repo_one / ".local-ai-hub" / "agent-os" / "memory" / f"{task_memory['id']}.json"
+    task_memory_path.write_text(json.dumps(task_memory), encoding="utf-8")
+    store_one = RepoKnowledgeStore(repo_one)
+    unrelated_task = build_project_task_record(store_one, {
+        "task_id": "task-unrelated", "status": "active",
+        "contract": {"goal": "unrelated", "acceptance_criteria": ["done"]}, "checkpoint": {},
+    })
+    store_one.save(
+        unrelated_task, expected_revision="", owner="fixture",
+        idempotency_key="task-unrelated-fixture", authorize_write=lambda: True,
+    )
+    unrelated_memory = build_project_memory_record(store_one, {
+        "record_id": "mem-unrelated-task-policy", "kind": "fact", "scope": "task",
+        "scope_id": "task-unrelated", "key": "shared", "value": "other-task-private",
+    })
+    branch_memory = build_project_memory_record(store_one, {
+        "record_id": "mem-main-branch-policy", "kind": "fact", "scope": "branch",
+        "scope_id": "main", "key": "branch-policy", "value": "canonical-branch-value",
+    })
+    for record in (unrelated_memory, branch_memory):
+        (repo_one / ".local-ai-hub" / "agent-os" / "memory" / f"{record['id']}.json").write_text(
+            json.dumps(record), encoding="utf-8",
+        )
     rich_record = MemoryRecord.create(
         kind="finding",
         scope=AgentScope.TASK,
@@ -651,6 +742,25 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         assert [record.value for record in scoped_task_records] == ["task-one"]
         task_result = get(scope="task", scope_id="task-one", key="shared", root=str(repo_one), )
         assert [item["value"] for item in task_result["records"]] == ["task-one", "repo-one"]
+<<<<<<< HEAD
+=======
+        assert all(item["value"] != "other-task-private" for item in task_result["records"])
+        task_direct = get(
+            record_id="mem-task-one-policy", scope="task", scope_id="task-one",
+            task_id="task-one", root=str(repo_one),
+        )
+        assert task_direct["record"]["value"] == "canonical-task-value"
+        task_post_get = post({
+            "action": "get", "record_id": "mem-task-one-policy", "scope": "task",
+            "scope_id": "task-one", "task_id": "task-one", "root": str(repo_one),
+        })
+        assert task_post_get["record"]["value"] == "canonical-task-value"
+        branch_direct = get(
+            record_id="mem-main-branch-policy", scope="branch", scope_id="main",
+            branch="main", root=str(repo_one),
+        )
+        assert branch_direct["record"]["value"] == "canonical-branch-value"
+>>>>>>> codex/pr9-v4-snapshot
         for scope_arguments in ({}, {"scope": "session"}, {"scope": "session", "root": str(repo_one)}):
             with pytest.raises(urllib.error.HTTPError) as conflicting_session:
                 get(scope_id="session-one", session_id="session-two", **scope_arguments)
@@ -904,13 +1014,18 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
     app = LocalAIApp(str(cfg_path))
     repo_root = tmp_path / "verification-repo"
     repo_root.mkdir()
+    _init_git_project(repo_root, "f068af0a-f18b-4a89-8226-92c083378710")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
+<<<<<<< HEAD
         _transport_contract("Verification receipt fixture"),
+=======
+        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
+>>>>>>> codex/pr9-v4-snapshot
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="session-route"),
         task_id="route-task",
         repo_root=str(repo_root),
@@ -1134,6 +1249,7 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
     _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
     subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -1150,6 +1266,9 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     subprocess.run(["git", "add", ".gitignore"], cwd=repo_root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize context repository"], cwd=repo_root, check=True)
 >>>>>>> origin/feat/verified-execution-engine
+=======
+    _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
+>>>>>>> codex/pr9-v4-snapshot
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
@@ -1157,10 +1276,14 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     ).coordination_id
     app.agent_tasks.create(
 <<<<<<< HEAD
+<<<<<<< HEAD
         GoalContract(goal="Context diagnostics transport", acceptance_criteria=["Block caller-controlled diagnostics"]),
 =======
         _transport_contract("Context diagnostics transport"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        GoalContract(goal="Context diagnostics transport", acceptance_criteria=["Block caller-controlled diagnostics"]),
+>>>>>>> codex/pr9-v4-snapshot
         ScopeContext(repository_id=repository_id, task_id="transport-task", session_id="session-context"),
         task_id="transport-task",
         repo_root=str(repo_root),
@@ -1220,6 +1343,7 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
 <<<<<<< HEAD
+<<<<<<< HEAD
     _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
     subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -1239,6 +1363,9 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
         ["git", "rev-parse", "HEAD"], cwd=repo_root, check=True, text=True, capture_output=True
     ).stdout.strip()
 >>>>>>> origin/feat/verified-execution-engine
+=======
+    _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
+>>>>>>> codex/pr9-v4-snapshot
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
@@ -1246,10 +1373,14 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     ).coordination_id
     app.agent_tasks.create(
 <<<<<<< HEAD
+<<<<<<< HEAD
         GoalContract(goal="Context scope transport", acceptance_criteria=["Preserve verified checkout scope"]),
 =======
         _transport_contract("Context scope transport"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        GoalContract(goal="Context scope transport", acceptance_criteria=["Preserve verified checkout scope"]),
+>>>>>>> codex/pr9-v4-snapshot
         ScopeContext(
             repository_id=repository_id, clone_id="clone-http",
             worktree_id="worktree-http", branch="branch-http",
@@ -1482,6 +1613,39 @@ def test_client_convenience_methods(running_app_client):
     assert res11["success"] is True and len(res11["lines"]) == 2
 
 
+def test_remediation_contract_creates_canonical_project_task(running_app_client, tmp_path):
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
+
+    _client, app = running_app_client
+    store = RepoKnowledgeStore(tmp_path)
+    record = {
+        "schema_version": 1, "project_id": "2a5b3665-75c1-4c2d-b5de-7ee837263b91",
+        "kind": "business_rule", "id": "remediation-rule",
+        "payload": {"title": "Order intent", "statement": "Paid orders must remain paid", "layer": "intended"},
+        "provenance": {"origin_kind": "manual"}, "evidence": [], "relations": [],
+    }
+    store.save(record, expected_revision="", owner="fixture", idempotency_key="remediation-rule",
+               authorize_write=lambda: True)
+    report = manage_repository_knowledge({}, {"root": str(tmp_path), "action": "audit"},
+                                         authorize_operator_write=lambda: False)
+    finding = next(item for item in report["findings"] if item["record_id"] == "remediation-rule")
+    preview = manage_repository_knowledge({}, {
+        "root": str(tmp_path), "action": "preview_remediation",
+        "finding_id": finding["id"], "subject_digest": finding["subject_digest"],
+    }, authorize_operator_write=lambda: False)
+
+    created = app.agent_tasks.create(
+        GoalContract.from_dict(preview["contract"]),
+        ScopeContext(task_id="task-remediation", repository_id=record["project_id"]),
+        task_id="task-remediation", repo_root=str(tmp_path),
+    )
+
+    assert created.task_id == "task-remediation"
+    task = store.get("task", "task-remediation")["record"]["payload"]
+    assert finding["id"] in task["contract"]["description"]
+    assert finding["subject_digest"] in task["contract"]["description"]
+
 def test_agent_state_cleanup(running_app_client):
     client, app = running_app_client
     cleanup_res = app.agent_state.cleanup(retention_days=30)
@@ -1603,15 +1767,20 @@ def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
     app = LocalAIApp(str(cfg_path))
     repo = tmp_path / "repo"
     repo.mkdir()
+    _init_git_project(repo, "2c5c9952-4a8f-4a32-9010-8dc321e0df47")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(repo, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
+<<<<<<< HEAD
         GoalContract(
             goal="Receipt schema fixture",
             acceptance_criteria=("focused test",),
             slo_profile={"verified_execution": {"version": 1, "units": {"focused test": {"evidence_type": "test"}}}},
         ),
+=======
+        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
+>>>>>>> codex/pr9-v4-snapshot
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="api-token-default"),
         task_id="route-task",
         repo_root=str(repo),

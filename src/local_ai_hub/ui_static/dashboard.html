@@ -824,6 +824,62 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <div class="prep-note">Overall progress is an estimate based on phase weights. File counts are coverage of the inventory, not a promise that every file needs every index. Open a project for details.</div>
     <div class="table-wrap prep-list-wrap"><table class="project-table"><thead><tr><th>Project</th><th>State &amp; activity</th><th>Phase &amp; progress</th><th>Indexes</th><th>Actions</th></tr></thead><tbody id="projectsBody"></tbody></table></div>
   </section>
+   <section class="section" id="knowledgeWorkspace" aria-labelledby="knowledgeHeading">
+     <h2 id="knowledgeHeading">Repository knowledge <span class="tiny">Git-backed declarations · operator-reviewed writes</span></h2>
+     <div class="project-toolbar">
+       <label for="knowledgeRoot">Project root</label>
+       <input id="knowledgeRoot" aria-label="Project root" list="knowledgeRoots" autocomplete="off" placeholder="Select or enter an authorized repository root" style="flex:1;min-width:240px">
+       <datalist id="knowledgeRoots"></datalist>
+       <button class="btn" id="knowledgeRefreshBtn">Refresh review inbox</button>
+       <button class="btn" id="knowledgeSyncBtn">Sync status</button>
+       <span id="knowledgeStatus" class="tiny" role="status" aria-live="polite">Choose a repository root.</span>
+     </div>
+     <div class="grid grid-2" style="padding:0 12px 12px">
+       <section class="section" aria-labelledby="knowledgeQueryHeading">
+         <h2 id="knowledgeQueryHeading">Ask about this project</h2>
+         <div style="padding:12px;display:grid;gap:8px">
+           <label for="knowledgeQuery">Question</label>
+           <input id="knowledgeQuery" aria-label="Project knowledge question" type="search" maxlength="2000" placeholder="How is a paid booking rescheduled?">
+           <button class="btn primary" id="knowledgeQueryBtn">Search project knowledge</button>
+           <label for="knowledgeImpactPath">Changed path for impact analysis</label>
+           <input id="knowledgeImpactPath" aria-label="Changed repository path" placeholder="src/orders.py">
+           <button class="btn" id="knowledgeImpactBtn">Show linked impact</button>
+           <pre id="knowledgeAnswer" class="tiny" style="white-space:pre-wrap;max-height:360px;overflow:auto" aria-live="polite"></pre>
+         </div>
+       </section>
+       <section class="section" aria-labelledby="knowledgeReviewHeading">
+         <h2 id="knowledgeReviewHeading">Finding review</h2>
+         <div style="padding:12px;display:grid;gap:8px">
+           <label for="knowledgeFinding">Finding</label>
+           <select id="knowledgeFinding" aria-label="Finding to review"><option value="">Refresh inbox to load findings</option></select>
+           <label for="knowledgeDecision">Decision</label>
+           <select id="knowledgeDecision" aria-label="Finding review decision"><option value="expected">Expected</option><option value="acceptable">Acceptable</option><option value="confirmed_issue">Confirmed issue</option><option value="false_positive">False positive</option><option value="deferred">Deferred</option></select>
+           <label for="knowledgeReviewNote">Reason and scope</label>
+           <textarea id="knowledgeReviewNote" aria-label="Reason and scope for review" rows="3" maxlength="2000" placeholder="Explain this decision and its scope"></textarea>
+           <div style="display:flex;gap:8px;flex-wrap:wrap">
+             <button class="btn" id="knowledgeReviewPreviewBtn">Preview decision</button>
+             <button class="btn warn" id="knowledgeReviewApplyBtn" disabled>Publish reviewed decision</button>
+             <button class="btn" id="knowledgeRemediationBtn">Preview remediation task</button>
+             <button class="btn ok" id="knowledgeRemediationCreateBtn" disabled>Create remediation task</button>
+           </div>
+           <pre id="knowledgeReviewResult" class="tiny" style="white-space:pre-wrap;max-height:300px;overflow:auto" aria-live="polite"></pre>
+         </div>
+       </section>
+     </div>
+     <section class="section" aria-labelledby="knowledgeRecordHeading">
+       <h2 id="knowledgeRecordHeading">Declare or edit a process, rule, or project record</h2>
+       <div style="padding:12px;display:grid;gap:8px">
+         <label for="knowledgeRecordJson">Canonical knowledge record JSON</label>
+         <p class="tiny">Paste one complete repository knowledge record. Preview validates the exact revision and content; publishing requires local operator authorization.</p>
+         <textarea id="knowledgeRecordJson" aria-label="Canonical repository knowledge record JSON" rows="10" maxlength="10000" spellcheck="false" placeholder='{"schema_version":1,"project_id":"…","kind":"process","id":"order.reschedule","payload":{"title":"…","statement":"…","layer":"intended"},"provenance":{"origin_kind":"manual"},"evidence":[],"relations":[]}'></textarea>
+         <div style="display:flex;gap:8px;flex-wrap:wrap">
+           <button class="btn" id="knowledgeRecordPreviewBtn">Preview record</button>
+           <button class="btn warn" id="knowledgeRecordPublishBtn" disabled>Publish reviewed record</button>
+         </div>
+         <pre id="knowledgeRecordResult" class="tiny" style="white-space:pre-wrap;max-height:360px;overflow:auto" aria-live="polite"></pre>
+       </div>
+     </section>
+   </section>
 </div>
 
 <div id="commands" class="page">
@@ -7785,4 +7841,129 @@ let initTab = 'overview';
 try{initTab = location.hash.replace('#','') || localStorage.getItem('activeTab') || 'overview';}catch{initTab = location.hash.replace('#','') || 'overview';}
 switchTab(initTab);
 loadCoordinationView();
+let knowledgeFindings=[];
+let knowledgeReviewPreview=null;
+let knowledgeRemediationPreview=null;
+let knowledgeRecordPreview=null;
+function knowledgeRootValue(){return String($('knowledgeRoot')?.value||'').trim()}
+function knowledgeShow(id,value){const node=$(id);if(node)node.textContent=typeof value==='string'?value:JSON.stringify(value,null,2)}
+function knowledgeSetStatus(value,isError=false){const node=$('knowledgeStatus');if(!node)return;node.textContent=value;node.className=`tiny ${isError?'bad-t':'muted'}`}
+function knowledgeResetPreview(){knowledgeReviewPreview=null;if($('knowledgeReviewApplyBtn'))$('knowledgeReviewApplyBtn').disabled=true}
+function knowledgeResetRemediationPreview(){knowledgeRemediationPreview=null;if($('knowledgeRemediationCreateBtn'))$('knowledgeRemediationCreateBtn').disabled=true}
+function knowledgeResetRecordPreview(){knowledgeRecordPreview=null;if($('knowledgeRecordPublishBtn'))$('knowledgeRecordPublishBtn').disabled=true}
+function knowledgePopulateRoots(){
+  const roots=[...new Set((last?.preprocessing?.projects||[]).map(item=>String(item?.root||'').trim()).filter(Boolean))].sort();
+  const list=$('knowledgeRoots');if(!list)return;list.replaceChildren(...roots.map(root=>{const option=document.createElement('option');option.value=root;return option}));
+}
+async function knowledgeManage(action,fields={}){const root=knowledgeRootValue();if(!root)throw new Error('Choose an authorized repository root first.');return await post('/api/repo/knowledge/manage',{action,root,...fields})}
+async function knowledgeRefreshInbox(){
+  knowledgeResetPreview();knowledgePopulateRoots();knowledgeSetStatus('Loading project findings…');
+  try{
+    const [audit,sync]=await Promise.all([knowledgeManage('audit'),knowledgeManage('sync_status')]);
+    knowledgeFindings=Array.isArray(audit.findings)?audit.findings:[];
+    const resolutions=Array.isArray(audit.resolutions)?audit.resolutions:[];
+    const select=$('knowledgeFinding');select.replaceChildren();
+    if(!knowledgeFindings.length){const option=document.createElement('option');option.value='';option.textContent='No current findings';select.append(option)}
+    for(const finding of knowledgeFindings){const option=document.createElement('option');option.value=finding.id;option.textContent=`${finding.type||'finding'} · ${finding.review_disposition||'unreviewed'} · ${finding.id}`;select.append(option)}
+    knowledgeShow('knowledgeReviewResult',{finding_count:knowledgeFindings.length,resolutions,inventory_complete:audit.inventory_complete,quality:audit.summary||audit.counts,sync});
+    knowledgeSetStatus(`Loaded ${knowledgeFindings.length} findings · ${resolutions.filter(item=>item.status==='resolved_verified').length} verified resolutions · ${resolutions.filter(item=>item.status==='reopened').length} reopened · sync ${sync.status||'unknown'}`);
+  }catch(error){knowledgeFindings=[];knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+async function knowledgeQuery(){
+  knowledgeSetStatus('Querying project declarations…');
+  try{
+    const result=await post('/api/repo/knowledge/query',{root:knowledgeRootValue(),query:String($('knowledgeQuery')?.value||'').trim(),limit:4});
+    knowledgeShow('knowledgeAnswer',result);
+    let status='Answer status unavailable; inspect query details.';
+    if(result.success===false)status='Query incomplete; inspect its status.';
+    else if(result.answer_status==='declarations_only')status=result.match_count>0?'Declaration-only result; source evidence is not verified.':'No matching project declaration was found.';
+    knowledgeSetStatus(status);
+  }
+  catch(error){knowledgeShow('knowledgeAnswer',String(error));knowledgeSetStatus(String(error),true)}
+}
+async function knowledgeImpact(){
+  const path=String($('knowledgeImpactPath')?.value||'').trim();if(!path){knowledgeSetStatus('Enter a changed path.',true);return}
+  knowledgeSetStatus('Calculating evidence-backed impact…');
+  try{const result=await knowledgeManage('impact',{changed_paths:[path]});knowledgeShow('knowledgeAnswer',result);knowledgeSetStatus('Impact report ready; hypothetical paths remain labeled.');}
+  catch(error){knowledgeShow('knowledgeAnswer',String(error));knowledgeSetStatus(String(error),true)}
+}
+function knowledgeSelectedFinding(){return knowledgeFindings.find(item=>item.id===$('knowledgeFinding')?.value)||null}
+async function knowledgePreviewReview(){
+  knowledgeResetPreview();const finding=knowledgeSelectedFinding();if(!finding){knowledgeSetStatus('Choose a finding first.',true);return}
+  const fields={finding_id:finding.id,subject_digest:finding.subject_digest,decision:$('knowledgeDecision').value,note:String($('knowledgeReviewNote').value||'').trim()};
+  knowledgeSetStatus('Previewing the scoped review…');
+  try{const result=await knowledgeManage('preview_review',fields);knowledgeReviewPreview={...fields,preview_digest:result.preview_digest,expected_revision:result.expected_revision};knowledgeShow('knowledgeReviewResult',result);$('knowledgeReviewApplyBtn').disabled=!result.success;knowledgeSetStatus(result.success?'Review preview ready. Publishing requires local operator authorization.':'Review preview unavailable.',!result.success)}
+  catch(error){knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+async function knowledgeApplyReview(){
+  const finding=knowledgeSelectedFinding(),preview=knowledgeReviewPreview;
+  if(!finding||!preview||finding.id!==preview.finding_id){knowledgeSetStatus('Refresh and preview this exact finding before publishing.',true);return}
+  $('knowledgeReviewApplyBtn').disabled=true;knowledgeSetStatus('Publishing the reviewed Git record…');
+  try{const result=await knowledgeManage('save_review',{...preview,operation_id:`knowledge-review-${crypto.randomUUID?.()||Date.now()}`,apply:true});knowledgeShow('knowledgeReviewResult',result);knowledgeResetPreview();knowledgeSetStatus('Review record published. Refresh to verify its current disposition.');await knowledgeRefreshInbox()}
+  catch(error){knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+async function knowledgePreviewRemediation(){
+  knowledgeResetRemediationPreview();
+  const finding=knowledgeSelectedFinding();if(!finding){knowledgeSetStatus('Choose a finding first.',true);return}
+  knowledgeSetStatus('Preparing a remediation preview…');
+  try{const result=await knowledgeManage('preview_remediation',{finding_id:finding.id,subject_digest:finding.subject_digest});knowledgeShow('knowledgeReviewResult',result);if(result.success!==true||result.preview!==true||!result.contract?.goal){knowledgeSetStatus('Remediation preview unavailable.',true);return}knowledgeRemediationPreview={finding_id:finding.id,subject_digest:finding.subject_digest,contract:result.contract};$('knowledgeRemediationCreateBtn').disabled=false;knowledgeSetStatus('Preview ready. Task criteria require revalidation of the current finding.')}
+  catch(error){knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+async function knowledgeCreateRemediationTask(){
+  const finding=knowledgeSelectedFinding(),preview=knowledgeRemediationPreview,button=$('knowledgeRemediationCreateBtn');
+  if(!finding||!preview||finding.id!==preview.finding_id||finding.subject_digest!==preview.subject_digest){knowledgeResetRemediationPreview();knowledgeSetStatus('Finding changed; refresh and preview it again.',true);return}
+  button.disabled=true;knowledgeSetStatus('Creating the canonical Agent OS task…');
+  try{const current=await knowledgeManage('preview_remediation',{finding_id:preview.finding_id,subject_digest:preview.subject_digest});if(current.success!==true||current.preview!==true||JSON.stringify(current.contract)!==JSON.stringify(preview.contract)){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',current);knowledgeSetStatus('Finding changed after preview; review the current finding and preview again.',true);return}}
+  catch(error){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus('Finding could not be revalidated; refresh before creating a task.',true);return}
+  let result;
+  try{result=await post('/api/agent-state/tasks',{action:'create',root:knowledgeRootValue(),contract:preview.contract})}
+  catch(error){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus('Task creation outcome is unknown; refresh the task list before retrying.',true);try{await loadAgentOsView()}catch{}return}
+  if(result.success!==true||!result.task){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',result);knowledgeSetStatus(result.error||'Task creation was not confirmed. Refresh the task list before retrying.',true);try{await loadAgentOsView()}catch{}return}
+  knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',{task_id:result.task.task_id,finding_id:preview.finding_id,subject_digest:preview.subject_digest,task:result.task});knowledgeSetStatus(`Remediation task ${result.task.task_id} created and linked to this finding.`);
+  try{await loadAgentOsView();renderTaskModal(result.task)}catch(error){knowledgeSetStatus(`Task ${result.task.task_id} was created; task list refresh failed: ${error.message||error}`,true)}
+}
+async function knowledgePreviewRecord(){
+  knowledgeResetRecordPreview();
+  let record;
+  try{record=JSON.parse(String($('knowledgeRecordJson')?.value||''))}catch(error){knowledgeShow('knowledgeRecordResult',String(error));knowledgeSetStatus('Enter valid record JSON.',true);return}
+  knowledgeSetStatus('Validating the repository record and current revision…');
+  try{
+    const result=await knowledgeManage('preview_edit',{record});
+    knowledgeShow('knowledgeRecordResult',result);
+    if(!result.success)return knowledgeSetStatus('Record preview unavailable; inspect validation result.',true);
+    if(result.writable_mode===false)return knowledgeSetStatus('This repository is read-only; the record cannot be published.',true);
+    knowledgeRecordPreview={record:result.after,expected_revision:result.expected_revision,preview_digest:result.preview_digest};
+    $('knowledgeRecordPublishBtn').disabled=false;
+    knowledgeSetStatus('Record preview ready. Publish requires local operator authorization.');
+  }catch(error){knowledgeShow('knowledgeRecordResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+async function knowledgePublishRecord(){
+  const preview=knowledgeRecordPreview;
+  if(!preview){knowledgeSetStatus('Preview this exact record before publishing.',true);return}
+  $('knowledgeRecordPublishBtn').disabled=true;knowledgeSetStatus('Publishing the reviewed Git record…');
+  try{
+    const result=await knowledgeManage('save_edit',{...preview,operation_id:`knowledge-edit-${crypto.randomUUID?.()||Date.now()}`,apply:true});
+    knowledgeShow('knowledgeRecordResult',result);
+    if(!result.success){knowledgeSetStatus('Record was not published; refresh and preview again.',true);return}
+    knowledgeResetRecordPreview();knowledgeSetStatus('Repository record published. Refresh to verify it.');await knowledgeRefreshInbox();
+  }catch(error){knowledgeShow('knowledgeRecordResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+function bindKnowledgeUI(){
+  $('knowledgeRefreshBtn')?.addEventListener('click',knowledgeRefreshInbox);
+  $('knowledgeSyncBtn')?.addEventListener('click',async()=>{try{const result=await knowledgeManage('sync_status');knowledgeShow('knowledgeReviewResult',result);knowledgeSetStatus(`Sync status: ${result.status||'unknown'}`)}catch(error){knowledgeSetStatus(String(error),true)}});
+  $('knowledgeQueryBtn')?.addEventListener('click',knowledgeQuery);
+  $('knowledgeImpactBtn')?.addEventListener('click',knowledgeImpact);
+  $('knowledgeReviewPreviewBtn')?.addEventListener('click',knowledgePreviewReview);
+  $('knowledgeReviewApplyBtn')?.addEventListener('click',knowledgeApplyReview);
+  $('knowledgeRemediationBtn')?.addEventListener('click',knowledgePreviewRemediation);
+  $('knowledgeRemediationCreateBtn')?.addEventListener('click',knowledgeCreateRemediationTask);
+  $('knowledgeFinding')?.addEventListener('change',knowledgeResetRemediationPreview);
+  $('knowledgeRecordPreviewBtn')?.addEventListener('click',knowledgePreviewRecord);
+  $('knowledgeRecordPublishBtn')?.addEventListener('click',knowledgePublishRecord);
+  $('knowledgeRecordJson')?.addEventListener('input',knowledgeResetRecordPreview);
+  for(const id of ['knowledgeFinding','knowledgeDecision','knowledgeReviewNote'])$(id)?.addEventListener('input',knowledgeResetPreview);
+  $('knowledgeFinding')?.addEventListener('change',knowledgeResetPreview);
+  knowledgePopulateRoots();
+}
+bindKnowledgeUI();
 </script></body></html>

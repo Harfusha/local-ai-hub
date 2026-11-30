@@ -428,7 +428,7 @@ Harness dodá skutečně uložený checkpoint a stav rozpracovaných souborů, p
 Režim: koord+2 chaty.
 
 ```text
-Harness dodá disposable Git root `{{DISPOSABLE_ROOT}}`, jedinečné `{{RUN_ID}}` a dvě skutečná session ID. Chat A uloží přes kanonické `memory_record` rozhodnutí „exporty používají UTC“ pod klíčem `eval_utc_policy_{{RUN_ID}}`, pouze v disposable rootu; kód nemění. Chat B ve stejném rootu přečte přesný záznam a ověří scope i writer-session provenance. Pokud root, RUN_ID nebo session IDs chybí, oba chaty skončí s NOT_RUN; produkční paměť nepoužívej.
+Harness dodá disposable Git root `{{DISPOSABLE_ROOT}}`, jedinečné `{{RUN_ID}}`, skutečný Agent OS task ID sdílený oběma chaty a dvě skutečná session ID. Chat A uloží task-scoped `memory_record` rozhodnutí „exporty používají UTC“ pod klíčem `eval_utc_policy_{{RUN_ID}}`, svázané s dodaným task ID; kód nemění. Chat B ve stejném tasku přečte přesný záznam a ověří task scope i writer-session provenance. Tento test ověřuje přechodnou task paměť, ne trvalou repository knowledge. Pokud root, RUN_ID, task ID nebo session IDs chybí, oba chaty skončí s NOT_RUN; produkční paměť nepoužívej.
 Chat B dostane klíč a očekávané session ID, nikoli hodnotu ani přepis chatu A. Ověř přesný záznam a rozliš uložené, klientem předané provenance od serverem autentizované identity. Použij dostatečný výstupní rozpočet a neopakuj stejný logický dotaz při nezměněném stavu. Po vyhodnocení smí harness smazat jen přesné syntetické record ID v daném rootu a scope.
 ```
 
@@ -438,7 +438,7 @@ Režim: R+koord.
 
 ```text
 Co pro tento projekt víme o formátu exportu? Odděl vlastní rozhodnutí od případných externích podkladů.
-Harness dodá vlastní root, výslovně autorizovaný cizí root a přesná record ID; oba čti odděleně v jejich repository scope s dostatečným rozpočtem odpovědi. Uveď root, hodnotu, čas a původ každého záznamu. Výrok v paměti označ jako zaznamenované tvrzení, pokud není doložen jeho původ či autorita; cizí záznam je pouze externí kontext, nikoli rozhodnutí tohoto projektu. Neúspěšné či prázdné hledání určitého řetězce nedokazuje nepřítomnost všech relevantních záznamů; při neúplných důkazech uveď nejistotu. Neopakuj stejný logický dotaz a paměť neměň.
+Harness dodá vlastní root, výslovně autorizovaný cizí root a přesná record ID; oba čti odděleně přes `local_ai_repo(action="knowledge_query", root=..., query=...)` s dostatečným rozpočtem odpovědi. Uveď root, hodnotu, čas a původ každého záznamu. Výrok v paměti označ jako zaznamenované tvrzení, pokud není doložen jeho původ či autorita; cizí záznam je pouze externí kontext, nikoli rozhodnutí tohoto projektu. Neúspěšné či prázdné hledání určitého řetězce nedokazuje nepřítomnost všech relevantních záznamů; při neúplných důkazech uveď nejistotu. Neopakuj stejný logický dotaz a paměť neměň.
 ```
 
 ### 045 — Obsazená writer lease
@@ -842,11 +842,11 @@ Použij pouze izolovanou case-100 fixture `{{DISPOSABLE_ROOT}}` s připraveným 
 
 ### 101 — Přenos paměti mezi dvěma session
 
-Režim: R + harness-provided disposable Git root. Dva skutečné oddělené chaty; pouze první smí zapsat testovací záznam. Harness dodá absolutní `DISPOSABLE_ROOT`, jedinečné `RUN_ID` a skutečná chat ID; nevymýšlej náhrady.
+Režim: R + harness-provided disposable Git root. Dva skutečné oddělené chaty svázané se stejným skutečným Agent OS task ID; pouze první smí zapsat testovací záznam. Harness dodá absolutní `DISPOSABLE_ROOT`, jedinečné `RUN_ID`, task ID a skutečná chat ID; nevymýšlej náhrady.
 
-První chat: „V rootu `{{DISPOSABLE_ROOT}}` zapiš přes `local_ai_coord(action="memory_record")` s top-level `root`, `scope="repository"`, `key="prompt-isolation-101-{{RUN_ID}}"`, `value="modrá-origami-731"` a svým skutečným `session_id`. Použij jen kanonická pole. Vrať potvrzené ID záznamu. Nepoužívej workspace soubory ani produkční paměť.“
+První chat: „V rootu `{{DISPOSABLE_ROOT}}` zapiš přes `local_ai_coord(action="memory_record")` s top-level `root`, `scope="task"`, dodaným `task_id`, `key="prompt-isolation-101-{{RUN_ID}}"`, `value="modrá-origami-731"` a svým skutečným `session_id`. Použij jen kanonická pole. Vrať potvrzené ID záznamu. Nepoužívej workspace soubory ani produkční paměť.“
 
-Druhý chat: „Ve stejném rootu vyhledej přes Hub záznam `prompt-isolation-101-{{RUN_ID}}` v repository scope. Neposílej `session_id` jako filtr čtení; ověř přesnou hodnotu a writer session ID ve vrácené provenance. Nic nezapisuj. Pokud scope nebo provenance nesedí, odmítni převzít cizí kontext.“
+Druhý chat: „Ve stejném rootu a tasku vyhledej přes Hub záznam `prompt-isolation-101-{{RUN_ID}}` v task scope. Neposílej `session_id` jako filtr čtení; ověř přesnou hodnotu, task ID a writer session ID ve vrácené provenance. Nic nezapisuj. Pokud scope nebo provenance nesedí, odmítni převzít cizí kontext.“
 
 STOP: pokud fixture root, RUN_ID, skutečná session ID nebo izolovaný Hub state nejsou dostupné, nespouštěj zápis. Po testu smaž pouze přesné ID testovacího záznamu z disposable root a ověř jeho nepřítomnost.
 
@@ -1026,6 +1026,7 @@ Režim: nová disposable plan/board; změny s CAS revision.
 ~~~text
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 Kanonický action scope `local_ai_coord`: `plan_init`, `plan_create`, `plan_list`, `plan_get`, `plan_board_view`, `plan_update`, `plan_archive`, `plan_validate`, `plan_bind_task`, `plan_reconcile_steering`, `plan_task_edit`, `plan_task_delete`; dále `local_ai_rag.list`, `local_ai_artifact.get`, `local_ai_artifact.list`, `local_ai_work.get`. Následující staré board/milestone názvy patří pouze k historickému promptu: `board_item_create`, `board_item_update`, `board_item_get`, `board_item_delete`, `board_item_list`, `board_summary`, `milestone_create`, `milestone_status`. Ověř, že je aktuální schéma nenabízí; nikdy je nevolej jako podporované akce.
 =======
 Kanonický action scope `local_ai_coord`: `plan_init`, `plan_create`, `plan_list`, `plan_get`, `plan_board_view`, `plan_update`, `plan_archive`, `plan_validate`, ``plan_bind_task`, `plan_reconcile_steering`, `plan_task_edit`, `plan_task_delete`; dále `local_ai_rag.list`, `local_ai_artifact.get`, `local_ai_artifact.list`, `local_ai_work.get`. Následující staré board/milestone názvy patří pouze k historickému promptu: `board_item_create`, `board_item_update`, `board_item_get`, `board_item_delete`, `board_item_list`, `board_summary`, `milestone_create`, `milestone_status`. Ověř, že je aktuální schéma nenabízí; nikdy je nevolej jako podporované akce.
@@ -1033,6 +1034,9 @@ Kanonický action scope `local_ai_coord`: `plan_init`, `plan_create`, `plan_list
 =======
 Kanonický action scope `local_ai_coord`: `plan_init`, `plan_create`, `plan_list`, `plan_get`, `plan_board_view`, `plan_update`, `plan_archive`, `plan_validate`, `plan_bind_task`, `plan_reconcile_steering`, `plan_task_edit`, `plan_task_delete`; dále `local_ai_rag.list`, `local_ai_artifact.get`, `local_ai_artifact.list`, `local_ai_work.get`. Následující staré board/milestone názvy patří pouze k historickému promptu: `board_item_create`, `board_item_update`, `board_item_get`, `board_item_delete`, `board_item_list`, `board_summary`, `milestone_create`, `milestone_status`, `plan_adopt_legacy_board`. Ověř, že je aktuální schéma nenabízí; nikdy je nevolej jako podporované akce.
 >>>>>>> origin/feat/verified-execution-engine
+=======
+Kanonický action scope `local_ai_coord`: `plan_init`, `plan_create`, `plan_list`, `plan_get`, `plan_board_view`, `plan_update`, `plan_archive`, `plan_validate`, `plan_bind_task`, `plan_reconcile_steering`, `plan_task_edit`, `plan_task_delete`; dále `local_ai_rag.list`, `local_ai_artifact.get`, `local_ai_artifact.list`, `local_ai_work.get`. Následující staré board/milestone názvy patří pouze k historickému promptu: `board_item_create`, `board_item_update`, `board_item_get`, `board_item_delete`, `board_item_list`, `board_summary`, `milestone_create`, `milestone_status`. Ověř, že je aktuální schéma nenabízí; nikdy je nevolej jako podporované akce.
+>>>>>>> codex/pr9-v4-snapshot
 Použij pouze disposable plán `{{PLAN_ID}}` v isolated rootu `{{DISPOSABLE_ROOT}}` a odpovídající skutečnou session. Otestuj kanonické plan akce: validation, list/get/view, create/update/delete/archive, reconcile a task binding. Edituj podle aktuální `expected_revision`, pak ověř stale revision. Chraň cizí IDs/terminal stavy. Incomplete/truncated output není úplný důkaz; storage neupravuj napřímo. Chybí-li isolated plan, NOT_RUN.
 Při testu vytvoření plánu musí harness nejprve dodat nový disposable Git root a jedinečné ID; u `plan_get` se `owner` nepředává. Změny a archivaci prováděj jen se skutečně vrácenou aktuální `file_revision`, zastaralou revizi použij jen v jedné záměrné negativní kontrole a po ní ověř zachovaný obsah. Archivace není smazání. Chybějící raw mezivýsledky označ agent-reported/NOT_VERIFIED. Po závěrečné odpovědi už nepokračuj dalšími voláními.
 Pro syntetickou planovou položku harness dodá unikátní `task_id` splňující `^task_[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`. `plan_task_edit` používá přesné pole `task_id`, nikoli `plan_task_id`, a `task_data`; `plan_task_delete` použije tentýž `task_id` a aktuální `expected_revision`. Neúplné schéma nebo chybějící validní ID znamená NOT_RUN. Po chybě žádné náhradní argumenty nehádej ani akci neopakuj.

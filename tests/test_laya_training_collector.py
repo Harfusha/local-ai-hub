@@ -1,6 +1,6 @@
-import os
 import json
-import pytest
+import subprocess
+from pathlib import Path
 from src.local_ai_hub.laya_training_collector import LayaTrainingCollector
 
 
@@ -94,3 +94,38 @@ def test_laya_training_collector(tmp_path):
     assert collector.get_stats()["laya_samples_collected"] == 1
 
     collector.close()
+
+
+def test_v4_e18_private_runtime_sample_stays_outside_git_checkout(tmp_path):
+    workspace = Path(__file__).resolve().parents[1]
+    fixture = workspace / "tests/fixtures/model_quality_cases.jsonl"
+    tracked_fixture = subprocess.run(
+        ["git", "-C", str(workspace), "ls-files", "--error-unmatch", "tests/fixtures/model_quality_cases.jsonl"],
+        capture_output=True, text=True, timeout=15,
+    )
+    curated = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines() if line]
+    assert tracked_fixture.returncode == 0 and curated
+    assert all("expected" in row for row in curated)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "--quiet", "-b", "main", str(repo)], check=True, timeout=15)
+    state_dir = tmp_path / "hub-state"
+    inbox = state_dir / "laya_training_inbox.jsonl"
+    collector = LayaTrainingCollector(laya_inbox_path=inbox, enabled=True)
+    try:
+        sample = collector.record_laya_decision(
+            category="task_planning", state={"private_payload": "customer-ref-8391"},
+            question_text="private customer question 8391", expected_choice="clarify",
+        )
+        assert sample is not None
+        assert collector.flush(timeout=2.0) is True
+    finally:
+        collector.close()
+
+    assert inbox.is_file() and not inbox.is_relative_to(repo)
+    assert "customer-ref-8391" in inbox.read_text(encoding="utf-8")
+    assert "customer-ref-8391" not in fixture.read_text(encoding="utf-8")
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],
+                            check=True, capture_output=True, text=True, timeout=15)
+    assert status.stdout.strip() == ""

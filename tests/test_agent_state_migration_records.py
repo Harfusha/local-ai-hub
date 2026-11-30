@@ -49,7 +49,11 @@ def _setup_migration_env(tmp_path: Path):
 
         # Seed incident
         repository_key = _incident_scope_key("repository", str(root))
+<<<<<<< HEAD
         con.execute("INSERT INTO agent_incidents VALUES ('inc-mig-1', 'command', 'TimeoutError', 'cafebabecafebabe', 1, 'build timeout', 'slow network', 'cached docker layers in runner', 1.0, '[\"Dockerfile\"]', 100, 200, 1, 0, '[]', ?, 0, 0)", (repository_key,))
+=======
+        con.execute("INSERT INTO agent_incidents VALUES ('inc-mig-1', 'test_runner', 'TimeoutError', 'cafebabecafebabe', 1, 'build timeout', 'slow network', 'cached docker layers in runner', 1.0, '[\"Dockerfile\"]', 100, 200, 1, 0, '[]', ?, 1, 4000000000)", (repository_key,))
+>>>>>>> codex/pr9-v4-snapshot
         other_repository_key = _incident_scope_key("repository", str(root.parent / "other"))
         con.execute("INSERT INTO agent_incidents VALUES ('inc-other-project', 'command', 'ValueError', 'deadbeefdeadbeef', 1, 'other project', 'private', 'other-project-secret', 1.0, '[]', 100, 200, 1, 0, '[]', ?, 0, 0)", (other_repository_key,))
         con.commit()
@@ -198,6 +202,14 @@ def test_update_migration_publishes_portable_records_once(tmp_path: Path):
     assert (root / ".local-ai-hub/agent-os/tasks/task-mig-1.json").is_file()
     assert (root / ".local-ai-hub/agent-os/memory/mem-mig-1.json").is_file()
     assert (root / ".local-ai-hub/agent-os/incidents/inc-mig-1.json").is_file()
+<<<<<<< HEAD
+=======
+    assert store.get("incident", "inc-mig-1")["record"]["payload"]["operation_class"] == "tool"
+    assert store.get("incident", "inc-mig-1")["record"]["payload"]["ignored"] is True
+    assert store.get("incident", "inc-mig-1")["record"]["payload"]["expires_at"] == 4_000_000_000
+    assert store.get("incident", "inc-mig-1")["record"]["payload"]["updated_at"] == 200
+    assert store.get("incident", "inc-mig-1")["record"]["payload"]["created_at"] == 100
+>>>>>>> codex/pr9-v4-snapshot
     assert not (root / ".local-ai-hub/agent-os/memory/mem-other-project.json").exists()
     assert not (root / ".local-ai-hub/agent-os/incidents/inc-other-project.json").exists()
     again = migrate_project_state_on_update(state_dir, root)
@@ -287,6 +299,7 @@ def test_update_migration_rejects_source_change_between_record_kinds(tmp_path: P
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_update_migration_reports_blocked_task_identity(tmp_path: Path):
     root, _, state_dir = _setup_migration_env(tmp_path)
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
@@ -346,6 +359,8 @@ def test_update_migration_can_publish_valid_records_and_resume_blocked_task(tmp_
 
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
 def test_legacy_database_snapshot_hashes_only_bounded_migration_inputs(tmp_path: Path, monkeypatch):
     import local_ai_hub.agent_state_migration as migration
 
@@ -410,10 +425,14 @@ def test_update_migrates_old_runtime_task_scope_once_and_fences_active_attempt(t
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_update_quarantines_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
 =======
 def test_update_retires_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
 >>>>>>> origin/feat/native-desktop-hub
+=======
+def test_update_retires_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
+>>>>>>> codex/pr9-v4-snapshot
     root, _, state_dir = _setup_migration_env(tmp_path)
     old_root = tmp_path / "removed-checkout"
     db = state_dir / "agent_state.sqlite"
@@ -435,6 +454,7 @@ def test_update_retires_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='task-mig-1'"
         ).fetchone()
 <<<<<<< HEAD
+<<<<<<< HEAD
     preserved = json.loads(checkpoint_raw)["state_data"]
     assert status == "blocked"
     assert not lease_id and heartbeat == 0
@@ -449,12 +469,17 @@ def test_update_retires_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
     assert "_retired_repository_scope" not in preserved
     assert (state_dir / "agent_task_scope_v4_migration.json").exists()
 =======
+=======
+>>>>>>> codex/pr9-v4-snapshot
     retired = json.loads(checkpoint_raw)["state_data"]
     assert status == "abandoned"
     assert not lease_id and heartbeat == 0
     assert "_agent_task_scope" not in retired
     assert len(retired["_retired_repository_scope"]) == 64
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
 
 
 def test_update_migration_recognizes_registered_linked_worktree_roots(tmp_path: Path):
@@ -590,6 +615,7 @@ def test_release_update_invokes_project_cutover_once(tmp_path: Path, monkeypatch
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_release_update_continues_schema_migration_with_preserved_blocked_task(tmp_path: Path, monkeypatch):
     root, _, state_dir = _setup_migration_env(tmp_path)
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
@@ -625,6 +651,8 @@ def test_release_update_continues_schema_migration_with_preserved_blocked_task(t
 
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
 def test_release_update_bootstraps_missing_identity_for_old_git_checkout(tmp_path: Path, monkeypatch):
     root, _, state_dir = _setup_migration_env(tmp_path)
     (root / ".local-ai-hub/project.json").unlink()

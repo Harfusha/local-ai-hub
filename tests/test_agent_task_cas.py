@@ -2,11 +2,22 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
+<<<<<<< HEAD
+=======
+import json
+from pathlib import Path
+>>>>>>> codex/pr9-v4-snapshot
 import sqlite3
+import subprocess
 import time
 from types import SimpleNamespace
+<<<<<<< HEAD
 from threading import Barrier, Event, local
+=======
+from threading import Barrier, Event
+>>>>>>> codex/pr9-v4-snapshot
 from contextlib import closing
+import uuid
 
 import pytest
 
@@ -25,9 +36,32 @@ from local_ai_hub.agent_tasks import (
 )
 from local_ai_hub.sqlite_support import connect_sqlite
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
 
 
+=======
+from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
+
+
+def _init_shared_project(root: str) -> None:
+    project_root = Path(root)
+    control = project_root / ".local-ai-hub"
+    control.mkdir(exist_ok=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": str(uuid.uuid4()), "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (project_root / "README.md").write_text("task CAS fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", root, "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", root, "add", ".local-ai-hub/project.json",
+                    ".local-ai-hub/.gitignore", "README.md"], check=True, timeout=15)
+    subprocess.run(["git", "-C", root, "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True, timeout=15)
+
+
+>>>>>>> codex/pr9-v4-snapshot
 def _complete_with_paused_fencing_acquire(state_path, task_id, acquired, resume):
     original_acquire = FencingLeaseStore.acquire
 
@@ -79,6 +113,7 @@ def _race_session_bound_checkpoint_or_cancel(state_path, task_id, action, root, 
         results.put(f"error:{type(exc).__name__}:{exc}")
     else:
         results.put("accepted")
+<<<<<<< HEAD
 =======
 from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
 
@@ -91,6 +126,8 @@ def _task_contract(goal: str, evidence_type: str = "source_review") -> GoalContr
         }}},
     )
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
 
 
 def test_competing_generation_advances_do_not_silently_share_a_generation(tmp_path):
@@ -326,6 +363,10 @@ def test_completion_fence_blocks_an_independent_process(tmp_path):
 
 def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(tmp_path):
     root = str(tmp_path.resolve())
+<<<<<<< HEAD
+=======
+    _init_shared_project(root)
+>>>>>>> codex/pr9-v4-snapshot
     state_path = tmp_path / "agent-state.sqlite3"
     tasks = TaskStore(AgentStateStore(state_path))
     goal = "fence cross-process session lifecycle writes"
@@ -378,6 +419,7 @@ def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_p
     tasks = TaskStore(state_store)
     task = tasks.create(
 <<<<<<< HEAD
+<<<<<<< HEAD
         GoalContract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
         ScopeContext(task_id="receipt-gated-completion"),
         task_id="receipt-gated-completion",
@@ -411,6 +453,14 @@ def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_p
     thread_state = local()
     original_get = tasks.get
 >>>>>>> origin/feat/verified-execution-engine
+=======
+        GoalContract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
+        ScopeContext(task_id="receipt-gated-completion"),
+        task_id="receipt-gated-completion",
+    )
+    original_claim = FencingLeaseStore.claim_attempt
+    attempts = []
+>>>>>>> codex/pr9-v4-snapshot
 
     def record_attempt(store, *args, **kwargs):
         attempt = original_claim(store, *args, **kwargs)
@@ -462,6 +512,10 @@ def test_fenced_completion_retry_rereads_after_unknown_response(tmp_path, monkey
 
 def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_path):
     root = str(tmp_path.resolve())
+<<<<<<< HEAD
+=======
+    _init_shared_project(root)
+>>>>>>> codex/pr9-v4-snapshot
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "cancel only the bound OpenCode task"
@@ -513,7 +567,14 @@ def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_pa
 
 
 def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_path, monkeypatch):
+<<<<<<< HEAD
     root = str(tmp_path.resolve())
+=======
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
+    root = str(tmp_path.resolve())
+    _init_shared_project(root)
+>>>>>>> codex/pr9-v4-snapshot
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "keep checkpoint and resume on the bound OpenCode task"
@@ -571,6 +632,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
         "idempotency_key": "bound-checkpoint-write",
     }
 <<<<<<< HEAD
+<<<<<<< HEAD
     handle_agent_state_tasks(handler, {
         "action": "checkpoint", "root": root, "task_id": task.task_id,
         "checkpoint": checkpoint.to_dict(), "expected_revision": task.updated_at,
@@ -587,6 +649,8 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
     assert handler.response[0] == 409
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
     handle_agent_state_tasks(handler, checkpoint_payload)
     assert handler.response[0] == 200
     handle_agent_state_tasks(handler, checkpoint_payload)
@@ -595,6 +659,12 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
     handle_agent_state_tasks(handler, {**checkpoint_payload, "idempotency_key": "stale-checkpoint-write"})
     assert handler.response[0] == 409
     assert tasks.get(task.task_id).checkpoint.phase == "intervening-write"
+<<<<<<< HEAD
+=======
+    assert RepoKnowledgeStore(root).get("task", task.task_id)["record"]["payload"]["checkpoint"]["phase"] == (
+        "intervening-write"
+    )
+>>>>>>> codex/pr9-v4-snapshot
 
     active = tasks.transition(
         task.task_id, TaskStatus.ACTIVE, reason="start", actor="opencode-local",
@@ -621,6 +691,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
         "idempotency_key": "http-resume-bound-session",
     }
 <<<<<<< HEAD
+<<<<<<< HEAD
     handle_agent_state_tasks(handler, {
         "action": "resume", "root": root, "task_id": task.task_id,
         "idempotency_key": "http-resume-missing-binding",
@@ -631,6 +702,8 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
     assert handler.response[0] == 409
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
     handler.response = None
     handle_agent_state_tasks(handler, {**resume_payload, "expected_root": str(tmp_path.parent)})
     assert handler.response[0] == 409
@@ -659,6 +732,10 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 
 def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch(tmp_path, monkeypatch):
     root = str(tmp_path.resolve())
+<<<<<<< HEAD
+=======
+    _init_shared_project(root)
+>>>>>>> codex/pr9-v4-snapshot
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "cancel a session-bound task through HTTP"
@@ -694,13 +771,17 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
         "status": "cancelled",
         "reason": "cancelled by OpenCode goal command",
 <<<<<<< HEAD
+<<<<<<< HEAD
         "expected_root": root,
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
         "idempotency_key": "goal-cancel-http-test",
         "expected_binding": {"goal": goal, "session_id": "wrong-session"},
         "expected_criteria": list(criteria),
     }
+<<<<<<< HEAD
 <<<<<<< HEAD
     unbound_payload = {
         key: value for key, value in payload.items()
@@ -719,6 +800,8 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
     assert tasks.get(task.task_id).status is TaskStatus.PLANNED
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
     handle_agent_state_tasks(handler, payload)
     assert handler.response[0] == 409
     assert handler.response[1]["error_code"] == "task_binding_conflict"

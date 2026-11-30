@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import sys
 import threading
@@ -10,16 +9,54 @@ import urllib.error
 import urllib.request
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import urlencode
 
 import pytest
 
 from local_ai_hub import http_server
 from local_ai_hub.agent_identity import AgentScope
-from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus
+from local_ai_hub.agent_memory import MemoryKind, MemoryRecord
 from local_ai_hub.app import LocalAIApp
 
 
+<<<<<<< HEAD
+=======
+def test_repository_memory_listing_maps_invalid_canonical_inventory_to_client_error(monkeypatch, tmp_path):
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    root = str(tmp_path.resolve())
+    monkeypatch.setattr(http_server, "APP", types.SimpleNamespace(
+        agent_memory=types.SimpleNamespace(state_store=types.SimpleNamespace(enabled=True)),
+        config={"security": {"allowed_roots": [root]}},
+    ))
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args: None)
+    monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: True)
+
+    def invalid_inventory(*_args, **_kwargs):
+        raise RepoPlanValidationError("incomplete canonical inventory")
+
+    monkeypatch.setattr("local_ai_hub.http_post_memory._canonical_project_memory", invalid_inventory)
+    handler = object.__new__(http_server.Handler)
+    handler.path = f"/api/agent-state/memory?scope=repository&root={root}"
+    handler.headers = {}
+    handler._reject_identity_fields = lambda *_args: True
+    handler._require_authorized = lambda: True
+    handler._begin_trace = lambda *_args: None
+    handler._memory_project_identity = lambda _root: (root, "repo-test")
+    handler._bound_memory_scope_id = lambda _scope, scope_id, _task: scope_id
+    handler._bind_memory_query = lambda _query: True
+    responses = []
+    handler._send = lambda status, payload, **_kwargs: responses.append((status, payload))
+
+    handler.do_GET()
+
+    assert len(responses) == 1
+    status, payload = responses[0]
+    assert status == 400
+    assert payload["error"] == "incomplete canonical inventory"
+    assert payload["terminal"] is True and payload["retryable"] is False
+
+
+>>>>>>> codex/pr9-v4-snapshot
 def test_http_repository_memory_is_git_owned_and_global_identity_stays_scoped(tmp_path, monkeypatch):
     state_dir = tmp_path / "state"
     repo_a = tmp_path / "repo-a"

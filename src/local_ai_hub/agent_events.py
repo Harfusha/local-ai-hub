@@ -302,6 +302,8 @@ class AgentStateStore:
         ("table", "agent_task_search_grams", "agent_task_search_grams"): "d2f7c3b733bc0ffcee4d9ee72804edc3fedc36f73f7ceca5ce18662941a13b78",
         ("table", "agent_task_search_index_state", "agent_task_search_index_state"): "56c60333a7ff80bcae274e8da3832a33c7b3cbd8676aa8cacfeb557bafeb6169",
         ("table", "agent_verification_task_outbox", "agent_verification_task_outbox"): "2f17423836ca86bf09a701a71a27ead55a2c458d02bb9f29e1445a0c0fc11d17",
+        ("table", "agent_project_projection_records", "agent_project_projection_records"): "fc597e95b08c3330a0a9e0439e821e23fb416a6dda2008be0f652588334e796a",
+        ("table", "agent_project_projection_snapshots", "agent_project_projection_snapshots"): "ab0bd4b3410bde1c2f32a69c8a5791c2254d204b343946e4a32dae5cc19783ab",
     })
     def __init__(
         self,

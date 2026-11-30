@@ -214,7 +214,7 @@ def test_schema_polymorphism_and_validation():
         {"key": "test_k", "value": "test_v", "confidence": 0.9,
          "root": str(Path.cwd().resolve()), "scope": "repository"},
     )
-    assert coord_err is None
+    assert coord_err == "repository memory must be published through /api/repo/knowledge/manage"
 
     # task_claim in local_ai_coord
     claim_err = validate_operation_arguments(
@@ -497,6 +497,7 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
         assert chk["affected_paths"] == ["src/a.py"]
 
 <<<<<<< HEAD
+<<<<<<< HEAD
         local_ai_coord(action="negative_knowledge_preview", record={
             "message": "bug in regex", "operation_class": "ValueError", "affected_paths": ["src/re.py"],
 =======
@@ -505,6 +506,18 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
             "error_class": "ValueError", "signature_hash": "a" * 16,
             "affected_paths": ["src/re.py"], "resolved": False,
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+        project_dir = tmp_path / ".local-ai-hub"
+        project_dir.mkdir()
+        (project_dir / "project.json").write_text(json.dumps({
+            "schema_version": 1, "project_id": project_id, "mode": "shared",
+        }), encoding="utf-8")
+        local_ai_coord(action="negative_knowledge_preview", record={
+            "operation_class": "agent", "error_class": "ValueError",
+            "signature_hash": "0123456789abcdef", "resolved": False,
+            "redacted_message": "bug in regex", "affected_paths": ["src/re.py"],
+>>>>>>> codex/pr9-v4-snapshot
         }, root=str(tmp_path))
         assert preview_result["success"] is True
         assert mock_client.post.called
@@ -512,6 +525,7 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
             call for call in mock_client.post.call_args_list
             if call.args[0] == "/api/repo/knowledge/manage"
         ]
+<<<<<<< HEAD
         assert len(incident_calls) == 1
         payload = incident_calls[0].args[1]
         assert payload.get("root") == str(tmp_path), payload
@@ -531,6 +545,16 @@ def test_checkpoint_and_incident_canonical_inputs(tmp_path: Path):
         assert not any(call.args[0] == "/api/agent-state/incidents"
                        for call in mock_client.post.call_args_list)
         assert not (manifest.parent / "agent-os").exists()
+=======
+        assert incident_calls
+        payload = incident_calls[-1].args[1]
+        assert payload["action"] == "preview_batch"
+        assert payload.get("root") == str(tmp_path), payload
+        record = payload["records"][0]["record"]
+        assert record["payload"]["redacted_message"] == "bug in regex"
+        assert record["payload"]["operation_class"] == "agent"
+        assert record["payload"]["affected_paths"] == ["src/re.py"]
+>>>>>>> codex/pr9-v4-snapshot
 
 
 def test_task_compress_and_review_use_canonical_inputs():
@@ -706,7 +730,7 @@ def test_argument_suggestion_hints():
 
 
 def test_memory_root_find_and_kind(tmp_path: Path):
-    """Phase 4 Points 1, 2, 3: Verify root-based memory find, kind parameter, and memory_list alias."""
+    """Repository facts use Git knowledge; SQLite keeps only scoped projections."""
     from unittest.mock import patch
     from local_ai_hub.agent_memory import MemoryStore, MemoryRecord, MemoryKind
     from local_ai_hub.mcp_server import local_ai_coord
@@ -730,22 +754,11 @@ def test_memory_root_find_and_kind(tmp_path: Path):
         scope_id="repo-1",
         kind=MemoryKind.FACT,
     )
-    store.record(rec1)
-    store.record(rec2)
-
-    # 1. Query with kind filter
-    res_conv = store.find(scope=AgentScope.REPOSITORY, query="snake", scope_id="repo-1", kind="convention", semantic=False)
-    assert len(res_conv) == 1
-    assert res_conv[0].key == "naming_convention"
-    assert res_conv[0].kind == MemoryKind.CONVENTION
-
-    res_fact = store.find(scope=AgentScope.REPOSITORY, query="architecture", scope_id="repo-1", kind="fact", semantic=False)
-    assert len(res_fact) == 1
-    assert res_fact[0].key == "architecture_fact"
-
-    # Query with mismatching kind
-    res_none = store.find(scope=AgentScope.REPOSITORY, query="snake", scope_id="repo-1", kind="fact", semantic=False)
-    assert len(res_none) == 0
+    with pytest.raises(ValueError, match="canonical Git knowledge"):
+        store.record(rec1)
+    with pytest.raises(ValueError, match="canonical Git knowledge"):
+        store.record(rec2)
+    assert store.find(scope=AgentScope.REPOSITORY, query="snake", scope_id="repo-1", semantic=False) == []
 
     # 2. Canonical memory_find and task_checkpoint inputs
     with patch("local_ai_hub.mcp_server.CLIENT") as mock_client:
@@ -1283,7 +1296,9 @@ def test_coord_claim_uses_paths_list():
 def test_coord_task_create_rejects_flat_contract_aliases():
     with patch("local_ai_hub.mcp_server.CLIENT") as mc:
         mc.coord.return_value = {"success": True, "task_id": "T1"}
-        res = local_ai_coord(action="task_create", root="/repo", contract={"goal": "Fix memory leak"})
+        res = local_ai_coord(action="task_create", root="/repo", contract={
+            "goal": "Fix memory leak", "acceptance_criteria": ["Leak no longer reproduces"],
+        })
         assert res.get("success") is True, f"task_create with contract failed: {res}"
         assert mc.coord.call_count >= 1
         contract = mc.coord.call_args[1].get("contract", {})
@@ -1331,24 +1346,18 @@ def test_coord_memory_record_rejects_content_and_name():
 
 def test_coord_memory_mutations_forward_only_canonical_arguments():
     with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True}) as post:
-        common = {"root": str(Path.cwd().resolve()), "scope": "repository"}
-        record = local_ai_coord(
-            action="memory_record", key="test-key", value="", session_id="session-fixture", **common
+        root = str(Path.cwd().resolve())
+        rejected = local_ai_coord(
+            action="memory_record", root=root, scope="repository", key="test-key", value="value",
         )
-        deletion = local_ai_coord(action="memory_delete", record_id="mem-fixture", **common)
-        promotion = local_ai_coord(
-            action="memory_promote", record_id="mem-fixture", target_scope="branch", **common
-        )
+        assert rejected.get("success") is False
+        assert "/api/repo/knowledge/manage" in rejected["error"]
+        assert not any(call.args[0] == "/api/agent-state/memory" for call in post.call_args_list)
 
-    assert record.get("success") is True
-    assert deletion.get("success") is True
-    assert promotion.get("success") is True
-    memory_calls = [call for call in post.call_args_list if call.args[0] == "/api/agent-state/memory"]
-    assert len(memory_calls) == 3
-    record_payload = memory_calls[0].args[1]
-    assert record_payload["value"] == ""
-    assert record_payload["session_id"] == "session-fixture"
-    assert "name" not in record_payload and "content" not in record_payload
+        found = local_ai_coord(action="memory_find", root=root, kind="fact")
+        assert found.get("success") is True
+        memory_call = next(call for call in post.call_args_list if call.args[0] == "/api/agent-state/memory")
+        assert memory_call.args[1]["action"] == "find"
 
 
 # ---------------------------------------------------------------------------

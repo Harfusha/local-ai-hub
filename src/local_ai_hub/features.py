@@ -394,7 +394,11 @@ class FeatureSet:
             lines.append(f"- Recipe — Validate: run bounded repeatable commands with the host-native command tool; use {review} when relevant.")
         if self.agent_os:
             receipt_part = "attach explicit verification receipts; "
+<<<<<<< HEAD
             lines.append(f"- Recipe — Agent OS Execution (Default for Non-Trivial Tasks): Initialize a task contract via `local_ai_coord(action=\"task_create\")` with concrete acceptance criteria; query existing memory via `memory_find`; checkpoint milestones via `task_checkpoint`; persist reusable findings via `memory_record`; prepare incident candidates with `negative_knowledge_preview` for operator-reviewed Git publication; {receipt_part}and verify completion (`verify_completion`) before closure.")
+=======
+            lines.append(f"- Recipe — Agent OS Execution (Default for Non-Trivial Tasks): Initialize a task contract via `local_ai_coord(action=\"task_create\")` with concrete acceptance criteria; query task/session memory via `memory_find`; read repository knowledge via `local_ai_repo(action=\"knowledge_query\", ...)`; checkpoint milestones via `task_checkpoint`; record task/session-scoped findings via `memory_record`; publish durable repository knowledge through operator-reviewed Git workflow at `/api/repo/knowledge/manage`; prepare incident candidates with `negative_knowledge_preview` for operator-reviewed Git publication; {receipt_part}and verify completion (`verify_completion`) before closure.")
+>>>>>>> codex/pr9-v4-snapshot
         elif self.repo:
             lines.append("- Recipe — Validate: run validation commands natively, review changes with `review_diff` or `security_audit`.")
         if self.rag:

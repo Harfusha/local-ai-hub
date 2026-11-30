@@ -4,6 +4,9 @@ from typing import Any
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-snapshot
 def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_project_incidents import list_project_incidents
@@ -29,6 +32,7 @@ def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -
         if len(results) >= max(1, min(100, limit)):
             break
     return results
+<<<<<<< HEAD
 =======
 def _completion_obligation_page(payload: dict[str, Any]) -> tuple[int, int]:
     from .verified_execution import MAX_PREVIEW
@@ -166,6 +170,8 @@ def build_execution_critic_review(
         "reason": reason, "findings": findings,
     }
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
 
 
 def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
@@ -174,10 +180,14 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
         self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False}); return
     action = payload.get("action", "")
 <<<<<<< HEAD
+<<<<<<< HEAD
     if action not in {"decision", "find"}:
 =======
     if action not in {"decision", "find", "inventory"}:
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    if action not in {"decision", "find"}:
+>>>>>>> codex/pr9-v4-snapshot
         self._send(403, {"success": False, "error": "incident action requires a scoped mutation contract", "terminal": True, "retryable": False}); return
     if action == "decision":
         fp = services_module.IncidentFingerprint.from_dict(payload["fingerprint"])
@@ -189,6 +199,9 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
         )
         self._send(200, {"success": True, "decision": decision.to_dict()}); return
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-snapshot
     if action == "find":
         root = str(payload.get("root", "")).strip()
         if not root:
@@ -196,6 +209,7 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
         try:
             scoped = _canonical_project_incidents(
                 root, str(payload.get("query", "")), int(payload.get("limit", 100)),
+<<<<<<< HEAD
 =======
     if action in {"find", "inventory"}:
         root = str(payload.get("root", "")).strip()
@@ -206,6 +220,8 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
             scoped = _canonical_project_incidents(
                 root, query, int(payload.get("limit", 100)),
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
             )
         except (OSError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return

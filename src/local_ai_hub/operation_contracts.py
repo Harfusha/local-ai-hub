@@ -13,6 +13,7 @@ from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds
 from .automation import AUTOMATION_REQUEST_SCHEMA
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
 =======
 from .context_phases import CONTEXT_PHASES
@@ -20,12 +21,18 @@ from .context_phases import CONTEXT_PHASES
 REPO_PHASES = ("", *CONTEXT_PHASES)
 SPLIT_CHANGE_MODES = ("summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta")
 >>>>>>> origin/feat/git-change-intelligence
+=======
+REPO_PHASES = ("", "plan", "planning", "discover", "discovery", "edit", "implementation", "review", "test", "testing", "handoff")
+>>>>>>> codex/pr9-v4-snapshot
 MAX_REPO_PIPELINE_PARALLEL_STEPS = 4
 MAX_EVENT_SEQUENCE = (1 << 63) - 1
 _INCIDENT_RECORD_SCHEMA = {
     "type": "object",
     "properties": {
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-snapshot
         "incident_id": {"type": "string", "maxLength": 128},
         "operation_class": {"type": "string", "enum": ["agent", "command", "tool", "mcp", "verification"]},
         "error_class": {"type": "string", "minLength": 1, "maxLength": 128},
@@ -36,6 +43,7 @@ _INCIDENT_RECORD_SCHEMA = {
         "verified_fix": {"type": "string", "maxLength": 1500},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "affected_paths": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 512}},
+<<<<<<< HEAD
 =======
         "root_cause": {"type": "string", "maxLength": 4096},
         "verified_fix": {"type": "string", "maxLength": 4096},
@@ -47,6 +55,8 @@ _INCIDENT_RECORD_SCHEMA = {
         "affected_paths": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
         "category": {"type": "string", "maxLength": 160},
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
     },
     "required": ["operation_class", "error_class", "signature_hash", "resolved"],
     "additionalProperties": False,
@@ -312,10 +322,14 @@ _COORD_ACTIONS = (
     "task_complete", "task_fail", "task_heartbeat", "ask", "answer", "memory_record", "memory_get", "memory_find",
     "memory_promote", "memory_delete", "context_compile",
 <<<<<<< HEAD
+<<<<<<< HEAD
     "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision",
 =======
     "verify_receipt", "verify_completion", "critic_review", "verify_export", "negative_knowledge_record", "negative_knowledge_find", "incident_decision",
 >>>>>>> origin/feat/verified-execution-engine
+=======
+    "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision",
+>>>>>>> codex/pr9-v4-snapshot
     "blackboard_update", "blackboard_get", "blackboard_list", "blackboard_merge", "blackboard_delete",
     "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease",
     "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "curate_dataset", "task_sync",
@@ -488,10 +502,14 @@ _ACTION_SCOPED_FIELDS = {
         "changed_paths": frozenset({"context", "split_changes"}),
     },
     "local_ai_coord": {
+<<<<<<< HEAD
         "expected_binding": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
         "expected_root": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
         "expected_criteria": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
         "expected_task_revision": frozenset({"task_checkpoint"}),
+=======
+        "contract": frozenset({"task_create", "task_update"}),
+>>>>>>> codex/pr9-v4-snapshot
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -1048,7 +1066,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_task_delete": ("root", "plan_id", "task_id", "expected_revision"),
             "plan_archive": ("root", "plan_id", "expected_revision"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id"),
-            "ask": ("root", "session_id"),
+            "ask": ("root",),
             "curate_dataset": ("root",),
             "laya_decision": ("root", "laya_operation"),
             "memory_record": ("root", "scope", "key", "value"),
@@ -1086,7 +1104,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         },
         non_empty={
             "task_checkpoint": ("root", "task_id"),
-            "ask": ("root", "session_id"),
+            "ask": ("root",),
             "curate_dataset": ("root",),
             "laya_decision": ("root",),
             "memory_record": ("root", "scope", "key"),
@@ -2198,10 +2216,14 @@ def _cached_operation_parameters_schema(
 
     if tool == "local_ai_repo":
 <<<<<<< HEAD
+<<<<<<< HEAD
         properties["phase"] = {"type": "string", "enum": list(REPO_PHASES)}
 =======
         properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
 >>>>>>> origin/feat/native-desktop-hub
+=======
+        properties["phase"] = {"type": "string", "enum": [phase for phase in REPO_PHASES if phase]}
+>>>>>>> codex/pr9-v4-snapshot
         for field in ("max_tokens", "token_budget"):
             properties[field].update(minimum=0, maximum=100000)
         properties["steps"] = {
@@ -2303,6 +2325,51 @@ def _cached_operation_parameters_schema(
                 "properties": {"mode": {"type": "string", "const": "bounded"}},
             },
         })
+    if tool == "local_ai_coord" and "task_create" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {
+                "properties": {selector_field: {"const": "task_create"}},
+                "required": [selector_field],
+            },
+            "then": {
+                "properties": {"contract": {
+                    "type": "object",
+                    "required": ["goal", "acceptance_criteria"],
+                    "properties": {
+                        "goal": {"type": "string", "minLength": 1},
+                        "acceptance_criteria": {
+                            "type": "array", "minItems": 1,
+                            "items": {"type": "string", "minLength": 1},
+                        },
+                        "scope": {"type": "string"},
+                        "non_goals": {"type": "array", "items": {"type": "string"}},
+                        "constraints": {"type": "array", "items": {"type": "string"}},
+                        "risk_profile": {"type": "string"},
+                        "slo_profile": {"type": "object"},
+                        "description": {"type": "string"},
+                    },
+                }},
+            },
+        })
+    if tool == "local_ai_coord":
+        private_memory_scopes = ["global", "clone", "worktree", "branch", "task", "session"]
+        for memory_action in ("memory_record", "memory_delete", "memory_promote"):
+            if memory_action not in available_actions:
+                continue
+            scoped_properties: dict[str, Any] = {
+                "scope": {"type": "string", "enum": private_memory_scopes},
+            }
+            if memory_action == "memory_promote":
+                scoped_properties["target_scope"] = {
+                    "type": "string", "enum": private_memory_scopes,
+                }
+            parameters.setdefault("allOf", []).append({
+                "if": {
+                    "properties": {selector_field: {"const": memory_action}},
+                    "required": [selector_field],
+                },
+                "then": {"properties": scoped_properties},
+            })
     if tool == "local_ai_repo" and "hotspots" in available_actions:
         parameters.setdefault("allOf", []).append({
             "if": {
@@ -2316,6 +2383,7 @@ def _cached_operation_parameters_schema(
                 },
             },
         })
+<<<<<<< HEAD
 <<<<<<< HEAD
     if tool == "local_ai_repo" and "context" in available_actions:
 <<<<<<< HEAD
@@ -2332,6 +2400,19 @@ def _cached_operation_parameters_schema(
                 "then": {"properties": {"mode": {"enum": list(SPLIT_CHANGE_MODES), "default": "summary"}}},
             },
         ))
+=======
+    if tool == "local_ai_repo" and "context" in available_actions:
+        parameters.setdefault("allOf", []).append({
+            "if": {
+                "properties": {
+                    selector_field: {"const": "context"},
+                    "guarded": {"const": True},
+                },
+                "required": [selector_field, "guarded"],
+            },
+            "then": {"required": ["task_id"]},
+        })
+>>>>>>> codex/pr9-v4-snapshot
     if tool == "local_ai_artifact":
 >>>>>>> origin/feat/git-change-intelligence
         parameters.setdefault("allOf", []).append({
@@ -2342,6 +2423,7 @@ def _cached_operation_parameters_schema(
                 },
                 "required": [selector_field, "guarded"],
             },
+<<<<<<< HEAD
             "then": {"required": ["task_id"]},
         })
     if tool == "local_ai_artifact":
@@ -2353,6 +2435,10 @@ def _cached_operation_parameters_schema(
                     "guarded": {"const": True},
                 },
                 "required": [selector_field, "guarded"],
+=======
+            "then": {
+                "properties": {"max_chars": {"minimum": 0}},
+>>>>>>> codex/pr9-v4-snapshot
             },
             "then": {"required": ["task_id"]},
         })
@@ -2622,6 +2708,12 @@ def validate_operation_arguments(
             return f"scope is required for action='{action}'"
         if scope not in {"global", "repository", "clone", "worktree", "branch", "task", "session"}:
             return f"scope must use a canonical AgentScope value for action='{action}'"
+        if scope == "repository":
+            return (
+                "repository memory must be published through /api/repo/knowledge/manage"
+                if action == "memory_record"
+                else "repository memory must be changed through /api/repo/knowledge/manage"
+            )
         if action in {"memory_delete", "memory_promote"}:
             record_id = arguments.get("record_id")
             if not isinstance(record_id, str) or not record_id.strip():
@@ -2630,6 +2722,8 @@ def validate_operation_arguments(
             target_scope = arguments.get("target_scope")
             if not isinstance(target_scope, str) or target_scope not in {"global", "repository", "clone", "worktree", "branch", "task", "session"}:
                 return "target_scope must use a canonical AgentScope value for action='memory_promote'"
+            if target_scope == "repository":
+                return "repository memory must be published through /api/repo/knowledge/manage"
     if tool == "local_ai_coord" and action == "memory_record":
         key = arguments.get("key")
         if not isinstance(key, str) or not key.strip():
@@ -2741,6 +2835,7 @@ def validate_operation_arguments(
 =======
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
+<<<<<<< HEAD
         if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
             return "max_chars must be an integer from 512 to 12000 for action='source'"
 >>>>>>> origin/feat/native-desktop-hub
@@ -2748,6 +2843,18 @@ def validate_operation_arguments(
         task_contract = arguments.get("contract")
         if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
             return "task_create requires contract.goal"
+=======
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
+            return "max_chars must be a non-negative integer for action='source'"
+    if tool == "local_ai_coord" and action == "task_create":
+        task_contract = arguments.get("contract")
+        if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
+            return "task_create requires a contract with a non-empty goal"
+        criteria = task_contract.get("acceptance_criteria")
+        if (not isinstance(criteria, list) or not criteria
+                or any(not isinstance(item, str) or not item.strip() for item in criteria)):
+            return "task_create requires at least one non-empty acceptance criterion"
+>>>>>>> codex/pr9-v4-snapshot
     if tool == "local_ai_repo" and action == "context" and arguments.get("guarded") is True:
         task_id = arguments.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
@@ -2821,6 +2928,10 @@ def validate_operation_arguments(
         question = arguments.get("question", "")
         if not question_id.strip() and not question.strip():
             return "question or question_id is required for action='ask'"
+        if arguments.get("task_id") and "session_id" in arguments:
+            return "task-scoped questions must not include session_id"
+        if not arguments.get("task_id") and not arguments.get("session_id"):
+            return "task_id or session_id is required for action='ask'"
     if tool == "local_ai_coord" and action == "verify_receipt":
         receipt = arguments.get("receipt")
         if not isinstance(receipt, dict):

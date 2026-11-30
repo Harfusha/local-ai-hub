@@ -200,6 +200,7 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
 >>>>>>> origin/feat/verified-execution-engine
         pointer = safe_value.get("task_context_artifact_id")
         if isinstance(pointer, str) and final.get("task_context_artifact_id") != pointer:
+<<<<<<< HEAD
             recovery = {
                 "success": False, "complete": False, "partial": True,
                 "error": "compiled context requires artifact retrieval",
@@ -214,6 +215,13 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
                 "task_context_artifact_id": pointer,
                 "next_action": "read_task_context_artifact",
             }
+=======
+            rejection = {
+                "success": False, "complete": False, "partial": True,
+                "task_context_artifact_id": pointer,
+                "next_action": "read_task_context_artifact",
+            }
+>>>>>>> codex/pr9-v4-snapshot
             for key in ("context_id", "repo_revision", "evidence_ids", "task_id", "etag"):
                 if key in safe_value:
                     rejection[key] = safe_value[key]

@@ -59,10 +59,10 @@ def test_memory_delete_rejects_coercive_or_trimmed_canonical_ids(monkeypatch, tm
     )
 
 
-def _record_for_delete(tmp_path, scope, *, scope_id="", provenance=None):
+def _record_for_delete(tmp_path, scope, *, scope_id="", provenance=None, kind=MemoryKind.FACT):
     store = MemoryStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=kind,
         scope=scope,
         scope_id=scope_id,
         key="delete-contract",
@@ -109,6 +109,7 @@ def test_memory_delete_supplied_root_must_match_stored_root(tmp_path):
         tmp_path,
         AgentScope.REPOSITORY,
         scope_id="repo-1",
+        kind=MemoryKind.HYPOTHESIS,
         provenance={
             "repository_id": "repo-1",
             "root": str(tmp_path / "actual-project"),
@@ -134,6 +135,7 @@ def test_memory_delete_root_cannot_fall_back_to_repository_id(tmp_path):
         tmp_path,
         AgentScope.REPOSITORY,
         scope_id="repo-1",
+        kind=MemoryKind.HYPOTHESIS,
         provenance={"repository_id": "repo-1"},
     )
 

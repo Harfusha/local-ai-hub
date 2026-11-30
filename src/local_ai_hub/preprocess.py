@@ -21,7 +21,7 @@ from uuid import uuid4  # noqa: F401
 
 # Stable identity for semantic preprocessing output. Bump only when the card
 # contract, prompts, or deterministic card derivation makes cached cards stale.
-PREPROCESS_ANALYZER_VERSION = "7.0.0"
+PREPROCESS_ANALYZER_VERSION = "7.1.0"
 FILE_CARD_PROMPT_VERSION = "file-card-v6"
 _PROJECT_TOUCH_WRITE_TIMEOUT_SECONDS = 0.5
 _LEXICAL_WRITE_BATCH_SIZE = 32
@@ -228,12 +228,43 @@ CARD_SCHEMA = {
         "risks": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 240}},
         "tests": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 180}},
         "keywords": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 80}},
+        "process_flow": {
+            "type": "object",
+            "properties": {
+                "entry": {"type": "string", "maxLength": 96},
+                "steps": {
+                    "type": "array", "minItems": 1, "maxItems": 24,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "maxLength": 96},
+                            "title": {"type": "string", "maxLength": 160},
+                            "kind": {"type": "string", "enum": ["action", "decision", "terminal", "external"]},
+                        },
+                        "required": ["id", "title", "kind"], "additionalProperties": False,
+                    },
+                },
+                "transitions": {
+                    "type": "array", "maxItems": 48,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "from": {"type": "string", "maxLength": 96},
+                            "to": {"type": "string", "maxLength": 96},
+                            "condition": {"type": "string", "maxLength": 240},
+                        },
+                        "required": ["from", "to", "condition"], "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["entry", "steps", "transitions"], "additionalProperties": False,
+        },
         "evidence": {
             "type": "array", "maxItems": 192,
             "items": {
                 "type": "object",
                 "properties": {
-                    "field": {"type": "string", "enum": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords"]},
+                    "field": {"type": "string", "enum": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow"]},
                     "value": {"type": "string", "maxLength": 500},
                     "quote": {"type": "string", "maxLength": 500},
                 },

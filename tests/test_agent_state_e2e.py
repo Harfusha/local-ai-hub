@@ -13,7 +13,7 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_events import AgentEvent
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskCheckpoint, CompletionGateError
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_incidents import IncidentFingerprint, ToolOutcome
+from local_ai_hub.agent_incidents import ToolOutcome
 
 
 def app_with_agent_state(tmp_path: Path) -> LocalAIApp:
@@ -313,9 +313,11 @@ def test_e2e_completion_gate_enforcement(tmp_path: Path):
 
 def test_e2e_negative_knowledge_retry_decision(tmp_path: Path):
     app = app_with_agent_state(tmp_path)
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_incidents import build_project_incident_record
 
     outcome = ToolOutcome(
-        tool_name="cargo build",
+        tool_name="command",
         error="Syntax error: expected semicolon",
         exit_code=1,
         state_revision="rev-initial",
@@ -325,7 +327,22 @@ def test_e2e_negative_knowledge_retry_decision(tmp_path: Path):
     assert inc is not None
     assert inc.attempts == 1
 
-    # Same revision retry query -> stop (negative knowledge)
+    control = tmp_path / ".local-ai-hub"
+    incidents = control / "agent-os" / "incidents"
+    incidents.mkdir(parents=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": str(uuid.uuid5(uuid.NAMESPACE_URL, str(tmp_path.resolve()))),
+        "mode": "shared",
+    }), encoding="utf-8")
+    record = build_project_incident_record(RepoKnowledgeStore(tmp_path), {
+        "incident_id": inc.incident_id, **inc.fingerprint.to_dict(),
+        "state_revision": inc.state_revision, "resolved": False,
+        "redacted_message": "Syntax error: expected semicolon",
+    })
+    (incidents / f"{inc.incident_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    # Same Git revision -> stop; a changed revision may retry.
     dec1 = app.agent_incidents.retry_decision(
         inc.fingerprint, state_revision="rev-initial", root=str(tmp_path)
     )
@@ -352,6 +369,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
     repository_id = resolve_project_context(root, Path(app.agent_state.db_path).parent).coordination_id
     assert app.agent_tasks.state_store is app.agent_memory.state_store
     store = RepoKnowledgeStore(root)
+<<<<<<< HEAD
 
 <<<<<<< HEAD
     def record_memory(key: str, record_id: str) -> dict:
@@ -391,6 +409,22 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         )
         return app.agent_memory.record(record, actor="user", idempotency_key=idempotency_key)
 >>>>>>> origin/feat/verified-execution-engine
+=======
+
+    def record_memory(key: str, record_id: str) -> dict:
+        record = build_project_memory_record(store, {
+            "record_id": record_id, "kind": "fact", "scope": "project",
+            "key": key, "value": key, "source": "user",
+        }, provenance={"origin_kind": "acceptance_fixture", "version": record_id})
+        path = memory_file_path(root, record_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "add", str(path.relative_to(root))], check=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", record_id],
+                       check=True)
+        return record
+>>>>>>> codex/pr9-v4-snapshot
 
     first = record_memory("matching parser fact", "mem-app-memory-first")
     from local_ai_hub.agent_context import ContextRequest, _canonical_project_memory_records
@@ -402,10 +436,14 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
     try:
         task = app.agent_tasks.create(
 <<<<<<< HEAD
+<<<<<<< HEAD
             GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
 =======
             memory_contract("matching parser fact"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+            GoalContract(goal="matching parser fact", acceptance_criteria=("Use relevant project memory",)),
+>>>>>>> codex/pr9-v4-snapshot
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-task"),
             task_id="app-memory-task",
             repo_root=str(root),
@@ -452,6 +490,7 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         } == resumed_ids
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         completed = app.agent_tasks.complete(
             task.task_id,
@@ -466,6 +505,8 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         assert completed.status is TaskStatus.COMPLETED
 
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
         learned = record_memory(
             "confirmed post-task learning sentinel",
             "mem-app-memory-post-task-learning",
@@ -476,10 +517,14 @@ def test_local_app_wires_scoped_memory_adoption_on_create_and_resume(tmp_path: P
         assert learned["id"] in {record.record_id for record in canonical_after}
         follow_up = app.agent_tasks.create(
 <<<<<<< HEAD
+<<<<<<< HEAD
             GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
 =======
             memory_contract("confirmed post-task learning sentinel"),
 >>>>>>> origin/feat/verified-execution-engine
+=======
+            GoalContract(goal="confirmed post-task learning sentinel", acceptance_criteria=("Use relevant project memory",)),
+>>>>>>> codex/pr9-v4-snapshot
             ScopeContext(repository_id=repository_id, branch="main", task_id="app-memory-follow-up"),
             task_id="app-memory-follow-up",
             repo_root=str(root),

@@ -62,6 +62,35 @@ def test_clone_read_and_freshness_without_original_database(tmp_path):
     assert clone_store.get("business_rule", "order-paid")["freshness"] == "stale"
 
 
+def test_catalog_bounds_thousands_of_records_and_marks_inventory_incomplete(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    _setup(root)
+    records_dir = root / ".local-ai-hub/knowledge/rules"
+    records_dir.mkdir(parents=True)
+    for index in range(1000):
+        record = _rule(root)
+        record["id"] = f"rule-{index:04d}"
+        record["payload"]["title"] = f"Rule {index}"
+        record["evidence"] = []
+        (records_dir / f"{record['id']}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    store = RepoKnowledgeStore(root)
+    original_get = store.get
+    read_count = 0
+
+    def count_get(*args, **kwargs):
+        nonlocal read_count
+        read_count += 1
+        return original_get(*args, **kwargs)
+
+    monkeypatch.setattr(store, "get", count_get)
+    catalog = store.catalog()
+    assert catalog["complete"] is False
+    assert len(catalog["records"]) == 128
+    assert read_count == 128
+    assert any(issue["code"] == "inventory_limit" for issue in catalog["issues"])
+
+
 def test_revision_conflict_no_op_and_denied_write(tmp_path):
     root = tmp_path / "repo"
     _setup(root)
@@ -159,6 +188,7 @@ def test_business_context_is_bounded_and_untrusted(tmp_path):
     assert '"freshness":"stale"' in build_knowledge_context(str(root), "paid order", token_budget=400)["text"]
 
 
+<<<<<<< HEAD
 def test_business_context_marks_deleted_source_unknown_and_revalidation(tmp_path):
     root = tmp_path / "repo"
     _setup(root)
@@ -169,6 +199,37 @@ def test_business_context_marks_deleted_source_unknown_and_revalidation(tmp_path
 
     assert '"freshness":"unknown"' in result["text"]
     assert result["needs_revalidation"] is True
+=======
+def test_cosmetic_change_stays_compact_and_payment_change_gets_business_context(tmp_path):
+    root = tmp_path / "repo"
+    _setup(root)
+    rule = _rule(root)
+    rule["payload"].update({
+        "title": "Payment retry policy",
+        "statement": "Paid orders preserve payment state when retrying a failed charge.",
+        "claim_key": "billing.payment.retry", "claim_value": True,
+    })
+    _save(RepoKnowledgeStore(root), rule)
+
+    cosmetic = build_knowledge_context(
+        str(root), "Adjust CSS colors, spacing, and font on checkout page",
+        token_budget=400, changed_paths=("styles/checkout.css",),
+    )
+    business = build_knowledge_context(
+        str(root), "Change payment retry behavior for paid orders",
+        token_budget=400, changed_paths=("order.py",),
+    )
+    czech = build_knowledge_context(
+        str(root), "Změň pravidlo pro zaplacenou objednávku",
+        token_budget=400, changed_paths=("order.py",),
+    )
+    assert cosmetic["records"] == 0 and cosmetic["text"] == ""
+    assert business["records"] == 1
+    assert "Paid orders preserve payment state" in business["text"]
+    assert '"path":"order.py"' in business["text"]
+    assert czech["records"] == 1
+    assert '"id":"order-paid"' in czech["text"]
+>>>>>>> codex/pr9-v4-snapshot
 
 
 def test_finding_review_is_bound_to_current_subject_and_preserved(tmp_path):
@@ -201,6 +262,84 @@ def _git(root: Path, *args: str) -> str:
         ["git", "-C", str(root), *args], check=True, capture_output=True,
         text=True, timeout=15,
     ).stdout.strip()
+
+
+def test_v4_e06_review_and_canonical_deletion_survive_projection_rebuild(tmp_path):
+    from local_ai_hub.repo_agent_state import ensure_agent_os_layout, rebuild_agent_state_projection
+    from local_ai_hub.repo_project_memory import build_project_memory_record, memory_file_path
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    _git(root, "init")
+    _git(root, "config", "user.name", "V4 fixture")
+    _git(root, "config", "user.email", "v4-fixture@example.invalid")
+    _git(root, "add", ".")
+    _git(root, "commit", "--quiet", "-m", "canonical source")
+    store = RepoKnowledgeStore(root)
+
+    intended = _rule(root)
+    intended_result = _save(store, intended)
+    observation = _rule(root, kind="observation", layer="observed", value=False)
+    observation_result = _save(store, observation, key="observation")
+    finding = detect_declared_claim_conflicts(store.catalog())[0]
+    review = build_finding_review(
+        store.catalog(), finding["id"], finding["subject_digest"],
+        "false_positive", "Human confirmed this is an expected exception.",
+    )
+    _save(store, review, key="review")
+
+    ensure_agent_os_layout(root)
+    memory = build_project_memory_record(store, {
+        "record_id": "decision-paid-reschedule", "kind": "decision", "scope": "project",
+        "key": "order.reschedule.paid", "value": "Keep the paid-order exception.",
+    })
+    memory_path = memory_file_path(root, memory["id"])
+    memory_path.write_text(json.dumps(memory, sort_keys=True), encoding="utf-8")
+    state_dir = tmp_path / "local-state"
+    first_rebuild = rebuild_agent_state_projection(root, state_dir)
+    assert first_rebuild["success"] is True
+    assert first_rebuild["rebuilt"]["memory"] == 1
+    assert detect_declared_claim_conflicts(RepoKnowledgeStore(root).catalog())[0]["review_disposition"] == "false_positive"
+
+    (state_dir / "agent_state.sqlite").unlink()
+    rebuilt_after_projection_loss = rebuild_agent_state_projection(root, state_dir)
+    assert rebuilt_after_projection_loss["success"] is True
+    reviewed_again = detect_declared_claim_conflicts(RepoKnowledgeStore(root).catalog())
+    assert len(reviewed_again) == 1
+    assert reviewed_again[0]["id"] == finding["id"]
+    assert reviewed_again[0]["review_disposition"] == "false_positive"
+
+    intended["payload"]["statement"] = "Human corrected the paid-order rule."
+    correction_result = _save(store, intended, intended_result["file_revision"], "human-correction")
+    corrected = detect_declared_claim_conflicts(RepoKnowledgeStore(root).catalog())
+    assert len(corrected) == 1
+    assert corrected[0]["id"] == finding["id"]
+    assert corrected[0]["subject_digest"] != finding["subject_digest"]
+    assert corrected[0]["review_disposition"] == "needs_revalidation"
+
+    (root / "order.py").rename(root / "orders.py")
+    assert RepoKnowledgeStore(root).get("business_rule", "order-paid")["freshness"] == "unknown"
+    intended["evidence"][0]["path"] = "orders.py"
+    intended["evidence"][0]["content_digest"] = hashlib.sha256((root / "orders.py").read_bytes()).hexdigest()
+    _save(store, intended, correction_result["file_revision"], "rebind-renamed-source")
+    observation["evidence"][0]["path"] = "orders.py"
+    observation["evidence"][0]["content_digest"] = intended["evidence"][0]["content_digest"]
+    _save(store, observation, observation_result["file_revision"], "rebind-observation-source")
+    renamed = detect_declared_claim_conflicts(RepoKnowledgeStore(root).catalog())
+    assert len(renamed) == 1
+    assert renamed[0]["id"] == finding["id"]
+    assert renamed[0]["review_disposition"] == "needs_revalidation"
+
+    memory_path.unlink()
+    after_canonical_delete = rebuild_agent_state_projection(root, state_dir)
+    assert after_canonical_delete["success"] is True
+    assert after_canonical_delete["rebuilt"]["memory"] == 0
+    from contextlib import closing
+    import sqlite3
+
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        assert con.execute("SELECT record_id FROM agent_memory_records").fetchall() == []
 
 
 def test_real_git_clone_and_checkout_keep_shared_knowledge_without_local_journal(tmp_path):
@@ -276,6 +415,37 @@ def test_common_knowledge_budget_and_attachment_does_not_mint_evidence(tmp_path)
     )
     assert denied["status"] == "unavailable"
     assert unchanged == 2000
+
+
+def test_hybrid_context_automatically_includes_bounded_project_knowledge(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.services import ServiceContextMixin
+
+    root = tmp_path / "repo"
+    _setup(root)
+    _save(RepoKnowledgeStore(root), _rule(root))
+    calls = []
+    services = SimpleNamespace(
+        config={"security": {"allowed_roots": [str(root)]}, "features": {"rag": False}},
+        deterministic=None,
+        rag=None,
+        _repo_cached=lambda _kind, _root, _identity, compute: compute(),
+        _hybrid_context_uncached=lambda _root, _query, **kwargs: (
+            calls.append(kwargs) or {
+                "success": True, "context": "technical source", "evidence": [],
+                "estimated_tokens": 20, "retrieval": {},
+            }
+        ),
+    )
+
+    result = ServiceContextMixin._hybrid_context(
+        services, str(root), "paid order", workspace=None, max_tokens=2000,
+    )
+
+    assert calls[0]["max_tokens"] < 2000
+    assert "Paid order rescheduling" in result["context"]
+    assert result["retrieval"]["knowledge_context_status"] == "available"
+    assert result["evidence"] == []
 
 
 def test_native_query_reuses_authorized_root_and_preserves_declaration(tmp_path):
@@ -599,6 +769,44 @@ def test_knowledge_batch_recovery_refuses_changed_manifest(tmp_path, monkeypatch
         apply_knowledge_batch(store, batch, preview_digest=digest, operation_id="batch", recover=True,
                               authorize_write=lambda: True)
     assert not (root / ".local-ai-hub/knowledge/rules/order-paid.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["disk_full", "read_only"])
+def test_knowledge_batch_storage_failure_stays_pending_until_explicit_recovery(tmp_path, monkeypatch, failure):
+    import errno
+    from local_ai_hub.repo_knowledge_batch import apply_knowledge_batch, preview_knowledge_batch
+    from local_ai_hub.repo_plan.storage import RepoPlanStorage
+
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    batch = [{"record": _rule(root), "expected_revision": ""}]
+    digest = preview_knowledge_batch(store, batch)["preview_digest"]
+    original = RepoPlanStorage._atomic_write_bytes
+
+    def fail_record_write(self, path, data):
+        if path.name == "order-paid.json":
+            if failure == "disk_full":
+                raise OSError(errno.ENOSPC, "disk full")
+            raise PermissionError("read-only storage")
+        return original(self, path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RepoPlanStorage, "_atomic_write_bytes", fail_record_write)
+        with pytest.raises(OSError):
+            apply_knowledge_batch(store, batch, preview_digest=digest, operation_id=failure,
+                                  authorize_write=lambda: True)
+
+    target = root / ".local-ai-hub/knowledge/rules/order-paid.json"
+    assert not target.exists()
+    with pytest.raises(RepoPlanConflictError):
+        store.catalog()
+    pending = store.storage.recover_pending_intents()
+    assert any(row["resolution"] == "recovery_blocked" for row in pending)
+    recovered = apply_knowledge_batch(store, batch, preview_digest=digest, operation_id=failure,
+                                      recover=True, authorize_write=lambda: True)
+    assert recovered["success"] is True
+    assert store.get("business_rule", "order-paid")["record"] == batch[0]["record"]
 
 
 def test_completed_batch_acknowledgement_releases_read_fence_on_exact_retry(tmp_path, monkeypatch):

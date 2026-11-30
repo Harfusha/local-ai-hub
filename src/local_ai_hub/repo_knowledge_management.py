@@ -68,6 +68,9 @@ def manage_repository_knowledge(
         root = authorized_repository_root(config, payload["root"])
         store = RepoKnowledgeStore(root)
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-snapshot
         if action == "bootstrap":
             try:
                 existing, revision = store.manifest()
@@ -83,6 +86,7 @@ def manage_repository_knowledge(
                 payload["project_id"], mode=payload["mode"], owner="local-operator",
                 idempotency_key=payload["operation_id"], authorize_write=authorize_operator_write,
             )
+<<<<<<< HEAD
 =======
         if action in {"preview_execution_problem", "save_execution_problem"}:
             from pathlib import Path
@@ -116,6 +120,8 @@ def manage_repository_knowledge(
                        **({key: payload[key] for key in ("preview_digest", "operation_id", "apply")}
                           if writing else {})}
 >>>>>>> origin/feat/verified-execution-engine
+=======
+>>>>>>> codex/pr9-v4-snapshot
         if action == "sync_status":
             from .repo_knowledge_sync import checkout_sync_status
 
@@ -151,7 +157,17 @@ def manage_repository_knowledge(
                 return _error(409, "Handoff revision changed; refresh before resuming")
             return {"success": True, **preview}
         if action == "audit":
-            return {"success": True, **quality_report(store.catalog())}
+            from .repo_project_tasks import list_project_tasks
+            from .project_identity import repository_snapshot_id
+
+            catalog = store.catalog()
+            tasks = list_project_tasks(root)
+            repository_revision = repository_snapshot_id(root)
+            if store.manifest()[1] != manifest_revision:
+                return _error(409, "Project changed during quality audit; refresh before reviewing")
+            return {"success": True, **quality_report(
+                catalog, project_tasks=tasks, repository_revision=repository_revision,
+            )}
         if action == "impact":
             return {"success": True, **knowledge_impact(store.catalog(), payload["changed_paths"])}
         if action == "preview_remediation":

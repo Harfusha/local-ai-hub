@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 
 import pytest
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore, build_finding_review
 from local_ai_hub.repo_knowledge_assertions import inspect_source_assertion, validate_source_assertion
 from local_ai_hub.repo_knowledge_quality import quality_report
+from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
+from local_ai_hub.project_identity import repository_snapshot_id
 from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 
 
@@ -16,6 +19,7 @@ def test_documented_intent_detects_current_source_literal_drift(tmp_path):
     root.mkdir()
     (root / ".local-ai-hub").mkdir()
     project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
     (root / ".local-ai-hub/project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": project, "mode": "shared",
     }))
@@ -41,7 +45,14 @@ def test_documented_intent_detects_current_source_literal_drift(tmp_path):
     assert knowledge_impact(catalog, ["settings.py"])["impacts"][0]["id"] == "paid-reschedule"
     query_result = query_repository_knowledge({}, {"root": str(root), "query": "paid order"})
     assert query_result["records"][0]["source_assertion"]["status"] == "mismatch"
-    finding = quality_report(catalog)["findings"][0]
+    rule_path = root / ".local-ai-hub/knowledge/rules/paid-reschedule.json"
+    rule_bytes = rule_path.read_bytes()
+    first_report = quality_report(catalog)
+    second_report = quality_report(catalog)
+    assert second_report == first_report
+    assert len(first_report["findings"]) == 1
+    assert rule_path.read_bytes() == rule_bytes
+    finding = first_report["findings"][0]
     assert finding["type"] == "source_literal_mismatch"
     assert finding["expected"] is True and finding["actual"] is False
     review = build_finding_review(catalog, finding["id"], finding["subject_digest"], "expected", "Temporary deviation")
@@ -107,6 +118,69 @@ def test_business_verification_target_is_static_and_reopens_on_source_change(tmp
     target = result["records"][0]["verification_targets"][0]
     assert target["status"] == "declared"
     assert target["runtime_verified"] is False
+
+
+def test_verified_remediation_resolution_is_reported_and_reopens(tmp_path):
+    from local_ai_hub.repo_knowledge_quality import build_remediation_contract
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    subprocess.run(["git", "init", "-b", "main", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
+    project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project, "mode": "shared",
+    }), encoding="utf-8")
+    doc = root / "requirements.md"
+    doc.write_text("Order processing must be tested.\n", encoding="utf-8")
+    source = root / "test_order.py"
+    source.write_text("raise RuntimeError('do not execute')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub", "requirements.md", "test_order.py"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "--quiet", "-m", "initial sources"], check=True)
+    store = RepoKnowledgeStore(root)
+    store.save({
+        "schema_version": 1, "project_id": project, "kind": "business_rule", "id": "order-check",
+        "payload": {"title": "Order verification", "statement": "Order processing must be tested",
+                    "layer": "intended", "verification_targets": [{"path": "test_order.py", "symbol": "test_order"}]},
+        "provenance": {"origin_kind": "manual"}, "relations": [],
+        "evidence": [{"schema_version": 1, "path": "requirements.md",
+                      "content_digest": hashlib.sha256(doc.read_bytes()).hexdigest(), "start_line": 1, "end_line": 1}],
+    }, expected_revision="", owner="operator", idempotency_key="rule", authorize_write=lambda: True)
+    finding = quality_report(store.catalog())["findings"][0]
+    contract = build_remediation_contract(store.catalog(), finding["id"], finding["subject_digest"])
+    source.write_text("def test_order():\n    assert True\n", encoding="utf-8")
+    verified_revision = repository_snapshot_id(root)
+    task = build_project_task_record(store, {
+        "task_id": "task-remediation-verified", "status": "completed", "contract": contract,
+        "checkpoint": {"phase": "completed", "next_action": "", "blockers": [], "affected_paths": []},
+        "historical_verification": [{
+            "criterion_digest": hashlib.sha256(criterion.encode()).hexdigest(),
+            "revision_digest": hashlib.sha256(b"receipt-revision").hexdigest(),
+            "source_snapshot_digest": verified_revision,
+            "evidence_type": "test", "reported_pass": True,
+        } for criterion in contract["acceptance_criteria"]],
+    })
+    store.save(task, expected_revision="", owner="agent", idempotency_key="task", authorize_write=lambda: True)
+
+    resolved = manage_repository_knowledge(
+        {}, {"action": "audit", "root": str(root)}, authorize_operator_write=lambda: False,
+    )
+    assert resolved["resolutions"] == [{
+        "finding_id": finding["id"], "subject_digest": finding["subject_digest"],
+        "task_id": "task-remediation-verified", "status": "resolved_verified",
+    }], resolved
+    stale = quality_report(store.catalog(), project_tasks=[task], repository_revision="c" * 64)
+    assert stale["resolutions"][0]["status"] == "needs_revalidation"
+
+    source.write_text("raise RuntimeError('do not execute')\n", encoding="utf-8")
+    reopened = manage_repository_knowledge(
+        {}, {"action": "audit", "root": str(root)}, authorize_operator_write=lambda: False,
+    )
+    assert reopened["resolutions"][0]["status"] == "reopened"
+    assert any(item["id"] == finding["id"] for item in reopened["findings"])
 
 
 def test_verification_targets_reject_private_paths_commands_and_duplicates(tmp_path):

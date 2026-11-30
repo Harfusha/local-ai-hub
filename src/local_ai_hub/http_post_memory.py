@@ -3,6 +3,59 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .repo_plan.schema_validation import RepoPlanValidationError
+
+
+def _canonical_project_memory(
+    root: str, *, record_id: str = "", key: str = "", query: str = "", limit: int = 100,
+    scope: str = "", scope_id: str = "",
+) -> list[dict[str, Any]]:
+    from .repo_knowledge import RepoKnowledgeStore
+    from .repo_project_memory import list_project_memory, load_project_memory
+
+    store = RepoKnowledgeStore(root)
+    manifest, _ = store.manifest()
+    if record_id:
+        try:
+            records = [load_project_memory(root, record_id)]
+        except FileNotFoundError:
+            records = []
+    else:
+        records = list_project_memory(root)
+    matches: list[dict[str, Any]] = []
+    for record in records:
+        if record.get("project_id") != manifest.get("project_id"):
+            continue
+        payload = record.get("payload", {})
+        canonical_scope = str(payload.get("scope", "project"))
+        record_scope = canonical_scope if canonical_scope in {"task", "branch"} else "repository"
+        record_scope_id = str(payload.get("scope_id", "")) if record_scope != "repository" else manifest["project_id"]
+        if (scope and record_scope != scope) or (scope_id and record_scope_id != scope_id):
+            continue
+        value = payload.get("value")
+        rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
+        if key and payload.get("key") != key:
+            continue
+        if query and query.casefold() not in f"{payload.get('key', '')} {rendered}".casefold():
+            continue
+        status = "quarantined" if payload.get("quarantine_reason") else "active"
+        item = store.get("memory", str(record.get("id", "")))
+        memory = {
+            "record_id": record.get("id"), "kind": payload.get("kind", "fact"),
+            "scope": record_scope, "scope_id": record_scope_id,
+            "key": payload.get("key", ""), "value": value,
+            "status": status, "confidence": payload.get("confidence", 1.0),
+            "source": payload.get("source", ""), "sensitivity": payload.get("sensitivity", "internal"),
+            "provenance": record.get("provenance", {}),
+            "evidence_ids": [ref.get("path", "") for ref in record.get("evidence", []) if isinstance(ref, dict)],
+            "expires_at": payload.get("expires_at"), "freshness": item.get("freshness", "unknown"),
+            "authority": item.get("authority", "repository_declaration"),
+        }
+        matches.append(memory)
+        if len(matches) >= max(1, min(100, limit)):
+            break
+    return matches
+
 
 def _canonical_project_memory(root: str, *, record_id: str = "", key: str = "", query: str = "", limit: int = 100) -> list[dict[str, Any]]:
     from .repo_knowledge import RepoKnowledgeStore
@@ -239,6 +292,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         if scope_val is None:
             scope_val = services_module.AgentScope.GLOBAL
         scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
+<<<<<<< HEAD
         if scope_val is services_module.AgentScope.REPOSITORY:
             if not root_val:
                 self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
@@ -247,6 +301,39 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
             except (OSError, ValueError) as exc:
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
             if not records:
+=======
+        if scope_val in (services_module.AgentScope.REPOSITORY, services_module.AgentScope.TASK,
+                         services_module.AgentScope.BRANCH):
+            if not root_val:
+                self._send(400, {"success": False, "error": "canonical memory requires root", "terminal": True, "retryable": False}); return
+            try:
+                records = _canonical_project_memory(
+                    str(root_val), record_id=str(payload.get("record_id", "")),
+                    scope=scope_val.value, scope_id=str(scope_id_val or ""),
+                )
+            except (OSError, ValueError, RepoPlanValidationError) as exc:
+                self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+            if not records:
+                if scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH):
+                    task_scope_id = scope_id_val if scope_val is services_module.AgentScope.TASK else task_id_val
+                    rec = services_module.APP.agent_memory.get(
+                        str(payload.get("record_id", "")),
+                        scope=scope_val,
+                        scope_id=str(scope_id_val) if scope_id_val is not None else None,
+                        root=str(root_val),
+                        repository_id=str(repository_id_val) if repository_id_val else None,
+                        task_id=str(task_scope_id) if task_scope_id else None,
+                        clone_id=str(clone_id_val) if clone_id_val else None,
+                        worktree_id=str(worktree_id_val) if worktree_id_val else None,
+                        branch=str(branch_val) if branch_val else None,
+                    )
+                    if rec and rec.kind not in (
+                        services_module.MemoryKind.FACT, services_module.MemoryKind.DECISION,
+                        services_module.MemoryKind.CONVENTION, services_module.MemoryKind.GOTCHA,
+                        services_module.MemoryKind.PLAYBOOK,
+                    ):
+                        self._send(200, {"success": True, "record": rec.to_dict()}); return
+>>>>>>> codex/pr9-v4-snapshot
                 self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
             self._send(200, {"success": True, "record": records[0]}); return
         if scope_val is services_module.AgentScope.TASK:
@@ -274,6 +361,38 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "error": "memory delete requires record_id", "terminal": True, "retryable": False}); return
         rec = self._get_bound_memory_record(payload, record_id_val)
         if not rec:
+            requested_scope = services_module._parse_memory_scope(payload.get("scope"))
+            requested_root = payload.get("root")
+            if requested_scope in (
+                services_module.AgentScope.REPOSITORY,
+                services_module.AgentScope.TASK,
+                services_module.AgentScope.BRANCH,
+            ) and requested_root:
+                project_identity = self._memory_project_identity(requested_root)
+                if project_identity is None:
+                    self._send(400, {"success": False, "error": "memory project identity could not be resolved", "terminal": True, "retryable": False}); return
+                root_val, _ = project_identity
+                scope_id_val = self._bound_memory_scope_id(
+                    requested_scope, payload.get("scope_id"), payload.get("task_id"),
+                )
+                try:
+                    canonical_records = _canonical_project_memory(
+                        str(root_val), record_id=record_id_val,
+                        scope=requested_scope.value, scope_id=str(scope_id_val or ""),
+                    )
+                except (OSError, ValueError, RepoPlanValidationError) as exc:
+                    self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+                if canonical_records:
+                    self._send(409, {
+                        "success": False,
+                        "error": (
+                            "repository memory must be changed through /api/repo/knowledge/manage"
+                            if requested_scope is services_module.AgentScope.REPOSITORY
+                            else "Git-backed task/branch memory cannot be deleted through the local memory API"
+                        ),
+                        "terminal": True,
+                        "retryable": False,
+                    }); return
             if not payload.get("scope") and getattr(services_module.APP, "agent_memory", None) and getattr(services_module.APP.agent_memory, "state_store", None) and services_module.APP.agent_memory.state_store.db_path.exists():
                 try:
                     con = services_module.connect_sqlite(services_module.APP.agent_memory.state_store.db_path, timeout_seconds=5.0, read_only=True)
@@ -307,6 +426,23 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "error": "ambiguous memory scope identity", "terminal": True, "retryable": False}); return
         if scope_val is None:
             scope_val = services_module.AgentScope.GLOBAL
+<<<<<<< HEAD
+=======
+        if (
+            scope_val in (services_module.AgentScope.TASK, services_module.AgentScope.BRANCH)
+            and rec.kind in (
+                services_module.MemoryKind.FACT, services_module.MemoryKind.DECISION,
+                services_module.MemoryKind.CONVENTION, services_module.MemoryKind.GOTCHA,
+                services_module.MemoryKind.PLAYBOOK,
+            )
+        ):
+            self._send(409, {
+                "success": False,
+                "error": "Git-backed task/branch memory cannot be deleted through the local memory API",
+                "terminal": True,
+                "retryable": False,
+            }); return
+>>>>>>> codex/pr9-v4-snapshot
         if scope_val is services_module.AgentScope.REPOSITORY:
             self._send(409, {
                 "success": False,
@@ -381,6 +517,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
         if ambiguous_scope:
             self._send(400, {"success": False, "error": "ambiguous memory scope identity", "terminal": True, "retryable": False}); return
         scope_id_val = self._bound_memory_scope_id(scope_val, scope_id_val, task_id_val)
+<<<<<<< HEAD
         if scope_val is services_module.AgentScope.REPOSITORY:
             if not root_val:
                 self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
@@ -389,6 +526,18 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
                     str(root_val), key=key_val or "", query=query_val or "", limit=limit_val,
                 )
             except (OSError, ValueError) as exc:
+=======
+        if scope_val in (services_module.AgentScope.REPOSITORY, services_module.AgentScope.TASK,
+                         services_module.AgentScope.BRANCH):
+            if not root_val:
+                self._send(400, {"success": False, "error": "canonical memory requires root", "terminal": True, "retryable": False}); return
+            try:
+                records = _canonical_project_memory(
+                    str(root_val), key=key_val or "", query=query_val or "", limit=limit_val,
+                    scope=scope_val.value, scope_id=str(scope_id_val or ""),
+                )
+            except (OSError, ValueError, RepoPlanValidationError) as exc:
+>>>>>>> codex/pr9-v4-snapshot
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
             self._send(200, {"success": True, "records": records}); return
         if scope_val is services_module.AgentScope.TASK:

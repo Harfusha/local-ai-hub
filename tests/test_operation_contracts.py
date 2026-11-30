@@ -32,6 +32,7 @@ TOOL = "local_ai_artifact"
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_legacy_board_adoption_is_not_a_runtime_coord_action():
     assert "plan_adopt_legacy_board" not in operation_actions("local_ai_coord")
 =======
@@ -73,6 +74,10 @@ def test_delta_contract_requires_prior_and_completed_current_summaries():
         {"action": "split_changes", "root": "C:/fixture", "changed_paths": ["new.py"]},
     ) is None
 >>>>>>> origin/feat/git-change-intelligence
+=======
+def test_legacy_board_adoption_is_not_a_runtime_coord_action():
+    assert "plan_adopt_legacy_board" not in operation_actions("local_ai_coord")
+>>>>>>> codex/pr9-v4-snapshot
 
 
 def test_session_briefing_requires_canonical_repository_scope():
@@ -157,8 +162,9 @@ def test_coord_task_create_requires_canonical_contract():
     assert {"goal", "objective"}.isdisjoint(schema["properties"])
     assert "objective" not in operation_tool_input_schema("local_ai_coord")["properties"]
     assert validate_operation_arguments(
-        "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g"}},
+        "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g", "acceptance_criteria": ["criterion"]}},
     ) is None
+<<<<<<< HEAD
     for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
@@ -170,6 +176,46 @@ def test_coord_task_create_contract_requires_non_empty_goal():
         "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "  "}},
     )
     assert error == "task_create requires contract.goal"
+=======
+    for criteria in (None, [], ["  "], [1]):
+        contract = {"goal": "g"}
+        if criteria is not None:
+            contract["acceptance_criteria"] = criteria
+        assert validate_operation_arguments("local_ai_coord", "task_create", {
+            "root": "C:/fixture", "contract": contract,
+        }) is not None
+    for field, value in {
+        "goal": "g", "task": "g", "title": "g", "description": "g",
+        "acceptance_criteria": ["a"], "criteria": ["a"], "scope": "task",
+        "paths": ["src/a.py"], "path": "src/a.py", "file": "src/a.py",
+    }.items():
+        assert validate_operation_arguments(
+            "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "g", "acceptance_criteria": ["criterion"]}, field: value},
+        ) is not None
+
+
+def test_coord_task_create_non_empty_contract_uses_object_constraint():
+    schema = operation_parameters_schema("local_ai_coord")
+    task_create = next(
+        rule["then"] for rule in schema["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "task_create"
+        and "required" in rule.get("then", {}).get("properties", {}).get("contract", {})
+    )
+    contract = task_create["properties"]["contract"]
+    assert contract["required"] == ["goal", "acceptance_criteria"]
+    assert contract["properties"]["acceptance_criteria"]["minItems"] == 1
+    for field in ("goal", "objective", "task"):
+        assert validate_operation_arguments(
+            "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
+        ) is not None
+
+
+def test_coord_task_create_contract_requires_non_empty_goal():
+    error = validate_operation_arguments(
+        "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "  "}},
+    )
+    assert error == "task_create requires a contract with a non-empty goal"
+>>>>>>> codex/pr9-v4-snapshot
 
 
 def test_context_guard_schema_requires_task_identity_when_guarded():
@@ -294,7 +340,7 @@ def test_memory_record_requires_explicit_identity_and_preserves_session_id(tmp_p
     valid = {
         "action": "memory_record",
         "root": str(tmp_path),
-        "scope": "repository",
+        "scope": "session",
         "key": "finding",
         "value": "value",
         "session_id": "session-fixture-101",
@@ -314,7 +360,7 @@ def test_memory_record_requires_explicit_identity_and_preserves_session_id(tmp_p
 
 def test_memory_mutations_accept_absolute_windows_paths_without_accepting_drive_relative():
     for action in ("memory_record", "memory_delete", "memory_promote"):
-        payload = {"action": action, "scope": "repository"}
+        payload = {"action": action, "scope": "session", "session_id": "session-fixture"}
         if action == "memory_record":
             payload.update(key="fixture", value="value")
         else:
@@ -352,7 +398,7 @@ def test_hub_client_forwards_explicit_memory_record_identity(tmp_path):
         client,
         "memory_record",
         root=str(tmp_path),
-        scope="repository",
+        scope="session",
         key="falsey-value-is-explicit",
         value="",
         session_id="session-fixture-101",
@@ -362,10 +408,57 @@ def test_hub_client_forwards_explicit_memory_record_identity(tmp_path):
     assert len(calls) == 1
     payload = calls[0][0][1]
     assert payload["root"] == str(tmp_path)
-    assert payload["scope"] == "repository"
+    assert payload["scope"] == "session"
     assert payload["key"] == "falsey-value-is-explicit"
     assert payload["value"] == ""
     assert payload["session_id"] == "session-fixture-101"
+
+
+def test_repository_memory_mutations_are_rejected_before_sqlite_dispatch(tmp_path):
+    from local_ai_hub.operation_contracts import operation_parameters_schema
+
+    for action in ("memory_record", "memory_delete", "memory_promote"):
+        payload = {"action": action, "root": str(tmp_path), "scope": "repository"}
+        if action == "memory_record":
+            payload.update(key="finding", value="value")
+            expected = "repository memory must be published through /api/repo/knowledge/manage"
+        else:
+            payload["record_id"] = "record-fixture"
+            expected = "repository memory must be changed through /api/repo/knowledge/manage"
+        if action == "memory_promote":
+            payload["target_scope"] = "task"
+        assert validate_operation_arguments("local_ai_coord", action, payload) == expected
+        action_rule = next(
+            rule for rule in operation_parameters_schema("local_ai_coord")["allOf"]
+            if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == action
+        )
+        assert "repository" not in action_rule["then"]["properties"]["scope"]["enum"]
+
+    promote_to_repository = {
+        "action": "memory_promote", "root": str(tmp_path), "scope": "task",
+        "task_id": "task-fixture", "record_id": "record-fixture", "target_scope": "repository",
+    }
+    assert validate_operation_arguments("local_ai_coord", "memory_promote", promote_to_repository) == (
+        "repository memory must be published through /api/repo/knowledge/manage"
+    )
+    promote_rule = next(
+        rule for rule in operation_parameters_schema("local_ai_coord")["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "memory_promote"
+    )
+    assert "repository" not in promote_rule["then"]["properties"]["target_scope"]["enum"]
+
+
+def test_hub_client_rejects_repository_memory_mutations_before_http(tmp_path):
+    calls = []
+    client = SimpleNamespace(post=lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    result = HubClient.coord(
+        client, "memory_delete", root=str(tmp_path), scope="repository", record_id="record-fixture",
+    )
+
+    assert result["success"] is False
+    assert result["error"] == "repository memory must be changed through /api/repo/knowledge/manage"
+    assert calls == []
 
 
 def test_hub_client_rejects_memory_mutations_without_explicit_root_and_scope():
@@ -699,12 +792,17 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "graph" not in repo["action"]["enum"]
     assert "dry_run" not in repo and "edits" not in repo
 <<<<<<< HEAD
+<<<<<<< HEAD
     assert "" in repo["phase"]["enum"]
     assert {"plan", "discover", "edit", "implementation", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
 =======
     assert "" not in repo["phase"]["enum"]
     assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    assert "" not in repo["phase"]["enum"]
+    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
+>>>>>>> codex/pr9-v4-snapshot
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]
@@ -1761,3 +1859,18 @@ def test_status_brief_output_requires_identity_and_preserves_failures():
     assert validate_operation_output("local_ai_status", "brief", {"success": False, "error": "unavailable"}) is None
     for field in payload:
         assert validate_operation_output("local_ai_status", "brief", {key: value for key, value in payload.items() if key != field}) is not None
+
+
+def test_coord_ask_requires_session_for_private_questions_and_omits_it_for_tasks():
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "task_id": "task-1", "question": "Choose?",
+    }) is None
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "task_id": "task-1", "session_id": "", "question": "Choose?",
+    }) is not None
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "question": "Choose?",
+    }) is not None
+    assert validate_operation_arguments("local_ai_coord", "ask", {
+        "root": "C:/repo", "session_id": "session-1", "question": "Choose?",
+    }) is None

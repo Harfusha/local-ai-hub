@@ -1491,15 +1491,22 @@ class HubClient:
                     "error": validation_error,
                 }
         if act in {"ask", "answer"}:
+            validation_error = validate_operation_arguments("local_ai_coord", act, dict(kwargs))
+            if validation_error:
+                return {
+                    "success": False, "status_code": 400, "terminal": True, "retryable": False,
+                    "error": validation_error,
+                }
             payload = {
                 "action": act,
                 "root": kwargs.get("root", "."),
-                "session_id": kwargs.get("session_id", ""),
                 "task_id": kwargs.get("task_id", ""),
                 "question_id": kwargs.get("question_id", ""),
                 "question": kwargs.get("question", ""),
                 "answer": kwargs.get("answer", ""),
             }
+            if act == "ask" and not kwargs.get("task_id"):
+                payload["session_id"] = kwargs["session_id"]
             if response_budget_tokens is not None:
                 payload["response_budget_tokens"] = response_budget_tokens
             return self.post("/api/agent-state/tasks", payload)

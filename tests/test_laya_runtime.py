@@ -23,6 +23,11 @@ from local_ai_hub.laya_runtime import (
 )
 
 
+def test_context_source_evaluation_has_only_canonical_decision_entrypoint():
+    assert hasattr(LayaRuntimeAdapter, "evaluate_decision")
+    assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
+
+
 def _patch_laya_runtime_imports(monkeypatch, fake_laya):
     runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
     monkeypatch.setattr(runtime_module.importlib, "import_module", lambda _name: fake_laya)

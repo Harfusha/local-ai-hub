@@ -5,6 +5,7 @@ import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
+from agent_os_test_support import bootstrap_shared_project
 
 
 @pytest.fixture
@@ -15,7 +16,7 @@ def store(tmp_path: Path) -> IncidentStore:
 
 def test_auto_mint_negative_knowledge_missing_module(store: IncidentStore, tmp_path: Path):
     root = tmp_path / "repo"
-    root.mkdir()
+    bootstrap_shared_project(root)
     outcome = ToolOutcome(
         tool_name="command",
         command="python -m myapp",
@@ -36,7 +37,7 @@ def test_auto_mint_negative_knowledge_missing_module(store: IncidentStore, tmp_p
 
 def test_auto_mint_negative_knowledge_sqlite_lock(store: IncidentStore, tmp_path: Path):
     root = tmp_path / "repo"
-    root.mkdir()
+    bootstrap_shared_project(root)
     outcome = ToolOutcome(
         tool_name="command",
         command="python migrate.py",
@@ -57,7 +58,7 @@ def test_auto_mint_negative_knowledge_sqlite_lock(store: IncidentStore, tmp_path
 
 def test_find_negative_knowledge_by_query(store: IncidentStore, tmp_path: Path):
     root = tmp_path / "repo"
-    root.mkdir()
+    bootstrap_shared_project(root)
     store.capture(ToolOutcome(
         tool_name="command",
         command="pytest",

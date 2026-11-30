@@ -17,9 +17,11 @@ from local_ai_hub.agent_tasks import (
 )
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.command_broker import CommandBroker
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = True):
+<<<<<<< HEAD
     repository_root = tmp_path.resolve()
     project_dir = repository_root / ".local-ai-hub"
     project_dir.mkdir()
@@ -27,23 +29,50 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
         '{"schema_version":1,"project_id":"608c48ba-c68d-4551-8643-4a53b57b6510","mode":"shared"}',
         encoding="utf-8",
     )
+=======
+    repository_root = tmp_path / "repo"
+    repository_root.mkdir()
+    project_dir = repository_root / ".local-ai-hub"
+    project_dir.mkdir()
+    (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
+>>>>>>> codex/pr9-v4-snapshot
     (repository_root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n',
         encoding="utf-8",
     )
+<<<<<<< HEAD
     (repository_root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+=======
+    (repository_root / ".gitignore").write_text(
+        ".local-ai-hub/local/\n.pytest_cache/\n__pycache__/\n", encoding="utf-8"
+    )
+>>>>>>> codex/pr9-v4-snapshot
     (repository_root / "test_completion.py").write_text(
         "def test_completion_evidence():\n    assert True\n", encoding="utf-8"
     )
     subprocess.run(["git", "init", "--quiet"], cwd=repository_root, check=True)
     subprocess.run(["git", "config", "user.name", "Hub test"], cwd=repository_root, check=True)
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=repository_root, check=True)
+<<<<<<< HEAD
     subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", "test_completion.py"], cwd=repository_root, check=True)
+=======
+    subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", ".local-ai-hub/.gitignore", "test_completion.py"], cwd=repository_root, check=True)
+>>>>>>> codex/pr9-v4-snapshot
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize receipt fixture"], cwd=repository_root, check=True)
+    project_id = "608c48ba-c68d-4551-8643-4a53b57b6510"
+    RepoKnowledgeStore(repository_root).bootstrap(
+        project_id, mode="shared", owner="fixture", idempotency_key="bootstrap-project",
+        authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "add", "."], cwd=repository_root, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap project identity"], cwd=repository_root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repository_root, check=True, text=True, capture_output=True
     ).stdout.strip()
-    coordination_id = "repo:t08-completion-validation"
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repository_root, check=True, text=True, capture_output=True
+    ).stdout.strip()
+    coordination_id = project_id
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
     artifacts = ArtifactStore(tmp_path / "artifacts")
@@ -85,6 +114,7 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
     state_data = {"repository_revision": revision, "mutation_generation": 0}
     if audited:
         state_data["memory_audit"] = {"used_ids": ["mem-1"]}
+    state_data["memory_context"] = task.checkpoint.state_data["memory_context"]
     checkpoint = TaskCheckpoint(state_data=state_data)
     if audited:
         tasks.checkpoint(
@@ -93,10 +123,14 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
         )
     else:
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-snapshot
         tasks.checkpoint(
             task.task_id, checkpoint, actor="test",
             idempotency_key=f"{task_id}-receipt-context",
         )
+<<<<<<< HEAD
         assert tasks.get(task.task_id).checkpoint.state_data["memory_audit_pending"] is True
 =======
         # Work may be checkpointed before the memory audit is finished;
@@ -108,6 +142,8 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
         assert pending.checkpoint.state_data["memory_audit_pending"] is True
         assert "memory_audit" not in pending.checkpoint.state_data
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
     broker = CommandBroker(
         {
             "commands": {"enabled": True, "allow_read": True, "allow_validation": True},

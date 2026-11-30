@@ -22,10 +22,14 @@ from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidati
 from .project_identity import (
     persist_git_project_id, project_scope_id, read_git_project_id,
 <<<<<<< HEAD
+<<<<<<< HEAD
     repository_snapshot_id, unavailable_task_scope, worktree_scope_id,
 =======
     repository_snapshot_id, worktree_scope_id,
 >>>>>>> origin/feat/native-desktop-hub
+=======
+    repository_snapshot_id, worktree_scope_id,
+>>>>>>> codex/pr9-v4-snapshot
 )
 
 _MAX_BATCH = 16
@@ -440,7 +444,12 @@ def preview_legacy_memory_batch(
             con.execute("PRAGMA trusted_schema=OFF")
             con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             rows = con.execute(
+<<<<<<< HEAD
                 f"""SELECT record_id, kind, scope, key, value, confidence, source, sensitivity, quarantine_reason
+=======
+                f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
+                          quarantine_reason, provenance
+>>>>>>> codex/pr9-v4-snapshot
                    FROM agent_memory_records
                    WHERE record_id > ? AND sensitivity != 'confidential' AND status = 'active'
                      AND COALESCE(json_extract(
@@ -454,16 +463,49 @@ def preview_legacy_memory_batch(
 
     records: list[dict[str, Any]] = []
     states: list[dict[str, Any]] = []
-    for rec_id, kind, scope, key, val_raw, conf, src, sens, quar in rows[:limit]:
-        entry: dict[str, Any] = {"state": "blocked_invalid_memory"}
+    for rec_id, kind, legacy_scope, legacy_scope_id, key, val_raw, conf, src, sens, quar, provenance_raw in rows[:limit]:
+        entry: dict[str, Any] = {"record_id": str(rec_id), "state": "blocked_invalid_memory"}
         try:
-            val = json.loads(val_raw) if (isinstance(val_raw, str) and val_raw.startswith(("{", "["))) else val_raw
+            provenance = json.loads(provenance_raw) if isinstance(provenance_raw, str) else {}
+            if not isinstance(provenance, dict):
+                raise ValueError("Invalid legacy provenance")
+            scope = str(legacy_scope)
+            scope_id = str(legacy_scope_id or "")
+            if scope == "repository":
+                scope, scope_id = "project", ""
+            elif scope in {"global", "session", "clone", "worktree"}:
+                entry["state"] = "blocked_local_scope"
+                states.append(entry)
+                continue
+            elif scope == "task":
+                task = store.get("task", scope_id, verify_sources=False)
+                if task["record"].get("project_id") != manifest["project_id"]:
+                    entry["state"] = "blocked_task_project_mismatch"
+                    states.append(entry)
+                    continue
+            elif scope == "branch":
+                from .repo_plan.storage import get_git_context
+
+                branch, _ = get_git_context(store.root)
+                if not scope_id or branch != scope_id:
+                    entry["state"] = "blocked_branch_not_checked_out"
+                    states.append(entry)
+                    continue
+            elif scope not in {"project", "workspace"}:
+                entry["state"] = "blocked_unsupported_scope"
+                states.append(entry)
+                continue
+            try:
+                val = json.loads(val_raw) if isinstance(val_raw, str) else val_raw
+            except (json.JSONDecodeError, TypeError):
+                val = val_raw
             mem_data = {
-                "record_id": rec_id, "kind": kind, "scope": scope, "key": key,
-                "value": val, "confidence": conf, "source": src, "sensitivity": sens,
+                "record_id": rec_id, "kind": kind, "scope": scope, "scope_id": scope_id, "key": key,
+                "value": val, "confidence": conf, "source": src,
+                "sensitivity": "internal" if sens == "normal" else sens,
                 "quarantine_reason": quar or "",
             }
-            rec = build_project_memory_record(store, mem_data)
+            rec = build_project_memory_record(store, mem_data, provenance={"origin_kind": "human_review"})
             validate_knowledge_file(_path_for("memory", rec["id"]), _encode(rec))
             entry["record_id"] = rec["id"]
             try:
@@ -547,7 +589,12 @@ def preview_legacy_incident_batch(
             con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             rows = con.execute(
                 f"""SELECT incident_id, operation_class, error_class, signature_hash,
+<<<<<<< HEAD
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths
+=======
+                          resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
+                          updated_at, expires_at, created_at
+>>>>>>> codex/pr9-v4-snapshot
                    FROM agent_incidents
                    WHERE incident_id > ? AND resolved = 1 AND length(verified_fix) > 0
                          AND trim(lower(verified_fix)) != 'resolved'
@@ -560,7 +607,7 @@ def preview_legacy_incident_batch(
 
     records: list[dict[str, Any]] = []
     states: list[dict[str, Any]] = []
-    for inc_id, op, err, sig, res, msg, root, fix, conf, paths_raw in rows[:limit]:
+    for inc_id, op, err, sig, res, msg, root, fix, conf, paths_raw, ignored, updated_at, expires_at, created_at in rows[:limit]:
         entry: dict[str, Any] = {"state": "blocked_invalid_incident"}
         try:
             paths = json.loads(paths_raw) if (isinstance(paths_raw, str) and paths_raw.startswith("[")) else []
@@ -568,7 +615,8 @@ def preview_legacy_incident_batch(
                 "incident_id": inc_id, "operation_class": op, "error_class": err,
                 "signature_hash": sig, "resolved": bool(res), "redacted_message": msg or "",
                 "root_cause": root or "", "verified_fix": fix or "", "confidence": conf,
-                "affected_paths": paths,
+                "affected_paths": paths, "ignored": bool(ignored),
+                "created_at": created_at, "updated_at": updated_at, "expires_at": expires_at,
             }
             rec = build_project_incident_record(store, inc_data)
             validate_knowledge_file(_path_for("incident", rec["id"]), _encode(rec))
@@ -607,12 +655,16 @@ def preview_legacy_incident_batch(
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 def migrate_project_state_on_update(
     state_dir: Path | str, repo_root: Path | str, *, allow_partial: bool = False,
 ) -> dict[str, Any]:
 =======
 def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str) -> dict[str, Any]:
 >>>>>>> origin/feat/native-desktop-hub
+=======
+def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str) -> dict[str, Any]:
+>>>>>>> codex/pr9-v4-snapshot
     """One-time, restartable import of portable records during an explicit Hub update."""
     from .repo_knowledge_batch import apply_knowledge_batch
 
@@ -704,10 +756,13 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 
     counts = {"task": 0, "memory": 0, "incident": 0}
 <<<<<<< HEAD
+<<<<<<< HEAD
     blocked_records: list[dict[str, str]] = []
     blocked_count = 0
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
     plans = tuple(plan for plan in (
         ("task", "agent_tasks_projection", preview_legacy_canonical_task_batch, "after_task_id", "next_after_task_id"),
         ("memory", "agent_memory_records", preview_legacy_memory_batch, "after_record_id", "next_after_record_id"),
@@ -728,6 +783,7 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
                 states = batch["states"]
                 blocked = [item for item in states if item["state"] not in {"review_required", "already_published", "blocked_live_attempt"}]
                 if blocked:
+<<<<<<< HEAD
 <<<<<<< HEAD
                     identity_field = {
                         "task": "source_task_id", "memory": "source_record_id",
@@ -753,6 +809,9 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 =======
                     raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
 >>>>>>> origin/feat/native-desktop-hub
+=======
+                    raise RepoPlanValidationError(f"Project {kind} migration contains blocked records")
+>>>>>>> codex/pr9-v4-snapshot
                 records = batch["batch"]["records"]
                 if records:
                     preview = batch.get("preview")
@@ -778,6 +837,7 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
     if _identity(db) != source_identity or _database_snapshot(db) != source_snapshot:
         raise RepoPlanValidationError("Legacy project state snapshot changed before migration cutover")
 <<<<<<< HEAD
+<<<<<<< HEAD
     if blocked_count:
         return {
             "status": "partial", "project_id": project_id, "records": counts,
@@ -786,11 +846,120 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
         }
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
     saved["projects"][project_id] = {"status": "complete", "records": counts}
     _write_project_migration_marker(marker, saved)
     return {"status": "migrated", "project_id": project_id, "records": counts}
 
 
+<<<<<<< HEAD
+=======
+def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dict[str, Any]:
+    """Import old checkout ownership markers once; runtime never reads the retired sidecar."""
+    state = Path(state_dir).expanduser().resolve(strict=True)
+    marker = state / "project_projection_ownership_migration_v1.json"
+    if marker.is_symlink() or getattr(marker, "is_junction", lambda: False)():
+        raise RepoPlanValidationError("Projection ownership migration marker is not a regular file")
+    if marker.exists():
+        try:
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            raise RepoPlanValidationError("Projection ownership migration marker is corrupt") from exc
+        if not isinstance(saved, dict) or saved.get("schema_version") != 1 or saved.get("status") not in {
+            "migrated", "no_legacy_state", "no_legacy_metadata",
+        }:
+            raise RepoPlanValidationError("Projection ownership migration marker is invalid")
+        return {"status": "already_migrated", "records": int(saved.get("records", 0))}
+
+    legacy = state / "agent_project_projection.sqlite"
+    imported: list[tuple[str, str, str]] = []
+    snapshot_roots: set[str] = set()
+    if legacy.exists():
+        if (legacy.is_symlink() or getattr(legacy, "is_junction", lambda: False)()
+                or not legacy.is_file() or legacy.stat().st_size > 64 * 1024 * 1024
+                or not _sidecars_absent(legacy)):
+            raise RepoPlanValidationError("Legacy projection ownership database is unsafe or exceeds its bound")
+        source_identity = _identity(legacy)
+        source_snapshot = _database_snapshot(legacy)
+        try:
+            with closing(sqlite3.connect(legacy.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1.0)) as con:
+                objects = con.execute(
+                    "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+                ).fetchall()
+                expected = [("table", "records", "records"), ("table", "snapshots", "snapshots")]
+                if objects != expected:
+                    raise RepoPlanValidationError("Legacy projection ownership schema is not recognized")
+                if [tuple(row) for row in con.execute("PRAGMA table_info(records)")] != [
+                    (0, "repo_root", "TEXT", 1, None, 1),
+                    (1, "record_kind", "TEXT", 1, None, 2),
+                    (2, "record_id", "TEXT", 1, None, 3),
+                ]:
+                    raise RepoPlanValidationError("Legacy projection ownership records schema is invalid")
+                if [tuple(row) for row in con.execute("PRAGMA table_info(snapshots)")] != [
+                    (0, "repo_root", "TEXT", 0, None, 1),
+                    (1, "generation", "TEXT", 1, None, 0),
+                ]:
+                    raise RepoPlanValidationError("Legacy projection ownership snapshots schema is invalid")
+                count = int(con.execute("SELECT COUNT(*) FROM records").fetchone()[0])
+                if count > _MAX_DATABASE_ROWS:
+                    raise RepoPlanValidationError("Legacy projection ownership row count exceeds its bound")
+                for raw_root, kind, record_id in con.execute(
+                    "SELECT repo_root, record_kind, record_id FROM records ORDER BY repo_root, record_kind, record_id"
+                ):
+                    root = str(raw_root)
+                    if (not root or len(root) > 32768 or "\x00" in root or not Path(root).is_absolute()
+                            or kind not in {"task", "memory", "incident"}
+                            or not record_id or len(record_id) > 512 or "\x00" in record_id):
+                        raise RepoPlanValidationError("Legacy projection ownership record is invalid")
+                    imported.append((root, str(kind), str(record_id)))
+                snapshot_count = int(con.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0])
+                if snapshot_count > _MAX_DATABASE_ROWS:
+                    raise RepoPlanValidationError("Legacy projection snapshot count exceeds its bound")
+                for raw_root, generation in con.execute("SELECT repo_root, generation FROM snapshots"):
+                    root = str(raw_root)
+                    if (not root or len(root) > 32768 or "\x00" in root or not Path(root).is_absolute()
+                            or not isinstance(generation, str) or len(generation) > 4096):
+                        raise RepoPlanValidationError("Legacy projection snapshot is invalid")
+                    snapshot_roots.add(root)
+        except sqlite3.Error as exc:
+            raise RepoPlanValidationError("Legacy projection ownership database is unreadable") from exc
+        if _identity(legacy) != source_identity or _database_snapshot(legacy) != source_snapshot:
+            raise RepoPlanValidationError("Legacy projection ownership snapshot changed during migration")
+
+    status = "no_legacy_metadata" if not imported and not snapshot_roots else "migrated"
+    db = state / "agent_state.sqlite"
+    if imported or snapshot_roots:
+        if db.is_symlink() or getattr(db, "is_junction", lambda: False)():
+            raise RepoPlanValidationError("Projection ownership database cannot be a link")
+        from .agent_events import AgentStateStore
+        from .agent_tasks import TaskStore
+
+        state_store = AgentStateStore(db)
+        state_store._ensure_schema()
+        TaskStore(state_store)._init_projection_table()
+        try:
+            with closing(sqlite3.connect(db, timeout=5.0)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                con.executemany(
+                    "INSERT OR IGNORE INTO agent_project_projection_records (repo_root, record_kind, record_id) VALUES (?, ?, ?)",
+                    imported,
+                )
+                roots = sorted({row[0] for row in imported} | snapshot_roots)
+                con.executemany("DELETE FROM agent_project_projection_snapshots WHERE repo_root=?", ((root,) for root in roots))
+                con.commit()
+        except sqlite3.Error as exc:
+            raise RepoPlanValidationError("Projection ownership metadata could not be imported") from exc
+        status = "migrated"
+    elif not db.exists():
+        status = "no_legacy_state"
+
+    saved = {"schema_version": 1, "status": status, "records": len(imported)}
+    _write_project_migration_marker(marker, saved)
+    return {"status": status, "records": len(imported)}
+
+
+>>>>>>> codex/pr9-v4-snapshot
 def _write_project_migration_marker(marker: Path, saved: dict[str, Any]) -> None:
     """Persist the one-time cutover marker atomically inside local state."""
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -831,10 +1000,13 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
     converted = 0
     retired = 0
 <<<<<<< HEAD
+<<<<<<< HEAD
     blocked_task_ids: list[str] = []
     blocked_task_count = 0
 =======
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
     with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=2.0, isolation_level=None)) as con:
         con.execute("PRAGMA trusted_schema=OFF")
         con.execute("BEGIN IMMEDIATE")
@@ -874,6 +1046,7 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                 if not isinstance(old_root, str) or not Path(old_root).is_absolute():
                     raise ValueError
 <<<<<<< HEAD
+<<<<<<< HEAD
                 root_path = Path(old_root).expanduser()
                 try:
                     root = root_path.resolve(strict=True)
@@ -896,6 +1069,9 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
 =======
                 root = Path(old_root).resolve(strict=True)
 >>>>>>> origin/feat/native-desktop-hub
+=======
+                root = Path(old_root).resolve(strict=True)
+>>>>>>> codex/pr9-v4-snapshot
                 if not root.is_dir():
                     raise ValueError
                 scope = {
@@ -919,6 +1095,7 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                 converted += 1
             except (OSError, RuntimeError, TypeError, ValueError):
 <<<<<<< HEAD
+<<<<<<< HEAD
                 blocked_task_count += 1
                 if len(blocked_task_ids) < _MAX_BATCH:
                     blocked_task_ids.append(str(task_id))
@@ -932,6 +1109,8 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                 "reason": "repository root cannot be verified; task records were left unchanged",
             }
 =======
+=======
+>>>>>>> codex/pr9-v4-snapshot
                 state_data.pop("_agent_task_scope", None)
                 state_data["_retired_repository_scope"] = hashlib.sha256(
                     str(old_root).encode("utf-8", errors="replace")
@@ -945,7 +1124,10 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
                     (json.dumps(checkpoint, ensure_ascii=False), time.time(), task_id),
                 )
                 retired += 1
+<<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
+=======
+>>>>>>> codex/pr9-v4-snapshot
         con.commit()
 
     _write_scope_migration_marker(marker, {"schema_version": 1, "converted": converted, "retired": retired})

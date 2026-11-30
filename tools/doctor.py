@@ -73,6 +73,24 @@ def command_version(name: str) -> str | None:
             continue
     return "installed"
 
+
+def _state_report(state_dir: Path) -> dict[str, Any]:
+    return {
+        "directory": str(state_dir),
+        "shared_cache": (state_dir / "cache.sqlite").exists(),
+        "rag": (state_dir / "rag.sqlite3").exists(),
+        "workspace_memory": (state_dir / "workspace_memory.sqlite3").exists(),
+        "preprocessing": (state_dir / "preprocess.sqlite3").exists(),
+        "telemetry": (state_dir / "telemetry.sqlite3").exists(),
+        "operational_log": str(state_dir / "logs" / "hub.log"),
+        "code_index": (state_dir / "code-index.sqlite3").exists(),
+        "deterministic": (state_dir / "deterministic.sqlite3").exists(),
+        "evidence": (state_dir / "evidence.sqlite3").exists(),
+        "learning": (state_dir / "learning.sqlite3").exists(),
+        "recovery": (state_dir / "recovery.sqlite3").exists(),
+        "agent_state": (state_dir / "agent_state.sqlite").exists(),
+    }
+
 cfg = load_config(str(root / "config.toml"))
 client = HubClient(config_path=str(root / "config.toml"), auto_start=False)
 hub_probe = probe_hub_status(client)
@@ -466,6 +484,7 @@ report = {
         "observability": {"summary": telemetry_summary, "report_command": f"{sys.executable} {root / 'tools' / 'telemetry_report.py'} --days 30"},
     },
     "state": {
+<<<<<<< HEAD
         "directory": str(state_dir),
         "shared_cache": (state_dir / "cache.sqlite3").exists(),
         "rag": (state_dir / "rag.sqlite3").exists(),
@@ -479,6 +498,9 @@ report = {
         "learning": (state_dir / "learning.sqlite3").exists(),
         "recovery": (state_dir / "recovery.sqlite3").exists(),
         "agent_state": (state_dir / "agent_state.sqlite").exists(),
+=======
+        **_state_report(state_dir),
+>>>>>>> codex/pr9-v4-snapshot
     },
     "skill_paths": {
         "agent_skills_standard": str(Path.home() / ".agents" / "skills" / "local-ai-orchestrator" / "SKILL.md"),

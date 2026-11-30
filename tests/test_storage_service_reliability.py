@@ -40,6 +40,7 @@ from local_ai_hub.agent_blackboard import BlackboardStore
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.process_utils import canonical_root
+from agent_os_test_support import bootstrap_shared_project
 
 
 
@@ -148,6 +149,7 @@ def test_verification_store_indexes_and_retry(tmp_path: Path):
 
 def test_incident_store_compound_index_and_repeated_event(tmp_path: Path):
     """Verify IncidentStore capture uses composite index alignment and emits incident.repeated."""
+    bootstrap_shared_project(tmp_path)
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     istore = IncidentStore(state_store)
 
@@ -211,6 +213,7 @@ def test_incident_store_compound_index_and_repeated_event(tmp_path: Path):
 
 def test_task_store_lock_and_retry(tmp_path: Path):
     """Verify TaskStore projection table has RLock and query methods use retry_busy."""
+    bootstrap_shared_project(tmp_path)
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tstore = TaskStore(state_store)
 
