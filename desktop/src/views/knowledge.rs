@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::knowledge_workflow::{editor, Section, RESUMED_TASK_LABEL, TASKS_LABEL};
+use crate::knowledge_workflow::{choice_labels, editor, Section, RESUMED_TASK_LABEL, TASKS_LABEL};
 
 fn knowledge_text(ui: &mut egui::Ui, label: &str, value: &Value) {
     if let Some(text) = value.as_str().filter(|text| !text.trim().is_empty()) {
@@ -75,7 +75,18 @@ fn knowledge_sources(ui: &mut egui::Ui, record: &Value, freshness: Option<&str>)
     }
 }
 
-fn handoff_outcome(ui: &mut egui::Ui, outcome: &crate::knowledge_workflow::Outcome) {
+#[derive(Clone, Copy, Debug, Hash)]
+enum KnowledgeResultScope {
+    Record,
+    Export,
+    Resume,
+}
+
+fn handoff_outcome(
+    ui: &mut egui::Ui,
+    scope: KnowledgeResultScope,
+    outcome: &crate::knowledge_workflow::Outcome,
+) {
     ui.group(|ui| {
         ui.strong(if outcome.confirmed {
             "Confirmed"
@@ -83,26 +94,38 @@ fn handoff_outcome(ui: &mut egui::Ui, outcome: &crate::knowledge_workflow::Outco
             "Needs verification"
         });
         ui.label(&outcome.message);
-        ui.collapsing("Response details", |ui| {
-            ui.monospace(
-                serde_json::to_string_pretty(&crate::inspector::sanitized_record(&outcome.detail))
+        egui::CollapsingHeader::new("Response details")
+            .id_salt(("knowledge_result", scope, "response"))
+            .show(ui, |ui| {
+                ui.monospace(
+                    serde_json::to_string_pretty(&crate::inspector::sanitized_record(
+                        &outcome.detail,
+                    ))
                     .unwrap_or_default(),
-            );
-        });
+                );
+            });
     });
 }
 
-fn handoff_preview_details(ui: &mut egui::Ui, title: &str, fields: &[(&str, &str)]) {
-    ui.collapsing(title, |ui| {
-        for (label, value) in fields {
-            ui.small(*label);
-            ui.monospace(if value.is_empty() {
-                "New record"
-            } else {
-                value
-            });
-        }
-    });
+fn handoff_preview_details(
+    ui: &mut egui::Ui,
+    scope: KnowledgeResultScope,
+    title: &str,
+    fields: &[(&str, &str)],
+) -> egui::Response {
+    egui::CollapsingHeader::new(title)
+        .id_salt(("knowledge_result", scope, "receipt"))
+        .show(ui, |ui| {
+            for (label, value) in fields {
+                ui.small(*label);
+                ui.monospace(if value.is_empty() {
+                    "New record"
+                } else {
+                    value
+                });
+            }
+        })
+        .header_response
 }
 
 fn knowledge_action_disabled_reason(
@@ -327,6 +350,7 @@ impl Desktop {
                 }
                 handoff_preview_details(
                     ui,
+                    KnowledgeResultScope::Record,
                     "Bound review receipt",
                     &[
                         ("Expected revision", &preview.revision),
@@ -352,7 +376,7 @@ impl Desktop {
             });
         }
         if let Some(outcome) = &self.knowledge_workflow.editor.outcome {
-            handoff_outcome(ui, outcome);
+            handoff_outcome(ui, KnowledgeResultScope::Record, outcome);
         }
         if self.knowledge_workflow.editor.recovery_ready() {
             if self.handoff_button(
@@ -518,20 +542,26 @@ impl Desktop {
                 if self.knowledge_workflow.tasks.is_empty() {
                     ui.label("No tasks matched this search in the selected repository.");
                 } else {
-                    let selected = self.knowledge_workflow.tasks.iter()
-                        .find(|task| Some(&task.id) == self.knowledge_workflow.task_selection.as_ref())
-                        .map(|task| task.title.clone()).unwrap_or_else(|| "Choose a task…".into());
                     let choices = self.knowledge_workflow.tasks.clone();
+                    let labels = choice_labels(&choices, "");
+                    let selected_index = choices.iter()
+                        .position(|task| Some(&task.id) == self.knowledge_workflow.task_selection.as_ref());
+                    let selected = selected_index.map(|index| labels[index].clone())
+                        .unwrap_or_else(|| "Choose a task…".into());
                     ui.add_enabled_ui(ready, |ui| {
-                        egui::ComboBox::from_id_salt("knowledge_export_task")
+                        let response = egui::ComboBox::new("knowledge_export_task", "Source task")
                             .selected_text(selected).width(ui.available_width().min(640.0)).show_ui(ui, |ui| {
-                                for task in &choices {
+                                for (task, label) in choices.iter().zip(&labels) {
                                     let selected = self.knowledge_workflow.task_selection.as_ref() == Some(&task.id);
-                                    if ui.selectable_label(selected, format!("{} · {}", task.title, task.status)).clicked() {
+                                    if ui.selectable_label(selected, label)
+                                        .on_hover_text(format!("Source task ID: {}", task.id)).clicked() {
                                         self.knowledge_workflow.select_task(&task.id);
                                     }
                                 }
                             });
+                        if let Some(index) = selected_index {
+                            response.response.on_hover_text(format!("Source task ID: {}", choices[index].id));
+                        }
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -585,7 +615,7 @@ impl Desktop {
                 ui.small(format!("{dependencies} source dependencies will be checked when this handoff is resumed."));
                 if preview.revision.is_empty() { ui.label("This creates a new shared handoff."); }
                 else { ui.label("This updates the existing shared handoff at its reviewed revision."); }
-                handoff_preview_details(ui, "Bound review receipt", &[
+                handoff_preview_details(ui, KnowledgeResultScope::Export, "Bound review receipt", &[
                     ("Source task", &preview.task_id), ("Handoff", &preview.handoff_id),
                     ("Expected revision", &preview.revision), ("Preview digest", &preview.digest),
                     ("Publication operation", &preview.operation_id),
@@ -597,7 +627,7 @@ impl Desktop {
             } else {
                 ui.small("The preview captures the exact task, source state, and revision for publication.");
             }
-            if let Some(outcome) = &self.knowledge_workflow.export_outcome { handoff_outcome(ui, outcome); }
+            if let Some(outcome) = &self.knowledge_workflow.export_outcome { handoff_outcome(ui, KnowledgeResultScope::Export, outcome); }
         });
         ui.add_space(14.0);
         ui.group(|ui| {
@@ -617,18 +647,28 @@ impl Desktop {
                     ui.label("No shared handoffs were found. Publish a task above or update this checkout from the shared repository.");
                 } else {
                     let choices = self.knowledge_workflow.handoffs.clone();
-                    let selected = choices.iter().find(|row| Some(&row.id) == self.knowledge_workflow.handoff_selection.as_ref())
-                        .map(|row| row.title.clone()).unwrap_or_else(|| "Choose a shared handoff…".into());
+                    let labels = choice_labels(&choices, "previously ");
+                    let selected_index = choices.iter()
+                        .position(|row| Some(&row.id) == self.knowledge_workflow.handoff_selection.as_ref());
+                    let selected = selected_index.map(|index| labels[index].clone())
+                        .unwrap_or_else(|| "Choose a shared handoff…".into());
                     ui.add_enabled_ui(ready, |ui| {
-                        egui::ComboBox::from_id_salt("knowledge_resume_handoff")
+                        let response = egui::ComboBox::new("knowledge_resume_handoff", "Shared handoff")
                             .selected_text(selected).width(ui.available_width().min(640.0)).show_ui(ui, |ui| {
-                                for handoff in &choices {
+                                for (handoff, label) in choices.iter().zip(&labels) {
                                     let selected = self.knowledge_workflow.handoff_selection.as_ref() == Some(&handoff.id);
-                                    if ui.selectable_label(selected, format!("{} · previously {}", handoff.title, handoff.status)).clicked() {
+                                    if ui.selectable_label(selected, label)
+                                        .on_hover_text(format!("Shared handoff ID: {}\nOrigin task ID: {}", handoff.id,
+                                            handoff.detail["origin_task_id"].as_str().unwrap_or("Unavailable"))).clicked() {
                                         self.knowledge_workflow.select_handoff(&handoff.id);
                                     }
                                 }
                             });
+                        if let Some(index) = selected_index {
+                            let handoff = &choices[index];
+                            response.response.on_hover_text(format!("Shared handoff ID: {}\nOrigin task ID: {}", handoff.id,
+                                handoff.detail["origin_task_id"].as_str().unwrap_or("Unavailable")));
+                        }
                     });
                 }
                 if self.knowledge_workflow.handoffs_incomplete {
@@ -657,7 +697,7 @@ impl Desktop {
                         });
                     }
                 }
-                handoff_preview_details(ui, "Bound review receipt", &[
+                handoff_preview_details(ui, KnowledgeResultScope::Resume, "Bound review receipt", &[
                     ("Shared handoff", &preview.handoff_id), ("Handoff revision", &preview.revision),
                     ("Preview digest", &preview.digest), ("New local task", &preview.task_id),
                 ]);
@@ -666,7 +706,7 @@ impl Desktop {
                     if let Some(fields) = fields { self.run_operator_operation(ctx, "Handoff resume apply", fields); }
                 }
             }
-            if let Some(outcome) = &self.knowledge_workflow.resume_outcome { handoff_outcome(ui, outcome); }
+            if let Some(outcome) = &self.knowledge_workflow.resume_outcome { handoff_outcome(ui, KnowledgeResultScope::Resume, outcome); }
             if let Some(task_id) = self.knowledge_workflow.resumed_task_id().map(str::to_owned) {
                 if self.knowledge_workflow.resume_outcome.is_some()
                     && ui.add_enabled(ready, egui::Button::new("Check created task")).clicked() {
@@ -1059,7 +1099,224 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::knowledge_action_disabled_reason;
+    use super::*;
+    use crate::knowledge_workflow::{ExportPreview, Outcome, ResumePreview};
+
+    fn rendered_text(output: &egui::FullOutput) -> String {
+        fn collect(shape: &egui::epaint::Shape, text: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(shape) => text.push(shape.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = Vec::new();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut text);
+        }
+        text.join("\n")
+    }
+
+    #[test]
+    fn duplicate_choices_keep_their_distinct_label_when_selected() {
+        use crate::knowledge_workflow::Choice;
+
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/fixture-repository".into();
+        app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
+        let choice = |id: &str| Choice {
+            id: id.into(),
+            title: "Continue the review".into(),
+            status: "active".into(),
+            detail: json!({}),
+        };
+        app.knowledge_workflow.tasks = vec![choice("task-A12345678"), choice("task-B12345678")];
+        app.knowledge_workflow.handoffs =
+            vec![choice("handoff-C12345678"), choice("handoff-D12345678")];
+        app.knowledge_workflow.tasks_loaded = true;
+        app.knowledge_workflow.handoffs_loaded = true;
+        app.knowledge_workflow.select_task("task-B12345678");
+        app.knowledge_workflow.select_handoff("handoff-C12345678");
+        let context = egui::Context::default();
+        for reverse in [false, true] {
+            if reverse {
+                app.knowledge_workflow.tasks.reverse();
+                app.knowledge_workflow.handoffs.reverse();
+            }
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_handoffs(ui, &context),
+            );
+            let text = rendered_text(&output);
+            assert!(
+                text.contains("Continue the review · active · …B12345678"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Continue the review · previously active · …C12345678"),
+                "{text}"
+            );
+            assert!(text.contains("Source task") && text.contains("Shared handoff"));
+            assert_eq!(
+                app.knowledge_workflow.begin_export_preview().unwrap()["task-id"],
+                "task-B12345678"
+            );
+            assert_eq!(
+                app.knowledge_workflow.begin_resume_preview().unwrap()["handoff-id"],
+                "handoff-C12345678"
+            );
+            assert!(app.operations.is_empty() && app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn export_and_resume_results_render_together_without_widget_id_clashes() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/fixture-repository".into();
+        let workflow = &mut app.knowledge_workflow;
+        workflow.ensure_scope(app.scope_id, &app.repo);
+        workflow.export_preview = Some(ExportPreview {
+            task_id: "original-task".into(),
+            handoff_id: "shared-handoff".into(),
+            revision: String::new(),
+            digest: "a".repeat(64),
+            operation_id: "export-operation".into(),
+            historical: false,
+            record: json!({"payload":{"contract":{"goal":"Review the desktop"}}}),
+            applied: true,
+        });
+        workflow.resume_preview = Some(ResumePreview {
+            handoff_id: "shared-handoff".into(),
+            revision: "b".repeat(64),
+            digest: "c".repeat(64),
+            task_id: "created-task".into(),
+            allowed: true,
+            detail: json!({"contract":{"goal":"Continue the desktop review"}}),
+            applied: true,
+        });
+        workflow.export_outcome = Some(Outcome {
+            confirmed: true,
+            message: "Export was confirmed.".into(),
+            detail: json!({"success":true}),
+        });
+        workflow.resume_outcome = Some(Outcome {
+            confirmed: true,
+            message: "Resume was confirmed.".into(),
+            detail: json!({"success":true}),
+        });
+        let context = egui::Context::default();
+        context.options_mut(|options| options.warn_on_id_clash = true);
+        let output = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 2200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.knowledge_handoffs(ui, &context),
+        );
+        let text = rendered_text(&output);
+        assert!(text.contains("Export was confirmed.") && text.contains("Resume was confirmed."));
+        assert_eq!(text.matches("Bound review receipt").count(), 2, "{text}");
+        assert_eq!(text.matches("Response details").count(), 2, "{text}");
+        assert!(
+            !text.contains("use of") || !text.contains(" ID "),
+            "egui reported a duplicate ID:\n{text}"
+        );
+        app.knowledge_workflow.observe(
+            app.scope_id,
+            &app.repo,
+            RESUMED_TASK_LABEL,
+            &json!({
+                "success":true, "task":{"task_id":"created-task", "status":"blocked",
+                    "contract":{"goal":"Continue the desktop review"}}
+            }),
+        );
+        let checked = crate::run_ui_frame(
+            &context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 2200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.knowledge_handoffs(ui, &context),
+        );
+        let checked_text = rendered_text(&checked);
+        assert!(checked_text.contains("Created task checked in this repository."));
+        assert!(checked_text.contains("Goal: Continue the desktop review"));
+        assert!(checked_text.contains("Current state: blocked."));
+        assert!(!checked_text.contains("Resume was confirmed."));
+        assert!(checked_text.contains("Export was confirmed."));
+        assert!(!checked_text.contains("use of") || !checked_text.contains(" ID "));
+        assert!(app.operations.is_empty() && app.pending.is_none());
+    }
+
+    #[test]
+    fn receipt_expansion_is_scoped_and_stays_with_its_workflow_when_reordered() {
+        let context = egui::Context::default();
+        context.global_style_mut(|style| style.animation_time = 0.0);
+        let receipts = [
+            (KnowledgeResultScope::Record, "Record receipt details only"),
+            (KnowledgeResultScope::Export, "Export receipt details only"),
+            (KnowledgeResultScope::Resume, "Resume receipt details only"),
+        ];
+        let mut ids = Vec::new();
+        let _ = crate::run_ui_frame(&context, Default::default(), |ui| {
+            for (scope, label) in receipts {
+                ids.push(
+                    handoff_preview_details(
+                        ui,
+                        scope,
+                        "Bound review receipt",
+                        &[(label, "fixture")],
+                    )
+                    .id,
+                );
+            }
+        });
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[0], ids[2]);
+        assert_ne!(ids[1], ids[2]);
+        let mut export = egui::collapsing_header::CollapsingState::load(&context, ids[1]).unwrap();
+        export.set_open(true);
+        export.store(&context);
+        let mut reordered_ids = Vec::new();
+        let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+            for (scope, label) in [receipts[2], receipts[0], receipts[1]] {
+                reordered_ids.push(
+                    handoff_preview_details(
+                        ui,
+                        scope,
+                        "Bound review receipt",
+                        &[(label, "fixture")],
+                    )
+                    .id,
+                );
+            }
+        });
+        assert_eq!(reordered_ids, [ids[2], ids[0], ids[1]]);
+        let text = rendered_text(&output);
+        assert!(text.contains("Export receipt details only"), "{text}");
+        assert!(!text.contains("Record receipt details only"));
+        assert!(!text.contains("Resume receipt details only"));
+    }
 
     #[test]
     fn knowledge_actions_explain_why_they_are_disabled() {

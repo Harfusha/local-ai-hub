@@ -29,6 +29,50 @@ pub struct Choice {
     pub detail: Value,
 }
 
+/// Keep familiar titles unless distinct records share the same visible label.
+/// Suffixes are unique within that group and do not depend on inventory order.
+pub fn choice_labels(choices: &[Choice], status_prefix: &str) -> Vec<String> {
+    let labels: Vec<_> = choices
+        .iter()
+        .map(|choice| format!("{} · {status_prefix}{}", choice.title, choice.status))
+        .collect();
+    choices
+        .iter()
+        .zip(&labels)
+        .map(|(choice, label)| {
+            let unique_width = choices
+                .iter()
+                .zip(&labels)
+                .filter(|(other, other_label)| other.id != choice.id && *other_label == label)
+                .map(|(other, _)| {
+                    choice
+                        .id
+                        .chars()
+                        .rev()
+                        .zip(other.id.chars().rev())
+                        .take_while(|(left, right)| left == right)
+                        .count()
+                        + 1
+                })
+                .max();
+            let Some(width) = unique_width else {
+                return label.clone();
+            };
+            let start = choice
+                .id
+                .char_indices()
+                .rev()
+                .nth(width.max(8) - 1)
+                .map_or(0, |(index, _)| index);
+            format!(
+                "{label} · {}{}",
+                if start == 0 { "" } else { "…" },
+                &choice.id[start..]
+            )
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportPreview {
     pub task_id: String,
@@ -334,8 +378,22 @@ impl Workflow {
                 }
                 self.resume_outcome = Some(Outcome {
                     confirmed,
-                    message: if confirmed {
+                    message: if confirmed && label == RESUMED_TASK_LABEL {
+                        let mut message = "Created task checked in this repository.".to_owned();
+                        if let Some(goal) = nonempty(&body["task"]["contract"]["goal"])
+                            .or_else(|| nonempty(&body["task"]["goal"]))
+                        {
+                            message.push_str(&format!("\nGoal: {goal}"));
+                        }
+                        let status = nonempty(&body["task"]["status"])
+                            .unwrap_or("not reported")
+                            .replace('_', " ");
+                        message.push_str(&format!("\nCurrent state: {status}."));
+                        message
+                    } else if confirmed {
                         "New task is ready. Its acceptance criteria must be verified in this checkout.".into()
+                    } else if label == RESUMED_TASK_LABEL {
+                        explanation(body, "The created task could not be confirmed. Its identity is retained; check again before retrying creation.")
                     } else {
                         explanation(body, "Task creation was not confirmed. Check the created task before retrying; its identity is retained.")
                     },
@@ -362,9 +420,15 @@ impl Workflow {
                 if let Some(preview) = &mut self.resume_preview {
                     preview.applied = true;
                 }
-                self.resume_outcome = Some(Outcome { confirmed: false,
-                    message: "Task creation outcome is unknown. Check the created task; a retry keeps the same task identity.".into(),
-                    detail: json!({"error": message}), });
+                self.resume_outcome = Some(Outcome {
+                    confirmed: false,
+                    message: if label == RESUMED_TASK_LABEL {
+                        "The created task could not be checked. Its identity is retained; try the check again.".into()
+                    } else {
+                        "Task creation outcome is unknown. Check the created task; a retry keeps the same task identity.".into()
+                    },
+                    detail: json!({"error": message}),
+                });
             }
             TASKS_LABEL
             | "List task handoffs"
@@ -567,6 +631,57 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_choice_labels_expand_shared_suffixes_without_order_dependence() {
+        let choice = |id: &str, title: &str, status: &str| Choice {
+            id: id.into(),
+            title: title.into(),
+            status: status.into(),
+            detail: json!({}),
+        };
+        let choices = vec![
+            choice("task-A12345678", "Same goal", "active"),
+            choice("task-B12345678", "Same goal", "active"),
+            choice("task-blocked", "Same goal", "blocked"),
+            choice("task-other", "Another goal", "active"),
+        ];
+        let labels = choice_labels(&choices, "");
+        assert_eq!(
+            labels,
+            [
+                "Same goal · active · …A12345678",
+                "Same goal · active · …B12345678",
+                "Same goal · blocked",
+                "Another goal · active",
+            ]
+        );
+        let reversed: Vec<_> = choices.iter().rev().cloned().collect();
+        assert_eq!(
+            choice_labels(&reversed, ""),
+            labels.iter().rev().cloned().collect::<Vec<_>>()
+        );
+        let historical = choice_labels(&choices, "previously ");
+        assert_eq!(historical[0], "Same goal · previously active · …A12345678");
+        assert_eq!(historical[1], "Same goal · previously active · …B12345678");
+        assert_eq!(historical[2], "Same goal · previously blocked");
+
+        // A full short identity must not force a longer identity to show the same suffix.
+        let short = choice("12345678", "Same goal", "active");
+        let long = choice("task-X12345678", "Same goal", "active");
+        assert_eq!(
+            choice_labels(&[short, long], ""),
+            [
+                "Same goal · active · 12345678",
+                "Same goal · active · …X12345678",
+            ]
+        );
+        // Repeated inventory entries for one identity do not represent distinct choices.
+        assert_eq!(
+            choice_labels(&[choices[0].clone(), choices[0].clone()], ""),
+            ["Same goal · active", "Same goal · active",]
+        );
+    }
+
+    #[test]
     fn first_export_preserves_empty_create_revision_and_generates_stable_receipt() {
         let mut state = populated();
         state.begin_export_preview().unwrap();
@@ -687,6 +802,33 @@ mod tests {
             &json!({"success":true,"task":{"task_id":task_id}}),
         );
         assert!(state.resume_outcome.as_ref().unwrap().confirmed);
+        assert!(state
+            .resume_outcome
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Created task checked"));
+        assert!(state
+            .resume_outcome
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Current state: not reported."));
+        state.observe_error(3, "/project", RESUMED_TASK_LABEL, "Task read timed out");
+        assert!(!state.resume_outcome.as_ref().unwrap().confirmed);
+        assert!(state
+            .resume_outcome
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("could not be checked"));
+        assert!(!state
+            .resume_outcome
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Task creation outcome is unknown"));
+        assert_eq!(state.resumed_task_id(), Some(task_id.as_str()));
     }
 
     #[test]

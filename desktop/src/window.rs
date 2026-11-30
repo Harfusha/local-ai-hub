@@ -22,6 +22,7 @@ impl Desktop {
         {
             self.refresh(ctx);
         }
+        self.dispatch_deferred_read_refresh(ctx);
         // Only wake for health checks while focused, never continuously repaint an idle window.
         let focused = ctx.input(|i| i.focused);
         let follow_activity = self.current() == "Activity" && self.activity_follow;

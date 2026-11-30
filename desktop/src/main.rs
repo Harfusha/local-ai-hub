@@ -6,6 +6,7 @@ mod knowledge_workflow;
 mod navigation;
 mod plan_draft;
 mod records;
+mod refresh;
 mod settings;
 mod shell;
 mod summary;
@@ -484,6 +485,7 @@ struct Desktop {
     pending: Option<Pending>,
     busy: Option<String>,
     operations: Vec<RunningOperation>,
+    deferred_read_refresh: Option<refresh::DeferredReadRefresh>,
     background_results: BTreeMap<u64, Completed>,
     next_request_id: u64,
     scope_id: u64,
@@ -705,6 +707,7 @@ impl Desktop {
             pending: None,
             busy: None,
             operations: Vec::new(),
+            deferred_read_refresh: None,
             background_results: BTreeMap::new(),
             next_request_id: 0,
             scope_id: 0,
@@ -910,6 +913,7 @@ impl Desktop {
     }
     fn submit(&mut self, ctx: &egui::Context, label: String, payload: Value) {
         if self.pending.is_some() || self.installation_open {
+            self.deferred_read_refresh = None;
             return;
         }
         let (key, mutating) = request_operation_key(&payload);
@@ -918,8 +922,17 @@ impl Desktop {
             .unwrap_or(&self.repo)
             .to_owned();
         if self.operation_conflicts_in_scope(&key, mutating, &conflict_scope) {
-            self.status = format!("{label} already running in this view.");
+            if self.queue_read_refresh(&key, &label, &payload) {
+                self.status = "Refresh queued after the current read.".into();
+            } else {
+                self.deferred_read_refresh = None;
+                self.status = format!("{label} already running in this view.");
+            }
             return;
+        }
+        // A new explicit operation supersedes any older queued read intent.
+        if payload["op"] != "probe" {
+            self.deferred_read_refresh = None;
         }
         let probe = payload["op"] == "probe";
         let live = payload["op"] == "event_stream"
@@ -984,6 +997,7 @@ impl Desktop {
             label: label.to_owned(),
             payload,
         });
+        self.deferred_read_refresh = None;
     }
     fn run_operator_operation(&mut self, ctx: &egui::Context, name: &str, fields: Value) {
         let Some(operation) = self
@@ -1061,6 +1075,7 @@ impl Desktop {
         if let Ok(mut progress) = self.transfer_progress.lock() {
             progress.remove(&operation.request_id);
         }
+        self.finish_deferred_read_refresh(&operation, &done, operation_view_id);
         if done.request_id != operation.request_id
             || done.scope_id != operation.scope_id
             || done.view_id != operation_view_id
@@ -1425,6 +1440,7 @@ impl Desktop {
         }
     }
     fn clear_response(&mut self) {
+        self.deferred_read_refresh = None;
         self.rows.clear();
         self.visible.clear();
         self.detail = None;
@@ -1654,6 +1670,7 @@ impl Desktop {
             return;
         }
         self.cache_current_view();
+        self.deferred_read_refresh = None;
         self.view_id = self.view_id.wrapping_add(1);
         self.page = page;
         self.view = view;
@@ -1947,16 +1964,12 @@ impl Desktop {
                 "event_page",
                 json!({"root": self.repo, "stream": self.stream_id, "after": self.event_cursor}),
             ),
-            "Activity" => activity_page_request(self.activity_after),
+            "Activity" => self.current_read_request(),
             "Vision review" => {
                 self.status = "Choose an image and enter a prompt first.".into();
                 return;
             }
-            _ => {
-                let mut payload = view_request(view, &self.repo, &self.entity);
-                payload["args"]["period"] = json!(self.metrics_period);
-                payload
-            }
+            _ => self.current_read_request(),
         };
         self.submit(ctx, view.into(), data);
     }
