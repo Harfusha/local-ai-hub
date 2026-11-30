@@ -159,6 +159,24 @@ def make_realtime_app():
     return app
 
 
+def test_light_status_allows_bounded_vram_probe_to_finish_before_reporting_unknown():
+    assert app_module._status_dependency_timeout_seconds("vram_balancer") == 1.0
+
+    class SlowVram:
+        def status(self, *, force=False):
+            assert force is True
+            time.sleep(0.4)
+            return {"available": True, "pressure_level": "nominal"}
+
+    app = make_realtime_app()
+    app.vram_balancer = SlowVram()
+
+    result = app.realtime_status(light=True)
+
+    assert result["vram_balancer"]["pressure_level"] == "nominal"
+    assert result["dependency_status"]["vram_balancer"]["degraded"] is False
+
+
 def test_light_live_status_preserves_bounded_preprocessing_progress():
     app = make_realtime_app()
     project = {

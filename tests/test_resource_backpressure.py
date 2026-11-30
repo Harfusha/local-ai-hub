@@ -78,6 +78,42 @@ def test_foreground_vram_rejection_is_not_mislabeled_as_background():
         scheduler.close()
 
 
+def test_gpu_profile_rejects_inference_when_capacity_telemetry_is_missing(tmp_path) -> None:
+    scheduler = _scheduler(tmp_path, {
+        "available": False,
+        "pressure_level": "unknown",
+        "telemetry_error": "sample_pending",
+    })
+    scheduler.config["hardware"] = {"profile": "high"}
+    scheduler.config["_hardware"] = {"profile": "high"}
+    executed = []
+    try:
+        with pytest.raises(QueueFullError) as exc_info:
+            scheduler.submit("fast", source="opencode", execute=lambda: executed.append(True))
+
+        assert exc_info.value.admission["reason"] == "vram_telemetry_unavailable"
+        assert exc_info.value.admission["vram_admission"] == "unknown"
+        assert executed == []
+    finally:
+        scheduler.close()
+
+
+def test_cpu_profile_does_not_require_gpu_capacity_telemetry(tmp_path) -> None:
+    scheduler = _scheduler(tmp_path, {
+        "available": False,
+        "pressure_level": "unknown",
+        "telemetry_error": "sample_unavailable",
+    })
+    scheduler.config["hardware"] = {"profile": "cpu"}
+    scheduler.config["_hardware"] = {"profile": "cpu"}
+    try:
+        admission = scheduler._admission(background=False, model="cpu-model")
+        assert admission["state"] == "accepted"
+        assert admission["reason"] == "capacity_available"
+    finally:
+        scheduler.close()
+
+
 def test_async_vram_rejection_is_not_mislabeled_as_background():
     scheduler = _scheduler(None, {"available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
                                   "pressure_level": "nominal", "context_budget_factor": 1.0,

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import http from "node:http"
+import { spawn } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { forwardMcpMessage, validateBridgePort } from "../../tools/opencode_pipe_mcp.cjs"
+
+const adapterPath = fileURLToPath(new URL("../../tools/opencode_pipe_mcp.cjs", import.meta.url))
 
 test("managed MCP adapter accepts only a numeric loopback bridge port", () => {
   assert.equal(validateBridgePort("1234"), 1234)
@@ -72,5 +76,36 @@ test("managed MCP adapter forwards the legacy ping control request", async () =>
     })
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  }
+})
+
+test("managed MCP sidecar reports bounded transport failures on stderr", async () => {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(502, { "Content-Type": "text/plain" })
+    response.end("bridge unavailable")
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  const child = spawn(process.execPath, [adapterPath, String(server.address().port)], {
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+  const stdout = []
+  const stderr = []
+  child.stdout.on("data", chunk => stdout.push(chunk))
+  child.stderr.on("data", chunk => stderr.push(chunk))
+  try {
+    child.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list", params: {} }) + "\n")
+    const exitCode = await new Promise((resolve, reject) => {
+      child.once("error", reject)
+      child.once("close", resolve)
+    })
+    assert.equal(exitCode, 0)
+    assert.deepEqual(JSON.parse(Buffer.concat(stdout).toString("utf8")), {
+      jsonrpc: "2.0", id: 9,
+      error: { code: -32603, message: "Managed MCP request failed: Error: managed MCP bridge returned an invalid response" },
+    })
+    assert.match(Buffer.concat(stderr).toString("utf8"), /managed MCP bridge returned an invalid response/)
+  } finally {
+    child.kill()
+    await new Promise(resolve => server.close(resolve))
   }
 })

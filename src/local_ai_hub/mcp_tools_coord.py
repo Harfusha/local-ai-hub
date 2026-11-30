@@ -170,6 +170,9 @@ def local_ai_coord(
     plan_id: str = "",
     expected_revision: str | None = None,
     idempotency_key: str = "",
+    expected_binding: dict[str, Any] | None = None,
+    expected_root: str | None = None,
+    expected_criteria: list[str] | None = None,
     task_data: dict[str, Any] | None = None,
     lifecycle: str | None = None,
     default_target_ref: str | None = None,
@@ -182,7 +185,7 @@ def local_ai_coord(
     spec_content: str = "",
     expected_spec_revision: str = "",
 ) -> dict[str, Any]:
-    """Coordination for Hub work and GPU reservations. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
+    """Coordination for Hub work and GPU reservations. Session-bound task_checkpoint, task_transition, task_complete and task_resume calls require exact expected_binding, expected_root and expected_criteria from task_get plus an idempotency_key; the Hub checks and forwards these fields unchanged. `gpu_reservation_status` takes only `action` (no root) and reports owner, generation, state and expiry; reports `reaped=true` after expiry cleanup. Unresolved state includes a non-secret `reason_code` and remains fail-closed. `gpu_reservation_release` requires `generation`, `consent=true` and a non-empty `audit_reason`; release is allowed after expiry or when the owner process is confirmed gone. `gpu_reservation_release_authorized` requires explicit consent and an audit reason, without a status or owner-liveness preflight. It releases a valid reservation and capacity leases for that exact generation, or records a durable operator-release marker when the reservation file is already missing, allowing the scheduler to clear only stale in-memory external admission. Other generations are preserved; release can interrupt GPU work using the released generation. Malformed metadata and symlinks remain fail-closed. Never unlink reservation files directly. ask persists a repository/session-scoped question; retrieve it later with the same question_id, root and session_id. answer records an operator response under the authorized repository root. Public actions are limited to the contract enum; unscoped memory relation/reaping storage remains private. Claim overlapping edit paths before concurrent Hub work. Use scoped Agent OS memory_find/memory_record for reusable findings; workspace memo actions are operator-only and unavailable through this tool. Native peer subagents are coordinated by Codex rather than by this Hub tool."""
     from . import mcp_server as services_module
     if not services_module.FEATURES.coord:
         return {"success": False, "unsupported": True, "error": "local_ai_coord is disabled in configuration"}
@@ -907,6 +910,15 @@ def local_ai_coord(
             task_kwargs["reason"] = fail_reason
         if action == "task_checkpoint" and expected_revision is not None:
             task_kwargs["expected_revision"] = expected_revision
+        if action in {"task_checkpoint", "task_transition", "task_complete", "task_resume"}:
+            if expected_binding is not None:
+                task_kwargs["expected_binding"] = expected_binding
+            if expected_root is not None:
+                task_kwargs["expected_root"] = expected_root
+            if expected_criteria is not None:
+                task_kwargs["expected_criteria"] = expected_criteria
+            if idempotency_key:
+                task_kwargs["idempotency_key"] = idempotency_key
         opencode_session_id = services_module._CURRENT_OPENCODE_SESSION_ID.get()
         opencode_instance_id = services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get()
         if opencode_session_id and action == "task_create":

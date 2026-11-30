@@ -98,7 +98,12 @@ function runCli(port = process.argv[2]) {
     }
     pending.add(message.id)
     try { write(await forwardMcpMessage(bridgePort, message)) }
-    catch { write({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Managed MCP request failed" } }) }
+    catch (error) {
+      const detail = `${error?.name ?? "Error"}: ${error?.message ?? "unknown error"}`
+        .replace(/[\r\n\x00-\x1f\x7f]/g, " ").slice(0, 512)
+      process.stderr.write(`Managed MCP request failed: ${detail}\n`)
+      write({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: `Managed MCP request failed: ${detail}` } })
+    }
     finally { pending.delete(message.id); maybeClose() }
   }
   function consume(chunk) {

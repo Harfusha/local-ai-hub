@@ -28,8 +28,11 @@ _GOAL_ACTION_FIELDS = {
     "create": {"action", "root", "task_id", "contract", "idempotency_key"},
     "get": {"action", "root", "task_id", "session_id"},
     "claim": {"action", "root", "task_id"},
-    "checkpoint": {"action", "root", "task_id", "session_id", "checkpoint", "expected_revision", "idempotency_key", "attempt_fence"},
-    "resume": {"action", "root", "task_id", "session_id", "reason", "attempt_fence"},
+    "checkpoint": {"action", "root", "task_id", "session_id", "checkpoint", "expected_revision", "idempotency_key", "attempt_fence", "expected_binding", "expected_root", "expected_criteria"},
+    "resume": {
+        "action", "root", "task_id", "session_id", "reason", "attempt_fence",
+        "expected_binding", "expected_root", "expected_criteria", "idempotency_key",
+    },
     "transition": {"action", "root", "task_id", "session_id", "status", "reason", "expected_status", "expected_binding", "attempt_fence"},
     "complete": {"action", "root", "task_id", "expected_criteria", "expected_binding", "attempt_fence"},
     "completion": {"action", "root", "task_id", "session_id", "repository_revision"},
@@ -40,7 +43,10 @@ _GOAL_REQUIRED_FIELDS = {
     "create": {"contract", "idempotency_key"},
     "get": {"session_id"}, "claim": set(),
     "checkpoint": {"session_id", "checkpoint", "expected_revision", "idempotency_key", "attempt_fence"},
-    "resume": {"session_id", "reason", "attempt_fence"},
+    "resume": {
+        "session_id", "reason", "attempt_fence", "expected_binding", "expected_root",
+        "expected_criteria", "idempotency_key",
+    },
     "transition": {"session_id", "status", "reason", "expected_binding", "attempt_fence"},
     "complete": {"expected_criteria", "expected_binding", "attempt_fence"},
     "completion": {"session_id"},
@@ -99,8 +105,27 @@ def _goal_mcp_arguments_valid(arguments: object, metadata: object, goal_root: ob
         or not isinstance(arguments["attempt_fence"], dict)
     ):
         return False
-    if action == "resume" and (not isinstance(arguments["reason"], str) or not arguments["reason"] or not isinstance(arguments["attempt_fence"], dict)):
-        return False
+    if action == "resume" or (action == "checkpoint" and any(
+        key in arguments for key in ("expected_binding", "expected_root", "expected_criteria")
+    )):
+        binding = arguments.get("expected_binding")
+        criteria = arguments.get("expected_criteria")
+        expected_root = arguments.get("expected_root")
+        key = arguments["idempotency_key"]
+        if (
+            (action == "resume" and (not isinstance(arguments["reason"], str) or not arguments["reason"]))
+            or not isinstance(arguments["attempt_fence"], dict)
+            or not isinstance(binding, dict) or set(binding) != {"goal", "session_id"}
+            or not isinstance(binding.get("goal"), str) or not binding["goal"]
+            or binding.get("session_id") != session_id
+            or not isinstance(expected_root, str) or not expected_root
+            or not os.path.isabs(expected_root)
+            or os.path.normcase(os.path.abspath(expected_root)) != os.path.normcase(os.path.abspath(goal_root))
+            or not isinstance(criteria, list) or not criteria
+            or any(not isinstance(item, str) or not item or "\x00" in item for item in criteria)
+            or not isinstance(key, str) or not key or len(key) > 256 or "\x00" in key
+        ):
+            return False
     if action == "transition" and (
         arguments["status"] != "cancelled" or not isinstance(arguments["reason"], str)
         or not isinstance(arguments["expected_binding"], dict)
@@ -175,6 +200,7 @@ def make_hub_goal_handler(
             payload["action"] = action
             if action == "project_command":
                 payload["session_id"] = session_id
+                payload.pop("request_id", None)
             route = "/api/agent-state/verification"
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(body) > MAX_MCP_MESSAGE_BYTES:
@@ -199,7 +225,7 @@ def make_hub_goal_handler(
             if not isinstance(result, dict):
                 return {"success": False, "outcome_unknown": mutating, "error": "Hub goal response is invalid"}
             if response.status >= 500 and mutating and result.get("success") is not True:
-                result.setdefault("outcome_unknown", True)
+                result.setdefault("outcome_unknown", not isinstance(result.get("mutation_applied"), bool))
             return result
         except (OSError, http.client.HTTPException, json.JSONDecodeError):
             return {"success": False, "outcome_unknown": mutating, "error": "Hub goal request was not confirmed"}
@@ -458,6 +484,7 @@ def handle_hub_mcp_request(
                         "session_id": {"type": "string", "minLength": 1, "maxLength": 256},
                         "contract": {"type": "object"}, "checkpoint": {"type": "object"},
                         "expected_revision": {"type": "string"}, "idempotency_key": {"type": "string"},
+                        "expected_root": {"type": "string", "const": goal_root},
                         "attempt_fence": {"type": "object"}, "expected_binding": {"type": "object"},
                         "expected_criteria": {"type": "array", "items": {"type": "string"}},
                         "expected_status": {"type": "string"}, "status": {"type": "string"},
@@ -489,12 +516,19 @@ def handle_hub_mcp_request(
                     or not isinstance(query, str) or not query.strip() or len(query) > 2048
                     or type(limit) is not int or not 1 <= limit <= 8
                     or not isinstance(metadata, dict)
-                    or set(metadata) != {"ai.opencode/sessionID", "ai.opencode/clientInstanceID"}
+                    or set(metadata) - {"ai.opencode/sessionID", "ai.opencode/clientInstanceID", "progressToken"}
+                    or "ai.opencode/sessionID" not in metadata
                     or not isinstance(metadata.get("ai.opencode/sessionID"), str)
                     or not metadata["ai.opencode/sessionID"]
                     or len(metadata["ai.opencode/sessionID"]) > 128
-                    or not isinstance(client_instance_id, str)
-                    or not re.fullmatch(r"[a-f0-9]{32}", client_instance_id)
+                    or ("ai.opencode/clientInstanceID" in metadata and (
+                        not isinstance(client_instance_id, str)
+                        or not re.fullmatch(r"[a-f0-9]{32}", client_instance_id)
+                    ))
+                    or ("progressToken" in metadata and not (
+                        (isinstance(metadata["progressToken"], str) and len(metadata["progressToken"]) <= 256)
+                        or (type(metadata["progressToken"]) is int and metadata["progressToken"] >= 0)
+                    ))
                     or len(json.dumps(metadata, separators=(",", ":"))) > 4096):
                 return error(-32602, "Invalid local_ai_repo search arguments")
             try:

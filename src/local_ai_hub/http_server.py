@@ -189,6 +189,7 @@ from .agent_tasks import (
     CompletionGateError,  # noqa: F401
     GoalContract,
     TaskIdempotencyConflictError,  # noqa: F401
+    TaskPlanCheckpointSyncError,  # noqa: F401
     TaskPage,  # noqa: F401
     TaskWorktreeError,  # noqa: F401
     TaskCheckpoint,  # noqa: F401

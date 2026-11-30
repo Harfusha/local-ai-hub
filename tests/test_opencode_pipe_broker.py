@@ -281,6 +281,58 @@ def test_mcp_pipe_dispatches_bounded_repo_search_only_through_host_callback():
     })]
 
 
+def test_mcp_pipe_repo_search_accepts_native_opencode_session_metadata():
+    observed = []
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 25, "method": "tools/call",
+        "params": {
+            "name": "local_ai_repo",
+            "arguments": {"action": "search", "query": "bounded lookup", "limit": 3},
+            "_meta": {"ai.opencode/sessionID": "ses_native", "progressToken": 2},
+        },
+    })
+
+    _, _, body = pipe_broker.handle_hub_mcp_request(
+        request,
+        repo_search_handler=lambda **kwargs: observed.append(kwargs) or {"success": True},
+    )
+
+    result = json.loads(body)
+    assert result["id"] == 25
+    assert result["result"]["structuredContent"] == {"success": True}
+    assert observed == [{
+        "query": "bounded lookup", "limit": 3,
+        "metadata": {"ai.opencode/sessionID": "ses_native", "progressToken": 2},
+    }]
+
+
+@pytest.mark.parametrize("metadata", [
+    {"ai.opencode/sessionID": "ses_native", "progressToken": 2, "unexpected": True},
+    {"ai.opencode/sessionID": "ses_native", "progressToken": -1},
+    {"ai.opencode/sessionID": "ses_native", "progressToken": 1.5},
+    {"ai.opencode/sessionID": "ses_native", "progressToken": "x" * 257},
+])
+def test_mcp_pipe_repo_search_rejects_unsupported_native_metadata(metadata):
+    called = []
+    request = _mcp_pipe_request({
+        "jsonrpc": "2.0", "id": 26, "method": "tools/call",
+        "params": {
+            "name": "local_ai_repo",
+            "arguments": {"action": "search", "query": "bounded lookup", "limit": 3},
+            "_meta": metadata,
+        },
+    })
+
+    _, _, body = pipe_broker.handle_hub_mcp_request(
+        request, repo_search_handler=lambda **_kwargs: called.append(True),
+    )
+
+    result = json.loads(body)
+    assert result["id"] == 26
+    assert result["error"]["code"] == -32602
+    assert called == []
+
+
 @pytest.mark.parametrize("arguments", [
     {"action": "context", "query": "x"},
     {"action": "search", "query": "x", "root": "C:/outside"},
@@ -385,6 +437,69 @@ def test_mcp_pipe_goal_lifecycle_is_root_and_session_bound():
     }]
 
 
+def test_mcp_pipe_goal_resume_requires_and_forwards_exact_session_cas():
+    base = {
+        "action": "resume", "root": r"C:\repo", "task_id": "task_123",
+        "session_id": "ses_123", "reason": "resume acceptance", "attempt_fence": {},
+    }
+    metadata = {
+        "ai.opencode/sessionID": "ses_123",
+        "ai.opencode/clientInstanceID": "a" * 32,
+    }
+
+    def dispatch(arguments):
+        request = _mcp_pipe_request({
+            "jsonrpc": "2.0", "id": 45, "method": "tools/call",
+            "params": {"name": "local_ai_goal", "arguments": arguments, "_meta": metadata},
+        })
+        calls = []
+        _, _, body = pipe_broker.handle_hub_mcp_request(
+            request, goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True},
+            goal_root=r"C:\repo",
+        )
+        return json.loads(body), calls
+
+    rejected, calls = dispatch(base)
+    assert rejected["error"]["code"] == -32602
+    assert calls == []
+
+    fenced = {
+        **base,
+        "expected_binding": {"goal": "goal", "session_id": "ses_123"},
+        "expected_root": r"C:\repo",
+        "expected_criteria": ["verified"],
+        "idempotency_key": "resume-task_123-session-ses_123",
+    }
+    accepted, calls = dispatch(fenced)
+    assert accepted["result"]["structuredContent"]["success"] is True
+    assert len(calls) == 1 and calls[0]["arguments"] == fenced
+
+    stale_root, calls = dispatch({**fenced, "expected_root": r"C:\other"})
+    assert stale_root["error"]["code"] == -32602
+    assert calls == []
+
+
+def test_mcp_pipe_checkpoint_forwards_binding_and_rejects_partial_binding():
+    metadata = {"ai.opencode/sessionID": "ses_123", "ai.opencode/clientInstanceID": "a" * 32}
+    base = {"action": "checkpoint", "root": r"C:\repo", "task_id": "task_123",
+            "session_id": "ses_123", "checkpoint": {}, "expected_revision": "a" * 64,
+            "idempotency_key": "checkpoint-key", "attempt_fence": {}}
+    binding = {"expected_binding": {"goal": "goal", "session_id": "ses_123"},
+               "expected_root": r"C:\repo", "expected_criteria": ["verified"]}
+    for fields, accepted in [(binding, True), ({"expected_binding": binding["expected_binding"]}, False),
+                             ({**binding, "expected_root": r"C:\other"}, False)]:
+        calls = []
+        request = _mcp_pipe_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "local_ai_goal", "arguments": {**base, **fields}, "_meta": metadata}})
+        _, _, body = pipe_broker.handle_hub_mcp_request(
+            request, goal_handler=lambda **kwargs: calls.append(kwargs) or {"success": True}, goal_root=r"C:\repo")
+        response = json.loads(body)
+        assert bool(calls) is accepted
+        assert ("result" in response) is accepted
+        if accepted:
+            assert calls[0]["arguments"] == {**base, **fields}
+
+
 @pytest.mark.parametrize("action,root,metadata", [
     ("admin", r"C:\repo", {
         "ai.opencode/sessionID": "ses_123",
@@ -470,6 +585,7 @@ def test_mcp_pipe_goal_tool_is_advertised_only_for_bound_handler():
     schema = next(tool["inputSchema"] for tool in json.loads(with_binding)["result"]["tools"]
                   if tool["name"] == "local_ai_goal")
     assert schema["additionalProperties"] is False
+    assert schema["properties"]["expected_root"] == {"type": "string", "const": r"C:\repo"}
     assert set(schema["properties"]["action"]["enum"]) == set(pipe_broker._GOAL_ACTION_FIELDS)
 
 
@@ -544,8 +660,60 @@ def test_hub_goal_handler_uses_fixed_routes_and_host_authentication():
     assert received[5][2]["session_id"] == "ses_123"
     assert received[7][2]["session_id"] == "ses_123"
     assert received[8][2]["session_id"] == "ses_123"
+    assert "request_id" not in received[8][2]
     assert received[8][1]["x-localai-request-id"] == "b" * 32
     assert all(item[1]["authorization"] == "Bearer host-secret-test" for item in received)
+
+
+def test_hub_goal_handler_preserves_known_postcommit_mutation_on_http_500():
+    response_body = json.dumps({
+        "success": False,
+        "error_code": "task_plan_checkpoint_sync_failed",
+        "mutation_applied": True,
+        "terminal": True,
+        "retryable": False,
+        "reconciliation_required": True,
+    }).encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response_body)))
+            self.end_headers()
+            self.wfile.write(response_body)
+
+        def log_message(self, *_args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        handler = pipe_broker.make_hub_goal_handler(
+            hub_port=server.server_port, goal_root=r"C:\repo", actor="opencode-local",
+        )
+        result = handler(
+            action="resume",
+            arguments={
+                "action": "resume", "root": r"C:\repo", "task_id": "task-123",
+                "session_id": "ses_123", "reason": "recover", "attempt_fence": {"fencing_token": 1},
+            },
+            metadata={
+                "ai.opencode/sessionID": "ses_123",
+                "ai.opencode/clientInstanceID": "a" * 32,
+            },
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    assert result["mutation_applied"] is True
+    assert result["retryable"] is False
+    assert result["reconciliation_required"] is True
+    assert result["outcome_unknown"] is False
 
 
 def test_mcp_pipe_answers_legacy_ping_without_tool_dispatch():

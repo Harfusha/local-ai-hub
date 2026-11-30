@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 
-def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
+def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
 
     if not getattr(services_module.APP, "agent_tasks", None) or not services_module.APP.agent_tasks.state_store.enabled:
@@ -96,6 +96,27 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     )
 
 
+def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
+    from . import http_server as services_module
+
+    try:
+        return _handle_agent_state_tasks_with_fence(self, payload)
+    except services_module.TaskPlanCheckpointSyncError as exc:
+        self._send(500, {
+            "success": False,
+            "error_code": "task_plan_checkpoint_sync_failed",
+            "error": str(exc),
+            "task_id": exc.task_id,
+            "terminal": True,
+            "retryable": False,
+            "mutation_applied": True,
+            "plan_sync_pending": True,
+            "reconciliation_required": True,
+            **({"attempt_fence": exc.attempt_fence}
+               if isinstance(getattr(exc, "attempt_fence", None), dict) else {}),
+        })
+
+
 def _run_fenced_task_operation(
     self: Any,
     payload: dict[str, Any],
@@ -146,6 +167,9 @@ def _run_fenced_task_operation(
         try:
             with store.attempt_guard(renewed):
                 result = operation()
+        except services_module.TaskPlanCheckpointSyncError as exc:
+            exc.attempt_fence = attempt_fence
+            raise
         finally:
             if had_instance_send:
                 self._send = instance_send
@@ -686,11 +710,34 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "resume":
         try:
+            task_id = str(payload.get("task_id", ""))
+            current = services_module.APP.agent_tasks.get(task_id)
+            context = getattr(current, "context", None)
+            if getattr(context, "session_id", "") and (
+                not idempotency_key
+                or not isinstance(payload.get("expected_binding"), dict)
+                or not payload.get("expected_binding")
+                or not isinstance(payload.get("expected_root"), str)
+                or not payload.get("expected_root")
+                or not isinstance(payload.get("expected_criteria"), list)
+                or not payload.get("expected_criteria")
+            ):
+                self._send(409, {
+                    "success": False,
+                    "error": "session-bound resume requires exact binding and idempotency_key",
+                    "error_code": "task_binding_required",
+                    "terminal": True,
+                    "retryable": False,
+                    "mutation_applied": False,
+                }); return
             task = services_module.APP.agent_tasks.resume(
-                str(payload.get("task_id", "")),
+                task_id,
                 actor=actor,
                 idempotency_key=idempotency_key,
                 response_budget_tokens=payload.get("response_budget_tokens"),
+                expected_binding=payload.get("expected_binding"),
+                expected_root=payload.get("expected_root"),
+                expected_criteria=payload.get("expected_criteria"),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except KeyError as exc:
@@ -703,6 +750,8 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                                     "required_tokens": exc.required_tokens,
                                     "unit": "estimated_tokens"},
             }); return
+        except services_module.ConcurrentTaskUpdateError as exc:
+            self._send(409, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         except ValueError as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
     if action == "heartbeat":

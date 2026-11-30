@@ -344,14 +344,26 @@ def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
     root = str(Path(__file__).resolve().parents[1])
     session_id = "opencode-mcp-resume-session"
     task_id = "mcp-resume-fenced-task"
+    criteria = ["resume only the exact session-bound task"]
     client.agent = "opencode-local"
     app.agent_tasks.create(
-        GoalContract(goal="MCP fenced OpenCode resume"),
+        GoalContract(goal="MCP fenced OpenCode resume", acceptance_criteria=tuple(criteria)),
         ScopeContext(repository_id=root, session_id=session_id, task_id=task_id),
         task_id=task_id,
         actor="opencode-local",
         repo_root=root,
     )
+    current = app.agent_tasks.get(task_id)
+    from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError
+    with pytest.raises(ConcurrentTaskUpdateError, match="owner or session binding"):
+        app.agent_tasks.resume(
+            task_id,
+            actor="different-agent",
+            idempotency_key="resume-mcp-session-wrong-owner",
+            expected_binding={"goal": current.contract.goal, "session_id": session_id},
+            expected_root=root,
+            expected_criteria=criteria,
+        )
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.delitem(mcp_server._OPENCODE_TASK_ATTEMPT_FENCES, (session_id, task_id), raising=False)
@@ -363,8 +375,22 @@ def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
             "action": "task_claim", "root": root, "task_id": task_id,
             "owner": "opencode-local",
         }))
+        missing_binding_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "task_resume", "root": root, "task_id": task_id,
+        }))
+        stale_root_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "task_resume", "root": root, "task_id": task_id,
+            "expected_binding": {"goal": current.contract.goal, "session_id": session_id},
+            "expected_root": str(Path(root).parent),
+            "expected_criteria": criteria,
+            "idempotency_key": "resume-mcp-session-stale-root",
+        }))
         resumed_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
             "action": "task_resume", "root": root, "task_id": task_id,
+            "expected_binding": {"goal": current.contract.goal, "session_id": session_id},
+            "expected_root": root,
+            "expected_criteria": list(current.contract.acceptance_criteria),
+            "idempotency_key": "resume-mcp-session-1",
         }))
     finally:
         request_ctx.reset(request_token)
@@ -374,12 +400,52 @@ def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
         return json.loads(content.text)
 
     claimed = decode_tool_result(claimed_raw)
+    missing_binding = decode_tool_result(missing_binding_raw)
+    stale_root = decode_tool_result(stale_root_raw)
     resumed = decode_tool_result(resumed_raw)
 
     assert claimed.get("success") is True, claimed
+    assert missing_binding.get("success") is False, missing_binding
+    assert missing_binding.get("status_code") == 409, missing_binding
+    assert missing_binding.get("error_code") == "task_binding_required", missing_binding
+    assert stale_root.get("success") is False, stale_root
+    assert stale_root.get("error") == "task root binding does not match", stale_root.get("error")
+    assert stale_root.get("status_code") == 409, stale_root.get("status_code")
     assert resumed.get("success") is True, resumed
     assert resumed["task"]["status"] == "active"
     assert app.agent_tasks.get(task_id).status.value == "active"
+
+
+def test_http_task_resume_reports_persisted_update_when_plan_sync_fails(live_api, monkeypatch):
+    from local_ai_hub.agent_identity import ScopeContext
+
+    app, client = live_api
+    root = str(Path(__file__).resolve().parents[1])
+    task_id = "resume-plan-sync-failure"
+    app.agent_tasks.create(
+        GoalContract(goal="Resume task with plan sync failure"),
+        ScopeContext(repository_id=root, task_id=task_id),
+        task_id=task_id,
+        repo_root=root,
+    )
+    before = app.agent_tasks.get(task_id)
+
+    def fail_plan_sync(_task):
+        raise RuntimeError("injected plan projection failure")
+
+    monkeypatch.setattr(app.agent_tasks, "_sync_project_plan_checkpoint", fail_plan_sync)
+    result = client.post("/api/agent-state/tasks", {
+        "action": "resume", "root": root, "task_id": task_id,
+    })
+
+    assert result.get("error_code") == "task_plan_checkpoint_sync_failed", result
+    assert result.get("task_id") == task_id, result
+    assert result.get("terminal") is True, result
+    assert result.get("mutation_applied") is True, result
+    assert result.get("retryable") is False, result
+    assert result.get("plan_sync_pending") is True, result
+    assert result.get("reconciliation_required") is True, result
+    assert app.agent_tasks.get(task_id).updated_at > before.updated_at
 
 
 def test_http_task_query_rejects_non_string_payload(live_api) -> None:
