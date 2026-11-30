@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "The focused candidate changes now pass 335 explicitly selected Python tests and 7 targeted Rust tests. Semantic review is still running. Exact-head CI for f8ef494b was in progress at the last check and does not cover these unpushed working-tree changes. Remaining workflow parity and physical platform/release evidence are open.",
+      "blocker": "Commit e825c0d80dc3763dc805a7478bc2153bb8ab0d79 is pushed; its Native desktop workflow 46442755717 and CI workflow 46442755918 were pending at the latest exact-head check. Local candidate has 335 targeted Python passes and 7 targeted Rust passes. Semantic diff review job is accepted but still running. Remaining source-level workflow parity and physical Windows/macOS, OS screen-reader, installed-service/GPU/performance, and signed/notarized release evidence remain open.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -101,7 +101,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Finish exact-diff review and scoped formatting checks, then commit and push this verified parity batch to feat/native-desktop-hub. Continue remaining source-level rows from the 35-section goal; defer full suites until implementation closes, then run full suites and candidate-bound CI. Do not promote or merge while required behavior or external evidence remains open.",
+      "next_action": "Continue the remaining source-level parity rows from the 35-section goal while exact-head CI runs. Reuse the fresh targeted results; do not run full suites until implementation closes. Then run complete required suites, resolve exact candidate CI, obtain any available platform/release receipts, and only then update PR readiness/integrate.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -133,7 +133,7 @@
       "depends_on": [],
       "description": "Integrate the latest origin/master into feat/native-desktop-hub. Preserve both sides of every overlapping change in HTTP/MCP, scheduler, configuration, setup and tests. Run focused checks for resolved contracts.",
       "kind": "code",
-      "next_action": "Fresh read-only remote verification on 2026-11-29: origin/master and PR base both equal 8fa0dbf3c411618bb1b01ea86f007ea400e52fbc; origin/feat and GitHub PR #10 head both equal 3d1a450c0858ae767ea4e2b02ed13de1ad80ca6c; local HEAD bc18f9d85dad333e604a5079556ae2548a47daa2 is a descendant of both origin/master and PR head. Earlier focused overlap checks passed scheduler 9/9 and audit-context 11/11. Recheck before final push/merge if remote master moves.",
+      "next_action": "Verified before commit/push: origin/master=8fa0dbf3c411618bb1b01ea86f007ea400e52fbc is an ancestor of candidate e825c0d80dc3763dc805a7478bc2153bb8ab0d79; origin/feat/native-desktop-hub=f8ef494b8ff76f33150c9458890c35d837880b11 is an ancestor of the candidate; focused overlap/parity regressions passed. Recheck origin/master and exact PR head before final integration.",
       "title": "Synchronize PR branch with current master",
       "work_phase": "verification",
       "work_status": "completed"
