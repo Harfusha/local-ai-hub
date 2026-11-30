@@ -48,24 +48,38 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
             client.close()
 
     if op == "log_tail":
+        from tools.desktop_dispatch_observability import checked_get, log_cursor, log_source, validate_recording_metadata
+
         lines = args.get("lines", 250)
         if type(lines) is not int or lines not in {100, 250, 500}:
             raise ValueError("Log tail requires 100, 250 or 500 lines")
-        client = control._client()
-        try:
-            if not client._online(timeout=2.0):
-                raise RuntimeError("Hub is not reachable.")
-            result = client.get("/api/logs/tail?" + urlencode({"lines": lines}),
-                                timeout=15.0, requires_heavy_work=False)
-            if result.get("success") is not True or result.get("outcome_unknown"):
-                raise RuntimeError(str(result.get("error") or "Log tail unavailable"))
-            entries = result.get("lines")
-            if (not isinstance(entries, list) or len(entries) > lines
-                    or any(not isinstance(line, str) for line in entries)):
-                raise RuntimeError("Invalid log tail response")
-            return result
-        finally:
-            client.close()
+        params = {"lines": lines}
+        if "source" in args:
+            params["source"] = log_source(args["source"])
+        if "before" in args:
+            params["before"] = log_cursor(args["before"])
+        result = checked_get(control, "/api/logs/tail?" + urlencode(params))
+        entries = result.get("lines")
+        if (not isinstance(entries, list) or len(entries) > lines
+                or any(not isinstance(line, str) for line in entries)):
+            raise RuntimeError("Invalid log tail response")
+        validate_recording_metadata(result.get("source"), result)
+        if "source" in args or "before" in args:
+            more, cursor = result.get("has_more"), result.get("next_cursor")
+            if (result.get("source") != args.get("source", "hub")
+                    or "before" not in result or result["before"] != args.get("before")
+                    or type(result.get("available")) is not bool or type(more) is not bool
+                    or (not more and cursor is not None)
+                    or (result.get("available") is False and (entries or more))):
+                raise RuntimeError("Invalid log page identity or continuation")
+            if more:
+                try:
+                    log_cursor(cursor)
+                except ValueError as exc:
+                    raise RuntimeError("Invalid log page cursor") from exc
+                if cursor == args.get("before"):
+                    raise RuntimeError("Log page cursor did not advance")
+        return result
 
     if op == "trace_page":
         offset = args.get("offset", 0)

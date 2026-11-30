@@ -68,6 +68,7 @@ VIEWS = {
     "Benchmark": "/api/benchmark/summary",
     "Telemetry report": "/api/telemetry/report",
     "Capabilities": "/api/capabilities",
+    "Workflow usage": "/api/adoption",
     "Resident inventory": "/api/status?scope=process",
     "GPU": "/api/hardware/gpu",
     "Audit": "/api/audit/tail",
@@ -229,7 +230,16 @@ class HubControl:
                 # Other live-status dependencies may be degraded independently.
                 # Only this section's observed success establishes its inventory.
                 data = inventory
-            if data.get("success") is False or data.get("outcome_unknown"):
+            # A reachable Hub can return a valid, degraded aggregate. Preserve
+            # its failure and dependency evidence for the health workspace.
+            # Transport failures and unidentifiable responses remain errors.
+            degraded_health = (
+                view in {"Overview", "Runtime health"}
+                and data.get("hub_online") is True
+                and data.get("degraded") is True
+                and isinstance(data.get("dependency_status"), dict)
+            )
+            if (data.get("success") is False and not degraded_health) or data.get("outcome_unknown"):
                 raise RuntimeError(str(data.get("error") or "Hub request failed"))
             if view == "Activity":
                 status_path = "/api/live/status?" + urlencode({"light": 1, "scope": period})

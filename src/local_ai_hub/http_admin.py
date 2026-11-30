@@ -606,19 +606,24 @@ class HTTPAdminMixin:
                 "runtime_override_path": services_module._safe_config_file_label(app.config.get("_runtime_override_path", "")),
                 "settings_provenance": self._operator_settings_provenance(app.config),
             })
-        elif path == "/api/logs/tail":
+        elif path in {"/api/logs/sources", "/api/logs/tail"}:
+            from .operational_logs import LogReadError, list_log_sources, read_log_tail
+
             try:
-                lines = max(1, min(int((query.get("lines") or query.get("limit") or [50])[0]), 1000))
-                log_path = Path(app.config["server"]["state_dir"]) / "logs" / "hub.log"
-                if not log_path.is_file():
-                    self._send(200, {"success": True, "lines": []})
+                state_dir = app.config["server"]["state_dir"]
+                if path == "/api/logs/sources":
+                    result = list_log_sources(state_dir, hub_backup_count=app.config.get("logging", {}).get("backup_count", 5))
                 else:
-                    with log_path.open("rb") as fh:
-                        fh.seek(0, 2)
-                        size = fh.tell()
-                        fh.seek(max(0, size - 512 * 1024))
-                        text = fh.read(512 * 1024).decode("utf-8", errors="replace")
-                    self._send(200, {"success": True, "lines": text.splitlines()[-lines:]})
+                    if any(len(query.get(field, [])) > 1 for field in ("source", "before", "lines", "limit")):
+                        raise LogReadError("invalid_log_query", "Log selectors must have a single value.")
+                    lines = int((query.get("lines") or query.get("limit") or [50])[0])
+                    result = read_log_tail(
+                        state_dir, lines=lines, source=(query.get("source") or ["hub"])[0],
+                        before=(query.get("before") or [None])[0],
+                    )
+                self._send(200, result)
+            except LogReadError as exc:
+                self._send(exc.status, exc.response())
             except (OSError, ValueError):
                 self._send(400, {
                     "success": False,

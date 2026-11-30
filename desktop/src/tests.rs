@@ -1081,6 +1081,90 @@ fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {
     assert!(!app.auto_log);
     assert!(app.status.contains("offline"));
 }
+
+#[test]
+fn log_catalog_receipt_keeps_the_accepted_tail_and_navigation_reloads_it() {
+    let mut app = Desktop::new();
+    let logs = view_destination("Service health").unwrap();
+    let health = view_destination("Runtime health").unwrap();
+    app.navigate(logs.0, logs.1);
+    let tail = json!({"success":true,"source":"hub","before":null,
+        "lines":["INFO current tail"],"available":true,"has_more":false,
+        "next_cursor":null,"range_start":0,"range_end":18,"snapshot_end":18});
+    queue_completion(&mut app, "Service health", Ok(tail.clone()), false);
+    app.logs.record_request(
+        app.next_request_id,
+        app.scope_id,
+        &app.logs.tail_request(250),
+    );
+    app.receive();
+    assert_eq!(app.snapshot.as_ref(), Some(&tail));
+    assert!(app.logs.can_follow(app.scope_id));
+
+    queue_completion(
+        &mut app,
+        "Log sources",
+        Ok(json!({"success":true,"default_source":"hub",
+        "sources":[{"id":"hub","label":"Hub","family":"hub","archived":false,"available":true}],
+        "sources_truncated":false})),
+        false,
+    );
+    app.logs.record_request(
+        app.next_request_id,
+        app.scope_id,
+        &log_workspace::State::sources_request(),
+    );
+    app.receive();
+    assert_eq!(app.snapshot.as_ref(), Some(&tail));
+    assert_eq!(app.snapshot_view, "Service health");
+    assert!(app.logs.sources_loaded());
+
+    app.auto_log = true;
+    assert!(app.navigate(health.0, health.1));
+    assert!(app.navigate(logs.0, logs.1));
+    assert!(
+        app.snapshot.is_none(),
+        "A generic cached snapshot cannot restore a log cursor session"
+    );
+    assert!(!app.auto_log);
+    assert!(!app.logs.can_follow(app.scope_id));
+}
+
+#[test]
+fn named_observability_reads_have_distinct_keys_and_bounded_deadlines() {
+    for operation in [
+        "log_sources",
+        "log_tail",
+        "repair_priorities",
+        "swarm_page",
+        "swarm_detail",
+        "task_blackboard",
+        "daemon_status",
+    ] {
+        let first = request(operation, json!({"root":"repo-a","offset":0}));
+        let second = request(operation, json!({"root":"repo-a","offset":100}));
+        let (key, mutating) = request_operation_key(&first);
+        assert!(!mutating, "{operation} is a fixed read");
+        assert_ne!(key, request_operation_key(&second).0);
+        assert_eq!(transport::adapter_timeout(&first), Duration::from_secs(60));
+    }
+}
+
+#[test]
+fn a_fresh_degraded_health_receipt_updates_connectivity_without_rewriting_failure() {
+    let mut app = Desktop::new();
+    let health = view_destination("Runtime health").unwrap();
+    app.navigate(health.0, health.1);
+    app.service = Some(false);
+    let report = json!({"success":false,"hub_online":true,"degraded":true,
+        "dependency_status":{"scheduler.status":{"degraded":true,"error":"unavailable"}}});
+    queue_completion(&mut app, "Runtime health", Ok(report.clone()), false);
+    app.receive();
+    assert_eq!(app.service, Some(true));
+    assert_eq!(app.snapshot.as_ref(), Some(&report));
+    assert!(app.status.contains("degraded Hub state received"));
+    assert!(app.response_error.is_none());
+}
 #[test]
 fn support_archive_password_is_not_indexed_by_generic_search() {
     let mut app = Desktop::new();

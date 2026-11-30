@@ -25,6 +25,9 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
             "File leases",
             "Worktrees",
             "Session briefing",
+            "Agent swarms",
+            "Task blackboard",
+            "Managed processes",
             "Commands",
             "Approved actions",
             "Changes & commits",
@@ -58,6 +61,9 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
         &[
             "Runtime health",
             "Service health",
+            "Capabilities",
+            "Workflow usage",
+            "Repair priorities",
             "Process sessions",
             "Recent errors",
             "Recovery journal",
@@ -129,7 +135,9 @@ pub(super) fn view_label(view: &str) -> &str {
         "Requests" => "Request history",
         "Trace index" => "Request traces",
         "Telemetry report" => "Token usage",
-        "Runtime health" => "Health overview",
+        "Runtime health" => "Observability",
+        "Service health" => "Service logs",
+        "Capabilities" => "Hub capabilities",
         "Agent event stream" => "Agent events",
         "Models & search" => "Models overview",
         "Model configuration" => "Routing & configuration",
@@ -155,7 +163,9 @@ pub(super) fn view_group(view: &str) -> &'static str {
         | "Work orders" => "LIVE WORKLOAD",
         "Trace index" | "Endpoint analytics" | "Telemetry history" => "HISTORY & INSIGHT",
         "Semaphores" | "File leases" | "Worktrees" | "Session briefing" | "Commands"
-        | "Approved actions" => "COORDINATION",
+        | "Approved actions" | "Agent swarms" | "Task blackboard" | "Managed processes" => {
+            "COORDINATION"
+        }
         "Models & search"
         | "Search workspaces"
         | "Model configuration"
@@ -165,7 +175,9 @@ pub(super) fn view_group(view: &str) -> &'static str {
         "Hardware" | "GPU" | "Benchmark" | "Laya" | "Laya capture" => "HARDWARE & EVALUATION",
         "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers"
         | "Agent statistics" | "Execution routes" => "UTILIZATION",
-        "Runtime health" | "Service health" | "Process sessions" | "Recent errors" => "HEALTH",
+        "Runtime health" | "Service health" | "Process sessions" | "Recent errors"
+        | "Capabilities" => "HEALTH",
+        "Workflow usage" | "Repair priorities" => "INSIGHT",
         "Recovery journal"
         | "Diagnostics"
         | "Audit"
@@ -180,6 +192,22 @@ pub(super) fn view_group(view: &str) -> &'static str {
 
 pub(super) fn view_description(view: &str) -> &'static str {
     match view {
+        "Capabilities" => "See which Hub features are configured and where to inspect them.",
+        "Workflow usage" => {
+            "Review seven days of recorded workflow outcomes and routing decisions."
+        }
+        "Repair priorities" => {
+            "Follow evidence-based repair recommendations and their coverage limits."
+        }
+        "Agent swarms" => {
+            "Inspect coordinated agent work, its state, history and verification receipts."
+        }
+        "Task blackboard" => {
+            "Read the shared notes and versioned sections belonging to a selected task."
+        }
+        "Managed processes" => {
+            "Inspect a task's managed processes and their latest captured output."
+        }
         "Overview" => "Your local AI workspace, at a glance.",
         "Projects" => "Choose a repository and manage its indexing and preprocessing.",
         "Project config" => "Configure search and processing for this repository.",
@@ -201,8 +229,11 @@ pub(super) fn view_description(view: &str) -> &'static str {
             "Inspect available models and their current runtime state."
         }
         "Model configuration" => "Choose models and routes for the work your Hub performs.",
-        "Runtime health" | "Service health" => {
-            "Understand service health, dependencies, and recent logs."
+        "Runtime health" => {
+            "Understand Hub health and find every diagnostic workspace in one place."
+        }
+        "Service health" => {
+            "Read service output, retained history, and the context behind failures."
         }
         "Settings" => "Make this workspace comfortable and configure the Hub.",
         "Updates" => "Review and install a verified desktop release.",
@@ -243,6 +274,9 @@ pub(super) fn needs_repository(view: &str) -> bool {
             | "Session briefing"
             | "File leases"
             | "Worktrees"
+            | "Agent swarms"
+            | "Task blackboard"
+            | "Managed processes"
     )
 }
 
