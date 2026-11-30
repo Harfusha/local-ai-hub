@@ -1569,9 +1569,16 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
         "include_stale": True, "query": "security",
         "repo_root": canonical_root, "include_counts": True,
     }]
-    assert count_calls == [None, http_server.TaskStatus.ACTIVE]
+    assert count_calls == [
+        None,
+        http_server.TaskStatus.ACTIVE,
+    ]
     assert responses[0][1]["total_count"] == 0
     assert responses[0][1]["active_count"] == 0
+    assert responses[0][1]["global_total_count"] == 0
+    assert responses[0][1]["global_active_count"] == 0
+    assert responses[0][1]["count_scope"] == "repository"
+    assert responses[0][1]["root"] == canonical_root
     assert responses[0][1]["offset"] == 3
     assert responses[0][1]["limit"] == 7
     assert responses[0][1]["next_offset"] == 3

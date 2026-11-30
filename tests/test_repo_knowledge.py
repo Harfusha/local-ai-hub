@@ -339,7 +339,8 @@ def test_v4_e06_review_and_canonical_deletion_survive_projection_rebuild(tmp_pat
         assert con.execute("SELECT record_id FROM agent_memory_records").fetchall() == []
 
 
-def test_real_git_clone_and_checkout_keep_shared_knowledge_without_local_journal(tmp_path):
+@pytest.mark.parametrize("autocrlf", ["false", "true"])
+def test_real_git_clone_and_checkout_keep_shared_knowledge_without_local_journal(tmp_path, autocrlf):
     if shutil.which("git") is None:
         pytest.skip("git unavailable")
     root = tmp_path / "origin"
@@ -347,7 +348,7 @@ def test_real_git_clone_and_checkout_keep_shared_knowledge_without_local_journal
     _git(root, "init", "-b", "main")
     _git(root, "config", "user.email", "fixture@example.invalid")
     _git(root, "config", "user.name", "Knowledge fixture")
-    _git(root, "config", "core.autocrlf", "false")
+    _git(root, "config", "core.autocrlf", autocrlf)
     (root / ".local-ai-hub").mkdir()
     (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
     (root / "order.py").write_bytes(b"paid = True\n")
