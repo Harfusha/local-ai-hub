@@ -127,13 +127,22 @@ def stage_selection(
         lease_id = claimed["lease_id"]
         index = layout["index"]
         lock_path = index.with_name("index.lock")
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as exc:
+            raise ValueError(
+                "Git index.lock already exists; verify no Git process owns it before standard Git recovery. "
+                "GCI will not remove it"
+            ) from exc
         info = os.fstat(lock_fd)
         lock_identity = (info.st_dev, info.st_ino)
         require_supported(common_dir, paths)
         branch = git("symbolic-ref", "--quiet", "HEAD")
         parent = oid("rev-parse", "--verify", "HEAD^{commit}")
         plan = engine.split_changes(root, None)
+        if any(item.get("path") in paths and item.get("reason") == "submodule_gitlink"
+               for item in plan.get("unavailable_patch_scopes", [])):
+            raise ValueError("GCI cannot stage submodule Gitlink changes; use the standard Git submodule workflow")
         preflight = commit_preflight(plan, paths, expected_revision, allow_untracked=hunk_ids is None,
                                     allow_mixed="stage" if hunk_ids is not None else "")
         if (preflight.get("success") is not True or preflight.get("staging_preview_available") is not True

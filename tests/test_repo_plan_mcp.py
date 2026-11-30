@@ -67,26 +67,10 @@ def test_mcp_reconcile_steering_forwards_explicit_acceptance_criteria(monkeypatc
     assert forwarded["acceptance_criteria"] == criteria
 
 
-def test_plan_action_ignores_shared_changed_paths_transport_metadata(monkeypatch, tmp_path):
-    forwarded = {}
+def test_plan_coord_tool_does_not_expose_changed_paths():
+    import inspect
 
-    class FakeClient:
-        def coord(self, **kwargs):
-            forwarded.update(kwargs)
-            return {"success": True, "plans": []}
-
-    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
-    monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
-    monkeypatch.setattr(mcp_server, "_compact", lambda value, *_args: value)
-
-    result = mcp_server.local_ai_coord(
-        action="plan_list",
-        root=str(tmp_path),
-        changed_paths=["src/changed.py"],
-    )
-
-    assert result == {"success": True, "plans": []}
-    assert forwarded == {"action": "plan_list", "root": str(tmp_path)}
+    assert "changed_paths" not in inspect.signature(mcp_server.local_ai_coord).parameters
 
 
 def test_plan_action_still_rejects_other_unrelated_arguments(monkeypatch, tmp_path):
@@ -100,7 +84,6 @@ def test_plan_action_still_rejects_other_unrelated_arguments(monkeypatch, tmp_pa
     result = mcp_server.local_ai_coord(
         action="plan_list",
         root=str(tmp_path),
-        changed_paths=["src/changed.py"],
         id="not-a-plan-list-field",
     )
 
@@ -108,7 +91,7 @@ def test_plan_action_still_rejects_other_unrelated_arguments(monkeypatch, tmp_pa
     assert "id" in result["error"]
 
 
-def test_hub_client_drops_shared_changed_paths_before_plan_contract_validation(monkeypatch, tmp_path):
+def test_hub_client_rejects_changed_paths_before_plan_transport(monkeypatch, tmp_path):
     client = HubClient(auto_start=False)
     forwarded = {}
 
@@ -124,11 +107,33 @@ def test_hub_client_drops_shared_changed_paths_before_plan_contract_validation(m
         changed_paths=["src/changed.py"],
     )
 
-    assert result == {"success": True, "plans": []}
-    assert forwarded == {
-        "path": "/api/coord/plan_list",
-        "payload": {"root": str(tmp_path)},
-    }
+    assert result["success"] is False
+    assert "changed_paths" in result["error"]
+    assert forwarded == {}
+
+
+def test_plan_http_route_rejects_changed_paths_transport_metadata(tmp_path):
+    from types import SimpleNamespace
+
+    from local_ai_hub.http_post_repository_analysis import handle_post_plan
+
+    class Handler:
+        response = None
+
+        def _send(self, status, payload):
+            self.response = (status, payload)
+
+    handler = Handler()
+    handled = handle_post_plan(
+        handler,
+        {"root": str(tmp_path), "changed_paths": ["src/changed.py"]},
+        "/api/coord/plan_list",
+        SimpleNamespace(services=SimpleNamespace(plan_list=lambda **_kwargs: {"success": True})),
+    )
+
+    assert handled is True
+    assert handler.response[0] == 400
+    assert "changed_paths" in handler.response[1]["error"]
 
 
 def test_plan_edit_small_budget_reports_applied_mutation(monkeypatch, tmp_path):

@@ -156,7 +156,7 @@ def test_repository_lifecycle_context_includes_bounded_git_change_snapshot(
     }
 
 
-def test_repository_lifecycle_context_calls_git_intelligence_for_review_and_handoff(compiler: ContextCompiler):
+def test_repository_lifecycle_context_calls_git_intelligence_for_each_phase(compiler: ContextCompiler):
     calls = []
 
     class GitChangeService:
@@ -166,15 +166,16 @@ def test_repository_lifecycle_context_calls_git_intelligence_for_review_and_hand
 
     compiler.set_git_change_service(GitChangeService())
     result = compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="edit"))
-    assert calls == []
+    assert calls == ["C:/repo"]
     assert not any(item.source_kind == "git_change_snapshot" for item in result.elements)
+    assert any(warning["code"] == "git_change_context_unavailable" for warning in result.warnings)
 
     result = compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="review"))
-    assert calls == ["C:/repo"]
+    assert calls == ["C:/repo", "C:/repo"]
     assert any(warning["code"] == "git_change_context_unavailable" for warning in result.warnings)
 
     compiler.compile(ContextRequest(task_id="task-1", root="C:/repo", phase="handoff"))
-    assert calls == ["C:/repo", "C:/repo"]
+    assert calls == ["C:/repo", "C:/repo", "C:/repo"]
 
 
 def test_repository_lifecycle_resume_context_uses_fresh_git_snapshot(compiler: ContextCompiler):

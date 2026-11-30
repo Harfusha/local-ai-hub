@@ -12,7 +12,7 @@ from local_ai_hub.operation_contracts import operation_actions, validate_operati
 
 @pytest.fixture(autouse=True)
 def _active_task_mode(monkeypatch, tmp_path):
-    # Exercise canonical dispatch after the dashboard diagnostic opt-in.
+    # Exercise canonical dispatch after the operator diagnostics opt-in.
     diagnostic_config = tmp_path / "diagnostic-config.toml"
     diagnostic_config.write_text('[telemetry]\nmode="full"\n', encoding="utf-8")
     monkeypatch.setattr(mcp_server, "CFG", {
@@ -284,24 +284,10 @@ def test_task_action_contract_accepts_canonical_task_inputs_and_rejects_aliases(
         assert validate_operation_arguments("local_ai_task", action, {**canonical, **alias}) is not None
 
 
-def test_benchmark_ignores_tool_schema_defaults_but_rejects_overrides():
+def test_benchmark_rejects_fields_outside_its_action_contract():
     assert validate_operation_arguments("local_ai_task", "benchmark", {}) is None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"path": ""}) is None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"audio_path": ""}) is not None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"cloud_fallback": False}) is None
-    assert validate_operation_arguments("local_ai_task", "benchmark", {"complexity": "auto"}) is None
-    assert validate_operation_arguments(
-        "local_ai_task", "benchmark", {"audio_path": "clip.wav"},
-    ) is not None
-    assert validate_operation_arguments(
-        "local_ai_task", "benchmark", {"path": "clip.wav"},
-    ) is not None
-    assert validate_operation_arguments(
-        "local_ai_task", "benchmark", {"cloud_fallback": True},
-    ) is not None
-    assert validate_operation_arguments(
-        "local_ai_task", "benchmark", {"complexity": "hard"},
-    ) is not None
+    for field, value in (("path", ""), ("audio_path", ""), ("cloud_fallback", False), ("complexity", "auto")):
+        assert validate_operation_arguments("local_ai_task", "benchmark", {field: value}) is not None
 
 
 def test_candidate_action_schema_requires_canonical_inputs():

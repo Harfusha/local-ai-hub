@@ -283,7 +283,11 @@ class HttpPostHelpersMixin:
     def _handle_post_repository_analysis(
         self, payload: Any, *, route_ids: tuple[str, ...] = ()
     ) -> None:
-        services_module.handle_post_repository_analysis(self, payload, route_ids, services_module.APP)
+        services_module.handle_post_repository_analysis(
+            self, payload, route_ids, services_module.APP,
+            invoke_cancellable_request=services_module._invoke_cancellable_request,
+            active_delegates=services_module._ACTIVE_DELEGATES,
+        )
 
     def _async_delivery(self, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
         """Convert eligible long foreground work into an existing durable job when requested."""

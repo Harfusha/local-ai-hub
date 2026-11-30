@@ -133,6 +133,27 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
                 fitted = emit(candidate, minimal_error_text=True)
                 if fitted is not None:
                     return fitted
+    # Keep the failure and write-preflight outcome deliverable at the minimum quota.
+    minimal_rejection = {
+        "success": False,
+        "error": "budget_too_small",
+        "terminal": True,
+        "retryable": False,
+    }
+    for key in ("mutation_applied", "operation_not_started", "outcome_unknown", "request_not_sent"):
+        if key in value:
+            minimal_rejection[key] = value[key]
+    identities = (
+        {key: value[key] for key in ("task_id", "context_id") if key in value},
+        {"result_id": services_module.result_id(value)},
+    )
+    for identity in identities:
+        for key in ("request_id", "status_code"):
+            if key in value:
+                identity[key] = value[key]
+        fitted = emit({**minimal_rejection, **identity}, minimal_error_text=True)
+        if fitted is not None:
+            return fitted
     raise ValueError("Task-memory budget cannot represent the rejection envelope")
 
 def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget: bool = False) -> Any:
@@ -315,8 +336,9 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         explicit_limit = 0
     rejection = services_module._subminimum_budget_rejection(options)
     if rejection is not None:
-        requested, profile, reuse_key, enabled = explicit_limit, "minimal", str(options.get("reuse_key") or ""), services_module.RESPONSE_BUDGET_ENABLED
-        value = rejection
+        return ([services_module.mcp_types.TextContent(
+            type="text", text=services_module.json_dumps(rejection),
+        )], rejection)
     else:
         requested, profile, reuse_key, enabled = services_module._response_budget(
             str(arguments.get("action") or name), options
@@ -418,6 +440,8 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         protected = (*protected, *services_module._COMPLEXITY_PROTECTED_KEYS)
     if name == "local_ai_repo" and action == "topology":
         protected = (*protected, *services_module._TOPOLOGY_PROTECTED_KEYS)
+    if name == "local_ai_task" and action == "hardware_benchmark":
+        protected = (*protected, *services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS)
     original_tokens = services_module.json_tokens(services_module._mcp_wire_view(value, structured=True))
     raw_efficiency = value.get("token_efficiency") if isinstance(value, dict) else None
     token_metadata = raw_efficiency if isinstance(raw_efficiency, dict) else None
@@ -789,7 +813,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             except (AttributeError, TypeError, ValueError):
                 text_value = None
             if isinstance(text_value, dict):
-                safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+                safe_text = projector(text_value, enabled=detail_enabled, extra_fields=projection_extra_fields)
                 if safe_text != text_value:
                     contents = [services_module.mcp_types.TextContent(
                         type="text", text=services_module.json_dumps(safe_text),
@@ -990,6 +1014,13 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
         else projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
     )
     if isinstance(safe, dict):
+        if name == "local_ai_task" and arguments.get("action") == "hardware_benchmark":
+            safe.update({
+                key: structured[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
+                if key in structured
+            })
+            if "response_budget" in structured:
+                safe["response_budget"] = structured["response_budget"]
         compact_response = str(arguments.get("response_profile") or "").strip().lower() == "compact"
         if (not compact_response and safe.get("success") is False
                 and isinstance(structured.get("request_id"), str)):

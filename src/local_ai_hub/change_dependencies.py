@@ -73,7 +73,7 @@ def _hard_python_import(fact: dict[str, Any], suffix: str, *, provider_removed: 
 
 def _hard_js_ts_import(fact: dict[str, Any], suffix: str, *, provider_removed: bool = False) -> bool:
     return (suffix in {".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"}
-            and fact.get("status") == "observed" and fact.get("method") == "source_fact_delta_v5"
+            and fact.get("status") == "observed" and fact.get("method") == "source_fact_delta_v6"
             and fact.get("imports_ast_complete") is True and not provider_removed)
 
 
@@ -156,15 +156,34 @@ def annotate_dependencies(
     available = set(owner)
     declarations: dict[str, set[str]] = {}
     old_declarations: dict[str, set[str]] = {}
+    package_providers: dict[str, set[tuple[str, str]]] = {}
+    incomplete_declaration_paths: dict[str, str] = {}
     for group in groups:
         for change in group["changes"]:
+            suffix = PurePosixPath(change["path"]).suffix.lower()
+            atoms = change.get("atoms", [])
+            if suffix in {".php", ".ctp"} and not atoms:
+                incomplete_declaration_paths[change["path"]] = group["group_key"]
             for atom in change.get("atoms", []):
-                for name in atom.get("semantic", {}).get("declarations_after", []):
-                    declarations.setdefault(name.lower(), set()).add(change["path"])
-                for name in atom.get("semantic", {}).get("declarations_before", []):
-                    old_declarations.setdefault(name.lower(), set()).add(change["path"])
+                semantic = atom.get("semantic", {})
+                if (suffix in {".php", ".ctp"}
+                        and (semantic.get("status") != "observed"
+                             or semantic.get("declarations_truncated") is not False
+                             or semantic.get("declarations_before_truncated") is not False)):
+                    incomplete_declaration_paths[change["path"]] = group["group_key"]
+                if semantic.get("status") == "observed":
+                    for name in semantic.get("declarations_after", []):
+                        declarations.setdefault(name.lower(), set()).add(change["path"])
+                    for name in semantic.get("declarations_before", []):
+                        old_declarations.setdefault(name.lower(), set()).add(change["path"])
+                if (semantic.get("status") == "observed"
+                        and semantic.get("package_identity_hashes_truncated") is False):
+                    for digest in semantic.get("package_identity_hashes_after", []):
+                        if isinstance(digest, str):
+                            package_providers.setdefault(digest, set()).add((group["group_key"], change["path"]))
                 annotate_hunks(atom)
     edges: dict[str, set[str]] = {group["group_key"]: set() for group in groups}
+    hard_edges: dict[str, set[str]] = {group["group_key"]: set() for group in groups}
     evidence: dict[str, list[dict[str, str]]] = {key: [] for key in edges}
     evidence_omitted: dict[str, int] = {key: 0 for key in edges}
     soft_relation_evidence: dict[tuple[str, str, str], list[dict[str, str]]] = {}
@@ -192,6 +211,7 @@ def annotate_dependencies(
 
     ambiguous = 0
     unmatched = 0
+    incomplete_declaration_imports = 0
     import_observations = 0
     unavailable_scopes = 0
     truncated_scopes = 0
@@ -204,14 +224,21 @@ def annotate_dependencies(
     uncertain_candidates_omitted = 0
 
     def record_unresolved_import(source_group: str, source_path: str, name: str,
-                                matches: set[str], *, removal: bool = False) -> None:
-        nonlocal uncertain_candidates_omitted, unresolved_removed_imports
+                                matches: set[str], *, removal: bool = False,
+                                incomplete_declaration_index: bool = False) -> None:
+        nonlocal uncertain_candidates_omitted, unresolved_removed_imports, incomplete_declaration_imports
         if removal:
             unresolved_removed_imports += 1
+        if incomplete_declaration_index:
+            incomplete_declaration_imports += 1
         paths = sorted(matches)
         candidate_groups = sorted({owner[path] for path in paths if path in owner})
         resolution = "ambiguous" if len(paths) > 1 else "unmatched"
-        kind = f"{resolution}_{'import_removal' if removal else 'import'}_candidate"
+        kind = (
+            f"incomplete_declaration_index_import_{'removal_' if removal else ''}candidate"
+            if incomplete_declaration_index else
+            f"{resolution}_{'import_removal' if removal else 'import'}_candidate"
+        )
         item = {
             "source_group_key": source_group,
             "source": source_path,
@@ -237,6 +264,8 @@ def annotate_dependencies(
                     unavailable_scopes += 1
                 if semantic.get("imports_truncated") or semantic.get("imports_before_truncated") or semantic.get("declarations_truncated") or semantic.get("declarations_before_truncated"):
                     truncated_scopes += 1
+                if semantic.get("status") != "observed":
+                    continue
                 for name in semantic.get("imports_after", []):
                     import_observations += 1
                     if suffix == ".py":
@@ -256,6 +285,12 @@ def annotate_dependencies(
                                     group["risks"] = sorted(set(group["risks"]) | {"import_candidate_points_to_removed_declaration"})
                     else:
                         matches = _js_module_paths(path, name, available)
+                    if suffix in {".php", ".ctp"} and incomplete_declaration_paths:
+                        record_unresolved_import(
+                            key, path, name, set(matches) | set(incomplete_declaration_paths),
+                            incomplete_declaration_index=True,
+                        )
+                        continue
                     if len(matches) != 1:
                         ambiguous += int(len(matches) > 1)
                         unmatched += int(not matches)
@@ -272,6 +307,8 @@ def annotate_dependencies(
                     hard_python_import = _hard_python_import(semantic, suffix, provider_removed=target in removed_paths)
                     hard_js_ts_import = _hard_js_ts_import(semantic, suffix, provider_removed=target in removed_paths)
                     hard_import = hard_python_import or hard_js_ts_import
+                    if hard_import:
+                        hard_edges[key].add(other)
                     item = {
                         "source": path, "target": target,
                         "kind": ("python_ast_import_requires_provider" if hard_python_import else
@@ -286,6 +323,33 @@ def annotate_dependencies(
                         record_hard_relation(key, other, item)
                     else:
                         record_relation(key, other, item)
+                workspace_hashes = semantic.get("workspace_dependency_hashes_after", [])
+                if (semantic.get("status") == "observed"
+                        and semantic.get("workspace_dependency_hashes_truncated") is False
+                        and semantic.get("package_identity_hashes_truncated") is False
+                        and isinstance(workspace_hashes, list)):
+                    for digest in workspace_hashes:
+                        if not isinstance(digest, str):
+                            continue
+                        matches = sorted(
+                            (group_key, candidate_path)
+                            for group_key, candidate_path in package_providers.get(digest, set())
+                            if group_key != key
+                        )
+                        candidate_groups = sorted({group_key for group_key, _ in matches})
+                        candidate_paths = sorted({candidate_path for _, candidate_path in matches})
+                        item = {
+                            "source_group_key": key, "source": path,
+                            "kind": "workspace_package_dependency_candidate",
+                            "candidate_group_keys": candidate_groups[:16],
+                            "candidate_groups_omitted": max(0, len(candidate_groups) - 16),
+                            "candidate_paths": candidate_paths[:16],
+                            "candidate_paths_omitted": max(0, len(candidate_paths) - 16),
+                        }
+                        if len(uncertain_candidates) < 256:
+                            uncertain_candidates.append(item)
+                        else:
+                            uncertain_candidates_omitted += 1
                 semantic = atom.get("semantic", {})
                 # For a removed module, consumers must drop their imports
                 # before the provider disappears. Only reverse the edge when
@@ -303,6 +367,12 @@ def annotate_dependencies(
                         matches = _python_module_paths(path, name, available)
                     else:
                         matches = _js_module_paths(path, name, available)
+                    if suffix in {".php", ".ctp"} and incomplete_declaration_paths:
+                        record_unresolved_import(
+                            key, path, name, set(matches) | set(incomplete_declaration_paths),
+                            removal=True, incomplete_declaration_index=True,
+                        )
+                        continue
                     if len(matches) != 1:
                         record_unresolved_import(key, path, name, matches, removal=True)
                         continue
@@ -313,6 +383,8 @@ def annotate_dependencies(
                     hard_python_removal = suffix == ".py" and semantic.get("method") == "python_ast_v2"
                     hard_js_ts_removal = _hard_js_ts_import(semantic, suffix)
                     hard_removal = hard_python_removal or hard_js_ts_removal
+                    if hard_removal:
+                        hard_edges[other].add(key)
                     if key not in edges[other]:
                         removal_edges += 1
                     edges[other].add(key)
@@ -333,7 +405,7 @@ def annotate_dependencies(
                         })
                     else:
                         record_relation(other, key, item)
-    remaining = {key: set(deps) for key, deps in edges.items()}
+    remaining = {key: set(deps) for key, deps in hard_edges.items()}
     order = []
     order_count = 0
     while remaining:
@@ -348,17 +420,20 @@ def annotate_dependencies(
             del remaining[key]
         for deps in remaining.values():
             deps.difference_update(ready)
-    units = _dependency_units(edges)
+    units = _dependency_units(hard_edges)
     membership = {key: unit for unit in units for key in unit}
     for group in groups:
         key = group["group_key"]
         component_keys = membership[key]
         candidates = sorted(edges[key])
+        hard_candidates = sorted(hard_edges[key])
         group["dependency_component_keys"] = component_keys[:16] if compact_result else component_keys
         group["dependency_group_candidates"] = candidates[:16] if compact_result else candidates
+        group["hard_dependency_group_candidates"] = hard_candidates[:16] if compact_result else hard_candidates
         if compact_result:
             group["dependency_component_keys_omitted"] = max(0, len(component_keys) - 16)
             group["dependency_group_candidates_omitted"] = max(0, len(candidates) - 16)
+            group["hard_dependency_group_candidates_omitted"] = max(0, len(hard_candidates) - 16)
         group["dependency_evidence"] = evidence[key]
         group["dependency_evidence_omitted"] = evidence_omitted[key]
         if len(membership[key]) > 1:
@@ -390,10 +465,11 @@ def annotate_dependencies(
         {"candidate_order": order, "blocked_group_keys": sorted(remaining), "candidate_commit_units": units}
     )
     return {
-        "method": "observed_import_edges_v3",
+        "method": "observed_import_edges_v4",
         "coverage": {
             "complete": False,
             "input_scope": input_scope,
+            "candidate_only_edge_classes": ["workspace_package_dependency"],
             "observed_edge_classes": [
                 "unique_import_resolution", "unique_import_removal_resolution",
                 "complete_python_ast_import_removal_ordering", "complete_python_ast_import_ordering",
@@ -404,7 +480,7 @@ def annotate_dependencies(
                 "test_mappings", "database_migrations", "configuration", "build_and_package",
                 "implementation_documentation", "semantic_similarity", "project_conventions",
             ],
-            "reason": "Current graph uses changed candidate groups and observed import facts only.",
+            "reason": "Current graph uses observed import facts and hash-only workspace package candidates; dependency coverage remains incomplete.",
         },
         "hard_dependencies": hard_dependencies[:_MAX_DEPENDENCY_RELATIONS],
         "hard_dependencies_omitted": max(0, len(hard_dependencies) - _MAX_DEPENDENCY_RELATIONS),
@@ -416,6 +492,7 @@ def annotate_dependencies(
         "cyclic_unit_count": sum(len(unit) > 1 for unit in units),
         "ambiguous_import_count": ambiguous,
         "unmatched_import_count": unmatched,
+        "incomplete_declaration_index_import_count": incomplete_declaration_imports,
         "observed_import_count": import_observations,
         "unavailable_semantic_scopes": unavailable_scopes,
         "truncated_import_or_declaration_scopes": truncated_scopes,
@@ -490,18 +567,34 @@ def advance_snapshot_dependency_graph(
             raise RuntimeError("Git snapshot path record has no finalized group")
         declarations = set()
         removed = False
+        incomplete_declarations = False
         for change in cluster.get("changes", []):
             removed = removed or change.get("status") in {"D", "D ", " D"}
+            suffix = PurePosixPath(change["path"]).suffix.lower()
+            atoms = change.get("atoms", [])
+            if suffix in {".php", ".ctp"} and not atoms:
+                incomplete_declarations = True
             for atom in change.get("atoms", []):
                 semantic = atom.get("semantic", {})
-                declarations.update((name.lower(), "after") for name in semantic.get("declarations_after", []))
-                declarations.update((name.lower(), "before") for name in semantic.get("declarations_before", []))
+                if semantic.get("status") == "observed":
+                    declarations.update((name.lower(), "after") for name in semantic.get("declarations_after", []))
+                    declarations.update((name.lower(), "before") for name in semantic.get("declarations_before", []))
+                if (suffix in {".php", ".ctp"}
+                        and (semantic.get("status") != "observed"
+                             or semantic.get("declarations_truncated") is not False
+                             or semantic.get("declarations_before_truncated") is not False)):
+                    incomplete_declarations = True
         graph_records[("path_index", record["path"])] = {
             "group_key": cluster["group_key"], "removed": removed,
             "declarations": [{"name": name, "stage": stage} for name, stage in sorted(declarations)],
             "risks": sorted(set(cluster.get("risks", []))),
         }
         graph_records[("dependency_node", cluster["group_key"])] = {}
+        if incomplete_declarations:
+            graph_records[("incomplete_declaration_scope", record["path"])] = {
+                "path": record["path"], "group_key": cluster["group_key"],
+            }
+            graph_records[("incomplete_declaration_group", cluster["group_key"])] = {}
         path = record["path"]
         suffixes = {path, *(path[index + 1:] for index, char in enumerate(path) if char == "/")}
         for suffix in suffixes:
@@ -544,6 +637,20 @@ def resolve_snapshot_dependency_import(
 
     if suffix == ".php" or suffix == ".ctp":
         stage = "before" if removal else "after"
+        incomplete = query_graph_keys(
+            database, session_id=session_id,
+            record_types=["incomplete_declaration_scope"], limit=17,
+        )
+        if incomplete["total"]:
+            incomplete_groups = query_graph_keys(
+                database, session_id=session_id,
+                record_types=["incomplete_declaration_group"], limit=17,
+            )
+            return {
+                "count": incomplete["total"], "paths": incomplete["keys"],
+                "group_count": incomplete_groups["total"], "groups": incomplete_groups["keys"], "stage": stage,
+                "removed_declaration": False, "incomplete": True,
+            }
         digest = hashlib.sha256(import_name.lower().encode("utf-8")).hexdigest()
         types = [f"declaration_{stage}_{digest}"]
         group_types = [f"declaration_group_{stage}_{digest}"]
@@ -625,6 +732,11 @@ def _advance_snapshot_dependency_edges(
     edge_paths = state.get("edge_paths", 0)
     if type(edge_paths) is not int or edge_paths < 0:
         raise ValueError("Git snapshot dependency edge cursor is invalid")
+    graph_records: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def identity(*parts: str) -> str:
+        return json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
+
     page = read_graph_records(
         database, session_id=session_id, record_type="path_index",
         after_key=phase_state["cursor"], limit=max_records,
@@ -632,6 +744,53 @@ def _advance_snapshot_dependency_edges(
     if not page:
         if edge_paths != count_graph_records(database, session_id=session_id, record_type="path_index"):
             raise RuntimeError("Git snapshot dependency edge resolution is incomplete")
+        if not state.get("workspace_package_scan_done", False):
+            dependencies = read_graph_records(
+                database, session_id=session_id, record_type="workspace_package_dependency",
+                after_key=state.get("workspace_package_after", ""), limit=max_records,
+            )
+            for dependency in dependencies:
+                digest, source_group, source_path = (
+                    dependency.get("digest"), dependency.get("source_group_key"), dependency.get("source"),
+                )
+                if not all(isinstance(value, str) for value in (digest, source_group, source_path)):
+                    raise RuntimeError("Git snapshot workspace package dependency is corrupt")
+                provider_type = f"workspace_package_provider_{digest}"
+                provider_count = count_graph_records(
+                    database, session_id=session_id, record_type=provider_type,
+                )
+                providers = read_graph_records(
+                    database, session_id=session_id, record_type=provider_type,
+                    limit=min(max_records, provider_count) if provider_count else 1,
+                )
+                matches = sorted({
+                    (provider.get("group_key"), provider.get("path"))
+                    for provider in providers
+                    if isinstance(provider.get("group_key"), str) and isinstance(provider.get("path"), str)
+                    and provider["group_key"] != source_group
+                })
+                candidate_groups = sorted({group for group, _ in matches})
+                candidate_paths = sorted({path for _, path in matches})
+                value = {
+                    "source_group_key": source_group, "source": source_path,
+                    "kind": "workspace_package_dependency_candidate",
+                    "candidate_group_keys": candidate_groups[:16],
+                    "candidate_groups_omitted": max(0, provider_count - len(candidate_groups)),
+                    "candidate_paths": candidate_paths[:16],
+                    "candidate_paths_omitted": max(0, provider_count - len(candidate_paths)),
+                }
+                identity_key = hashlib.sha256(identity(source_group, source_path, digest).encode("ascii")).hexdigest()
+                order_key = identity(source_path, source_group, identity_key, value["kind"])
+                graph_records[("uncertain_candidate", identity_key)] = value
+                graph_records[("uncertain_candidate_order", order_key)] = value
+            if dependencies:
+                next_state = {**state, "workspace_package_after": dependencies[-1]["key"]}
+                return {
+                    "complete": False, "phase": "graph_edges",
+                    "graph_records": [(kind, key, value) for (kind, key), value in sorted(graph_records.items())],
+                    "finalization_state": {"phase": "graph_edges", "cursor": phase_state["cursor"], "state": next_state},
+                }
+            state = {**state, "workspace_package_scan_done": True}
         scc_state = {
             **state, "scc_subphase": "forward", "root_after": "", "stack_top": 0,
             "stack_next_seq": 0, "finish_count": 0, "reverse_index": -1,
@@ -641,11 +800,6 @@ def _advance_snapshot_dependency_edges(
             "complete": False, "phase": "graph_scc", "graph_records": [],
             "finalization_state": {"phase": "graph_scc", "cursor": "", "state": scc_state},
         }
-
-    graph_records: dict[tuple[str, str], dict[str, Any]] = {}
-
-    def identity(*parts: str) -> str:
-        return json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
 
     def add_evidence(group_key: str, item: dict[str, str]) -> None:
         key = hashlib.sha256(identity(group_key, item["source"], item["target"], item["kind"]).encode("ascii")).hexdigest()
@@ -688,19 +842,35 @@ def _advance_snapshot_dependency_edges(
         graph_records[(f"dependency_edge_in_{target_type}", source)] = value
         return not exists
 
+    def add_hard_edge(source: str, target: str) -> None:
+        key = identity(source, target)
+        value = {"source_group_key": source, "target_group_key": target}
+        graph_records[("dependency_hard_edge", key)] = value
+        source_type = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        target_type = hashlib.sha256(target.encode("utf-8")).hexdigest()
+        graph_records[(f"dependency_hard_edge_out_{source_type}", target)] = value
+        graph_records[(f"dependency_hard_edge_in_{target_type}", source)] = value
+
     def unresolved(group_key: str, path: str, name: str, match: dict[str, Any], *, removal: bool) -> None:
         resolution = "ambiguous" if match["count"] > 1 else "unmatched"
         stats["unresolved_removed"] += int(removal)
-        stats[resolution] += 1
+        if not match.get("incomplete"):
+            stats[resolution] += 1
         value = {
             "source_group_key": group_key, "source": path, "import_name": name,
-            "kind": f"{resolution}_{'import_removal' if removal else 'import'}_candidate",
+            "kind": (
+                f"incomplete_declaration_index_import_{'removal_' if removal else ''}candidate"
+                if match.get("incomplete") else
+                f"{resolution}_{'import_removal' if removal else 'import'}_candidate"
+            ),
             "candidate_group_keys": match["groups"][:16],
             "candidate_groups_omitted": max(0, match["group_count"] - 16),
             "candidate_paths": match["paths"][:16],
             "candidate_paths_omitted": max(0, match["count"] - 16),
         }
         key = hashlib.sha256(identity(group_key, path, name, str(removal)).encode("ascii")).hexdigest()
+        if match.get("incomplete"):
+            graph_records[("incomplete_declaration_import", key)] = {}
         graph_records[("uncertain_candidate", key)] = value
         order_key = json.dumps([path, group_key, name, value["kind"]], ensure_ascii=True, separators=(",", ":"))
         graph_records[("uncertain_candidate_order", order_key)] = value
@@ -718,6 +888,24 @@ def _advance_snapshot_dependency_edges(
         for change in cluster.get("changes", []):
             for atom in change.get("atoms", []):
                 semantic = atom.get("semantic", {})
+                if (semantic.get("status") == "observed"
+                        and semantic.get("package_identity_hashes_truncated") is False):
+                    for digest in semantic.get("package_identity_hashes_after", []):
+                        if isinstance(digest, str) and len(digest) == 64:
+                            record_type = f"workspace_package_provider_{digest}"
+                            record_key = hashlib.sha256(identity(group_key, change["path"]).encode("ascii")).hexdigest()
+                            graph_records[(record_type, record_key)] = {
+                                "group_key": group_key, "path": change["path"],
+                            }
+                if (semantic.get("status") == "observed"
+                        and semantic.get("workspace_dependency_hashes_truncated") is False
+                        and isinstance(semantic.get("workspace_dependency_hashes_after"), list)):
+                    for digest in semantic["workspace_dependency_hashes_after"]:
+                        if isinstance(digest, str) and len(digest) == 64:
+                            record_key = hashlib.sha256(identity(group_key, change["path"], digest).encode("ascii")).hexdigest()
+                            graph_records[("workspace_package_dependency", record_key)] = {
+                                "digest": digest, "source_group_key": group_key, "source": change["path"],
+                            }
                 facts.append({
                     "path": change["path"], "status": semantic.get("status"),
                     "method": semantic.get("method"),
@@ -743,6 +931,8 @@ def _advance_snapshot_dependency_edges(
             imports_after = fact.get("imports_after", [])
             if not isinstance(imports_after, list) or any(not isinstance(name, str) for name in imports_after):
                 raise RuntimeError("Git snapshot dependency imports are corrupt")
+            if fact.get("status") != "observed":
+                continue
             for name in imports_after:
                 stats["imports"] += 1
                 match = resolve_snapshot_dependency_import(
@@ -752,6 +942,9 @@ def _advance_snapshot_dependency_edges(
                 if match["removed_declaration"]:
                     stats["removed_declarations"] += 1
                     add_risk(group_key, "import_candidate_points_to_removed_declaration")
+                    continue
+                if match.get("incomplete"):
+                    unresolved(group_key, fact["path"], name, match, removal=False)
                     continue
                 if match["count"] != 1:
                     unresolved(group_key, fact["path"], name, match, removal=False)
@@ -772,6 +965,8 @@ def _advance_snapshot_dependency_edges(
                 hard_python_import = _hard_python_import(fact, suffix, provider_removed=target.get("removed") is True)
                 hard_js_ts_import = _hard_js_ts_import(fact, suffix, provider_removed=target.get("removed") is True)
                 hard_import = hard_python_import or hard_js_ts_import
+                if hard_import:
+                    add_hard_edge(group_key, target_group)
                 kind = ("python_ast_import_requires_provider" if hard_python_import else
                         "js_ts_ast_import_requires_provider" if hard_js_ts_import else "import_candidate")
                 item = {"source": fact["path"], "target": target_path, "kind": kind}
@@ -793,6 +988,9 @@ def _advance_snapshot_dependency_edges(
                 database, session_id=session_id, source_path=fact["path"],
                 import_name=name, suffix=suffix, removal=True,
             )
+            if match.get("incomplete"):
+                unresolved(group_key, fact["path"], name, match, removal=True)
+                continue
             if match["count"] != 1:
                 unresolved(group_key, fact["path"], name, match, removal=True)
                 continue
@@ -808,6 +1006,8 @@ def _advance_snapshot_dependency_edges(
             hard_python = suffix == ".py" and fact.get("method") == "python_ast_v2"
             hard_js_ts = _hard_js_ts_import(fact, suffix)
             hard = hard_python or hard_js_ts
+            if hard:
+                add_hard_edge(target_group, group_key)
             kind = ("python_ast_import_removal" if hard_python else
                     "js_ts_ast_import_removal" if hard_js_ts else "import_removal_candidate")
             item = {"source": target_path, "target": fact["path"], "kind": kind}
@@ -936,7 +1136,7 @@ def _advance_snapshot_dependency_scc(
             raise RuntimeError("Git snapshot SCC traversal stack is corrupt")
         node = frame["node"]
         direction = "out" if subphase == "forward" else "in"
-        edge_type = f"dependency_edge_{direction}_{hashlib.sha256(node.encode('utf-8')).hexdigest()}"
+        edge_type = f"dependency_hard_edge_{direction}_{hashlib.sha256(node.encode('utf-8')).hexdigest()}"
         adjacent = get_records(edge_type, after_key=frame["after"], limit=1)
         if not adjacent:
             state["stack_top"] = frame["previous"]
@@ -1039,12 +1239,12 @@ def _advance_snapshot_dependency_topology(
     if subphase == "component_edges":
         page_size = max(1, min(max_records // 3, 170))
         edges = read_graph_records(
-            database, session_id=session_id, record_type="dependency_edge",
+            database, session_id=session_id, record_type="dependency_hard_edge",
             after_key=cursor, limit=page_size,
         )
         if not edges:
             if state.get("component_edge_count", 0) != count_graph_records(
-                    database, session_id=session_id, record_type="dependency_edge"):
+                    database, session_id=session_id, record_type="dependency_hard_edge"):
                 raise RuntimeError("Git snapshot dependency component edges are incomplete")
             state.update(topology_subphase="component_counts", component_cursor="")
             cursor = ""
@@ -1235,6 +1435,11 @@ def _advance_snapshot_dependency_annotations(
                 database, session_id=session_id, record_type=edge_type,
                 limit=min(17, MAX_REVALIDATION_PAGE_PATHS), connection=read_db,
             )
+            hard_edge_type = f"dependency_hard_edge_out_{hashlib.sha256(group_key.encode('utf-8')).hexdigest()}"
+            hard_candidates = read_graph_records(
+                database, session_id=session_id, record_type=hard_edge_type,
+                limit=min(17, MAX_REVALIDATION_PAGE_PATHS), connection=read_db,
+            )
             evidence_type = f"dependency_evidence_group_{hashlib.sha256(group_key.encode('utf-8')).hexdigest()}"
             evidence = read_graph_records(
                 database, session_id=session_id, record_type=evidence_type,
@@ -1251,6 +1456,10 @@ def _advance_snapshot_dependency_annotations(
                 dependency_group_candidates=[item["key"] for item in candidates[:16]],
                 dependency_group_candidates_omitted=max(0, count_graph_records(
                     database, session_id=session_id, record_type=edge_type, connection=read_db,
+                ) - 16),
+                hard_dependency_group_candidates=[item["key"] for item in hard_candidates[:16]],
+                hard_dependency_group_candidates_omitted=max(0, count_graph_records(
+                    database, session_id=session_id, record_type=hard_edge_type, connection=read_db,
                 ) - 16),
                 dependency_evidence=[item["item"] for item in evidence[:16]],
                 dependency_evidence_omitted=max(0, count_graph_records(
@@ -1322,9 +1531,10 @@ def _advance_snapshot_dependency_annotations(
         uncertain_cursor = page[-1]["key"]
     uncertain = [{key: value for key, value in item.items() if key != "key"} for item in uncertain_records]
     plan = {
-        "method": "observed_import_edges_v3",
+        "method": "observed_import_edges_v4",
         "coverage": {
             "complete": False, "input_scope": state["input_scope"],
+            "candidate_only_edge_classes": ["workspace_package_dependency"],
             "observed_edge_classes": [
                 "unique_import_resolution", "unique_import_removal_resolution",
                 "complete_python_ast_import_removal_ordering", "complete_python_ast_import_ordering",
@@ -1335,7 +1545,7 @@ def _advance_snapshot_dependency_annotations(
                 "test_mappings", "database_migrations", "configuration", "build_and_package",
                 "implementation_documentation", "semantic_similarity", "project_conventions",
             ],
-            "reason": "Current graph uses changed candidate groups and observed import facts only.",
+            "reason": "Current graph uses observed import facts and hash-only workspace package candidates; dependency coverage remains incomplete.",
         },
         "hard_dependencies": hard, "hard_dependencies_omitted": hard_omitted,
         "soft_dependencies": soft, "soft_dependencies_omitted": soft_omitted,
@@ -1345,6 +1555,9 @@ def _advance_snapshot_dependency_annotations(
         "candidate_commit_units_count": count_graph_records(database, session_id=session_id, record_type="graph_component"),
         "cyclic_unit_count": state.get("cyclic_unit_count", 0),
         "ambiguous_import_count": stats["ambiguous"], "unmatched_import_count": stats["unmatched"],
+        "incomplete_declaration_index_import_count": count_graph_records(
+            database, session_id=session_id, record_type="incomplete_declaration_import",
+        ),
         "observed_import_count": stats["imports"], "unavailable_semantic_scopes": stats["unavailable"],
         "truncated_import_or_declaration_scopes": stats["truncated"],
         "removed_declaration_import_candidates": stats["removed_declarations"],

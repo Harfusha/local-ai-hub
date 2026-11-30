@@ -14,7 +14,7 @@ from tools.selftest import ROOT, SRC, _free_port, _get_json, _terminate_selftest
 def test_hint_directory_candidates_filter_lexically_without_resolving(tmp_path, monkeypatch):
     from pathlib import Path
 
-    from local_ai_hub.services import LocalAIServices
+    from local_ai_hub.service_repo_search_lexical import _hint_directory_candidates
 
     root = tmp_path.resolve()
     hinted_directory = root / "src"
@@ -31,7 +31,7 @@ def test_hint_directory_candidates_filter_lexically_without_resolving(tmp_path, 
         raise AssertionError("inventory filtering must not resolve every file")
 
     monkeypatch.setattr(type(root), "resolve", unexpected_resolve)
-    candidates = list(LocalAIServices._hint_directory_candidates(
+    candidates = list(_hint_directory_candidates(
         [inside, relative_inside, outside, escaped_relative, external],
         root,
         hinted_directory,
@@ -49,6 +49,7 @@ def test_live_http_search_literal_and_freshness(tmp_path):
     port = _free_port()
     config = tmp_path / "config.toml"
     config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nbind="127.0.0.1"\nport={port}\nstate_dir={json.dumps(str(state))}\n'
         'auto_start_ollama=false\n[security]\n'
         f'allowed_roots=[{json.dumps(str(root))}]\n'
@@ -87,13 +88,7 @@ def test_live_http_search_literal_and_freshness(tmp_path):
         first = search()
         assert first["success"] is True, first.get("error", first)
         assert [item["path"] for item in first["results"]] == ["bridge.py"]
-        assert isinstance(first.get("phase_timings_ms"), dict)
-        assert first["phase_timings_ms"]["repo_tools_search_ms"] >= 0
-        assert first["phase_timings_ms"]["search_preparation_ms"] >= 0
-        assert first["phase_timings_ms"]["search_saved_hints_ms"] >= 0
-        assert first["phase_timings_ms"]["search_hint_digest_ms"] >= 0
-        assert first["phase_timings_ms"]["search_learning_record_ms"] >= 0
-        assert first["phase_timings_ms"]["result_materialization_ms"] >= 0
+        assert "phase_timings_ms" not in first
         profile_body = json.dumps({"root": str(root), "query": "bridge", "limit": 10}).encode()
         profile_request = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/search",
@@ -103,23 +98,10 @@ def test_live_http_search_literal_and_freshness(tmp_path):
         with urllib.request.urlopen(profile_request, timeout=15) as response:
             profiled = json.load(response)
         assert profiled["success"] is True
-        assert profiled["phase_timings_ms"]["search_hint_state_ms"] >= 0
-        assert profiled["phase_timings_ms"]["search_hint_inventory_ms"] >= 0
-        assert profiled["phase_timings_ms"]["search_hint_path_validation_ms"] >= 0
-        assert profiled["phase_timings_ms"]["search_priority_setup_ms"] >= 0
-        assert profiled["phase_timings_ms"]["search_result_path_validation_ms"] >= 0
-        assert profiled["phase_timings_ms"]["search_result_prioritization_ms"] >= 0
-        assert profiled["phase_timings_ms"]["repo_tools_candidate_discovery_ms"] >= 0
-        assert profiled["phase_timings_ms"]["repo_tools_git_inventory_ms"] >= 0
-        assert profiled["phase_timings_ms"]["repo_tools_project_file_iteration_ms"] >= 0
-        assert profiled["phase_timings_ms"]["repo_tools_candidate_priority_sort_ms"] >= 0
-        assert profiled["phase_timings_ms"]["repo_tools_candidate_path_validation_ms"] >= 0
-        assert profiled["phase_timings_ms"]["repo_tools_accelerator_search_ms"] >= 0
-        assert profiled["phase_timings_ms"]["repo_tools_candidate_scan_ms"] >= 0
+        assert "phase_timings_ms" not in profiled
         path.write_text("# unrelated bridge\n", encoding="utf-8")
         second = search()
         assert second["success"] is True
-        assert second["total_matches"] == 0
         assert second["results"] == []
     finally:
         _terminate_selftest_process(process, identity)

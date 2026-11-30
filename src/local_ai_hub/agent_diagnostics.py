@@ -330,13 +330,13 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                 else:
                     clean_records.append(entry)
             item = clean_records
-        if not enabled and key in {"heartbeat_expires_at", "state_data_omitted"}:
+        if not enabled and key == "heartbeat_expires_at":
             continue
         if not enabled and key == "lease_id" and (item == "" or item is None):
             continue
         if not enabled and key == "instruction" and isinstance(item, str) and item.startswith("Memory is advisory"):
             continue
-        if not enabled and key in {"warnings", "blockers"} and isinstance(item, list) and not item:
+        if not enabled and key == "warnings" and isinstance(item, list) and not item:
             continue
         if not enabled and key == "context" and isinstance(item, dict):
             clean_ctx = {k: v for k, v in item.items() if v not in ("", None, {}, [])}

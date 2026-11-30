@@ -527,6 +527,14 @@ def _state_schema_v15(state: Path) -> bool:
     return verify_schema(state / DATABASE_NAME)
 
 
+def _state_schema_v16(state: Path) -> bool:
+    if not _state_schema_v15(state):
+        return False
+    from local_ai_hub.change_commit_journal import verify_commit_journal_for_update
+
+    return verify_commit_journal_for_update(state / "git-commit-journal.sqlite")
+
+
 def _migrate_change_snapshot_sessions_14_to_15(state: Path) -> None:
     from local_ai_hub.change_snapshot_sessions import DATABASE_NAME, migrate_v3_sessions_for_update, verify_schema
 
@@ -534,6 +542,15 @@ def _migrate_change_snapshot_sessions_14_to_15(state: Path) -> None:
     migrate_v3_sessions_for_update(database)
     if not verify_schema(database):
         raise RuntimeError("Git snapshot session schema failed verification after state 14->15 migration")
+
+
+def _migrate_git_commit_journal_15_to_16(state: Path) -> None:
+    from local_ai_hub.change_commit_journal import migrate_commit_journal_for_update, verify_commit_journal_for_update
+
+    database = state / "git-commit-journal.sqlite"
+    migrate_commit_journal_for_update(database)
+    if not verify_commit_journal_for_update(database):
+        raise RuntimeError("Git commit journal schema failed verification after state 15->16 migration")
 
 
 def _migrate_git_change_ledger_13_to_14(state: Path) -> None:
@@ -731,6 +748,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(12, 13, _migrate_change_snapshot_sessions_12_to_13, _state_schema_v13),
     StateMigration(13, 14, _migrate_git_change_ledger_13_to_14, _state_schema_v14),
     StateMigration(14, 15, _migrate_change_snapshot_sessions_14_to_15, _state_schema_v15),
+    StateMigration(15, 16, _migrate_git_commit_journal_15_to_16, _state_schema_v16),
 )
 
 

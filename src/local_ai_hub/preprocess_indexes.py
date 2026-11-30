@@ -96,17 +96,14 @@ class PreprocessIndexesMixin:
             fts_scope = f" AND f.path IN ({placeholders})"
             params = (root, *paths)
         layout = services_module.writable_fts_layout(con)
-        published = services_module.SHARED_FTS_ROWS if layout == services_module.SHARED_FTS_ROWS else services_module.LEGACY_FTS
+        published = services_module.SHARED_FTS_ROWS
         select_missing = f"""SELECT s.root, s.path, s.path || char(10) || s.text
             FROM source_index s
             JOIN file_refs r ON r.root=s.root AND r.path=s.path AND r.content_hash=s.content_hash
             WHERE s.root=?{source_scope} AND r.needs_hash=0 AND r.content_hash<>'' AND s.path NOT IN (
                 SELECT f.path FROM {published} f WHERE f.root=?{fts_scope} AND f.path IS NOT NULL
             )"""
-        if layout == services_module.LEGACY_FTS:
-            con.execute(f"INSERT INTO source_fts(root, path, content) {select_missing}", (*params, *params))
-        else:
-            services_module.insert_fts_rows(con, layout, con.execute(select_missing, (*params, *params)))
+        services_module.insert_fts_rows(con, layout, con.execute(select_missing, (*params, *params)))
 
     def _link_cached_source_text(
         self, con: sqlite3.Connection, root: str, now: float, paths: Sequence[str] | None = None,
@@ -353,8 +350,8 @@ class PreprocessIndexesMixin:
 
     def _ranked_lexical_paths(self, con: sqlite3.Connection, root: str, expression: str, limit: int) -> list[str]:
         from . import preprocess as services_module
-        published = services_module.SHARED_FTS_ROWS if services_module.fts_layout(con) == services_module.SHARED_FTS_ROWS else services_module.LEGACY_FTS
-        bindings = f"CROSS JOIN {published} ON {published}.id=source_fts.rowid" if published == services_module.SHARED_FTS_ROWS else ""
+        published = services_module.require_canonical_fts_layout(con)
+        bindings = f"CROSS JOIN {published} ON {published}.id=source_fts.rowid"
         rows = con.execute(
             f"""SELECT {published}.path FROM source_fts {bindings}
                JOIN file_refs f ON f.root={published}.root AND f.path={published}.path

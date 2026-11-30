@@ -161,6 +161,7 @@ def execute_staged_commit(
         sequence_plan = plan_sequence(
             git("ls-tree", "-r", "-z", parent), git("ls-files", "--stage", "-z"),
             parent, expected_tree, sequence, plan["clusters"], expected_revision,
+            dependency_coverage=(plan.get("dependency_plan") or {}).get("coverage"),
             root=root, hunk_sources=hunk_sources,
             unavailable_scopes=plan.get("unavailable_patch_scopes", []),
         )

@@ -53,7 +53,7 @@ def test_alternate_http_entry_points_cannot_bypass_diagnostic_policy(method, pat
     assert diagnostic_http_operation(method, path, payload)
 
 
-def test_code_diagnostics_and_aggregate_dashboard_metrics_remain_working_surfaces():
+def test_code_diagnostics_and_aggregate_telemetry_metrics_remain_working_surfaces():
     assert not diagnostic_http_operation("POST", "/api/code/diagnostics", {})
     assert not diagnostic_http_operation("GET", "/api/metrics", {})
     assert not diagnostic_http_operation("GET", "/api/telemetry/report", {})

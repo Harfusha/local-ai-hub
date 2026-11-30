@@ -232,6 +232,20 @@ class UpdateTransactionTests(unittest.TestCase):
         self.assertIn("one-time dashboard cleanup", detail)
         self.assertFalse(retired.exists())
 
+    def test_update_tree_swap_removes_retired_dashboard_assets(self) -> None:
+        retired_asset = self.install / "src" / "local_ai_hub" / "ui_static" / "dashboard.html"
+        retired_asset.parent.mkdir(parents=True)
+        retired_asset.write_text("retired dashboard", encoding="utf-8")
+
+        success, detail = update_transaction.replace_install_payload(
+            self.source, self.install, self.config, (),
+        )
+
+        self.assertTrue(success, detail)
+        self.assertFalse(retired_asset.exists())
+        self.assertEqual((self.install / "src" / "payload.txt").read_text(encoding="utf-8"), "new src\n")
+        self.assertEqual((self.install / "state" / "state.db").read_text(encoding="utf-8"), "state\n")
+
     def test_failed_activation_restores_retired_dashboard_report(self) -> None:
         retired = self.install / "auto-update-dashboard.json"
         original = "{\"status\":\"pending\"}\n"

@@ -54,7 +54,7 @@ def test_code_requests_reject_empty_required_inputs(path, payload, field):
         Handler._validate_payload(path, payload)
 
 
-def test_html_response_records_live_http_completion(monkeypatch):
+def test_json_response_records_live_http_completion(monkeypatch):
     from types import SimpleNamespace
     import time
 
@@ -77,7 +77,7 @@ def test_html_response_records_live_http_completion(monkeypatch):
     handler = object.__new__(Handler)
     handler.headers = {}
     handler.command = "GET"
-    handler.path = "/"
+    handler.path = "/api/status"
     handler._trace_request_id = "request-123"
     handler._trace_id = "trace-123"
     handler._request_path = "/"
@@ -89,9 +89,9 @@ def test_html_response_records_live_http_completion(monkeypatch):
     handler.send_response = lambda _status: None
     handler.send_header = lambda _name, _value: None
     handler.end_headers = lambda: None
-    handler._common_headers = lambda **_kwargs: None
+    handler._common_headers = lambda: None
 
-    handler._send_html(200, "<html><body>ok</body></html>")
+    handler._send(200, {"success": True})
 
     assert len(events) == 1
     assert events[0]["event_type"] == "http"

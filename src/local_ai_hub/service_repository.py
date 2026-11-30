@@ -1076,7 +1076,8 @@ class ServiceRepositoryMixin:
         self, root: str, cursor: str, *, cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         from .change_snapshot_sessions import (
-            DATABASE_NAME, MAX_DEPENDENCY_GRAPH_PAGE_RECORDS, MAX_GRAPH_INDEX_PAGE_PATHS, MAX_PAGE_PATHS,
+            DATABASE_NAME, INITIAL_SNAPSHOT_WORK_PAGE_PATHS, MAX_DEPENDENCY_GRAPH_PAGE_RECORDS,
+            MAX_GRAPH_INDEX_PAGE_PATHS, MAX_PAGE_PATHS,
             MAX_REVALIDATION_PAGE_PATHS, MAX_SNAPSHOT_WORK_PAGE_PATHS,
             advance_session, count_pending_path_records, mark_stale,
             read_finalization_state, read_path_page, read_session, store_path_records,
@@ -1140,9 +1141,19 @@ class ServiceRepositoryMixin:
             return {"success": False, "error": str(exc), "terminal": True,
                     "retryable": False, "restart_required": True, "commit_ready": False}
         final_result: dict[str, Any] | None = None
+        retryable_revalidation_budget = False
         key = "capture_after_path" if state == "capturing" else "revalidation_after_path"
-        page_limit = MAX_SNAPSHOT_WORK_PAGE_PATHS
         pending_kind = "capture" if state == "capturing" else "revalidation"
+        page_limit_key = f"{pending_kind}_page_limit"
+        page_ceiling_key = f"{pending_kind}_page_ceiling"
+        page_limit = payload.get(page_limit_key, INITIAL_SNAPSHOT_WORK_PAGE_PATHS)
+        page_ceiling = payload.get(page_ceiling_key, MAX_SNAPSHOT_WORK_PAGE_PATHS)
+        if (type(page_limit) is not int or not 1 <= page_limit <= MAX_SNAPSHOT_WORK_PAGE_PATHS
+                or type(page_ceiling) is not int or not 1 <= page_ceiling <= MAX_SNAPSHOT_WORK_PAGE_PATHS
+                or page_limit > page_ceiling):
+            return {"success": False, "error": "Git snapshot work page limit is invalid",
+                    "terminal": True, "retryable": False, "restart_required": True,
+                    "commit_ready": False}
         selected_records = read_path_page(
             database, session_id=session_id, after_path=str(payload.get(key, "")),
             limit=page_limit, pending=pending_kind,
@@ -1155,14 +1166,17 @@ class ServiceRepositoryMixin:
         if selected_records:
             selected = [record["path"] for record in selected_records]
             while True:
-                current = self.deterministic.split_changes(root, selected, **cancel_options)
+                current = self.deterministic.split_changes(
+                    root, selected, path_scoped_inventory=True, **cancel_options,
+                )
                 if current.get("cancelled") is True:
                     return _cancelled_observation()
                 if current.get("success") is not True:
                     return current
                 meta = current.get("git_snapshot_metadata") or {}
                 worktree_id = str(meta.get("git_dir", ""))
-                if (current.get("snapshot_fingerprint") != session["snapshot_fingerprint"]
+                if ((current.get("snapshot_fingerprint_scope") != "selected_paths"
+                     and current.get("snapshot_fingerprint") != session["snapshot_fingerprint"])
                         or worktree_id != session["worktree_id"]):
                     mark_stale(database, session_id=session_id, canonical_root=canonical)
                     reason = "worktree_identity_changed" if worktree_id != session["worktree_id"] else "snapshot_fingerprint_changed"
@@ -1193,8 +1207,15 @@ class ServiceRepositoryMixin:
                     )
                 if len(selected_records) == 1 or not transient_page:
                     break
-                selected_records = selected_records[:max(1, len(selected_records) // 2)]
+                page_limit = max(1, min(page_limit, len(selected_records)) // 2)
+                page_ceiling = min(page_ceiling, page_limit)
+                payload[page_limit_key] = page_limit
+                payload[page_ceiling_key] = page_ceiling
+                selected_records = selected_records[:page_limit]
                 selected = [record["path"] for record in selected_records]
+            if not transient_page and page_limit < page_ceiling:
+                page_limit = min(page_ceiling, page_limit * 2)
+                payload[page_limit_key] = page_limit
             updated = []
             transient = {"analysis_budget", "recheck_budget"}
             if state == "capturing":
@@ -1322,9 +1343,18 @@ class ServiceRepositoryMixin:
                         "terminal": True, "retryable": False, "restart_required": True,
                         "commit_ready": False}
             page_state = finalization_state["state"]
-            page_limit = page_state.get("page_limit", min(MAX_SNAPSHOT_WORK_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS))
+            page_limit = page_state.get(
+                "page_limit", min(INITIAL_SNAPSHOT_WORK_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS),
+            )
+            page_ceiling = page_state.get("page_ceiling", min(MAX_SNAPSHOT_WORK_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS))
             if type(page_limit) is not int or not 1 <= page_limit <= min(MAX_SNAPSHOT_WORK_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS):
                 return {"success": False, "error": "Git snapshot revalidation page limit is invalid",
+                        "terminal": True, "retryable": False, "restart_required": True,
+                        "commit_ready": False}
+            if (type(page_ceiling) is not int
+                    or not 1 <= page_ceiling <= min(MAX_SNAPSHOT_WORK_PAGE_PATHS, MAX_REVALIDATION_PAGE_PATHS)
+                    or page_limit > page_ceiling):
+                return {"success": False, "error": "Git snapshot revalidation page ceiling is invalid",
                         "terminal": True, "retryable": False, "restart_required": True,
                         "commit_ready": False}
             page = read_path_page(
@@ -1334,14 +1364,17 @@ class ServiceRepositoryMixin:
             if page:
                 paths = [record["path"] for record in page]
                 try:
-                    current_page = self.deterministic.split_changes(root, paths, **cancel_options)
+                    current_page = self.deterministic.split_changes(
+                        root, paths, path_scoped_inventory=True, **cancel_options,
+                    )
                 except (OSError, ValueError, RuntimeError, sqlite3.Error):
                     current_page = {"success": False}
                 if current_page.get("cancelled") is True:
                     return _cancelled_observation()
                 page_metadata = current_page.get("git_snapshot_metadata") or {}
                 if (current_page.get("success") is not True
-                        or current_page.get("snapshot_fingerprint") != session["snapshot_fingerprint"]
+                        or (current_page.get("snapshot_fingerprint_scope") != "selected_paths"
+                            and current_page.get("snapshot_fingerprint") != session["snapshot_fingerprint"])
                         or page_metadata.get("git_dir") != session["worktree_id"]):
                     mark_stale(database, session_id=session_id, canonical_root=canonical)
                     return self._stale_snapshot_response("post_finalization_snapshot_changed")
@@ -1360,17 +1393,10 @@ class ServiceRepositoryMixin:
                         (record["path"], atom.partition(":")[0]) in transient for atom in missing
                     ) and not (observed - prior_atoms)
                     if prior_atoms != observed and only_transient_missing:
-                        smaller = max(1, page_limit // 2)
-                        if smaller == page_limit:
-                            return {
-                                "success": False,
-                                "error": "Git snapshot patch revalidation exceeded its per-page analysis budget",
-                                "terminal": False, "retryable": True, "commit_ready": False,
-                                "git_visible_observation_complete": False,
-                                "continuation_token": cursor, "continuation_state": state,
-                                "continuation_sequence": session["sequence"],
-                            }
+                        smaller = max(1, min(page_limit, len(page)) // 2)
                         page_state["page_limit"] = smaller
+                        page_state["page_ceiling"] = min(page_ceiling, smaller)
+                        retryable_revalidation_budget = True
                         current_page_records = page[:MAX_PAGE_PATHS]
                         retry_with_smaller_page = True
                         break
@@ -1380,6 +1406,10 @@ class ServiceRepositoryMixin:
                 if not retry_with_smaller_page:
                     current_page_records = page[:MAX_PAGE_PATHS]
                     finalization_state["cursor"] = page[-1]["path"]
+                if not retry_with_smaller_page and not transient and page_limit < page_ceiling:
+                    page_state["page_limit"] = min(
+                        page_ceiling, page_limit * 2,
+                    )
             else:
                 payload["result"] = finalization_result
                 finalization_state = None
@@ -1401,6 +1431,15 @@ class ServiceRepositoryMixin:
                     "retryable": False, "restart_required": True, "commit_ready": False,
                     "git_visible_observation_complete": False, "continuation_token": cursor,
                     "continuation_state": state, "continuation_sequence": session["sequence"]}
+        if retryable_revalidation_budget:
+            return {
+                "success": False,
+                "error": "Git snapshot patch revalidation exceeded its per-page analysis budget",
+                "terminal": False, "retryable": True, "commit_ready": False,
+                "git_visible_observation_complete": False,
+                "continuation_token": next_cursor, "continuation_state": state,
+                "continuation_sequence": advanced["sequence"],
+            }
         output = final_result or dict(advanced["payload"]["result"])
         if final_result is not None:
             current_page_records = read_path_page(
@@ -1547,20 +1586,19 @@ class ServiceRepositoryMixin:
         continuation_token: str | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
+        from .operation_contracts import contract_error, split_changes_argument_error
         from .change_commit_preflight import commit_preflight, revision_error
         from .change_plan_projection import project_change_plan
 
-        if mode not in {"summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta"}:
-            return {"success": False, "error": "invalid change plan mode"}
-        if type(limit) is not int or not 1 <= limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
-            return {"success": False, "error": "invalid change plan page"}
-        if current_observed_change_set_id is not None and (
-            mode != "delta" or not isinstance(current_observed_change_set_id, str)
-            or re.fullmatch(r"[0-9a-f]{64}", current_observed_change_set_id) is None
-        ):
-            return {"success": False, "error": "current_observed_change_set_id requires a 64-character delta observation ID"}
-        if mode == "delta" and current_observed_change_set_id is None:
-            return {"success": False, "error": "Delta requires current_observed_change_set_id from a completed summary"}
+        error = split_changes_argument_error({
+            "mode": mode, "limit": limit, "offset": offset, "changed_paths": changed_paths,
+            "expected_revision": expected_revision,
+            "current_observed_change_set_id": current_observed_change_set_id,
+            "continuation_revision": continuation_revision,
+            "continuation_token": continuation_token,
+        })
+        if error:
+            return contract_error(error)
         from .repository_scope import authorized_repository_root
         from .change_task_context import attach_task_context, current_task_revision, scoped_tasks
         cancel_options = {"cancel_event": cancel_event} if cancel_event is not None else {}

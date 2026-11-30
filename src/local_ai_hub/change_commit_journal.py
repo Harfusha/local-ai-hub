@@ -17,6 +17,76 @@ from .process_utils import clean_git_env, run_hidden
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_TREE_CHECK_COLUMNS = {
+    "id", "root", "tree", "command_id", "environment_id", "checks", "digest", "observed", "expires", "attempt",
+}
+_TREE_CHECK_COLUMNS_BEFORE_ATTEMPT = _TREE_CHECK_COLUMNS - {"attempt"}
+
+
+def _tree_check_schema(db: sqlite3.Connection) -> str:
+    rows = db.execute("PRAGMA table_xinfo(git_tree_checks_v1)").fetchall()
+    columns = {row[1]: (row[2].upper(), row[3], row[4], row[5], row[6]) for row in rows}
+    expected = {name: ("TEXT", 1, None, 0, 0) for name in _TREE_CHECK_COLUMNS_BEFORE_ATTEMPT}
+    expected["id"] = ("TEXT", 0, None, 1, 0)
+    expected["observed"] = ("REAL", 1, None, 0, 0)
+    expected["expires"] = ("REAL", 1, None, 0, 0)
+    if columns == expected:
+        return "old"
+    for default in (None, "''"):
+        if columns == {**expected, "attempt": ("TEXT", 1, default, 0, 0)}:
+            return "current"
+    return "unsupported"
+
+
+def migrate_commit_journal_for_update(database: Path) -> None:
+    if not database.exists():
+        if database.is_symlink() or any(database.with_name(database.name + suffix).exists() for suffix in ("-wal", "-shm")):
+            raise RuntimeError("commit journal missing with orphaned database files")
+        return
+    if database.is_symlink() or not database.is_file():
+        raise RuntimeError("commit journal path is not a regular file")
+    with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=5.0)) as db:
+        if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("commit journal failed integrity check before update migration")
+        tables = {str(row[0]) for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )}
+        if "git_tree_checks_v1" not in tables:
+            return
+        schema = _tree_check_schema(db)
+    if schema == "current":
+        return
+    if schema != "old":
+        raise RuntimeError("unsupported commit journal schema for update migration")
+    with closing(sqlite3.connect(database, timeout=5.0)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        current = _tree_check_schema(db)
+        if current == "old":
+            db.execute("DELETE FROM git_tree_checks_v1")
+            db.execute("ALTER TABLE git_tree_checks_v1 ADD COLUMN attempt TEXT NOT NULL DEFAULT ''")
+        elif current != "current":
+            raise RuntimeError("commit journal changed during update migration")
+
+
+def verify_commit_journal_for_update(database: Path) -> bool:
+    if not database.exists():
+        return not database.is_symlink() and not any(
+            database.with_name(database.name + suffix).exists() for suffix in ("-wal", "-shm")
+        )
+    if database.is_symlink() or not database.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True, timeout=5.0)) as db:
+            if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                return False
+            row = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='git_tree_checks_v1'"
+            ).fetchone()
+            if row is None:
+                return True
+            return _tree_check_schema(db) == "current"
+    except sqlite3.DatabaseError:
+        return False
 
 
 class CommitJournal:
@@ -25,6 +95,14 @@ class CommitJournal:
         state_dir.mkdir(parents=True, exist_ok=True)
         if self.path.is_symlink():
             raise ValueError("Redirecting commit journal is not supported")
+        if self.path.exists():
+            with closing(sqlite3.connect(f"file:{self.path.resolve()}?mode=ro", uri=True, timeout=5.0)) as db:
+                row = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='git_tree_checks_v1'"
+                ).fetchone()
+                if row is not None:
+                    if _tree_check_schema(db) != "current":
+                        raise RuntimeError("unsupported commit journal schema; run the Local AI Hub updater")
         with closing(self._connect()) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS git_commit_intents_v1 (
                 id TEXT PRIMARY KEY, root TEXT NOT NULL, branch TEXT NOT NULL,
@@ -48,13 +126,6 @@ class CommitJournal:
                 environment_id TEXT NOT NULL, attempt TEXT NOT NULL, reason TEXT NOT NULL,
                 observed REAL NOT NULL, PRIMARY KEY(root,tree,command_id,environment_id)
             )""")
-            db.execute("BEGIN IMMEDIATE")
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
-            if "attempt" not in columns:
-                # Old receipts cannot prove which fenced attempt created them.
-                db.execute("ALTER TABLE git_tree_checks_v1 ADD COLUMN attempt TEXT NOT NULL DEFAULT ''")
-                db.execute("DELETE FROM git_tree_checks_v1")
-            db.commit()
 
     def begin_tree_checks(self, *, root: str, tree: str, command_id: str, environment_id: str) -> str:
         attempt = uuid.uuid4().hex

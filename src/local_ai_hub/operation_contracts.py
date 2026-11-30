@@ -65,6 +65,37 @@ def contract_error(message: str, *, status_code: int = 400) -> dict[str, Any]:
     return normalize_transport_error(status_code, {"error": message[:500]})
 
 
+def split_changes_argument_error(arguments: dict[str, Any]) -> str | None:
+    mode = arguments.get("mode", "summary")
+    if not isinstance(mode, str) or mode not in SPLIT_CHANGE_MODES:
+        return f"mode must be one of {', '.join(SPLIT_CHANGE_MODES)} for action='split_changes'"
+    limit = arguments.get("limit", 8)
+    offset = arguments.get("offset", 0)
+    if type(limit) is not int or not 1 <= limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
+        return "split_changes limit must be 1 through 8 and offset 0 through 100000"
+    if mode == "delta":
+        if not isinstance(arguments.get("expected_revision"), str):
+            return "delta requires expected_revision from a prior summary"
+        if not isinstance(arguments.get("current_observed_change_set_id"), str):
+            return "delta requires current_observed_change_set_id from a completed summary"
+    if arguments.get("continuation_revision") is not None and mode != "delta":
+        return "continuation_revision requires delta mode"
+    current_id = arguments.get("current_observed_change_set_id")
+    if current_id is not None and (
+        mode != "delta" or not isinstance(current_id, str) or len(current_id) != 64
+        or any(char not in "0123456789abcdef" for char in current_id)
+    ):
+        return "current_observed_change_set_id requires a 64-character delta observation ID"
+    token = arguments.get("continuation_token")
+    if token is not None and (not isinstance(token, str) or not 32 <= len(token) <= 128):
+        return "continuation_token must be between 32 and 128 characters for action='split_changes'"
+    if token is not None and (
+        mode != "summary" or bool(arguments.get("changed_paths"))
+    ):
+        return "continuation_token requires an unscoped summary request"
+    return None
+
+
 def repo_pipeline_step_schema(repo_properties: dict[str, Any], repo_actions: Any) -> dict[str, Any]:
     """Preserve registry types and bounds in closed pipeline step inputs."""
     properties = deepcopy({key: value for key, value in repo_properties.items() if key not in {"steps", "action"}})
@@ -277,7 +308,7 @@ _COORD_ACTIONS = (
     "task_claim", "record_native_receipt",
     "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
     "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
-    "plan_board_view", "plan_adopt_legacy_board", "plan_bind_task", "plan_reconcile_steering",
+    "plan_board_view", "plan_bind_task", "plan_reconcile_steering",
 )
 _WORK_ACTIONS = ("submit", "status", "wait", "get", "cancel", "continue")
 _ARTIFACT_ACTIONS = ("get", "slice", "list", "source")
@@ -977,7 +1008,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_validate": ("root", "plan_id"),
             "plan_archive": ("root", "plan_id", "expected_revision", "idempotency_key", "owner"),
             "plan_board_view": ("root", "plan_id", "query", "worktree_id"),
-            "plan_adopt_legacy_board": ("root", "plan_id", "title", "owner", "idempotency_key"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id", "expected_revision", "session_id"),
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision", "summary"),
         },
@@ -1075,7 +1105,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "plan_validate": ("root", "plan_id"),
             "plan_archive": ("root", "plan_id", "expected_revision"),
             "plan_board_view": ("root",),
-            "plan_adopt_legacy_board": ("root", "plan_id"),
             "plan_bind_task": ("root", "task_id", "plan_id", "plan_task_id"),
             "plan_reconcile_steering": ("root", "task_id", "steering_id", "spec_rel_path", "spec_content", "acceptance_criteria", "expected_revision", "expected_spec_revision"),
         },
@@ -2471,25 +2500,8 @@ def validate_operation_arguments(
     if tool == "local_ai_repo" and action == "split_changes":
         properties["mode"] = {"type": "string", "enum": list(SPLIT_CHANGE_MODES), "default": "summary"}
 
-    def is_empty_noncanonical_scoped_default(field: str) -> bool:
-        scoped_actions = scoped_fields.get(field, ())
-        if action in scoped_actions or field not in arguments:
-            return False
-        value = arguments[field]
-        if field in scoped_fields and value in (None, ""):
-            return True
-        if tool == "local_ai_task" and action == "benchmark" and isinstance(properties, dict):
-            schema = properties.get(field)
-            if isinstance(schema, dict) and "default" in schema:
-                default = schema["default"]
-                return type(value) is type(default) and value == default
-        return False
-
     if isinstance(properties, dict):
-        unknown = sorted(
-            field for field in set(arguments) - set(properties)
-            if not is_empty_noncanonical_scoped_default(field)
-        )
+        unknown = sorted(set(arguments) - set(properties))
         if unknown:
             if tool == "local_ai_task" and action == "compress" and unknown[0] == "input":
                 return "unexpected argument for local_ai_task: input; use text for source and task for instructions"
@@ -2499,14 +2511,11 @@ def validate_operation_arguments(
     allowed = action_contract.get("allowed")
     if allowed is not None:
         common = set(_RESPONSE_BUDGET_PROPERTIES) | {"extra_fields", contract["selector_field"]}
-        unexpected = sorted(
-            field for field in set(arguments) - set(allowed) - common
-            if not is_empty_noncanonical_scoped_default(field)
-        )
+        unexpected = sorted(set(arguments) - set(allowed) - common)
         if unexpected:
             return f"{unexpected[0]} is not valid for action='{action}'"
     for field, scoped_actions in scoped_fields.items():
-        if field in arguments and action not in scoped_actions and not is_empty_noncanonical_scoped_default(field):
+        if field in arguments and action not in scoped_actions:
             scoped_names = sorted(scoped_actions)
             if len(scoped_names) == 1:
                 return f"{field} is only valid for action='{scoped_names[0]}'"
@@ -2549,15 +2558,10 @@ def validate_operation_arguments(
             return "knowledge_query requires nonempty query of at most 2000 characters"
         if type(limit) is not int or not 1 <= limit <= 8:
             return "knowledge_query limit must be between 1 and 8"
-    if tool == "local_ai_repo" and action == "split_changes" and arguments.get("mode") == "delta":
-        if not isinstance(arguments.get("expected_revision"), str):
-            return "delta requires expected_revision from a prior summary"
-        if not isinstance(arguments.get("current_observed_change_set_id"), str):
-            return "delta requires current_observed_change_set_id from a completed summary"
     if tool == "local_ai_repo" and action == "split_changes":
-        mode = arguments.get("mode", "summary")
-        if mode not in SPLIT_CHANGE_MODES:
-            return f"mode must be one of {', '.join(SPLIT_CHANGE_MODES)} for action='split_changes'"
+        error = split_changes_argument_error(arguments)
+        if error:
+            return error
     if tool == "local_ai_repo" and action == "structural_search":
         revision = arguments.get("expected_revision")
         if revision is not None and (

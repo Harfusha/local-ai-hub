@@ -111,3 +111,29 @@ def test_runtime_start_rejects_legacy_fts_before_migration(tmp_path):
     with closing(sqlite3.connect(tmp_path / "preprocess.sqlite3")) as con:
         assert con.execute("SELECT path FROM source_fts WHERE source_fts MATCH 'needle'").fetchone() == ("kept.py",)
         assert con.execute("SELECT name FROM sqlite_master WHERE name='source_fts_migration'").fetchone() is None
+
+
+def test_runtime_fts_writer_rejects_legacy_layout_until_update_migration(tmp_path):
+    database = tmp_path / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
+
+    with closing(sqlite3.connect(database)) as con:
+        with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
+            preprocess_lexical.writable_fts_layout(con)
+
+
+def test_runtime_fts_reader_rejects_legacy_layout_until_update_migration(tmp_path):
+    database = tmp_path / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
+        con.execute("INSERT INTO source_fts VALUES('root','a.py','needle')")
+        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,needs_hash INTEGER)")
+        con.execute("INSERT INTO file_refs VALUES('root','a.py','hash',0)")
+        con.execute("CREATE TABLE source_index(root TEXT,path TEXT,content_hash TEXT,text TEXT)")
+        con.execute("INSERT INTO source_index VALUES('root','a.py','hash','needle')")
+
+    preprocessor = object.__new__(ProjectPreprocessor)
+    with closing(sqlite3.connect(database)) as con:
+        with pytest.raises(sqlite3.DatabaseError, match="update-time lexical-index migration"):
+            preprocessor._ranked_lexical_paths(con, "root", "needle", 8)

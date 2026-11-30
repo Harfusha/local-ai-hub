@@ -93,6 +93,49 @@ def test_repository_analysis_named_routes_preserve_service_arguments(
     assert handler.response[1]["success"] is True
 
 
+def test_split_changes_post_route_uses_canonical_field_and_rejects_retired_fields() -> None:
+    from local_ai_hub.http_post_repository_analysis import handle_post_repository_analysis
+
+    calls = []
+
+    def split_changes(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"success": True}
+
+    app = SimpleNamespace(services=SimpleNamespace(split_changes=split_changes))
+    responses = []
+
+    class Handler:
+        headers = {}
+
+        def _send(self, status, payload):
+            responses.append((status, payload))
+
+    handler = Handler()
+    route_id = "post_repo_split_changes_1"
+    assert select_post_handler((route_id,)) == "_handle_post_repository_analysis"
+    assert handle_post_repository_analysis(
+        handler, {"root": "R", "changed_paths": ["a.py"]}, (route_id,), app,
+    ) is True
+    assert calls == [(("R", ["a.py"]), {
+        "mode": "summary", "limit": 8, "offset": 0, "base": None, "head": "HEAD",
+        "task_id": "", "expected_revision": None,
+        "current_observed_change_set_id": None, "continuation_revision": None,
+        "continuation_token": None,
+    })]
+    assert responses[-1] == (200, {"success": True})
+
+    for retired_field in ("paths", "changed_files"):
+        responses.clear()
+        assert handle_post_repository_analysis(
+            handler, {"root": "R", retired_field: ["a.py"]}, (route_id,), app,
+        ) is True
+        assert responses[-1][0] == 400
+        assert responses[-1][1]["terminal"] is True
+        assert responses[-1][1]["retryable"] is False
+    assert len(calls) == 1
+
+
 _FIXTURE = Path(__file__).parent / "fixtures" / "http_post_route_inventory_t18.json"
 _INVENTORY = json.loads(_FIXTURE.read_text(encoding="utf-8"))
 _CROSSWALK_FIXTURE = Path(__file__).parent / "fixtures" / "http_post_api_coverage_route_crosswalk_t18.json"
@@ -179,7 +222,6 @@ _CURRENT_ADDED_ROUTES = {
  'post_coord_plan_validate_1': {'paths': ['/api/coord/plan_validate'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_archive_1': {'paths': ['/api/coord/plan_archive'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_board_view_1': {'paths': ['/api/coord/plan_board_view'], 'before': 'post_benchmark_run_1'},
- 'post_coord_plan_adopt_legacy_board_1': {'paths': ['/api/coord/plan_adopt_legacy_board'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_bind_task_1': {'paths': ['/api/coord/plan_bind_task'], 'before': 'post_benchmark_run_1'},
  'post_coord_plan_reconcile_steering_1': {'paths': ['/api/coord/plan_reconcile_steering'], 'before': 'post_benchmark_run_1'},
  'post_gpu_reservation_1': {'paths': ['/api/gpu-reservation'], 'before': 'post_delegate_repo_1'},

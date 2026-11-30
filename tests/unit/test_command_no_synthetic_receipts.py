@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from local_ai_hub import command_broker as commands
+from local_ai_hub import command_patch as commands
 from local_ai_hub.command_broker import CommandBroker
 
 
@@ -39,7 +39,7 @@ def _stub_patch_pipeline(monkeypatch: pytest.MonkeyPatch, broker: CommandBroker,
     monkeypatch.setattr(
         commands.subprocess,
         "run",
-        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stderr=b""),
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"", stderr=b""),
     )
     broker.run = lambda *_args, **_kwargs: dict(result)  # type: ignore[method-assign]
 

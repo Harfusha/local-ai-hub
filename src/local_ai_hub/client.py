@@ -1312,6 +1312,9 @@ class HubClient:
                 return True
             request_id = (payload or {}).get("request_id")
             return action == "submit" and bool(str(request_id or "").strip())
+        if path == "/api/repo/split_changes":
+            cursor = (payload or {}).get("continuation_token")
+            return isinstance(cursor, str) and bool(cursor)
         if path in {
             "/api/search",
             "/api/memory/get",
@@ -1326,6 +1329,7 @@ class HubClient:
             "/api/repo/generate_tests_for_diff",
             "/api/repo/cross_repo_contract",
             "/api/repo/hotspots",
+            "/api/git/status",
             "/api/git/diff",
             "/api/git/history_search",
             "/api/agent-state/context",
@@ -1749,16 +1753,11 @@ class HubClient:
                 "root": kwargs.get("root", ""),
             })
         if act.startswith("plan_"):
-            # The MCP host may append active-task path hints to every
-            # coordination call. They belong to task/repository context and
-            # are not part of the file-backed plan operation contract.
-            plan_arguments = dict(kwargs)
-            plan_arguments.pop("changed_paths", None)
-            error = validate_operation_arguments("local_ai_coord", act, plan_arguments)
+            error = validate_operation_arguments("local_ai_coord", act, kwargs)
             if error:
                 return {"success": False, "status_code": 400, "terminal": True,
                         "retryable": False, "error": error}
-            return self.post(f"/api/coord/{act}", plan_arguments)
+            return self.post(f"/api/coord/{act}", kwargs)
         return {"success": False, "error": f"unknown coord action '{action}'"}
 
 
@@ -1820,11 +1819,6 @@ class HubClient:
                             worktree_id: str = "") -> dict[str, Any]:
         return self.coord(action="plan_board_view", root=root, plan_id=plan_id,
                           query=query, worktree_id=worktree_id)
-
-    def adopt_legacy_board(self, plan_id: str, *, root: str, title: str = "",
-                           owner: str = "agent", idempotency_key: str = "") -> dict[str, Any]:
-        return self.coord(action="plan_adopt_legacy_board", root=root, plan_id=plan_id,
-                          title=title, owner=owner, idempotency_key=idempotency_key)
 
     def bind_plan_task(self, task_id: str, plan_id: str, plan_task_id: str, *, root: str,
                        expected_revision: str | None = None, session_id: str = "") -> dict[str, Any]:

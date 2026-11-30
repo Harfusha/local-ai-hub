@@ -5,7 +5,7 @@ import json
 from local_ai_hub.telemetry import TelemetryStore
 
 
-def test_dashboard_summary_uses_bounded_safe_diagnostics_from_sqlite(tmp_path):
+def test_telemetry_report_uses_bounded_safe_diagnostics_from_sqlite(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True)
     errors = [
         ("runtime", f"ordinary-{index}", RuntimeError(f"private prompt {index} /private/project/source.py"))
@@ -46,10 +46,10 @@ def test_dashboard_summary_uses_bounded_safe_diagnostics_from_sqlite(tmp_path):
         "PermissionError": "PermissionError: permission denied",
     }
     persisted_by_type = {error_type: safe_message for error_type, safe_message in persisted}
-    dashboard_by_type = {row["error_type"]: row["safe_message"] for row in summary["recent_errors"]}
+    summary_by_type = {row["error_type"]: row["safe_message"] for row in summary["recent_errors"]}
     for error_type, safe_message in expected.items():
         assert persisted_by_type[error_type] == safe_message
-        assert dashboard_by_type[error_type] == safe_message
+        assert summary_by_type[error_type] == safe_message
     assert len(summary["recent_errors"]) == 12
     assert report["error_fingerprints_page"]["total"] == len(errors)
     assert all(len(row["safe_message"]) <= 96 for row in summary["recent_errors"])

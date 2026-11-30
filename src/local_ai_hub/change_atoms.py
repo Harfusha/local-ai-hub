@@ -274,8 +274,10 @@ def inspect_change_atoms(
             except PatchBudgetExceeded:
                 unavailable.append({"path": path, "scope": scope, "reason": "patch_output_budget"})
                 continue
-            if not patch or len(patch) > _MAX_PATCH_BYTES or b"\nSubmodule " in patch or b"Subproject commit " in patch:
-                unavailable.append({"path": path, "scope": scope, "reason": "unsupported_or_large_patch"})
+            gitlink = b"\nSubmodule " in patch or b"Subproject commit " in patch
+            if not patch or len(patch) > _MAX_PATCH_BYTES or gitlink:
+                reason = "submodule_gitlink" if gitlink else "unsupported_or_large_patch"
+                unavailable.append({"path": path, "scope": scope, "reason": reason})
                 continue
             digest = hashlib.sha256(patch).hexdigest()
             atom_id = identity("patch-v1", root, path, scope, digest)

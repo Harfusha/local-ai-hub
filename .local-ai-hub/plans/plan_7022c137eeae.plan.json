@@ -29,12 +29,12 @@
         "Current-head CI and required validation pass",
         "PR #11 updated and merged through the standard workflow when all gates allow"
       ],
-      "blocker": null,
+      "blocker": "§20 external provider measurement is NOT VERIFIED; user prohibits all external API integration in Local AI Hub. Complete local and deterministic benchmarks; no user export is requested.",
       "clarifications": [],
       "depends_on": [],
       "description": "Audit and complete all GCI acceptance requirements, resolve verified findings, validate current PR head and integrate safely.",
       "kind": "code",
-      "next_action": "Current remote refs verified: PR #11 head and feature branch are 18378cd0; master is 8fa0dbf3, with local HEAD already containing the current PR head and no master-only commits. PR remains Draft. Current Actions run 46064588376 is failed: Windows integration has 10 error annotations and 680 additional failed reports, including many generated configs missing required schema_version=1 and a mock signature mismatch; Linux 3.11 integration was skipped. Desktop workflow 46064588393 succeeded. Fix all CI failure classes after implementation stabilizes. Continue §18–20 audit/performance/evaluation; full tests only after implementation is complete.",
+      "next_action": "State 15→16 update-only commit journal migration implemented; runtime rejects old schema without mutation. 31 state migration registry tests and 4 targeted journal/tree-check tests passed; five focused migration cases pass including unknown schema and orphan WAL/SHM rejection. Continue update-path verification, §9–15, §19, §21, accessibility, cross-platform and final validation. Run full suite only after implementation is complete. PR #11 remains Draft.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-git-change-intelligence-commit-orchestration.md",
@@ -52,6 +52,7 @@
         }
       ],
       "title": "Complete GCI requirements and PR #11 acceptance",
+      "work_phase": "implementation",
       "work_status": "in_progress"
     }
   },

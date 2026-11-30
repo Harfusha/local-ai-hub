@@ -234,8 +234,9 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
                                      git_call_observer=observe_git_call, **options)
 
     engine.split_changes = observe_engine
+    git("init")
     service = object.__new__(ServiceRepositoryMixin)
-    state_dir = root.parent / "hub-change-benchmark-state"
+    state_dir = root / ".git" / "hub-change-benchmark-state"
     state_dir.mkdir(parents=True, exist_ok=True)
     create_schema(state_dir / DATABASE_NAME)
     service.config = {"server": {"state_dir": str(state_dir)}}
@@ -310,7 +311,6 @@ def measure(root: Path, *, files: int = 12, lines: int = 120) -> dict[str, Any]:
         path.write_text("".join(f"component {index:02d} line {line:03d}: value {version:02d} synthetic payload\n"
                                 for line in range(lines)), encoding="utf-8")
 
-    git("init")
     cache = _Cache(root / ".git" / "hub-change-benchmark.sqlite3")
     engine._change_summary_cache = cache
     hooks.mkdir()

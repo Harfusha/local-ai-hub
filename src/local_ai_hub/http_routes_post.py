@@ -6,21 +6,6 @@ from uuid import uuid4
 from .http_server_proxy import services_module
 
 
-def split_change_paths_from_payload(payload: Any) -> list[str] | None:
-    if not isinstance(payload, dict):
-        raise ValueError("split_changes request must be an object")
-    retired_fields = sorted({"paths", "changed_files"}.intersection(payload))
-    if retired_fields:
-        raise ValueError(f"Unsupported split_changes field(s): {', '.join(retired_fields)}; use changed_paths")
-    changed_paths = payload.get("changed_paths")
-    if changed_paths is not None and (
-        not isinstance(changed_paths, list)
-        or any(not isinstance(path, str) or not path.strip() for path in changed_paths)
-    ):
-        raise ValueError("changed_paths must be a list of non-empty strings")
-    return changed_paths
-
-
 class HTTPPostRoutesMixin:
     def _handle_post_opencode_gateway(self, payload: Any) -> None:
         """Run OpenAI chat requests only through Hub policy and scheduler."""
@@ -1084,36 +1069,6 @@ class HTTPPostRoutesMixin:
                 self._send(200, result); return
             if 'post_task_automation_1' in post_route_ids:
                 self._handle_task_automation(payload); return
-            if 'post_repo_split_changes_1' in post_route_ids:
-                root = str(payload.get("root", "."))
-                try:
-                    paths = split_change_paths_from_payload(payload)
-                except ValueError as exc:
-                    self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
-                    return
-                def observe_changes(_payload, *, cancel_event=None):
-                    cancel_options = {"cancel_event": cancel_event} if cancel_event is not None else {}
-                    return services_module.APP.services.split_changes(
-                        root, paths, mode=payload.get("mode", "summary"),
-                        limit=payload.get("limit", 8), offset=payload.get("offset", 0),
-                        base=payload.get("base"), head=payload.get("head", "HEAD"), task_id=payload.get("task_id", ""),
-                        expected_revision=payload.get("expected_revision"),
-                        current_observed_change_set_id=payload.get("current_observed_change_set_id"),
-                        continuation_revision=payload.get("continuation_revision"),
-                        continuation_token=payload.get("continuation_token"), **cancel_options,
-                    )
-                connection = (
-                    getattr(self, "connection", None)
-                    if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1"
-                    else None
-                )
-                if connection is not None:
-                    result = services_module._invoke_cancellable_request(
-                        services_module._ACTIVE_DELEGATES, observe_changes, payload, connection=connection,
-                    )
-                else:
-                    result = observe_changes(payload)
-                self._send(200, result); return
             if 'post_repo_synthesize_rules_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 limit = int(payload.get("limit", 10))
@@ -1188,7 +1143,14 @@ class HTTPPostRoutesMixin:
             if 'post_repo_git_status_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 res = services_module.APP.repo_tools.git_status(root)
-                self._send(200 if res.get("success") else 400, res); return
+                status_code = res.get("status_code")
+                status = (
+                    status_code
+                    if isinstance(status_code, int) and not isinstance(status_code, bool)
+                    and 400 <= status_code <= 599
+                    else 200 if res.get("success") else 400
+                )
+                self._send(status, res); return
             if 'post_repo_revert_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 path_val = str(payload.get("path", ""))

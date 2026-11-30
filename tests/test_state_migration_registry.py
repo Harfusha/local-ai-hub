@@ -346,7 +346,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 15
+    assert CURRENT_STATE_VERSION == 16
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
@@ -365,6 +365,104 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
         assert [row[1] for row in con.execute("PRAGMA table_info(agent_memory_embeddings)")] == [
             "record_id", "embedding", "created_at", "embedding_space_id", "model_name", "dimension",
         ]
+
+
+def test_update_migrates_old_commit_journal_once_and_preserves_intents(tmp_path: Path):
+    import time
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    journal_path = state / "git-commit-journal.sqlite"
+    now = time.time()
+    with closing(sqlite3.connect(journal_path)) as con, con:
+        con.execute("""CREATE TABLE git_tree_checks_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
+            command_id TEXT NOT NULL, environment_id TEXT NOT NULL,
+            checks TEXT NOT NULL, digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+        )""")
+        con.execute("INSERT INTO git_tree_checks_v1 VALUES ('old-receipt','/repo',?,?,?,'[]',?,?,?)",
+                    ("a" * 40, "b" * 64, "c" * 64, "d" * 64, now, now + 60))
+        con.execute("""CREATE TABLE git_commit_intents_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, branch TEXT NOT NULL,
+            parent TEXT NOT NULL, tree TEXT NOT NULL, candidate TEXT NOT NULL,
+            state TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL
+        )""")
+        con.execute("INSERT INTO git_commit_intents_v1 VALUES ('intent','/repo','main','parent','tree','candidate','prepared',?,?)",
+                    (now, now))
+
+    result = run_state_migrations(state)
+
+    assert CURRENT_STATE_VERSION == 16
+    assert result["status"] == "migrated"
+    assert read_state_version(state) == 16
+    assert CommitJournal(state).current_tree_checks(
+        root="/repo", tree="a" * 40, command_id="b" * 64, environment_id="c" * 64
+    ) is None
+    with closing(sqlite3.connect(journal_path)) as con:
+        assert con.execute("SELECT id FROM git_commit_intents_v1").fetchall() == [("intent",)]
+        columns = {row[1] for row in con.execute("PRAGMA table_info(git_tree_checks_v1)")}
+        assert "attempt" in columns
+        assert con.execute("SELECT COUNT(*) FROM git_tree_checks_v1").fetchone() == (0,)
+
+
+def test_update_rejects_unknown_commit_journal_schema_without_mutation(tmp_path: Path):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    journal = state / "git-commit-journal.sqlite"
+    with closing(sqlite3.connect(journal)) as con, con:
+        con.execute("CREATE TABLE git_tree_checks_v1 (id TEXT PRIMARY KEY, unknown_data TEXT)")
+        con.execute("INSERT INTO git_tree_checks_v1 VALUES ('receipt', 'preserve')")
+    original = journal.read_bytes()
+
+    with pytest.raises(StateMigrationError, match="unsupported commit journal schema"):
+        run_state_migrations(state)
+
+    assert journal.read_bytes() == original
+    assert read_state_version(state) == 15
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm"])
+def test_update_rejects_orphaned_commit_journal_sidecars(tmp_path: Path, suffix: str):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    orphan = state / f"git-commit-journal.sqlite{suffix}"
+    orphan.write_bytes(b"orphaned journal data")
+
+    with pytest.raises(StateMigrationError):
+        run_state_migrations(state)
+
+    assert orphan.read_bytes() == b"orphaned journal data"
+    assert read_state_version(state) == 15
+
+
+def test_update_rejects_commit_journal_with_changed_column_contract(tmp_path: Path):
+    state = tmp_path / "state"
+    _state_with_v6_agent_schema(state)
+    run_state_migrations(state)
+    write_state_version(state, version=15)
+    journal = state / "git-commit-journal.sqlite"
+    with closing(sqlite3.connect(journal)) as db, db:
+        db.execute("""CREATE TABLE git_tree_checks_v1 (
+            id TEXT PRIMARY KEY, root TEXT NOT NULL, tree TEXT NOT NULL,
+            command_id TEXT NOT NULL, environment_id TEXT NOT NULL, checks INTEGER NOT NULL,
+            digest TEXT NOT NULL, observed REAL NOT NULL, expires REAL NOT NULL
+        )""")
+        db.execute("INSERT INTO git_tree_checks_v1 VALUES ('old','/repo','tree','cmd','env',42,'digest',1,2)")
+    original = journal.read_bytes()
+
+    with pytest.raises(StateMigrationError, match="unsupported commit journal schema"):
+        run_state_migrations(state)
+
+    assert journal.read_bytes() == original
+    assert read_state_version(state) == 15
 
 
 def test_v6_to_v7_migration_upgrades_exact_older_embedding_table(tmp_path: Path):
@@ -418,7 +516,7 @@ def test_unversioned_v5_state_is_recognized_and_migrated_through_registered_chai
     plan = inspect_state_migration_path(state)
     result = run_state_migrations(state)
 
-    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 9}
+    assert plan == {"status": "migratable", "version": 6, "backups": [], "migration_count": 10}
     assert result["status"] == "migrated"
     assert read_state_version(state) == CURRENT_STATE_VERSION
     assert not (state / "agent_board.sqlite").exists()

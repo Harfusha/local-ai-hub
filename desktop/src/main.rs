@@ -580,6 +580,11 @@ fn review_annotation_record(
     }
     Some(json!({"atom_ids": atom_ids, "actor": actor, "task_id": task_id, "status": status}))
 }
+fn invalidate_commit_preview_for_operation(preview_digest: &mut String, label: &str) {
+    if label == "Record local review declaration" {
+        preview_digest.clear();
+    }
+}
 fn worktree_paths(snapshot: &Value) -> Vec<String> {
     if snapshot["success"] != true {
         return Vec::new();
@@ -603,8 +608,8 @@ fn worktree_paths(snapshot: &Value) -> Vec<String> {
 mod change_sequence_tests {
     use super::{
         annotation_atom_catalog, build_verification_manifest, change_path_catalog, hunk_catalog,
-        is_cancellable_request, review_annotation_record, selected_stage_hunks,
-        verification_commands, wait_cancellable, worktree_paths,
+        invalidate_commit_preview_for_operation, is_cancellable_request, review_annotation_record,
+        selected_stage_hunks, verification_commands, wait_cancellable, worktree_paths,
     };
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
@@ -625,6 +630,17 @@ mod change_sequence_tests {
             &json!({"op": "change_transaction", "args": {"action": "sequence-apply"}})
         ));
         assert!(!is_cancellable_request(&json!({"op": "read"})));
+    }
+
+    #[test]
+    fn confirmed_review_declaration_invalidates_commit_preview() {
+        let mut digest = "a".repeat(64);
+        invalidate_commit_preview_for_operation(&mut digest, "Record local review declaration");
+        assert!(digest.is_empty());
+
+        let mut digest = "b".repeat(64);
+        invalidate_commit_preview_for_operation(&mut digest, "Stage preview");
+        assert_eq!(digest, "b".repeat(64));
     }
 
     #[test]
@@ -2580,6 +2596,10 @@ impl eframe::App for Desktop {
             if let Some(accepted) = decision {
                 if let Some(pending) = self.pending.take() {
                     if accepted {
+                        invalidate_commit_preview_for_operation(
+                            &mut self.change_preview_digest,
+                            &pending.label,
+                        );
                         self.submit(ctx, pending.label, pending.payload);
                     }
                 }

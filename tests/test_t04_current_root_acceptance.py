@@ -74,24 +74,9 @@ def test_resolve_imports_get_and_post_share_auto_default(live_api):
     assert calls == [(root, ["Thing"], "auto"), (root, ["Thing"], "auto")]
 
 
-def test_unsupported_chat_completions_rejects_valid_payload(live_api):
-    _app, client = live_api
-    result = client.post("/api/chat/completions", {"messages": [{"role": "user", "content": "hello"}]})
-    assert result["success"] is False
-    assert result["status_code"] == 404
-    assert "messages" not in result["error"]
-
-
-@pytest.mark.parametrize("messages", ["not-a-list", [], [{}] * 129])
-def test_unsupported_chat_completions_invalid_payloads_reach_404(live_api, messages):
-    _app, client = live_api
-    result = client.post("/api/chat/completions", {"messages": messages})
-    assert result["success"] is False
-    assert result["status_code"] == 404
-
-
-def test_unsupported_chat_completions_rejects_large_declared_body_before_reading(live_api):
-    _app, client = live_api
+def test_chat_completions_rejects_oversized_declared_body_before_reading(live_api):
+    app, client = live_api
+    app.config.setdefault("server", {})["max_request_body_bytes"] = 1024
     target = urlsplit(client.base_url)
     assert target.hostname is not None
     assert target.port is not None
@@ -100,10 +85,10 @@ def test_unsupported_chat_completions_rejects_large_declared_body_before_reading
     try:
         connection.putrequest("POST", "/api/chat/completions")
         connection.putheader("Content-Type", "application/json")
-        connection.putheader("Content-Length", "1000001")
+        connection.putheader("Content-Length", "1025")
         connection.endheaders()
         response = connection.getresponse()
-        assert response.status == 404
+        assert response.status == 413
         response.read()
     finally:
         connection.close()

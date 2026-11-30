@@ -225,19 +225,12 @@ def test_repair_loop_does_not_dispatch_local_diagnosis_for_arbitrary_interpreter
 
 def test_command_run_auto_fix_flag(temp_dir: Path, monkeypatch):
     broker = make_broker(temp_dir)
-    project = temp_dir / "project"
-    project.mkdir()
-    subprocess.run(["git", "init", "--quiet"], cwd=project, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=project, check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=project, check=True)
-    test_file = project / "test_app.py"
-    test_file.write_text(
-        "import unittest\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(10, 20)\n",
-        encoding="utf-8",
+    task_id = "task-auto-fix"
+    project = _make_registered_task_worktree(
+        temp_dir, broker, task_id,
+        {"test_app.py": "import unittest\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(10, 20)\n"},
     )
-
-    subprocess.run(["git", "add", "test_app.py"], cwd=project, check=True)
-    subprocess.run(["git", "commit", "--quiet", "-m", "initial"], cwd=project, check=True)
+    test_file = project / "test_app.py"
     cmd = f"{sys.executable} -B -m unittest test_app"
 
     def generator(cmd_str: str, cwd_path: str, fail_res: dict[str, Any]) -> dict[str, str]:
@@ -247,7 +240,7 @@ def test_command_run_auto_fix_flag(temp_dir: Path, monkeypatch):
 
     def execute(argv, cwd, timeout, *_args, **_kwargs):
         completed = subprocess.run(
-            argv[-1], cwd=cwd, shell=True, capture_output=True, text=True, timeout=timeout,
+            argv, cwd=cwd, shell=True, capture_output=True, text=True, timeout=timeout,
         )
         return {
             "success": completed.returncode == 0,
@@ -262,7 +255,7 @@ def test_command_run_auto_fix_flag(temp_dir: Path, monkeypatch):
     monkeypatch.setattr(broker, "_execute", execute)
 
     res = broker.run(
-        cmd, project, task_id="task-auto-fix", paths=["test_app.py"],
+        cmd, project, task_id=task_id, paths=["test_app.py"],
         auto_fix=True, fix_generator=generator,
     )
     assert res["success"] is True
@@ -282,8 +275,8 @@ def test_repair_loop_requires_write_set_before_running_command(temp_dir: Path, m
 
 def test_repair_loop_rejects_patch_outside_write_set_before_writing(temp_dir: Path, monkeypatch):
     broker = make_broker(temp_dir)
-    project = temp_dir / "project"
-    _init_test_repo(project, {"inside.py": "value = 0\n"})
+    task_id = "task-reject-outside-patch"
+    project = _make_registered_task_worktree(temp_dir, broker, task_id, {"inside.py": "value = 0\n"})
     outside = project / "outside.py"
     calls = 0
 
@@ -295,7 +288,7 @@ def test_repair_loop_rejects_patch_outside_write_set_before_writing(temp_dir: Pa
     monkeypatch.setattr(broker, "run", failed_run)
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     result = broker.repair_loop(
-        "python -m pytest", project, task_id="task-1",
+        "python -m pytest", project, task_id=task_id,
         paths=["inside.py"], fix_generator=lambda *_args: {"outside.py": "value = 1\n"},
     )
 
@@ -326,8 +319,8 @@ def test_repair_loop_does_not_delete_undeclared_bytecode_cache(temp_dir: Path, m
 
 def test_repair_loop_skips_retry_after_failed_mutating_command(temp_dir: Path, monkeypatch):
     broker = make_broker(temp_dir)
-    project = temp_dir / "project"
-    _init_test_repo(project, {"changed.py": "value = 0\n"})
+    task_id = "task-skip-failed-mutation"
+    project = _make_registered_task_worktree(temp_dir, broker, task_id, {"changed.py": "value = 0\n"})
     calls: list[str] = []
     generated: list[str] = []
 
@@ -342,7 +335,7 @@ def test_repair_loop_skips_retry_after_failed_mutating_command(temp_dir: Path, m
     monkeypatch.setattr(broker, "run", failed_run)
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     result = broker.repair_loop(
-        "git add changed.py", project, task_id="task-1",
+        "git add changed.py", project, task_id=task_id,
         paths=["changed.py"], fix_generator=generator,
     )
 
@@ -357,8 +350,8 @@ def test_repair_loop_skips_retry_after_failed_mutating_command(temp_dir: Path, m
 
 def test_repair_loop_skips_retry_after_outcome_unknown_mutation(temp_dir: Path, monkeypatch):
     broker = make_broker(temp_dir)
-    project = temp_dir / "project"
-    _init_test_repo(project, {"changed.py": "value = 0\n"})
+    task_id = "task-skip-unknown-mutation"
+    project = _make_registered_task_worktree(temp_dir, broker, task_id, {"changed.py": "value = 0\n"})
     calls: list[str] = []
     generated: list[str] = []
 
@@ -373,7 +366,7 @@ def test_repair_loop_skips_retry_after_outcome_unknown_mutation(temp_dir: Path, 
     monkeypatch.setattr(broker, "run", uncertain_run)
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     result = broker.repair_loop(
-        "git add changed.py", project, task_id="task-1",
+        "git add changed.py", project, task_id=task_id,
         paths=["changed.py"], fix_generator=generator,
     )
 

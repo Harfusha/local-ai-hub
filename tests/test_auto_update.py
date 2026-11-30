@@ -108,7 +108,7 @@ def test_dashboard_stale_release_is_persisted_without_installing(tmp_path, monke
 
 
 @pytest.mark.parametrize("publish_error", [False, True])
-def test_dashboard_attempt_covers_final_report(tmp_path, monkeypatch, publish_error):
+def test_update_attempt_covers_final_report(tmp_path, monkeypatch, publish_error):
     target = tmp_path / "install"
     target.mkdir()
     report = target / "auto-update-report.json"

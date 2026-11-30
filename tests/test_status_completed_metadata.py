@@ -15,7 +15,7 @@ def test_diagnostic_probe_timeouts_do_not_degrade_core_hub_health():
     assert not app_module._status_probe_affects_core_health("telemetry.summary", healthy=True)
 
 
-def test_metadata_refreshes_before_expiry_without_blocking_cached_dashboard():
+def test_metadata_refreshes_before_expiry_without_blocking_cached_status():
     lock, release, started = threading.Lock(), threading.Event(), threading.Event()
     key = app_module._status_probe_key("live", "window", "telemetry.summary")
     completed = threading.Event()

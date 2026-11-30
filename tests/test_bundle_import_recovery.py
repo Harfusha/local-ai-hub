@@ -37,9 +37,13 @@ class _CrashBeforeTransaction:
 
 def _app(config_dir: Path) -> tuple[LocalAIApp, Path]:
     config_dir.mkdir(parents=True, exist_ok=True)
+    from tools.state_migrations import run_state_migrations
+
+    state_dir = config_dir / "state"
+    run_state_migrations(state_dir)
     config_path = config_dir / "config.toml"
     config_path.write_text(
-        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{(config_dir / "state").as_posix()}"\n'
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nstate_dir = "{state_dir.as_posix()}"\n'
         "[preprocessing]\nenabled = false\nreject_temp_projects = false\n"
         "[agent_state]\nenabled = true\n",
         encoding="utf-8",
@@ -413,15 +417,14 @@ def test_agent_state_bundle_recovers_after_partial_memory_commit(tmp_path: Path,
 
 def test_invalid_pending_journal_fails_app_startup_closed(tmp_path: Path):
     config_dir = tmp_path / "target-app"
-    from local_ai_hub.state_lifecycle import write_state_version
-
-    write_state_version(config_dir / "state")
+    app, config_path = _app(config_dir)
+    app.close()
     journal_dir = config_dir / "state" / "bundle-imports"
     journal_dir.mkdir(parents=True)
     (journal_dir / "invalid.json").write_text('{"schema_version":1,"import_id":"bad"}', encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="bundle import recovery incomplete"):
-        _app(config_dir)
+        LocalAIApp(str(config_path))
 
 
 def test_startup_replays_bundle_imports_before_async_jobs(tmp_path: Path, monkeypatch):

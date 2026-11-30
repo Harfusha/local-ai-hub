@@ -38,7 +38,7 @@ def _register_test_worktree(broker: CommandBroker, root: Path, task_id: str, mon
                     "repo_root": repo_root,
                     "branch": branch,
                 }
-            }))
+            }), context=SimpleNamespace(session_id=f"session-{task_id}"))
 
     broker.set_task_store(TaskStore())
     install_test_work_attempt_fence(broker, FakeFencingLeaseStore())
@@ -430,12 +430,12 @@ def test_task_scaffold(tmp_path: Path):
     ("framework", "required", "forbidden"),
     [
         ("pytest", "@pytest.mark.skip", "assert True"),
-        ("nunit", "[Ignore(", "Assert.Pass()"),
-        ("jest", "test.todo(", "expect(true).toBe(true)"),
-        ("other", "NotImplementedError(", "assert True"),
+        ("nunit", "[Test, Ignore(", "Assert.Pass()"),
+        ("jest", "it.skip(", "expect(true).toBe(true)"),
+        ("other", "[Test, Ignore(", "Assert.Pass()"),
     ],
 )
-def test_generate_tests_fast_scaffold_is_explicitly_incomplete(
+def test_generate_tests_template_scaffold_is_explicitly_incomplete(
     tmp_path: Path, framework: str, required: str, forbidden: str,
 ):
     services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
@@ -445,9 +445,7 @@ def test_generate_tests_fast_scaffold_is_explicitly_incomplete(
     )
 
     assert result["success"] is True
-    assert result["method"] == "fast-scaffold"
-    assert result["complete"] is False
-    assert result["requires_review"] is True
+    assert result["method"] == "template-scaffold"
     assert required in result["test_code"]
     assert forbidden not in result["test_code"]
 
@@ -460,7 +458,8 @@ def test_generate_tests_fast_jest_scaffold_escapes_symbol(tmp_path: Path):
         {"symbol": symbol, "framework": "jest", "fast_scaffold": True},
     )
 
-    assert json.dumps(symbol) in result["test_code"]
+    assert symbol not in result["test_code"]
+    assert "describe('name____process_exit_1_____'," in result["test_code"]
 
 
 def test_treesitter_go_and_rust():

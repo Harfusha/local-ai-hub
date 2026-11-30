@@ -82,6 +82,7 @@ class DeterministicEditingMixin:
     def split_changes(
         self, root: str, changed_paths: list[str] | None = None, *,
         base: str | None = None, head: str = "HEAD",
+        path_scoped_inventory: bool = False,
         snapshot_session_start: Any | None = None,
         snapshot_session_path_limit: int | None = None,
         cancel_event: Any | None = None,
@@ -96,6 +97,7 @@ class DeterministicEditingMixin:
             hidden_run_kwargs_fn=hidden_run_kwargs,
             base=base,
             head=head,
+            path_scoped_inventory=path_scoped_inventory,
             git_runner=run_hidden,
             snapshot_session_start=snapshot_session_start,
             snapshot_session_path_limit=snapshot_session_path_limit,

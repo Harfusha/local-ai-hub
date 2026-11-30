@@ -14,6 +14,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id gci-commit-o
 | MCP tool | local_ai_task | confirmed | src/local_ai_hub/mcp_server.py | op-7a23fcfac359 |
 | MCP tool | local_ai_work | confirmed | src/local_ai_hub/mcp_server.py | op-03c0d96ee7cf |
 | HTTP GET | / | confirmed | src/local_ai_hub/http_api_get.py | op-800251923dac |
+| HTTP GET | /api/ | confirmed | src/local_ai_hub/http_api_get.py | op-1e6f8017b8c6 |
 | HTTP GET | /api/adoption | confirmed | src/local_ai_hub/http_api_get.py | op-d7a085a0f07e |
 | HTTP GET | /api/agent-state/ | confirmed | src/local_ai_hub/http_api_get.py | op-d736c2ec2b2e |
 | HTTP GET | /api/agent-state/blackboard | confirmed | src/local_ai_hub/http_api_get.py | op-66a4a6771935 |
@@ -79,8 +80,10 @@ Reproduce with `python tools/surface_inventory.py --check --task-id gci-commit-o
 | HTTP GET | /api/telemetry/timeline | confirmed | src/local_ai_hub/http_api_get.py | op-d7ed59a7d1a4 |
 | HTTP GET | /api/test_matrix | confirmed | src/local_ai_hub/http_api_get.py | op-7e21dfa39869 |
 | HTTP GET | /api/updates | confirmed | src/local_ai_hub/http_api_get.py | op-8550411fe905 |
+| HTTP GET | /export | confirmed | src/local_ai_hub/http_api_get.py | op-ebf1a71b82f7 |
 | HTTP GET | /favicon.ico | confirmed | src/local_ai_hub/http_api_get.py | op-85e915b2262e |
 | HTTP GET | /health | confirmed | src/local_ai_hub/http_api_get.py | op-fdaca5a0d036 |
+| HTTP GET | /metrics | confirmed | src/local_ai_hub/http_api_get.py | op-ffc460034a09 |
 | HTTP GET | /ready | confirmed | src/local_ai_hub/http_api_get.py | op-a5f57d02a8dd |
 | HTTP OPTIONS | /api/browser/ | conditional | tools/surface_inventory.py | op-e354e9379c82 |
 | HTTP OPTIONS | /api/vision/review | conditional | tools/surface_inventory.py | op-498bfb3d062d |
@@ -138,7 +141,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id gci-commit-o
 | HTTP POST | /api/context/pack | conditional | tools/surface_inventory.py | op-bc749f02b288 |
 | HTTP POST | /api/conversations/continue | confirmed | src/local_ai_hub/http_route_registry.py | op-39cb63957f93 |
 | HTTP POST | /api/coord/plan_ | confirmed | src/local_ai_hub/http_routes_post.py | op-0be3b71c9a73 |
-| HTTP POST | /api/coord/plan_adopt_legacy_board | confirmed | src/local_ai_hub/http_route_registry.py | op-45c9226f9570 |
 | HTTP POST | /api/coord/plan_archive | confirmed | src/local_ai_hub/http_route_registry.py | op-bb950955847d |
 | HTTP POST | /api/coord/plan_bind_task | confirmed | src/local_ai_hub/http_route_registry.py | op-592b47089a48 |
 | HTTP POST | /api/coord/plan_board_view | confirmed | src/local_ai_hub/http_route_registry.py | op-cc4751eaaedc |
@@ -315,7 +317,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id gci-commit-o
 | MCP action local_ai_coord | memory_record | confirmed | src/local_ai_hub/generator.py | op-90b617e52e5c |
 | MCP action local_ai_coord | negative_knowledge_find | confirmed | src/local_ai_hub/generator.py | op-d40ecfa5c1c9 |
 | MCP action local_ai_coord | negative_knowledge_record | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
-| MCP action local_ai_coord | plan_adopt_legacy_board | confirmed | src/local_ai_hub/generator.py | op-14bb9ab09b15 |
 | MCP action local_ai_coord | plan_archive | confirmed | src/local_ai_hub/generator.py | op-cab729821b3e |
 | MCP action local_ai_coord | plan_bind_task | confirmed | src/local_ai_hub/generator.py | op-f722d32ece3d |
 | MCP action local_ai_coord | plan_board_view | confirmed | src/local_ai_hub/generator.py | op-89489a592e6d |
@@ -490,7 +491,9 @@ Reproduce with `python tools/surface_inventory.py --check --task-id gci-commit-o
 | MCP action schema gap local_ai_coord | relation_traverse | confirmed | src/local_ai_hub/mcp_server.py | op-4788e51bcd53 |
 | MCP action schema gap local_ai_coord | task_adopt | confirmed | src/local_ai_hub/mcp_server.py | op-0d77dc6fe2ff |
 | MCP action schema gap local_ai_coord | update | confirmed | src/local_ai_hub/mcp_server.py | op-7895aef1d660 |
+| MCP action schema gap local_ai_repo | adaptive | confirmed | src/local_ai_hub/mcp_server.py | op-8a5e7e14dbba |
 | MCP action schema gap local_ai_repo | delegate | confirmed | src/local_ai_hub/mcp_server.py | op-f4fd3aad1a27 |
+| MCP action schema gap local_ai_repo | fast | confirmed | src/local_ai_hub/mcp_server.py | op-27c91cdf402d |
 | MCP action schema gap local_ai_repo | local_ai_repo | confirmed | src/local_ai_hub/mcp_server.py | op-4ba9ed44d182 |
 | MCP action schema gap local_ai_repo | review_diff | confirmed | src/local_ai_hub/mcp_server.py | op-cfb8fcdce2fc |
 | MCP action schema gap local_ai_repo | serena | confirmed | src/local_ai_hub/mcp_server.py | op-dcd134194c84 |
@@ -549,7 +552,6 @@ Reproduce with `python tools/surface_inventory.py --check --task-id gci-commit-o
 | HubClient method | validate_plan | confirmed | src/local_ai_hub/client.py | op-c97b42877aa6 |
 | HubClient method | archive_plan | confirmed | src/local_ai_hub/client.py | op-6d04ed7d5f3e |
 | HubClient method | get_plan_board_view | confirmed | src/local_ai_hub/client.py | op-800a3ce9f149 |
-| HubClient method | adopt_legacy_board | confirmed | src/local_ai_hub/client.py | op-5571ff121b64 |
 | HubClient method | bind_plan_task | confirmed | src/local_ai_hub/client.py | op-9b3b7aa206a0 |
 | HubClient method | reconcile_plan_steering | confirmed | src/local_ai_hub/client.py | op-92f52f234946 |
 | HubClient method | context_compile | confirmed | src/local_ai_hub/client.py | op-8d57b4edf360 |

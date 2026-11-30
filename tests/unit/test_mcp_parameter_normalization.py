@@ -19,6 +19,21 @@ def _use_active_operational_mode(monkeypatch):
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _state_dir: snapshot)
 
 
+def test_repo_split_changes_defaults_to_summary(monkeypatch, tmp_path):
+    captured = {}
+
+    def capture(action, root, query, diff, task, workspace, path, base, staged, dry_run, max_tokens, evidence, mode, *args, **kwargs):
+        captured["mode"] = mode
+        return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "_local_ai_repo_impl", capture)
+    _use_active_operational_mode(monkeypatch)
+
+    _call_tool("local_ai_repo", {"action": "split_changes", "root": str(tmp_path)})
+
+    assert captured["mode"] == "summary"
+
+
 def test_mcp_module_comes_from_current_checkout():
     expected = Path(__file__).resolve().parents[2] / "src" / "local_ai_hub" / "mcp_server.py"
     assert Path(mcp_server.__file__).resolve() == expected.resolve()

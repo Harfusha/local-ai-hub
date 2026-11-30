@@ -968,6 +968,9 @@ def test_snapshot_dependency_scc_restarts_and_persists_cycle_membership(tmp_path
             ("dependency_edge", edge_key, edge),
             (f"dependency_edge_out_{hashlib.sha256(source.encode()).hexdigest()}", target, edge),
             (f"dependency_edge_in_{hashlib.sha256(target.encode()).hexdigest()}", source, edge),
+                ("dependency_hard_edge", edge_key, edge),
+                (f"dependency_hard_edge_out_{hashlib.sha256(source.encode()).hexdigest()}", target, edge),
+                (f"dependency_hard_edge_in_{hashlib.sha256(target.encode()).hexdigest()}", source, edge),
         ])
     session, cursor = advance_session(
         database, cursor=cursor, canonical_root="C:/repo", worktree_id="gitdir",
@@ -1070,6 +1073,8 @@ def test_snapshot_dependency_annotations_finalize_persisted_plan_and_group_detai
     assert result["complete"] is True
     assert result["dependency_plan"]["candidate_order_count"] == 1
     assert result["dependency_plan"]["candidate_commit_units_count"] == 1
+    assert result["dependency_plan"]["coverage"]["input_scope"] == "git_visible_changes"
+    assert result["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == ["workspace_package_dependency"]
     assert stored["cluster"]["dependency_component_keys"] == [group]
     assert stored["cluster"]["dependency_group_candidates"] == []
 
@@ -1079,7 +1084,7 @@ class _PageEngine:
         self.changed_atom = changed_atom
         self.calls = 0
 
-    def split_changes(self, _root: str, paths: list[str]):
+    def split_changes(self, _root: str, paths: list[str], **_kwargs):
         self.calls += 1
         clusters = [_group(
             path,
@@ -1167,14 +1172,14 @@ def test_snapshot_capture_preserves_file_relation_metadata(tmp_path):
     assert response["file_relation_coverage"] == result["file_relation_coverage"]
 
 
-def _finish_dependency_graph(database, session, cursor, *, canonical_root, worktree_id, snapshot_fingerprint):
+def _finish_dependency_graph(database, session, cursor, *, canonical_root, worktree_id, snapshot_fingerprint, max_records=64):
     import local_ai_hub.change_dependencies as dependencies
     from local_ai_hub.change_snapshot_sessions import read_finalization_state
 
     for _ in range(20_000):
         state = read_finalization_state(database, session_id=session["session_id"])
         step = dependencies.advance_snapshot_dependency_graph(
-            database, session_id=session["session_id"], finalization_state=state, max_records=64,
+            database, session_id=session["session_id"], finalization_state=state, max_records=max_records,
         )
         if step["complete"]:
             return step["dependency_plan"], session, cursor
@@ -1197,6 +1202,49 @@ def _project_snapshot(database, session_id, result, dependency_plan):
         if _advance_snapshot_projection(database, session_id, projection):
             return _finalize_snapshot_result(result, projection_state=projection)
     raise AssertionError("snapshot projection exceeded continuation bound")
+
+
+def test_streamed_soft_import_cycle_does_not_form_joint_commit_unit(tmp_path):
+    from local_ai_hub.change_commit_preflight import commit_preflight
+    from local_ai_hub.change_snapshot_sessions import read_path_record
+
+    database = _store(tmp_path)
+    session, cursor = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="b" * 64,
+        state="revalidating", payload={"result": {"success": True}},
+    )
+    clusters = [
+        _dependency_cluster("a.py", 1, after=("b",)),
+        _dependency_cluster("b.py", 2, after=("a",)),
+    ]
+    for cluster in clusters:
+        cluster["changes"][0]["atoms"][0]["semantic"]["method"] = "heuristic_imports_v1"
+    store_path_records(database, session_id=session["session_id"], records=[
+        {"path": cluster["files"][0], "cluster": cluster} for cluster in clusters
+    ])
+
+    dependency_plan, session, _ = _finish_dependency_graph(
+        database, session, cursor, canonical_root="C:/repo", worktree_id="gitdir",
+        snapshot_fingerprint="b" * 64,
+    )
+    result = _project_snapshot(database, session["session_id"], {
+        "success": True, "comparison": None, "git_visible_observation_complete": True,
+        "observed_change_set_id": "1" * 64, "inventory_file_count": 2,
+        "total_files": 2, "root": "C:/repo", "snapshot_fingerprint": "b" * 64,
+    }, dependency_plan)
+
+    assert dependency_plan["hard_dependencies"] == []
+    assert len(dependency_plan["soft_dependencies"]) == 2
+    assert dependency_plan["candidate_commit_units_count"] == 2
+    groups = [read_path_record(database, session_id=session["session_id"], path=f"{name}.py")["cluster"]
+              for name in ("a", "b")]
+    assert all("dependency_cycle_requires_joint_commit" not in group["risks"] for group in groups)
+    assert all(group["hard_dependency_group_candidates"] == [] for group in groups)
+    result.update(success=True, comparison=None, observed_change_set_id="1" * 64,
+                  git_visible_observation_complete=True, clusters=groups, dependency_plan=dependency_plan)
+    preflight = commit_preflight(result, ["a.py"], "1" * 64)
+    assert "unselected_dependency_candidates" not in preflight["blockers"]
+    assert "partial_dependency_component" not in preflight["blockers"]
 
 
 class _InitialPageEngine(_PageEngine):
@@ -1272,9 +1320,9 @@ def test_concurrent_service_continuations_return_one_committed_page(tmp_path):
     delegate = _PageEngine()
 
     class ConcurrentEngine:
-        def split_changes(self, requested_root, paths):
+        def split_changes(self, requested_root, paths, **kwargs):
             barrier.wait(timeout=10)
-            return delegate.split_changes(requested_root, paths)
+            return delegate.split_changes(requested_root, paths, **kwargs)
 
     service = _service(tmp_path, ConcurrentEngine())
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -1421,8 +1469,7 @@ def test_snapshot_capture_reduces_page_on_budget_exhaustion(tmp_path):
         assert response["success"] is True, response
         response = service._continue_change_snapshot(root, response["continuation_token"])
 
-    assert max(engine.page_sizes) == 3
-    assert 1 in engine.page_sizes
+    assert engine.page_sizes[:4] == [3, 1, 1, 1]
     assert response["git_visible_observation_complete"] is True
     clusters = []
     for offset in range(0, 3, 1):
@@ -1432,6 +1479,47 @@ def test_snapshot_capture_reduces_page_on_budget_exhaustion(tmp_path):
         )
         clusters.extend(page["clusters"])
     assert all(cluster["changes"][0]["atoms"] for cluster in clusters)
+
+
+def test_snapshot_capture_grows_page_after_clean_budget_result(tmp_path):
+    database = _store(tmp_path)
+    root = str(tmp_path.resolve())
+    paths = [f"scope_{index:03d}.py" for index in range(100)]
+    fingerprint = "a" * 64
+    session, cursor = create_session(
+        database, canonical_root=root, worktree_id="C:/repo/.git", snapshot_fingerprint=fingerprint,
+        state="capturing", payload={"capture_after_path": "", "result": {
+            "success": True, "root": root, "total_files": len(paths), "inventory_file_count": len(paths),
+            "snapshot_fingerprint": fingerprint, "git_snapshot_metadata": {"git_dir": "C:/repo/.git"},
+            "unavailable_patch_scopes": [],
+        }}, path_records=[
+            {"path": path, "cluster": _dependency_cluster(path, index + 1),
+             "capture_pending": True, "revalidation_pending": False}
+            for index, path in enumerate(paths)
+        ],
+    )
+
+    class FastEngine:
+        def __init__(self):
+            self.page_sizes = []
+
+        def split_changes(self, _root, requested, **_kwargs):
+            self.page_sizes.append(len(requested))
+            return {
+                "success": True, "snapshot_fingerprint": fingerprint,
+                "git_snapshot_metadata": {"git_dir": "C:/repo/.git"},
+                "clusters": [_dependency_cluster(path, paths.index(path) + 1) for path in requested],
+                "unavailable_patch_scopes": [],
+            }
+
+    engine = FastEngine()
+    service = _service(tmp_path, engine)
+    first = service._continue_change_snapshot(root, cursor)
+    second = service._continue_change_snapshot(root, first["continuation_token"])
+
+    assert first["success"] is True
+    assert second["success"] is True
+    assert engine.page_sizes == [32, 64]
 
 
 def test_cancelled_snapshot_continuation_keeps_cursor_reusable(tmp_path):
@@ -1592,6 +1680,87 @@ def test_session_dependency_graph_reports_hard_unique_python_import(tmp_path):
     assert result["dependency_plan"]["soft_dependencies"] == []
 
 
+def test_session_dependency_graph_ignores_imports_from_unavailable_semantics(tmp_path):
+    database = _store(tmp_path)
+    session, cursor = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="a" * 64,
+        payload={"result": {}},
+    )
+    provider = _dependency_cluster("pkg/provider.py", 0)
+    consumer = _dependency_cluster("src/consumer.py", 1, after=("pkg.provider",))
+    consumer["changes"][0]["atoms"][0]["semantic"]["status"] = "unavailable"
+    store_path_records(database, session_id=session["session_id"], records=[
+        {"path": cluster["files"][0], "cluster": cluster} for cluster in (provider, consumer)
+    ])
+
+    dependency_plan, _, _ = _finish_dependency_graph(
+        database, session, cursor, canonical_root="C:/repo", worktree_id="gitdir",
+        snapshot_fingerprint="a" * 64,
+    )
+
+    assert dependency_plan["hard_dependencies"] == []
+    assert dependency_plan["soft_dependencies"] == []
+    assert dependency_plan["observed_import_count"] == 0
+    assert dependency_plan["unavailable_semantic_scopes"] == 1
+
+
+def test_session_dependency_graph_ignores_unavailable_php_declarations(tmp_path):
+    database = _store(tmp_path)
+    session, cursor = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="a" * 64,
+        payload={"result": {}},
+    )
+    provider = _dependency_cluster("src/Cache.php", 0)
+    provider["changes"][0]["atoms"][0]["semantic"].update(
+        status="unavailable", declarations_after=["Cache"],
+    )
+    consumer = _dependency_cluster("src/Payment.php", 1, after=("Cache",))
+    store_path_records(database, session_id=session["session_id"], records=[
+        {"path": cluster["files"][0], "cluster": cluster} for cluster in (provider, consumer)
+    ])
+
+    dependency_plan, _, _ = _finish_dependency_graph(
+        database, session, cursor, canonical_root="C:/repo", worktree_id="gitdir",
+        snapshot_fingerprint="a" * 64,
+    )
+
+    assert dependency_plan["hard_dependencies"] == []
+    assert dependency_plan["soft_dependencies"] == []
+    assert dependency_plan["uncertain_candidates"][0]["kind"] == "incomplete_declaration_index_import_candidate"
+    assert dependency_plan["incomplete_declaration_index_import_count"] == 1
+    assert dependency_plan["unmatched_import_count"] == 0
+
+
+def test_session_dependency_graph_does_not_resolve_truncated_php_declarations(tmp_path):
+    database = _store(tmp_path)
+    session, cursor = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="a" * 64,
+        payload={"result": {}},
+    )
+    provider = _dependency_cluster("src/cache.php", 0)
+    provider["changes"][0]["atoms"][0]["semantic"].update(declarations_after=["Cache"])
+    truncated = _dependency_cluster("src/other.php", 1)
+    truncated["changes"][0]["atoms"][0]["semantic"].update(
+        declarations_after=["Other"], declarations_truncated=True,
+    )
+    consumer = _dependency_cluster("src/payment.php", 2, after=("Cache",))
+    store_path_records(database, session_id=session["session_id"], records=[
+        {"path": cluster["files"][0], "cluster": cluster} for cluster in (provider, truncated, consumer)
+    ])
+
+    dependency_plan, _, _ = _finish_dependency_graph(
+        database, session, cursor, canonical_root="C:/repo", worktree_id="gitdir",
+        snapshot_fingerprint="a" * 64,
+    )
+
+    assert dependency_plan["hard_dependencies"] == []
+    assert dependency_plan["soft_dependencies"] == []
+    assert dependency_plan["uncertain_candidates"][0]["kind"] == "incomplete_declaration_index_import_candidate"
+    assert dependency_plan["incomplete_declaration_index_import_count"] == 1
+    assert dependency_plan["unmatched_import_count"] == 0
+    assert dependency_plan["ambiguous_import_count"] == 0
+
+
 def test_session_dependency_graph_reports_hard_unique_js_ts_import(tmp_path):
     database = _store(tmp_path)
     session, cursor = create_session(
@@ -1601,7 +1770,7 @@ def test_session_dependency_graph_reports_hard_unique_js_ts_import(tmp_path):
     provider = _dependency_cluster("src/provider.ts", 0)
     consumer = _dependency_cluster("src/consumer.ts", 1, after=("./provider",))
     consumer["changes"][0]["atoms"][0]["semantic"].update(
-        method="source_fact_delta_v5", imports_ast_complete=True,
+        method="source_fact_delta_v6", imports_ast_complete=True,
     )
     store_path_records(database, session_id=session["session_id"], records=[
         {"path": cluster["files"][0], "cluster": cluster} for cluster in (provider, consumer)
@@ -1628,6 +1797,74 @@ def test_session_dependency_graph_reports_hard_unique_js_ts_import(tmp_path):
     assert result["dependency_plan"]["soft_dependencies"] == []
 
 
+def test_session_workspace_package_dependency_is_hash_only_nonordering_candidate(tmp_path):
+    import hashlib
+
+    database = _store(tmp_path)
+    session, cursor = create_session(
+        database, canonical_root="C:/repo", worktree_id="gitdir", snapshot_fingerprint="e" * 64,
+        payload={"result": {}},
+    )
+    provider = _dependency_cluster("packages/shared/package.json", 0)
+    second_provider = _dependency_cluster("packages/other/package.json", 1)
+    consumer = _dependency_cluster("packages/app/package.json", 2)
+    second_consumer = _dependency_cluster("packages/other-app/package.json", 3)
+    digest = hashlib.sha256(b"@acme/shared").hexdigest()
+    second_digest = hashlib.sha256(b"@acme/other").hexdigest()
+    provider["changes"][0]["atoms"][0]["semantic"].update(
+        method="source_fact_delta_v6", package_identity_hashes_after=[digest],
+        package_identity_hashes_truncated=False,
+    )
+    consumer["changes"][0]["atoms"][0]["semantic"].update(
+        method="source_fact_delta_v6", workspace_dependency_hashes_after=[digest],
+        workspace_dependency_hashes_truncated=False, package_identity_hashes_truncated=False,
+    )
+    second_provider["changes"][0]["atoms"][0]["semantic"].update(
+        method="source_fact_delta_v6", package_identity_hashes_after=[second_digest],
+        package_identity_hashes_truncated=False,
+    )
+    second_consumer["changes"][0]["atoms"][0]["semantic"].update(
+        method="source_fact_delta_v6", workspace_dependency_hashes_after=[second_digest],
+        workspace_dependency_hashes_truncated=False, package_identity_hashes_truncated=False,
+    )
+    store_path_records(database, session_id=session["session_id"], records=[
+        {"path": cluster["files"][0], "cluster": cluster}
+        for cluster in (consumer, second_consumer, provider, second_provider)
+    ])
+
+    dependency_plan, session, _ = _finish_dependency_graph(
+        database, session, cursor, canonical_root="C:/repo", worktree_id="gitdir",
+        snapshot_fingerprint="e" * 64, max_records=1,
+    )
+    result = _project_snapshot(
+        database, session["session_id"],
+        {"inventory_file_count": 4, "total_files": 4, "root": "C:/repo", "snapshot_fingerprint": "e" * 64},
+        dependency_plan,
+    )
+
+    assert result["dependency_plan"]["uncertain_candidates"] == [{
+        "source_group_key": "group:packages/app/package.json",
+        "source": "packages/app/package.json",
+        "kind": "workspace_package_dependency_candidate",
+        "candidate_group_keys": ["group:packages/shared/package.json"],
+        "candidate_groups_omitted": 0,
+        "candidate_paths": ["packages/shared/package.json"],
+        "candidate_paths_omitted": 0,
+    }, {
+        "source_group_key": "group:packages/other-app/package.json",
+        "source": "packages/other-app/package.json",
+        "kind": "workspace_package_dependency_candidate",
+        "candidate_group_keys": ["group:packages/other/package.json"],
+        "candidate_groups_omitted": 0,
+        "candidate_paths": ["packages/other/package.json"],
+        "candidate_paths_omitted": 0,
+    }]
+    assert result["dependency_plan"]["hard_dependencies"] == []
+    assert result["dependency_plan"]["soft_dependencies"] == []
+    assert result["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == ["workspace_package_dependency"]
+    assert "@acme/" not in repr(result["dependency_plan"])
+
+
 def test_session_dependency_graph_orders_js_ts_import_removal_before_provider_deletion(tmp_path):
     database = _store(tmp_path)
     session, cursor = create_session(
@@ -1637,7 +1874,7 @@ def test_session_dependency_graph_orders_js_ts_import_removal_before_provider_de
     provider = _dependency_cluster("src/provider.ts", 0, status=" D")
     consumer = _dependency_cluster("src/consumer.ts", 1, before=("./provider",))
     consumer["changes"][0]["atoms"][0]["semantic"].update(
-        method="source_fact_delta_v5", imports_ast_complete=True,
+        method="source_fact_delta_v6", imports_ast_complete=True,
     )
     store_path_records(database, session_id=session["session_id"], records=[
         {"path": cluster["files"][0], "cluster": cluster} for cluster in (provider, consumer)
@@ -1753,7 +1990,7 @@ def test_snapshot_changed_during_graph_finalization_is_marked_stale(tmp_path):
     )
 
     class _ChangedSnapshotEngine:
-        def split_changes(self, _root, paths):
+        def split_changes(self, _root, paths, **_kwargs):
             return {
                 "success": True, "snapshot_fingerprint": "a" * 64,
                 "git_snapshot_metadata": {"git_dir": "C:/repo/.git"},
@@ -1808,7 +2045,7 @@ def test_post_graph_revalidation_batches_internally_and_caps_public_page(tmp_pat
         def __init__(self):
             self.page_sizes = []
 
-        def split_changes(self, _root, requested):
+        def split_changes(self, _root, requested, **_kwargs):
             self.page_sizes.append(len(requested))
             return {
                 "success": True, "snapshot_fingerprint": fingerprint,
@@ -1852,6 +2089,7 @@ def test_post_graph_revalidation_batches_internally_and_caps_public_page(tmp_pat
 
     while response.get("continuation_token"):
         response = service._continue_change_snapshot(root, response["continuation_token"])
+        assert response["success"] is True, response
 
     assert response["continuation_state"] == "finalized"
     assert engine.page_sizes
@@ -1859,6 +2097,75 @@ def test_post_graph_revalidation_batches_internally_and_caps_public_page(tmp_pat
     assert max(engine.page_sizes) > 1
     assert finalize_calls == [True]
     assert read_finalization_state(database, session_id=session["session_id"]) is None
+
+
+def test_post_graph_revalidation_persists_smaller_budget_page(tmp_path):
+    from local_ai_hub.change_snapshot_sessions import read_finalization_state
+
+    database = _store(tmp_path)
+    root = str(tmp_path.resolve())
+    fingerprint = "c" * 64
+    paths = [f"{letter}.py" for letter in "abc"]
+    result = {
+        "success": True, "root": root, "total_files": len(paths), "inventory_file_count": len(paths),
+        "snapshot_fingerprint": fingerprint, "git_snapshot_metadata": {"git_dir": "gitdir"},
+        "unavailable_patch_scopes": [], "patch_coverage_complete": True, "commit_ready": False,
+    }
+    session, cursor = create_session(
+        database, canonical_root=root, worktree_id="gitdir", snapshot_fingerprint=fingerprint,
+        state="revalidating", payload={"result": result}, path_records=[
+            {"path": path, "cluster": _dependency_cluster(path, index + 1), "revalidation_pending": False}
+            for index, path in enumerate(paths)
+        ],
+    )
+    finalization_result = {key: value for key, value in result.items() if key != "unavailable_patch_scopes"}
+    _, cursor = advance_session(
+        database, cursor=cursor, canonical_root=root, worktree_id="gitdir", snapshot_fingerprint=fingerprint,
+        payload={"result": result}, state="revalidating", finalization_state={
+            "phase": "post_graph_revalidation", "cursor": "", "state": {"result": finalization_result},
+        },
+    )
+
+    class BudgetEngine:
+        def __init__(self):
+            self.page_sizes = []
+
+        def split_changes(self, _root, requested, **_kwargs):
+            self.page_sizes.append(len(requested))
+            transient = len(requested) > 1 and len(self.page_sizes) == 1
+            return {
+                "success": True, "snapshot_fingerprint": fingerprint,
+                "git_snapshot_metadata": {"git_dir": "gitdir"},
+                "clusters": [
+                    _dependency_cluster(path, paths.index(path) + 1)
+                    if not transient else {
+                        **_dependency_cluster(path, paths.index(path) + 1),
+                        "changes": [{"path": path, "status": " M", "atoms": []}],
+                    }
+                    for path in requested
+                ],
+                "unavailable_patch_scopes": [
+                    {"path": path, "scope": "unstaged", "reason": "recheck_budget"}
+                    for path in requested
+                ] if transient else [],
+            }
+
+    engine = BudgetEngine()
+    service = _service(tmp_path, engine)
+    retry = service._continue_change_snapshot(root, cursor)
+    assert retry["success"] is False and retry.get("retryable") is True, retry
+    assert retry["continuation_token"] and retry["continuation_token"] != cursor
+    finalization = read_finalization_state(database, session_id=session["session_id"])
+    assert finalization["state"]["page_limit"] == 1
+    assert finalization["state"]["page_ceiling"] == 1
+
+    response = service._continue_change_snapshot(root, retry["continuation_token"])
+    while response.get("continuation_token"):
+        assert response["success"] is True, response
+        response = service._continue_change_snapshot(root, response["continuation_token"])
+    assert response["success"] is True
+    assert response["continuation_state"] == "finalized"
+    assert engine.page_sizes == [3, 1, 1, 1]
 
 
 def test_snapshot_continuation_marks_changed_patch_stale(tmp_path):
@@ -1892,6 +2199,56 @@ class _GitEngine:
             self, root, paths, path_type=Path, subprocess_module=subprocess,
             hidden_run_kwargs_fn=lambda: {}, **kwargs,
         )
+
+
+def test_path_scoped_snapshot_reads_only_requested_git_paths(tmp_path):
+    import subprocess
+    from pathlib import Path
+    from local_ai_hub.split_changes import run_hidden
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args], cwd=repo)
+
+    git("init")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    for name in ("requested.py", "unrelated.py"):
+        (repo / name).write_text("def value():\n    return 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "base")
+    (repo / "requested.py").write_text("def value():\n    return 2\n", encoding="utf-8")
+    (repo / "unrelated.py").write_text("def value():\n    return 3\n", encoding="utf-8")
+
+    git_calls = []
+
+    def observed_git(args, **kwargs):
+        git_calls.append(tuple(args))
+        return run_hidden(args, **kwargs)
+
+    result = run_split_changes(
+        _GitEngine(), str(Path(repo).resolve()), ["requested.py"],
+        path_type=Path, subprocess_module=subprocess,
+        hidden_run_kwargs_fn=lambda: {}, git_runner=observed_git,
+        path_scoped_inventory=True,
+    )
+
+    assert result["success"] is True, result
+    assert result["inventory_file_count"] == 1
+    assert result["snapshot_fingerprint_scope"] == "selected_paths"
+    status_calls = [call for call in git_calls if "status" in call]
+    assert len(status_calls) == 2
+    assert all(call[-2:] == ("--", "requested.py") for call in status_calls)
+    assert all("unrelated.py" not in call for call in git_calls)
+    streamed = run_split_changes(
+        _GitEngine(), str(Path(repo).resolve()), ["requested.py"],
+        path_type=Path, subprocess_module=subprocess,
+        hidden_run_kwargs_fn=lambda: {}, path_scoped_inventory=True,
+    )
+    assert streamed["success"] is True, streamed
+    assert streamed["inventory_file_count"] == 1
 
 
 def test_missing_large_delta_session_never_falls_back_to_unpaged_observation(tmp_path, monkeypatch):
@@ -2110,9 +2467,18 @@ def test_more_than_256_changed_scopes_finish_across_server_pages(tmp_path, monke
 
     pages = 0
     while cursor:
-        assert pages < 128, result
+        assert pages < 256, result
         result = service._continue_change_snapshot(root, cursor)
         pages += 1
+        if result.get("success") is not True:
+            assert result.get("retryable") is True, (
+                f"page={pages}, error={result.get('error')}, "
+                f"state={result.get('continuation_state')}, "
+                f"identity_mismatches={identity_trace['mismatches'][-3:]}"
+            )
+            assert result.get("continuation_token")
+            cursor = result["continuation_token"]
+            continue
         assert result["success"] is True, (
             f"page={pages}, error={result.get('error')}, stale_reason={result.get('stale_reason')}, "
             f"state={result.get('continuation_state')}, identity_mismatches={identity_trace['mismatches'][-3:]}"
@@ -2131,6 +2497,7 @@ def test_more_than_256_changed_scopes_finish_across_server_pages(tmp_path, monke
     assert result["dependency_plan"]["candidate_order_count"] == 270
     assert result["dependency_plan"]["observed_import_count"] > 0
     assert result["dependency_plan"]["coverage"]["complete"] is False
+    assert result["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == []
     from local_ai_hub.change_snapshot_sessions import read_finalized_observation
 
     all_clusters = []

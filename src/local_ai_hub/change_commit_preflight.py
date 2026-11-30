@@ -30,6 +30,9 @@ def commit_preflight(result: dict[str, Any], paths: list[str] | None, expected: 
     error = revision_error(result, expected)
     if error:
         return {"success": False, "error": error, "commit_ready": False}
+    dependency_plan = result.get("dependency_plan")
+    if not isinstance(dependency_plan, dict) or dependency_plan.get("method") != "observed_import_edges_v4":
+        return {"success": False, "error": "Refresh the change plan for the current dependency graph contract", "commit_ready": False}
     if (
         not isinstance(paths, list) or not 1 <= len(paths) <= _MAX_SELECTION
         or any(not isinstance(path, str) or not path for path in paths)
@@ -83,6 +86,8 @@ def commit_preflight(result: dict[str, Any], paths: list[str] | None, expected: 
         group for group in result.get("clusters", [])
         if selection.intersection(group.get("files", []))
     ]
+    if any("hard_dependency_group_candidates" not in group for group in selected_groups):
+        blockers.append("missing_hard_dependency_context")
     cut_groups = [
         group["group_key"] for group in selected_groups
         if not set(group["files"]) <= selection
@@ -91,11 +96,15 @@ def commit_preflight(result: dict[str, Any], paths: list[str] | None, expected: 
         blockers.append("partial_proposed_group")
     group_keys = {group["group_key"] for group in selected_groups}
     pending_dependencies = sorted({
-        key for group in selected_groups for key in group.get("dependency_group_candidates", [])
+        key for group in selected_groups for key in group.get("hard_dependency_group_candidates", [])
         if key not in group_keys
     })
     if pending_dependencies:
         blockers.append("unselected_dependency_candidates")
+    if any(group.get("hard_dependency_group_candidates_omitted", 0) != 0 for group in selected_groups):
+        blockers.append("incomplete_hard_dependency_context")
+    if any(group.get("dependency_component_keys_omitted", 0) != 0 for group in selected_groups):
+        blockers.append("incomplete_hard_dependency_context")
     if any("dependency_cycle_or_blocked" in group.get("risks", []) for group in selected_groups):
         blockers.append("dependency_cycle_or_blocked")
     if any(not set(group.get("dependency_component_keys", [])) <= group_keys for group in selected_groups):

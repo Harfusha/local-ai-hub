@@ -616,14 +616,6 @@ def _local_ai_repo_impl(
     if action == "split_changes":
         view = mode
         page_limit = limit if explicit_limit else 8
-        if view not in {"summary", "details", "semantic", "preflight", "pr", "release", "artifact", "delta"}:
-            return services_module.contract_error("invalid split_changes mode")
-        if view == "delta" and current_observed_change_set_id is None:
-            return services_module.contract_error("delta requires current_observed_change_set_id from a completed summary")
-        if continuation_token is not None and (view != "summary" or changed_paths):
-            return services_module.contract_error("continuation_token requires an unscoped summary request")
-        if type(page_limit) is not int or not 1 <= page_limit <= 8 or type(offset) is not int or not 0 <= offset <= 100000:
-            return services_module.contract_error("split_changes limit must be 1 through 8 and offset 0 through 100000")
         return services_module._compact(services_module.CLIENT.post("/api/repo/split_changes", {
             "root": root, "changed_paths": changed_paths,
             "mode": view, "limit": page_limit, "offset": offset,

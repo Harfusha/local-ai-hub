@@ -28,10 +28,14 @@ def project_change_plan(
             "verification_status", "risks", "line_totals", "semantic_change_counts",
             "semantic_observed_scopes", "observed_hunk_count", "task_candidates", "task_candidates_omitted", "local_ledger",
             "watcher_candidate_paths", "broker_transition_candidate_paths",
+            "hard_dependency_group_candidates", "hard_dependency_group_candidates_omitted",
         ) if k in group}
         dependencies = group.get("dependency_group_candidates", [])
         item["dependency_group_candidates"] = dependencies[:8]
         item["dependency_groups_omitted"] = int(group.get("dependency_group_candidates_omitted", 0)) + max(0, len(dependencies) - 8)
+        hard_dependencies = group.get("hard_dependency_group_candidates", [])
+        item["hard_dependency_group_candidates"] = hard_dependencies[:8]
+        item["hard_dependency_group_candidates_omitted"] = int(group.get("hard_dependency_group_candidates_omitted", 0)) + max(0, len(hard_dependencies) - 8)
         component = group.get("dependency_component_keys", [])
         item["dependency_component_keys"] = component[:8]
         item["dependency_component_keys_omitted"] = int(group.get("dependency_component_keys_omitted", 0)) + max(0, len(component) - 8)

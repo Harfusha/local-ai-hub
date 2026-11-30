@@ -103,6 +103,4 @@ def build_runtime_asset_manifest() -> dict[str, Any]:
         raise ValueError("Invalid fp4_model_support.json data")
     manifest["data"]["fp4_model_support.json"] = len(fp4_data)
 
-    # Legacy manifest key is retained empty for external consumers.
-
     return manifest

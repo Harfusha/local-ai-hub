@@ -27,7 +27,7 @@ def test_telemetry_report_route_returns_first_next_and_last_error_pages(
         responses = []
 
         class Handler(http_server.Handler):
-            headers = {"X-LocalAI-Client": "dashboard"}
+            headers = {"X-LocalAI-Client": "desktop"}
 
             def _require_authorized(self):
                 return True

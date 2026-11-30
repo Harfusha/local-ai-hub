@@ -299,8 +299,7 @@ def rebuild_agent_state_projection(
             )
             counts["incidents"] += 1
 
-        # Track only records written by this Git projection; runtime rows are
-        # retained until the explicit legacy publication workflow migrates them.
+        # Track only records written by this Git projection; canonical TaskStore rows stay untouched.
         task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks}
         memory_ids = {str(row.get("payload", {}).get("record_id")) for row in memory_records}
         incident_ids = {str(row.get("payload", {}).get("incident_id")) for row in incidents}

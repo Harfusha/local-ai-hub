@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 from unittest.mock import MagicMock
@@ -39,18 +40,54 @@ def _fixture(root):
     _git(root, "commit", "-m", "base")
     (root / "a").write_text("new")
     (root / "b").write_text("unrelated")
+    return _stage_mocks(root)
+
+
+def _stage_mocks(root):
     engine = MagicMock()
     engine.split_changes.return_value = {
         "success": True, "observed_change_set_id": "a" * 64, "git_visible_observation_complete": True,
         "comparison": None, "git_snapshot_metadata": {"head": _git(root, "rev-parse", "HEAD")},
-        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": " M"}]},
-                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M"}]}],
+        "dependency_plan": {"method": "observed_import_edges_v4", "coverage": {
+            "complete": False, "input_scope": "git_visible_changes", "observed_edge_classes": [],
+            "candidate_only_edge_classes": [], "unmodeled_edge_classes": [],
+        }},
+        "clusters": [
+            {"group_key": "a", "files": ["a"], "hard_dependency_group_candidates": [],
+             "dependency_component_keys": ["a"], "changes": [{"path": "a", "status": " M"}]},
+            {"group_key": "b", "files": ["b"], "hard_dependency_group_candidates": [],
+             "dependency_component_keys": ["b"], "changes": [{"path": "b", "status": " M"}]},
+        ],
     }
     leases = MagicMock()
     leases.claim.return_value = {"success": True, "lease_id": "lease"}
     leases.renew.return_value = {"success": True}
     leases.release.return_value = {"success": True}
     return engine, leases
+
+
+def _crash_stage_publication(root, expected_tree, boundary):
+    import os
+
+    from local_ai_hub import change_stage_execution
+
+    original_replace = os.replace
+    index = Path(root) / ".git" / "index"
+
+    def stop_at_replace(source, destination):
+        if Path(destination) == index:
+            if boundary == "after_replace":
+                original_replace(source, destination)
+                os._exit(73)
+            os._exit(74)
+        original_replace(source, destination)
+
+    change_stage_execution.os.replace = stop_at_replace
+    engine, leases = _stage_mocks(Path(root))
+    stage_selection(
+        {}, engine, leases, root=str(Path(root).resolve()), paths=["a"],
+        expected_revision="a" * 64, expected_tree=expected_tree, apply=True,
+    )
 
 
 def test_preview_and_apply_exact_stage(tmp_path):
@@ -102,8 +139,46 @@ def test_stage_refuses_filters_and_external_lock(tmp_path):
     (tmp_path / ".gitattributes").unlink()
     lock = tmp_path / ".git" / "index.lock"
     lock.write_text("foreign")
-    assert not stage_selection({}, engine, leases, **kwargs)["success"]
+    blocked = stage_selection({}, engine, leases, **kwargs)
+    assert not blocked["success"]
+    assert "index.lock" in blocked["error"]
+    assert "verify no Git process" in blocked["error"]
+    assert "GCI will not remove it" in blocked["error"]
     assert lock.read_text() == "foreign"
+
+
+@pytest.mark.parametrize(("boundary", "exit_code"), [("before_replace", 74), ("after_replace", 73)])
+def test_stage_apply_process_crash_is_atomic(tmp_path, boundary, exit_code):
+    import multiprocessing
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    engine, leases = _fixture(repo)
+    preview = stage_selection(
+        {}, engine, leases, root=str(repo.resolve()), paths=["a"], expected_revision="a" * 64,
+    )
+    assert preview["success"] is True, preview
+    index = repo / ".git" / "index"
+    original_index = index.read_bytes()
+    process = multiprocessing.get_context("spawn").Process(
+        target=_crash_stage_publication,
+        args=(str(repo.resolve()), preview["prospective_tree_oid"], boundary),
+    )
+    process.start()
+    process.join(timeout=30)
+    if process.is_alive():
+        process.terminate()
+        process.join()
+    assert process.exitcode == exit_code
+    lock = repo / ".git" / "index.lock"
+    if boundary == "before_replace":
+        assert lock.is_file()
+        assert index.read_bytes() == original_index
+    else:
+        assert not lock.exists()
+        assert index.read_bytes() != original_index
+        assert _git(repo, "show", ":a") == "new"
+        assert _git(repo, "show", ":b") == "old"
 
 
 def test_partial_hunks_preserve_unselected_lines(tmp_path):
@@ -126,6 +201,32 @@ def test_partial_hunks_preserve_unselected_lines(tmp_path):
     assert mode == "100644"
 
 
+def test_partial_hunks_support_zero_line_insertions_and_deletions(tmp_path):
+    import hashlib
+    from local_ai_hub.change_atoms import _hunks, identity
+    from local_ai_hub.change_hunk_selection import select_hunks
+
+    root = str(tmp_path.resolve())
+    before = b"one\ntwo\nthree\n"
+
+    def oid(data):
+        return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+    cases = (
+        (b"one\ninserted\ntwo\nthree\n", b"@@ -1,0 +2 @@\n+inserted\n"),
+        (b"one\nthree\n", b"@@ -2 +1,0 @@\n-two\n"),
+    )
+    for after, hunk in cases:
+        patch = (f"diff --git a/a b/a\nindex {oid(before)}..{oid(after)} 100644\n"
+                 f"--- a/a\n+++ b/a\n".encode() + hunk)
+        atom = identity("patch-v1", root, "a", "unstaged", hashlib.sha256(patch).hexdigest())
+        ranges, _, _ = _hunks(patch, atom)
+        hunk_id = identity("hunk-v1", root, "a", "unstaged", ranges[0][4])
+        actual, mode = select_hunks(before, patch, root, "a", "unstaged", atom, [hunk_id])
+        assert actual == after
+        assert mode == "100644"
+
+
 def test_partial_hunks_explain_unsupported_change_kinds():
     import pytest
     from local_ai_hub.change_hunk_selection import patch_blob_pair
@@ -140,6 +241,84 @@ def test_partial_hunks_explain_unsupported_change_kinds():
     for patch in patches:
         with pytest.raises(ValueError, match="use whole-file staging"):
             patch_blob_pair(patch)
+    gitlink = f"diff --git a/vendor b/vendor\nindex {oid}..{'2' * 40} 160000\n--- a/vendor\n+++ b/vendor\n@@ -1 +1 @@\n-old pointer\n+new pointer\n".encode()
+    with pytest.raises(ValueError, match="submodule Gitlink.*standard Git submodule workflow"):
+        patch_blob_pair(gitlink)
+
+
+def test_submodule_staging_requires_standard_git_workflow(tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from local_ai_hub.leases import ScopeLeaseStore
+    from local_ai_hub.split_changes import run_split_changes
+
+    submodule = tmp_path / "submodule"
+    submodule.mkdir()
+    _git(submodule, "init")
+    _git(submodule, "config", "user.name", "Fixture")
+    _git(submodule, "config", "user.email", "fixture@example.invalid")
+    (submodule / "source.txt").write_text("old\n", encoding="utf-8")
+    _git(submodule, "add", "source.txt")
+    _git(submodule, "commit", "-m", "base")
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init")
+    _git(root, "config", "user.name", "Fixture")
+    _git(root, "config", "user.email", "fixture@example.invalid")
+    _git(root, "config", "commit.gpgsign", "false")
+    subprocess.check_output(
+        ["git", "-c", "protocol.file.allow=always", "submodule", "add", str(submodule), "vendor"],
+        cwd=root,
+    )
+    _git(root, "commit", "-m", "base")
+    vendor = root / "vendor"
+    _git(vendor, "config", "user.name", "Fixture")
+    _git(vendor, "config", "user.email", "fixture@example.invalid")
+    (vendor / "source.txt").write_text("new\n", encoding="utf-8")
+    _git(vendor, "commit", "-am", "next")
+
+    config = {"server": {"state_dir": str(tmp_path / "state")}}
+    leases = ScopeLeaseStore(tmp_path / "state")
+    context = SimpleNamespace(_root=lambda value: value, git_status_timeout=10)
+
+    class Engine:
+        def split_changes(self, requested_root, paths):
+            return run_split_changes(context, requested_root, paths, path_type=Path,
+                                     subprocess_module=subprocess, hidden_run_kwargs_fn=lambda: {})
+
+    engine = Engine()
+    root_str = str(root.resolve())
+    plan = engine.split_changes(root_str, None)
+    assert plan["git_visible_observation_complete"] is False
+    assert any(item["path"] == "vendor" and item["reason"] == "submodule_gitlink"
+               for item in plan["unavailable_patch_scopes"])
+    for hunk_ids in (None, ["a" * 64]):
+        result = stage_selection(
+            config, engine, leases, root=root_str, paths=["vendor"],
+            expected_revision=plan["observed_change_set_id"], hunk_ids=hunk_ids,
+        )
+        assert result["success"] is False
+        assert "submodule" in result["error"].lower()
+        assert "standard git submodule workflow" in result["error"].lower()
+    from local_ai_hub.change_commit_execution import execute_staged_commit
+
+    head = _git(root, "rev-parse", "HEAD")
+    blocked_commit = execute_staged_commit(
+        config, engine, leases, root=root_str, paths=["vendor"],
+        expected_revision=plan["observed_change_set_id"], expected_tree=_git(root, "write-tree"),
+        approved=True, sequence=[{"paths": ["vendor"], "message": "chore: update submodule"}],
+    )
+    assert blocked_commit["success"] is False
+    assert _git(root, "rev-parse", "HEAD") == head
+    assert not _git(root, "diff", "--cached", "--", "vendor")
+    submodule_head = _git(vendor, "rev-parse", "HEAD")
+    _git(root, "add", "--", "vendor")
+    staged = _git(root, "ls-files", "--stage", "--", "vendor")
+    assert staged.startswith("160000 ") and staged.split()[1] == submodule_head
+    _git(root, "commit", "-m", "update submodule")
+    assert _git(root, "ls-tree", "HEAD", "vendor").startswith(f"160000 commit {submodule_head}")
 
 
 def test_real_partial_stage_commit_preserves_unrelated_changes_and_project_lease(tmp_path):

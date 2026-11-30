@@ -61,7 +61,17 @@ def test_hubctl_mode_rejects_invalid_mode_before_request(monkeypatch, capsys):
         _run_hubctl(monkeypatch, ["mode", "turbo"])
 
     assert exit_info.value.code == 2
-    assert "invalid choice" in capsys.readouterr().err
+    assert "MODE must be one of" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["legacy-task-batch", "legacy-memory-batch", "legacy-incident-batch"])
+def test_hubctl_rejects_retired_legacy_migration_commands(monkeypatch, capsys, tmp_path, command):
+    with pytest.raises(SystemExit) as exit_info:
+        _run_hubctl(monkeypatch, ["knowledge", command, "--root", str(tmp_path), "--limit", "1"],
+                    state_dir=tmp_path / "state")
+
+    assert exit_info.value.code == 2
+    assert "knowledge requires" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("argv", "expected_mode"), [

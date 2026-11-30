@@ -7,7 +7,7 @@ import re
 from .change_atoms import _HUNK, identity
 from .change_semantics import _blob_matches, _lines, reconstruct_blob
 
-_INDEX = re.compile(rb"^index ([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64}) (100644|100755)$")
+_INDEX = re.compile(rb"^index ([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64}) (100644|100755|160000)$")
 _MAX_BYTES = 256 * 1024
 
 
@@ -22,6 +22,8 @@ def patch_blob_pair(patch: bytes) -> tuple[str, str, str]:
             "use whole-file staging for additions, deletions, binary files, or mode changes"
         )
     old, new, mode = (part.decode("ascii") for part in match.groups())
+    if mode == "160000":
+        raise ValueError("Partial staging does not support submodule Gitlink changes; use the standard Git submodule workflow")
     if len(old) != len(new) or not old.strip("0") or not new.strip("0"):
         raise ValueError("Unsupported blob pair")
     return old, new, mode

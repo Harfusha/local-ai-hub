@@ -17,14 +17,25 @@ def _project_task_receipt_after_restart(state_path, artifact_path, task_id, revi
     from local_ai_hub.agent_tasks import TaskStore
     from local_ai_hub.agent_verification import VerificationStore
     from local_ai_hub.artifacts import ArtifactStore
+    from local_ai_hub.change_task_context import attach_task_context
 
     state = AgentStateStore(Path(state_path))
     tasks = TaskStore(state)
     artifacts = ArtifactStore(Path(artifact_path))
     store = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
-    result_queue.put(task_verification_candidates(
-        SimpleNamespace(verification_store=store), SimpleNamespace(task_id=task_id), revision,
-    ))
+    task = SimpleNamespace(
+        task_id=task_id,
+        checkpoint=SimpleNamespace(affected_paths=("src/a.py",)),
+        contract=SimpleNamespace(goal="change a"),
+    )
+    plan = {"success": True, "clusters": [{"group_key": "group-a", "files": ["src/a.py"]}]}
+    service = SimpleNamespace(
+        repo_state=SimpleNamespace(fingerprint=lambda root, force: {"fingerprint": revision}),
+        verification_store=store,
+    )
+    attach_task_context(service, plan, [task], str(Path(state_path).parent),
+                        revision_before=revision, truncated=False)
+    result_queue.put(plan)
 
 
 def test_task_receipts_are_current_candidates_not_commit_proof(tmp_path):
@@ -201,9 +212,11 @@ def test_task_verification_projection_reads_persisted_agent_os_receipt(tmp_path)
         worker.join()
     assert worker.exitcode == 0
     reopened = queue.get(timeout=5)
-    assert reopened["acceptance_criteria"][0]["status"] == "verified"
-    assert reopened["receipt_ids"] == result["receipt_ids"]
-    assert reopened["commit_verified"] is False
+    candidate = reopened["clusters"][0]["task_candidates"][0]
+    assert candidate["verification"]["acceptance_criteria"][0]["status"] == "verified"
+    assert candidate["verification"]["receipt_ids"] == result["receipt_ids"]
+    assert candidate["verification"]["commit_verified"] is False
+    assert reopened["task_context"]["commit_receipt_reuse_authorized"] is False
 
 
 def test_index_impact_hints_remain_bounded_and_non_authoritative():
@@ -391,6 +404,43 @@ def test_package_root_conventions_are_exposed_as_non_ordering_candidates():
     }
     assert plan["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == ["project_conventions"]
     assert plan["dependency_plan"]["coverage"]["unmodeled_edge_classes"] == []
+
+
+def test_build_root_conventions_are_exposed_as_non_ordering_candidates():
+    from local_ai_hub.change_task_context import attach_index_impact
+
+    plan = {
+        "success": True,
+        "clusters": [
+            {"group_key": "build", "files": ["services/api/CMakeLists.txt"]},
+            {"group_key": "code", "files": ["services/api/src/main.cpp"]},
+            {"group_key": "other", "files": ["services/web/src/main.cpp"]},
+        ],
+        "dependency_plan": {"coverage": {
+            "complete": False, "unmodeled_edge_classes": ["build_and_package"],
+        }},
+    }
+
+    attach_index_impact(SimpleNamespace(), plan, "/repo")
+
+    assert plan["dependency_plan"]["project_convention_candidates"] == {
+        "status": "observed_changed_paths",
+        "complete": False,
+        "candidates": [{
+            "source_group_key": "build",
+            "target_group_key": "code",
+            "project_root": "services/api",
+            "marker_path": "services/api/CMakeLists.txt",
+            "related_path": "services/api/src/main.cpp",
+            "kind": "build_root_convention_candidate",
+            "certainty": "uncertain_candidate",
+            "ordering_applied": False,
+        }],
+        "omitted": 0,
+        "scan_truncated": False,
+    }
+    assert plan["dependency_plan"]["coverage"]["candidate_only_edge_classes"] == ["project_conventions"]
+    assert plan["dependency_plan"]["coverage"]["unmodeled_edge_classes"] == ["build_and_package"]
 
 
 def test_versioned_migrations_are_reported_as_uncertain_sequence_candidates():

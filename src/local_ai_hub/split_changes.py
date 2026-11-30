@@ -478,12 +478,25 @@ def _iter_snapshot_path_records(
 
 def _git_snapshot_metadata(git: Any, root: Any) -> dict[str, str]:
     try:
-        head = _resolve_commit(git, "HEAD")
+        identity_lines = git(
+            "rev-parse", "--git-common-dir", "--git-dir", "--verify", "--end-of-options", "HEAD^{commit}"
+        ).splitlines()
     except ValueError:
-        # Unborn and inaccessible HEAD must not be claimed as a verified revision.
         head = "unavailable"
+        metadata_lines = git("rev-parse", "--git-common-dir", "--git-dir").splitlines()
+    else:
+        if (len(identity_lines) == 3
+                and re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", identity_lines[2]) is not None):
+            head = identity_lines[2].decode("ascii")
+            metadata_lines = identity_lines[:2]
+        else:
+            try:
+                head = _resolve_commit(git, "HEAD")
+            except ValueError:
+                # Unborn and inaccessible HEAD must not be claimed as a verified revision.
+                head = "unavailable"
+            metadata_lines = git("rev-parse", "--git-common-dir", "--git-dir").splitlines()
     index = git("ls-files", "--stage", "-z")
-    metadata_lines = git("rev-parse", "--git-common-dir", "--git-dir").splitlines()
     if len(metadata_lines) == 2:
         common_dir, git_dir = map(os.fsdecode, metadata_lines)
     else:
@@ -522,6 +535,7 @@ def run_split_changes(
     hidden_run_kwargs_fn: Any,
     base: str | None = None,
     head: str = "HEAD",
+    path_scoped_inventory: bool = False,
     git_runner: Any = run_hidden,
     git_call_observer: Callable[[], None] | None = None,
     snapshot_session_start: Callable[[dict[str, Any], Iterator[dict[str, Any]]], dict[str, Any] | None] | None = None,
@@ -529,6 +543,15 @@ def run_split_changes(
     cancel_event: Any | None = None,
 ) -> dict[str, Any]:
     resolved_root = path_type(engine._root(root))
+    if path_scoped_inventory and (
+        base is not None or not isinstance(changed_paths, list) or not changed_paths
+        or any(
+            not isinstance(path, str) or not path or "\x00" in path
+            or path_type(path).is_absolute() or ".." in path_type(path).parts
+            for path in changed_paths
+        )
+    ):
+        return {"success": False, "error": "Git path-scoped inventory is invalid", "retryable": False}
 
     def git(*args: str, stdout_consumer: Callable[[bytes], None] | None = None) -> bytes:
         env = clean_git_env(extra_env={
@@ -578,6 +601,11 @@ def run_split_changes(
             raise ValueError("Expected the Git worktree root")
         args = ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none")
         diff_args = ("diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
+        pathspec = tuple(changed_paths or ()) if path_scoped_inventory else ()
+        status_args = (
+            ("--literal-pathspecs", *args, "--", *pathspec)
+            if path_scoped_inventory else args
+        )
         comparison = None
         file_relations: dict[str, list[dict[str, Any]]] = {}
         relation_scopes: list[str] = []
@@ -591,18 +619,26 @@ def run_split_changes(
             status_stream = _StatusInventoryStream(
                 disk_inventory.mapping("status") if disk_inventory is not None else None
             ) if git_runner is run_hidden else None
-            before = git(*args, stdout_consumer=status_stream)
+            before = git(*status_args, stdout_consumer=status_stream)
             statuses = status_stream.finish() if status_stream is not None else _parse_status(before)
             relation_untracked_present = any(status == "??" for status in statuses.values())
             staged_stream = _NumstatInventoryStream(
                 disk_inventory.mapping("staged") if disk_inventory is not None else None, statuses,
             ) if git_runner is run_hidden else None
-            staged_raw = git(*diff_args, "--cached", "--", stdout_consumer=staged_stream)
+            staged_raw = git(
+                *("--literal-pathspecs", *diff_args, "--cached", "--", *pathspec)
+                if path_scoped_inventory else (*diff_args, "--cached", "--"),
+                stdout_consumer=staged_stream,
+            )
             staged = staged_stream.finish() if staged_stream is not None else _parse_numstat(staged_raw, statuses)
             unstaged_stream = _NumstatInventoryStream(
                 disk_inventory.mapping("unstaged") if disk_inventory is not None else None, statuses,
             ) if git_runner is run_hidden else None
-            unstaged_raw = git(*diff_args, "--", stdout_consumer=unstaged_stream)
+            unstaged_raw = git(
+                *("--literal-pathspecs", *diff_args, "--", *pathspec)
+                if path_scoped_inventory else (*diff_args, "--"),
+                stdout_consumer=unstaged_stream,
+            )
             unstaged = unstaged_stream.finish() if unstaged_stream is not None else _parse_numstat(unstaged_raw, statuses)
             if changed_paths is None:
                 relation_applicable = True
@@ -666,10 +702,10 @@ def run_split_changes(
                 status_recheck = _StatusInventoryStream(
                     disk_inventory.mapping("recheck") if disk_inventory is not None else None
                 )
-                git(*args, stdout_consumer=status_recheck)
+                git(*status_args, stdout_consumer=status_recheck)
                 current_statuses = status_recheck.finish()
             else:
-                current_statuses = _parse_status(git(*args))
+                current_statuses = _parse_status(git(*status_args))
             if not _same_mapping(current_statuses, inventory_statuses) or _git_snapshot_metadata(git, top) != snapshot_before:
                 raise ValueError("Git HEAD, index or inventory changed during inspection")
             seed = {
@@ -711,10 +747,10 @@ def run_split_changes(
                 status_recheck = _StatusInventoryStream(
                     disk_inventory.mapping("recheck") if disk_inventory is not None else None
                 )
-                git(*args, stdout_consumer=status_recheck)
+                git(*status_args, stdout_consumer=status_recheck)
                 current_statuses = status_recheck.finish()
             else:
-                current_statuses = _parse_status(git(*args))
+                current_statuses = _parse_status(git(*status_args))
             status_equal = _same_mapping(current_statuses, inventory_statuses)
             if not status_equal or _git_snapshot_metadata(git, top) != snapshot_before:
                 raise ValueError("Git HEAD, index or inventory changed during inspection")
@@ -806,6 +842,7 @@ def run_split_changes(
         "dependency_plan": dependency_plan,
         "inventory_file_count": full_status_count,
         "inventory_scope": "selected_paths" if changed_paths is not None else "git_visible_changes",
+        "snapshot_fingerprint_scope": "selected_paths" if path_scoped_inventory else "git_visible_changes",
         "git_snapshot_metadata": snapshot_before,
         "snapshot_fingerprint": snapshot_fingerprint,
         "cluster_count": len(clusters),

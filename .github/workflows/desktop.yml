@@ -7,7 +7,7 @@ on:
       - 'tools/desktop.py'
       - 'tools/desktop_smoke.py'
       - 'tests/test_desktop_control.py'
-      - 'tests/test_audit_dashboard_remediation.py'
+      - 'tests/test_audit_telemetry_settings_remediation.py'
       - 'tests/test_hubctl_dispatch_acceptance.py'
       - 'src/local_ai_hub/http_*.py'
       - 'tools/hubctl.py'

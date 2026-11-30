@@ -23,12 +23,12 @@ def _handler(monkeypatch, security=None, token=None, peer="127.0.0.1"):
 
 def test_loopback_access_ignores_legacy_hub_token_header(monkeypatch):
     handler = _handler(monkeypatch)
-    assert http_server.Handler._authorized(handler, action="dashboard:read") is True
+    assert http_server.Handler._authorized(handler, action="metrics:read") is True
 
 
 def test_remote_peer_is_rejected_even_with_legacy_hub_token_header(monkeypatch):
     handler = _handler(monkeypatch, token="ignored-secret", peer="203.0.113.7")
-    assert http_server.Handler._authorized(handler, action="dashboard:read") is False
+    assert http_server.Handler._authorized(handler, action="metrics:read") is False
 
 
 def test_retired_user_credentials_are_rejected_by_config():
@@ -77,8 +77,8 @@ def test_network_security_accepts_only_ipv4_loopback():
 @pytest.mark.parametrize(
     ("method", "path", "expected"),
     [
-        ("GET", "/api/metrics", "dashboard:read"),
-        ("HEAD", "/api/status", "dashboard:read"),
+        ("GET", "/api/metrics", "operator:read"),
+        ("HEAD", "/api/status", "operator:read"),
         ("GET", "/api/agent-state/tasks", "agent_tasks:read"),
         ("GET", "/api/delegate", "api:read"),
         ("POST", "/api/admin/mode", "admin:write"),

@@ -10,7 +10,6 @@ def local_ai_coord(
     action: CoordAction,
     root: str = ".",
     paths: list[str] | None = None,
-    changed_paths: list[str] | None = None,
     id: str = "",
     lease_id: str = "",
     owner: str = "",
@@ -181,9 +180,6 @@ def local_ai_coord(
                         if name in signature.parameters and value != signature.parameters[name].default}
         else:
             supplied = dict(supplied)
-        # Host-injected path hints are shared transport metadata, not part of
-        # the file-backed plan operation contract.
-        supplied.pop("changed_paths", None)
         error = services_module.validate_operation_arguments("local_ai_coord", action, supplied)
         if error:
             return services_module.contract_error(error, status_code=400)
@@ -203,7 +199,7 @@ def local_ai_coord(
                     "task_id": task_id,
                 }
         result = services_module.CLIENT.coord(action=action, **arguments)
-        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_adopt_legacy_board"} and isinstance(result, dict) and result.get("success") is True:
+        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive"} and isinstance(result, dict) and result.get("success") is True:
             no_op = result.get("no_op")
             if isinstance(no_op, bool):
                 result = {**result, "mutation_applied": not no_op}

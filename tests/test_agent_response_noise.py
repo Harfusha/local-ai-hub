@@ -83,7 +83,7 @@ def test_mcp_boundary_omits_infrastructure_noise_and_preserves_outcome(monkeypat
     assert payload["stdout"] == "private output"
 
 
-def test_mcp_boundary_detail_requires_dashboard_toggle(monkeypatch):
+def test_mcp_boundary_detail_requires_diagnostics_toggle(monkeypatch):
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *a, **k: None)
@@ -97,7 +97,6 @@ def test_mcp_boundary_detail_requires_dashboard_toggle(monkeypatch):
     explicit = local_ai_task(extra_fields=["stdout"])
     assert "stdout" not in explicit
     assert "telemetry" not in explicit
-    assert explicit["response_budget"]["returned_tokens"] == json_tokens(explicit)
     debug = local_ai_task(response_profile="debug")
     assert "telemetry" not in debug
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "full"}})

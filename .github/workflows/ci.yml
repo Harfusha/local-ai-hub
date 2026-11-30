@@ -353,7 +353,7 @@ jobs:
           tests/test_audit_remediation.py
           tests/test_audit_protocol_remediation.py
           tests/test_audit_transport_remediation.py
-          tests/test_audit_dashboard_remediation.py
+          tests/test_audit_telemetry_settings_remediation.py
           tests/test_audit_reliability_remediation.py
           tests/test_audit_context_delivery_remediation.py
           tests/test_audit_action_guide_remediation.py

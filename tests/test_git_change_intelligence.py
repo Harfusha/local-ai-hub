@@ -6,6 +6,8 @@ from inspect import signature
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from local_ai_hub.split_changes import (
     _SQLiteInventory, _StatusInventoryStream, _git_snapshot_metadata, _parse_status, run_split_changes,
 )
@@ -58,8 +60,8 @@ def test_git_snapshot_metadata_batches_worktree_paths(tmp_path):
 
     metadata = _git_snapshot_metadata(git, tmp_path)
 
-    assert len(calls) == 4
-    assert ("rev-parse", "--git-common-dir", "--git-dir") in calls
+    assert len(calls) == 3
+    assert ("rev-parse", "--git-common-dir", "--git-dir", "--verify", "--end-of-options", "HEAD^{commit}") in calls
     assert metadata["head"] == _git(tmp_path, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     assert metadata["branch"] == _git(tmp_path, "branch", "--show-current").decode().strip()
     common_dir = Path(_git(tmp_path, "rev-parse", "--git-common-dir").decode().strip())
@@ -76,14 +78,15 @@ def test_git_snapshot_metadata_falls_back_for_ambiguous_multiline_paths(tmp_path
 
     def git(*args):
         calls.append(args)
-        if args == ("rev-parse", "--git-common-dir", "--git-dir"):
-            return b".git\nwith-newline\n.git/worktrees\nlinked\n"
+        if args[:3] == ("rev-parse", "--git-common-dir", "--git-dir"):
+            return b".git\nwith-newline\n.git/worktrees\nlinked\n" + _git(tmp_path, "rev-parse", "HEAD^{commit}")
         return _git(tmp_path, *args)
 
     metadata = _git_snapshot_metadata(git, tmp_path)
 
     assert ("rev-parse", "--git-common-dir") in calls
     assert ("rev-parse", "--git-dir") in calls
+    assert metadata["head"] == _git(tmp_path, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     assert Path(metadata["git_common_dir"]) == (tmp_path / ".git").resolve()
 
 
@@ -567,10 +570,10 @@ def test_polyglot_source_fact_summary_reuses_only_valid_cache_entries(tmp_path):
 
     class InvalidCache:
         def get(self, key):
-            return {"status": "observed", "method": "source_fact_delta_v3"}
+            return {"status": "observed", "method": "source_fact_delta_v5"}
 
         def set(self, key, value):
-            assert value["method"] == "source_fact_delta_v5"
+            assert value["method"] == "source_fact_delta_v6"
 
     calls = []
 
@@ -861,6 +864,107 @@ def test_uniquely_resolved_import_edges_are_soft_dependencies():
     assert graph["uncertain_candidates"] == []
 
 
+def test_unavailable_semantic_imports_are_not_dependency_evidence():
+    from local_ai_hub.change_dependencies import annotate_dependencies
+
+    groups = [
+        {"group_key": "provider", "files": ["cache.py"], "risks": [],
+         "changes": [{"path": "cache.py", "status": "M", "atoms": []}]},
+        {"group_key": "consumer", "files": ["payment.py"], "risks": [],
+         "changes": [{"path": "payment.py", "status": "M", "atoms": [{
+             "semantic": {"status": "unavailable", "imports_after": ["cache"],
+                          "imports_truncated": False, "imports_before_truncated": False}
+         }]}]},
+    ]
+
+    graph = annotate_dependencies(groups)
+
+    assert graph["hard_dependencies"] == []
+    assert graph["soft_dependencies"] == []
+    assert graph["uncertain_candidates"] == []
+    assert graph["observed_import_count"] == 0
+    assert graph["unavailable_semantic_scopes"] == 1
+
+
+def test_unavailable_php_declarations_are_not_dependency_evidence():
+    from local_ai_hub.change_dependencies import annotate_dependencies
+
+    groups = [
+        {"group_key": "provider", "files": ["src/cache.php"], "risks": [],
+         "changes": [{"path": "src/cache.php", "status": "M", "atoms": [{
+             "semantic": {"status": "unavailable", "declarations_after": ["Cache"]}
+         }]}]},
+        {"group_key": "consumer", "files": ["src/payment.php"], "risks": [],
+         "changes": [{"path": "src/payment.php", "status": "M", "atoms": [{
+             "semantic": {"status": "observed", "imports_after": ["Cache"],
+                          "imports_truncated": False}
+         }]}]},
+    ]
+
+    graph = annotate_dependencies(groups)
+
+    assert graph["hard_dependencies"] == []
+    assert graph["soft_dependencies"] == []
+    assert graph["uncertain_candidates"][0]["kind"] == "incomplete_declaration_index_import_candidate"
+    assert graph["incomplete_declaration_index_import_count"] == 1
+    assert graph["unmatched_import_count"] == 0
+    assert graph["ambiguous_import_count"] == 0
+    assert graph["unavailable_semantic_scopes"] == 1
+
+
+def test_truncated_php_declaration_index_does_not_create_unique_edge():
+    from local_ai_hub.change_dependencies import annotate_dependencies
+
+    groups = [
+        {"group_key": "provider", "files": ["src/cache.php"], "risks": [],
+         "changes": [{"path": "src/cache.php", "status": "M", "atoms": [{
+             "semantic": {"status": "observed", "declarations_after": ["Cache"],
+                          "declarations_truncated": False, "declarations_before_truncated": False}
+         }]}]},
+        {"group_key": "truncated", "files": ["src/other.php"], "risks": [],
+         "changes": [{"path": "src/other.php", "status": "M", "atoms": [{
+             "semantic": {"status": "observed", "declarations_after": ["Other"],
+                          "declarations_truncated": True, "declarations_before_truncated": False}
+         }]}]},
+        {"group_key": "consumer", "files": ["src/payment.php"], "risks": [],
+         "changes": [{"path": "src/payment.php", "status": "M", "atoms": [{
+             "semantic": {"status": "observed", "imports_after": ["Cache"], "imports_truncated": False,
+                          "declarations_truncated": False, "declarations_before_truncated": False}
+         }]}]},
+    ]
+
+    graph = annotate_dependencies(groups)
+
+    assert graph["hard_dependencies"] == []
+    assert graph["soft_dependencies"] == []
+    assert graph["uncertain_candidates"][0]["kind"] == "incomplete_declaration_index_import_candidate"
+
+
+def test_soft_import_cycle_does_not_require_joint_staging():
+    from local_ai_hub.change_commit_preflight import commit_preflight
+    from local_ai_hub.change_dependencies import annotate_dependencies
+
+    groups = [
+        {"group_key": name, "files": [name + ".py"], "risks": [],
+         "changes": [{"path": name + ".py", "status": " M", "atoms": [{
+             "semantic": {"status": "observed", "imports_after": [dependency],
+                          "imports_truncated": False, "imports_before_truncated": False}
+         }]}]}
+        for name, dependency in (("a", "b"), ("b", "a"))
+    ]
+
+    graph = annotate_dependencies(groups)
+    plan = {"success": True, "clusters": groups, "dependency_plan": graph,
+            "observed_change_set_id": "1" * 64, "git_visible_observation_complete": True}
+    preflight = commit_preflight(plan, ["a.py"], "1" * 64)
+
+    assert graph["hard_dependencies"] == []
+    assert len(graph["soft_dependencies"]) == 2
+    assert graph["candidate_commit_units"] == [["a"], ["b"]]
+    assert "unselected_dependency_candidates" not in preflight["blockers"]
+    assert "partial_dependency_component" not in preflight["blockers"]
+
+
 def test_complete_python_ast_unique_import_is_a_hard_dependency():
     from local_ai_hub.change_dependencies import annotate_dependencies
 
@@ -889,6 +993,51 @@ def test_complete_python_ast_unique_import_is_a_hard_dependency():
     assert graph["dependencies_verified"] is False
 
 
+def test_workspace_package_dependency_is_hash_only_nonordering_candidate():
+    import json
+
+    from local_ai_hub.change_dependencies import annotate_dependencies
+    from local_ai_hub.change_source_facts import summarize_facts
+
+    def extract(_path, text):
+        manifest = json.loads(text)
+        facts = [{"kind": "package_name", "name": manifest["name"], "value": "npm"}]
+        facts.extend({"kind": "dependency", "name": name, "value": spec} for name, spec in manifest.get("dependencies", {}).items())
+        return facts
+
+    shared = json.dumps({"name": "@acme/shared"})
+    app = json.dumps({"name": "@acme/app", "dependencies": {"@acme/shared": "workspace:*"}})
+    shared_semantic = summarize_facts(
+        "packages/shared/package.json", json.dumps({"name": "@acme/old-shared"}), shared, extract,
+    )
+    app_semantic = summarize_facts(
+        "packages/app/package.json", json.dumps({"name": "@acme/app", "dependencies": {}}), app, extract,
+    )
+    assert "@acme/" not in repr(app_semantic)
+    assert len(app_semantic["package_identity_hashes_after"][0]) == 64
+    assert len(app_semantic["workspace_dependency_hashes_after"][0]) == 64
+    graph = annotate_dependencies([
+        {"group_key": "app", "files": ["packages/app/package.json"], "risks": [],
+         "changes": [{"path": "packages/app/package.json", "status": "M", "atoms": [{"semantic": app_semantic}]}]},
+        {"group_key": "shared", "files": ["packages/shared/package.json"], "risks": [],
+         "changes": [{"path": "packages/shared/package.json", "status": "M", "atoms": [{"semantic": shared_semantic}]}]},
+    ])
+
+    assert graph["uncertain_candidates"] == [{
+        "source_group_key": "app",
+        "source": "packages/app/package.json",
+        "kind": "workspace_package_dependency_candidate",
+        "candidate_group_keys": ["shared"],
+        "candidate_groups_omitted": 0,
+        "candidate_paths": ["packages/shared/package.json"],
+        "candidate_paths_omitted": 0,
+    }]
+    assert graph["candidate_order"] == ["app", "shared"]
+    assert graph["hard_dependencies"] == []
+    assert graph["soft_dependencies"] == []
+    assert "@acme/" not in repr(graph)
+
+
 def test_complete_js_ts_ast_unique_import_is_a_hard_dependency():
     from local_ai_hub.change_dependencies import annotate_dependencies
 
@@ -897,7 +1046,7 @@ def test_complete_js_ts_ast_unique_import_is_a_hard_dependency():
          "changes": [{"path": "src/provider.ts", "status": "M", "atoms": []}]},
         {"group_key": "consumer", "files": ["src/consumer.ts"], "risks": [],
          "changes": [{"path": "src/consumer.ts", "status": "M", "atoms": [{
-             "semantic": {"status": "observed", "method": "source_fact_delta_v5",
+             "semantic": {"status": "observed", "method": "source_fact_delta_v6",
                           "imports_ast_complete": True, "imports_after": ["./provider"],
                           "imports_truncated": False}
          }]}]},
@@ -925,7 +1074,7 @@ def test_incomplete_js_ts_import_observation_stays_nonordering_candidate():
          "changes": [{"path": "src/provider.ts", "status": "M", "atoms": []}]},
         {"group_key": "consumer", "files": ["src/consumer.ts"], "risks": [],
          "changes": [{"path": "src/consumer.ts", "status": "M", "atoms": [{
-             "semantic": {"status": "observed", "method": "source_fact_delta_v5",
+             "semantic": {"status": "observed", "method": "source_fact_delta_v6",
                           "imports_ast_complete": False, "imports_after": ["./provider"],
                           "imports_truncated": False}
          }]}]},
@@ -943,7 +1092,7 @@ def test_complete_js_ts_ast_import_removal_precedes_provider_deletion():
          "changes": [{"path": "src/provider.ts", "status": "D", "atoms": []}]},
         {"group_key": "consumer", "files": ["src/consumer.ts"], "risks": [],
          "changes": [{"path": "src/consumer.ts", "status": "M", "atoms": [{
-             "semantic": {"status": "observed", "method": "source_fact_delta_v5",
+             "semantic": {"status": "observed", "method": "source_fact_delta_v6",
                           "imports_ast_complete": True, "imports_before": ["./provider"],
                           "imports_after": [], "imports_truncated": False,
                           "imports_before_truncated": False}
@@ -1091,14 +1240,17 @@ def test_dependency_unit_preflight_refuses_partial_cycle_but_accepts_joint_selec
     groups = [
         {"group_key": name, "files": [name + ".py"], "risks": [],
          "changes": [{"path": name + ".py", "status": " M", "atoms": [
-             {"semantic": {"imports_after": [dependency]}}
+             {"semantic": {"status": "observed", "method": "python_ast_v2",
+                          "imports_after": [dependency], "imports_truncated": False,
+                          "imports_before_truncated": False}}
          ]}]}
         for name, dependency in (("a", "b"), ("b", "a"))
     ]
     graph = annotate_dependencies(groups)
     assert graph["candidate_commit_units"] == [["a", "b"]]
     assert graph["cyclic_unit_count"] == 1
-    plan = {"success": True, "clusters": groups, "observed_change_set_id": "1" * 64,
+    plan = {"success": True, "clusters": groups, "dependency_plan": graph,
+            "observed_change_set_id": "1" * 64,
             "git_visible_observation_complete": True}
     partial = commit_preflight(plan, ["a.py"], "1" * 64)
     assert "partial_dependency_component" in partial["blockers"]
@@ -1172,7 +1324,7 @@ def test_git_fixture_reports_hard_python_import_removal_order(tmp_path):
 
     assert result["success"], result
     graph = result["dependency_plan"]
-    assert graph["method"] == "observed_import_edges_v3"
+    assert graph["method"] == "observed_import_edges_v4"
     provider_group = next(g for g in result["clusters"] if "provider.py" in g["files"])
     consumer_group = next(g for g in result["clusters"] if "consumer.py" in g["files"])
     assert graph["candidate_order"] == [consumer_group["group_key"], provider_group["group_key"]]
@@ -1251,6 +1403,8 @@ def test_dependency_graph_reports_incomplete_input_scope():
 
     assert full["coverage"]["complete"] is False
     assert full["coverage"]["input_scope"] == "git_visible_changes"
+    assert full["coverage"]["candidate_only_edge_classes"] == ["workspace_package_dependency"]
+    assert "build_and_package" in full["coverage"]["unmodeled_edge_classes"]
     assert selected["coverage"]["input_scope"] == "selected_paths"
     assert compared["coverage"]["input_scope"] == "committed_comparison"
     assert "unchanged_consumers" in full["coverage"]["unmodeled_edge_classes"]
@@ -1332,6 +1486,7 @@ def test_php_deleted_provider_orders_removed_import_and_reports_retained_import(
          "changes": [{"path": "src/Use.php", "status": "M", "atoms": [{"semantic": {
              "status": "observed", "imports_before": ["App\\Foo"], "imports_after": [],
              "imports_before_truncated": False, "imports_truncated": False,
+             "declarations_before_truncated": False, "declarations_truncated": False,
          }}]}]},
     ]
     graph = annotate_dependencies(groups)
@@ -1401,6 +1556,25 @@ def test_patch_batch_reads_32_paths_per_bounded_invocation():
     assert [len(batch) for batch in calls] == [32, 8]
 
 
+def test_patch_batch_falls_back_before_argument_budget():
+    from local_ai_hub.change_patch_batch import PatchBatchReader
+
+    names = ["a" * 6500 + ".py", "b" * 6500 + ".py"]
+    patches = {name: f"diff --git a/{name} b/{name}\n".encode() for name in names}
+    calls = []
+
+    def git(*args):
+        paths = [arg[len(":(literal)"):] for arg in args if arg.startswith(":(literal)")]
+        calls.append(paths)
+        return b"".join(patches[path] for path in paths)
+
+    reader = PatchBatchReader(git, names, staged=False)
+
+    assert [reader.read(name) for name in names] == [patches[name] for name in names]
+    assert calls == [[names[0]], [names[1]]]
+    assert reader.batch_reads == 0
+
+
 def test_large_dirty_worktree_batches_all_supported_patch_scopes(tmp_path):
     _repo(tmp_path)
     names = [f"component_{index:03d}.txt" for index in range(80)]
@@ -1467,3 +1641,75 @@ def test_patch_batch_falls_back_when_partition_or_transport_fails():
     assert reader.batch_reads == 0
     assert calls == [patch_arguments(names, staged=False),
                      *[patch_arguments([name], staged=False) for name in names]]
+
+
+@pytest.mark.parametrize(("source_name", "before", "after"), [
+    ("payment.ts", "export function pay() { return 1; }\n", "export function pay() { return 2; }\n"),
+    ("payment.py", "def pay():\n    return 1\n", "def pay():\n    return 2\n"),
+])
+def test_review_only_change_reuses_semantic_cache(tmp_path, monkeypatch, source_name, before, after):
+    from local_ai_hub.cache import SQLiteCache
+    from local_ai_hub.change_ledger import ChangeLedger
+    from local_ai_hub import change_semantics
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    _repo(root)
+    source = root / source_name
+    source.write_text(before, encoding="utf-8")
+    _git(root, "add", source_name)
+    _git(root, "commit", "-m", "add payment source")
+    source.write_text(after, encoding="utf-8")
+
+    with change_semantics._SOURCE_CACHE_LOCK:
+        change_semantics._SOURCE_CACHE.clear()
+    original = change_semantics.summarize_facts
+    original_python = change_semantics.summarize_python_sources
+    calls = []
+
+    def count_analysis(*args, **kwargs):
+        calls.append(args[0] if args else None)
+        return original(*args, **kwargs)
+
+    def count_python(*args, **kwargs):
+        calls.append("python_ast")
+        return original_python(*args, **kwargs)
+
+    monkeypatch.setattr(change_semantics, "summarize_facts", count_analysis)
+    monkeypatch.setattr(change_semantics, "summarize_python_sources", count_python)
+    cache_path = tmp_path / "cache.sqlite"
+
+    def extract_facts(path, content):
+        return [{"kind": "ts_function", "name": "pay", "value": content}]
+
+    def plan(cache):
+        engine = SimpleNamespace(
+            _root=lambda value: value, git_status_timeout=10, _change_summary_cache=cache,
+            _extract_source_facts=extract_facts,
+        )
+        return run_split_changes(
+            engine, str(root), changed_paths=None, path_type=Path, subprocess_module=subprocess,
+            hidden_run_kwargs_fn=lambda: {},
+        )
+
+    cache = SQLiteCache(cache_path, "review-only-source-facts")
+    first = plan(cache)
+    first_atom = next(atom for group in first["clusters"] for change in group["changes"]
+                      if change["path"] == source_name for atom in change["atoms"])
+    analyzed = len(calls)
+    assert analyzed > 0
+
+    ledger = ChangeLedger(tmp_path / "state")
+    assert ledger.annotate(first, expected_revision=first["observed_change_set_id"], record={
+        "atom_ids": [first_atom["atom_id"]], "actor": "reviewer", "task_id": "task", "status": "reviewed",
+    })["success"]
+    with change_semantics._SOURCE_CACHE_LOCK:
+        change_semantics._SOURCE_CACHE.clear()
+
+    second = plan(cache)
+    ledger.attach(second)
+    second_atom = next(atom for group in second["clusters"] for change in group["changes"]
+                       if change["path"] == source_name for atom in change["atoms"])
+    assert len(calls) == analyzed
+    assert second_atom["semantic"] == first_atom["semantic"]
+    assert second_atom["local_annotations"][0]["status"] == "reviewed"

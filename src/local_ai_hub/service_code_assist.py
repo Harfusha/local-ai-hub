@@ -447,14 +447,14 @@ def generate_tests(
                 f"def test_{clean_sym}_basic():\n"
                 f"    \"\"\"Unit test scaffold for {clean_sym}.\"\"\"\n"
                 f"    # TODO: instantiate and verify {clean_sym} behavior\n"
-                "    assert True\n"
+                '    pytest.fail("TODO: implement behavior-based assertions")\n'
             )
         elif framework == "jest":
             scaffold = (
                 f"describe('{clean_sym}', () => {{\n"
                 f"    it.skip('basic behavior', () => {{\n"
                 f"        // TODO: test {clean_sym}\n"
-                "        expect(true).toBe(true);\n"
+                "        throw new Error('TODO: implement behavior-based assertions');\n"
                 "    });\n"
                 "});\n"
             )
@@ -465,7 +465,7 @@ def generate_tests(
                 f"public class {clean_sym}Tests {{\n"
                 f"    [Test, Ignore({json.dumps(pending_reason, separators=(',', ':'))})]\n"
                 "    public void Test_Basic() {\n"
-                "        Assert.Pass();\n"
+                '        Assert.Fail("TODO: implement behavior-based assertions");\n'
                 "    }\n"
                 "}\n"
             )

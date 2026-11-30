@@ -442,7 +442,6 @@ def test_http_code_index_route_returns_bounded_400_for_upper_bound(
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(http_server, "select_http_routes", lambda *_args: {"post_repo_code_index_1"})
-    monkeypatch.setattr(http_server, "select_post_handler", lambda _route_ids: None)
 
     handler = object.__new__(http_server.Handler)
     handler.path = "/api/repo/code-index"

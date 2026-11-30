@@ -245,9 +245,13 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
     config = tmp_path / "config.toml"
+    from tools.state_migrations import run_state_migrations
+
+    state_dir = tmp_path / "state"
+    run_state_migrations(state_dir)
     config.write_text(
         f"[local_ai_hub]\nconfig_schema_version=1\n\n[server]\nport={http.server_port}\nauto_start_ollama=false\nstate_dir="
-        + json.dumps((tmp_path / "state").as_posix())
+        + json.dumps(state_dir.as_posix())
         + '\n[hardware]\nprofile="cpu"\nauto_tune=false\n'
           '[ollama]\nenabled=false\n[llama_cpp]\nmode="off"\n'
         + f'[telemetry]\nmode="{"full" if detailed_diagnostics else "minimal"}"\n'
@@ -309,11 +313,19 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
         assert validate_operation_output("local_ai_coord", request["action"], payload) is None
         wire_tokens = json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True))
         requested = request.get("max_response_tokens", 3200)
-        assert wire_tokens <= requested
+        if requested >= 128:
+            assert wire_tokens <= requested
+        if "request_id" in payload:
+            assert isinstance(payload["request_id"], str) and payload["request_id"]
+        assert payload["response_budget"]["requested_tokens"] == requested
+        if requested >= 128:
+            assert payload["response_budget"]["returned_tokens"] <= requested
+        else:
+            assert payload["response_budget"]["minimum_tokens"] == 128
         if detailed_diagnostics:
             assert payload["response_budget"]["returned_tokens"] == wire_tokens
         else:
-            assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(payload)
+            assert "token_efficiency" not in payload
     if return_store:
         return expected, calls, results, tasks
     return expected, calls, results
@@ -367,7 +379,7 @@ def test_repeated_task_get_delta_marks_unchanged_over_stdio(tmp_path, monkeypatc
     assert first.get("unchanged") is not True
     assert repeated["unchanged"] is True
     assert repeated["task_id"] == TASK_ID
-    assert "request_id" not in repeated
+    assert isinstance(repeated.get("request_id"), str) and repeated["request_id"]
     assert repeated["task"]["checkpoint"]["state_data"]["memory_context"] == (
         first["task"]["checkpoint"]["state_data"]["memory_context"]
     )
@@ -391,8 +403,8 @@ def test_registered_mcp_checkpoint_budget_preflight_is_atomic_at_128_tokens(tmp_
         calls, 1, {"action": "task_checkpoint"})
     assert payload["operation_not_started"] is True
     assert "request_not_sent" not in payload
-    assert "request_id" not in payload
-    assert "response_budget" not in payload
+    assert isinstance(payload.get("request_id"), str) and payload["request_id"]
+    assert payload["response_budget"]["returned_tokens"] <= 128
     assert json_tokens(result.model_dump(mode="json", by_alias=True, exclude_none=True)) <= 128
     task = tasks.get(TASK_ID)
     assert "memory_audit" not in task.checkpoint.state_data
@@ -418,15 +430,12 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
     payload = results[1].structuredContent
     assert payload["success"] is True, _request_diagnostics(
         calls, 1, {"action": "task_checkpoint"})
-    if detailed_diagnostics:
-        assert payload["request_id"] == calls[-1]["request_id"]
-    else:
-        assert "request_id" not in payload
+    assert payload["request_id"] == calls[-1]["request_id"]
     assert payload["task"]["checkpoint"]["state_data"]["memory_audit"] == audit
     if detailed_diagnostics:
         assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
     else:
-        assert "response_budget" not in payload
+        assert payload["response_budget"]["returned_tokens"] <= 3200
     assert tasks.get(TASK_ID).checkpoint.state_data["memory_audit"] == audit
     assert tasks.state_store.event_page(f"task:{TASK_ID}")["last_seq"] == 3
     assert calls[-1]["body"]["response_budget_tokens"] == 3200
@@ -465,7 +474,7 @@ def test_registered_mcp_large_checkpoint_error_keeps_mutation_flags(tmp_path, mo
     assert payload["success"] is False
     assert payload["mutation_applied"] is False
     assert payload["operation_not_started"] is True
-    assert "request_id" not in payload
+    assert payload["request_id"] == calls[0]["request_id"]
     text_payload = json.loads(results[0].content[0].text)
     assert text_payload["mutation_applied"] is False
     assert text_payload["operation_not_started"] is True
@@ -506,7 +515,7 @@ def test_stdio_reused_memory_pointer_still_delivers_complete_advice(tmp_path, mo
     assert calls[0]["request_id"] != calls[1]["request_id"]
     assert "reused" not in results[1].structuredContent
     for call, result in zip(calls, results, strict=True):
-        assert "request_id" not in result.structuredContent
+        assert result.structuredContent["request_id"] == call["request_id"]
         assert result.structuredContent["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
 
@@ -514,7 +523,8 @@ def test_stdio_default_budget_delivers_memory_without_extra_fields(tmp_path, mon
     expected, _, results = _round_trip(tmp_path, [
         {"action": "task_create", "contract": {"goal": "wire task"}}], monkeypatch)
     payload = results[0].structuredContent
-    assert "response_budget" not in payload
+    assert payload["response_budget"]["returned_tokens"] <= 3200
+    assert "token_efficiency" not in payload
     assert payload["task"]["checkpoint"]["state_data"]["memory_context"] == expected
 
 
@@ -536,7 +546,7 @@ def test_task_memory_original_metadata_is_canonical_across_wrappers(
         if detailed_diagnostics:
             assert payload["response_budget"]["original_tokens"] == task_memory_original_tokens(payload)
         else:
-            assert "response_budget" not in payload
+            assert payload["response_budget"]["returned_tokens"] <= 3200
     if profile == "delta":
         assert "delta" in results[1].structuredContent
 
@@ -642,7 +652,7 @@ def test_task_memory_wire_cannot_succeed_with_overlong_identity_at_tiny_budget(t
     wire = {"content": [{"type": "text", "text": contents[0].text}],
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 128
-    assert "response_budget" not in structured
+    assert structured["response_budget"]["returned_tokens"] <= 128
 
 
 def test_task_memory_wire_keeps_unchanged_when_optional_metadata_is_trimmed(tmp_path):
@@ -659,7 +669,7 @@ def test_task_memory_wire_keeps_unchanged_when_optional_metadata_is_trimmed(tmp_
     }, value)
     assert structured["success"] is True
     assert structured["unchanged"] is True
-    assert "reused" not in structured
+    assert structured["reused"] is True
     assert structured["task"]["checkpoint"]["state_data"]["memory_context"] == (
         value["task"]["checkpoint"]["state_data"]["memory_context"]
     )

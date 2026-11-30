@@ -40,6 +40,7 @@ def live_client(tmp_path, monkeypatch, request):
         f'[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{state_dir.as_posix()}"\n'
         '[agent_state]\nenabled = true\n'
+        f'[agent_output]\ndetailed_diagnostics = {str(detailed_diagnostics).lower()}\n'
         f'[hardware]\nprofile = "{hardware_profile}"\n'
         '[features]\nlocal_semantic_analysis = true\n'
         '[security]\n'
@@ -48,6 +49,8 @@ def live_client(tmp_path, monkeypatch, request):
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
+    if detailed_diagnostics and app.debug_traces is not None:
+        app.debug_traces.enabled = True
     monkeypatch.setattr(http_server, "APP", app)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -212,6 +215,7 @@ def test_affected_tests_http_git_rename_paths(live_client, tmp_path, old_name, n
     assert all(" -> " not in path for path in result["changed_files"])
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_http_search_finds_hinted_file_beyond_git_inventory_cap(live_client, tmp_path):
     import subprocess
 
@@ -232,9 +236,9 @@ def test_http_search_finds_hinted_file_beyond_git_inventory_cap(live_client, tmp
     assert result["success"] is True, result
     assert "z_target.py" in {item["path"] for item in result["results"]}
     assert result["coverage_complete"] is False
-    assert "path_hint_usage" not in result
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_telemetry_report_http_distinguishes_inference_and_all_events(live_client):
     app, client = live_client
     app.telemetry.record(event_type="inference", success=True, duration_ms=1)
@@ -249,6 +253,7 @@ def test_telemetry_report_http_distinguishes_inference_and_all_events(live_clien
     assert report["window"]["events"] >= 2
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_telemetry_report_http_preserves_unknown_phase_latency(live_client):
     app, client = live_client
     app.telemetry.record_http(action="/api/search", success=True, duration_ms=20)

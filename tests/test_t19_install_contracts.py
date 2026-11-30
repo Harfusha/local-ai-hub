@@ -98,7 +98,11 @@ def test_agent_config_merge_is_idempotent_and_parses_every_supported_host(tmp_pa
         payload = json.loads((home / relative).read_text(encoding="utf-8"))
         assert payload["user_settings"] == {"keep": True}
         assert payload[container]["external"]["command"] == "keep"
-        assert "local-ai" in payload[container]
+        assert ("local-ai" not in payload[container]) is (relative == ".gemini/config/mcp_config.json")
+    antigravity_plugin = json.loads(
+        (home / ".gemini/config/plugins/local-ai-hub/mcp_config.json").read_text(encoding="utf-8")
+    )
+    assert "local-ai" in antigravity_plugin["mcpServers"]
     codex_payload = tomllib.loads(codex_config.read_text(encoding="utf-8"))
     assert codex_payload["model"]["provider"] == "user"
     assert codex_payload["mcp_servers"]["external"]["command"] == "keep"

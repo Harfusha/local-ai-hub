@@ -23,7 +23,7 @@ def test_source_fact_delta_includes_api_security_and_test_facts():
 
     result = summarize_facts("src/pay.ts", "GET|required|old", "POST|optional|new", extract)
 
-    assert result["method"] == "source_fact_delta_v5"
+    assert result["method"] == "source_fact_delta_v6"
     assert result["change_counts"] == {"modified": 3}
     assert {symbol["fact_kind"] for symbol in result["symbols"]} == {"route", "security", "tests_symbol"}
 
@@ -262,6 +262,8 @@ def test_source_fact_delta_uses_existing_dependency_and_build_facts(tmp_path: Pa
 
 
 def test_source_fact_delta_reads_existing_npm_and_composer_lock_facts(tmp_path: Path):
+    import hashlib
+
     from local_ai_hub.change_source_facts import summarize_facts, supports_facts
 
     engine = DeterministicEngine(_make_config(tmp_path), repo_tools=None)
@@ -289,9 +291,9 @@ def test_source_fact_delta_reads_existing_npm_and_composer_lock_facts(tmp_path: 
     for path, before, after, package in fixtures:
         assert supports_facts(path)
         result = summarize_facts(path, before, after, engine._extract_source_facts)
-        assert {"dependency", package} <= {
-            value for item in result["symbols"] for value in (item["fact_kind"], item["symbol"])
-        }
+        dependency_symbols = [item["symbol"] for item in result["symbols"] if item["fact_kind"] == "dependency"]
+        assert dependency_symbols == [hashlib.sha256(package.encode("utf-8")).hexdigest()]
+        assert package not in repr(result)
         assert "7.4.0" not in repr(result) and "2.0.0" not in repr(result)
 
     malformed = summarize_facts("composer.lock", "{", "{}", engine._extract_source_facts)
@@ -321,7 +323,7 @@ def test_config_definition_and_code_reference_facts_are_distinct(tmp_path: Path)
         fact["fact_kind"] == "config_key_reference" and fact["symbol"] == "SERVICE_URL"
         for fact in references["symbols"]
     )
-    assert references["method"] == "source_fact_delta_v5"
+    assert references["method"] == "source_fact_delta_v6"
 
 
 def test_js_ts_source_facts_extraction(tmp_path: Path):

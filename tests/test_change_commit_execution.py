@@ -11,8 +11,8 @@ def _git(root, *args):
     return subprocess.check_output(["git", *args], cwd=root).strip().decode()
 
 
-def _fixture(root: Path):
-    _git(root, "init")
+def _fixture(root: Path, *, object_format: str | None = None):
+    _git(root, "init", *([f"--object-format={object_format}"] if object_format else []))
     _git(root, "config", "user.email", "test@example.invalid")
     _git(root, "config", "user.name", "Test")
     _git(root, "config", "commit.gpgsign", "false")
@@ -29,9 +29,13 @@ def _fixture(root: Path):
     engine.split_changes.return_value = {
         "success": True, "observed_change_set_id": "a" * 64, "git_visible_observation_complete": True,
         "comparison": None, "git_snapshot_metadata": {"head": parent, "index_tree_oid": tree},
-        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": "M ",
+        "dependency_plan": {"method": "observed_import_edges_v4", "coverage": {
+            "complete": False, "input_scope": "git_visible_changes", "observed_edge_classes": [],
+            "candidate_only_edge_classes": [], "unmodeled_edge_classes": [],
+        }},
+        "clusters": [{"group_key": "a", "files": ["a"], "hard_dependency_group_candidates": [], "dependency_component_keys": ["a"], "changes": [{"path": "a", "status": "M ",
                          "atoms": [{"atom_id": "c" * 64, "scope": "staged"}]}]},
-                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M",
+                     {"group_key": "b", "files": ["b"], "hard_dependency_group_candidates": [], "dependency_component_keys": ["b"], "changes": [{"path": "b", "status": " M",
                          "atoms": [{"atom_id": "d" * 64, "scope": "unstaged"}]}]}],
     }
     leases = MagicMock()
@@ -63,9 +67,13 @@ def _crash_commit_at_publication_boundary(root: str, state_dir: str, boundary: s
     engine.split_changes.return_value = {
         "success": True, "observed_change_set_id": "a" * 64, "git_visible_observation_complete": True,
         "comparison": None, "git_snapshot_metadata": {"head": parent, "index_tree_oid": tree},
-        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": "M ",
+        "dependency_plan": {"method": "observed_import_edges_v4", "coverage": {
+            "complete": False, "input_scope": "git_visible_changes", "observed_edge_classes": [],
+            "candidate_only_edge_classes": [], "unmodeled_edge_classes": [],
+        }},
+        "clusters": [{"group_key": "a", "files": ["a"], "hard_dependency_group_candidates": [], "dependency_component_keys": ["a"], "changes": [{"path": "a", "status": "M ",
                          "atoms": [{"atom_id": "c" * 64, "scope": "staged"}]}]},
-                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M",
+                     {"group_key": "b", "files": ["b"], "hard_dependency_group_candidates": [], "dependency_component_keys": ["b"], "changes": [{"path": "b", "status": " M",
                          "atoms": [{"atom_id": "d" * 64, "scope": "unstaged"}]}]}],
     }
     leases = MagicMock()
@@ -107,9 +115,13 @@ def _compete_for_commit_publication(root: str, parent: str, tree: str, preview_d
     engine.split_changes.return_value = {
         "success": True, "observed_change_set_id": "a" * 64, "git_visible_observation_complete": True,
         "comparison": None, "git_snapshot_metadata": {"head": parent, "index_tree_oid": tree},
-        "clusters": [{"group_key": "a", "files": ["a"], "changes": [{"path": "a", "status": "M ",
+        "dependency_plan": {"method": "observed_import_edges_v4", "coverage": {
+            "complete": False, "input_scope": "git_visible_changes", "observed_edge_classes": [],
+            "candidate_only_edge_classes": [], "unmodeled_edge_classes": [],
+        }},
+        "clusters": [{"group_key": "a", "files": ["a"], "hard_dependency_group_candidates": [], "dependency_component_keys": ["a"], "changes": [{"path": "a", "status": "M ",
                          "atoms": [{"atom_id": "c" * 64, "scope": "staged"}]}]},
-                     {"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": " M",
+                     {"group_key": "b", "files": ["b"], "hard_dependency_group_candidates": [], "dependency_component_keys": ["b"], "changes": [{"path": "b", "status": " M",
                          "atoms": [{"atom_id": "d" * 64, "scope": "unstaged"}]}]}],
     }
     leases = MagicMock()
@@ -158,6 +170,19 @@ def _verified_publish_inputs(root, engine, leases, parent, tree, paths, *, seque
     return common | {"preview_digest": preview["preview_digest"], "verification_manifest": manifest}
 
 
+def test_commit_sequence_supports_sha256_git_repositories(tmp_path):
+    engine, leases, parent, tree = _fixture(tmp_path, object_format="sha256")
+    assert _git(tmp_path, "rev-parse", "--show-object-format") == "sha256"
+    assert len(parent) == 64
+
+    kwargs = _verified_publish_inputs(tmp_path, engine, leases, parent, tree, ["a"])
+    result = execute_staged_commit({}, engine, leases, **kwargs, approved=True)
+
+    assert result["success"], result
+    assert len(result["commit_oids"][0]) == 64
+    assert _git(tmp_path, "rev-parse", "HEAD") == result["commit_oids"][0]
+
+
 def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
     import sys
 
@@ -167,6 +192,16 @@ def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path)
     plan = engine.split_changes.return_value
     plan["clusters"][0]["dependency_group_candidates"] = []
+    coverage = plan["dependency_plan"]
+    plan["dependency_plan"] = {"method": "observed_import_edges_v4"}
+    missing_coverage = execute_staged_commit(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a"], expected_revision="a" * 64,
+        expected_tree=tree, sequence=[{"paths": ["a"], "message": "chore: reviewed"}],
+        approved=False, preview_only=True,
+    )
+    assert not missing_coverage["success"]
+    assert "coverage metadata" in missing_coverage["error"]
+    plan["dependency_plan"] = coverage
     plan["clusters"].extend({
         "group_key": f"unselected-{index}", "files": [f"unselected/{index}"],
         "changes": [], "dependency_group_candidates": [],
@@ -174,7 +209,31 @@ def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
     sequence = [{"paths": ["a"], "message": "chore: reviewed"}]
     common = dict(root=str(tmp_path.resolve()), paths=["a"], expected_revision="a" * 64,
                   expected_tree=tree, sequence=sequence, approved=False, preview_only=True)
+    manifest = {"environment_id": "c" * 64,
+                "commands": [[sys.executable, "-c", "assert True"]]}
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
     first = execute_staged_commit({}, engine, leases, **common)
+    first_verification = verify_sequence(str(tmp_path.resolve()), first, manifest, journal)
+    assert first_verification["success"], first_verification
+    assert first_verification["executed_step_count"] == 1
+
+    plan["clusters"][1]["dependency_group_candidates"] = ["unselected-candidate"]
+    unchanged = execute_staged_commit({}, engine, leases, **common)
+    assert unchanged["success"], unchanged
+    assert unchanged["dependency_context_digest"] == first["dependency_context_digest"]
+    assert unchanged["preview_digest"] == first["preview_digest"]
+    reused = verify_sequence(str(tmp_path.resolve()), unchanged, manifest, journal)
+    assert reused["success"], reused
+    assert reused["reused_step_count"] == 1
+    assert reused["executed_step_count"] == 0
+
+    plan["dependency_plan"]["coverage"]["unmodeled_edge_classes"] = ["symbol_and_call_graph"]
+    coverage_changed = execute_staged_commit({}, engine, leases, **common)
+    assert coverage_changed["success"], coverage_changed
+    assert coverage_changed["dependency_context_digest"] != first["dependency_context_digest"]
+    coverage_invalidated = verify_sequence(str(tmp_path.resolve()), coverage_changed, manifest, journal)
+    assert coverage_invalidated["success"], coverage_invalidated
+    assert coverage_invalidated["executed_step_count"] == 1
 
     plan["clusters"][0]["dependency_group_candidates"] = ["a"]
     second = execute_staged_commit({}, engine, leases, **common)
@@ -183,11 +242,63 @@ def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
     assert second["success"], second
     assert first["dependency_context_digest"] != second["dependency_context_digest"]
     assert first["preview_digest"] != second["preview_digest"]
-    manifest = {"environment_id": "c" * 64,
-                "commands": [[sys.executable, "-c", "assert True"]]}
-    journal = CommitJournal(tmp_path / ".git" / "hub-state")
-    assert verify_sequence(str(tmp_path.resolve()), first, manifest, journal)["verified_steps"][0]["reused"] is False
-    assert verify_sequence(str(tmp_path.resolve()), second, manifest, journal)["verified_steps"][0]["reused"] is False
+    invalidated = verify_sequence(str(tmp_path.resolve()), second, manifest, journal)
+    assert invalidated["success"], invalidated
+    assert invalidated["executed_step_count"] == 1
+    assert invalidated["verified_steps"][0]["reused"] is False
+
+
+def test_transitive_dependency_chain_is_bound_to_commit_sequence_identity(tmp_path):
+    from local_ai_hub.change_commit_sequence import plan_sequence
+
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "user.email", "test@example.invalid")
+    _git(tmp_path, "config", "user.name", "Test")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    for path in ("a", "b", "c"):
+        (tmp_path / path).write_text("before")
+    _git(tmp_path, "add", "a", "b", "c")
+    _git(tmp_path, "commit", "-m", "base")
+    parent = _git(tmp_path, "rev-parse", "HEAD")
+    for path in ("a", "b", "c"):
+        (tmp_path / path).write_text("after")
+    _git(tmp_path, "add", "a", "b", "c")
+    expected_tree = _git(tmp_path, "write-tree")
+    groups = [
+        {"group_key": key, "files": [key], "dependency_group_candidates": dependencies,
+         "changes": [{"path": key, "status": "M ",
+                      "atoms": [{"atom_id": atom_id * 64, "scope": "staged"}]}]}
+        for key, dependencies, atom_id in (("a", [], "1"), ("b", ["a"], "2"), ("c", ["b"], "3"))
+    ]
+    sequence = [{"paths": [path], "message": f"chore: update {path}"} for path in ("a", "b", "c")]
+    parent_raw = subprocess.check_output(["git", "ls-tree", "-r", "-z", parent], cwd=tmp_path)
+    index_raw = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=tmp_path)
+    coverage = {"complete": False, "input_scope": "git_visible_changes",
+                "observed_edge_classes": [], "candidate_only_edge_classes": [],
+                "unmodeled_edge_classes": []}
+    revision = "d" * 64
+
+    def preview():
+        return plan_sequence(parent_raw, index_raw, parent, expected_tree, sequence, groups,
+                             revision, dependency_coverage=coverage, root=str(tmp_path.resolve()))
+
+    first = preview()
+    groups[1]["dependency_group_candidates"] = []
+    changed_transitive_edge = preview()
+
+    assert changed_transitive_edge["dependency_context_digest"] != first["dependency_context_digest"]
+    assert changed_transitive_edge["preview_digest"] != first["preview_digest"]
+
+    revision = "e" * 64
+    changed_observation = preview()
+    assert changed_observation["dependency_context_digest"] != changed_transitive_edge["dependency_context_digest"]
+
+    coverage["complete"] = True
+    complete_first = preview()
+    revision = "f" * 64
+    complete_second = preview()
+    assert complete_second["dependency_context_digest"] == complete_first["dependency_context_digest"]
+    assert complete_second["preview_digest"] != complete_first["preview_digest"]
 
 
 def test_commit_staged_only_and_preserve_unrelated_worktree(tmp_path):
@@ -214,6 +325,24 @@ def test_commit_sequence_is_the_only_publish_surface():
         source = path.read_text(encoding="utf-8")
         assert "commit-staged" not in source
         assert "commit_staged" not in source
+
+
+def test_commit_sequence_rejects_legacy_dependency_scope_metadata():
+    import pytest
+
+    from local_ai_hub.change_commit_sequence import plan_sequence
+
+    with pytest.raises(ValueError, match="Dependency graph coverage metadata is required"):
+        plan_sequence(
+            b"", b"", "", "", [{"paths": ["a"], "message": "fix: reviewed"}], [], "",
+            dependency_coverage={
+                "complete": False,
+                "scope": "git_visible_changes",
+                "observed_edge_classes": [],
+                "candidate_only_edge_classes": [],
+                "unmodeled_edge_classes": [],
+            },
+        )
 
 
 def test_publication_requires_a_previewed_commit_sequence(tmp_path):
@@ -305,7 +434,9 @@ def test_commit_preview_refuses_sparse_index_configuration(tmp_path):
 def test_independent_tree_diff_rejects_misreported_selection(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path)
     plan = engine.split_changes.return_value
-    plan["clusters"] = [{"group_key": "b", "files": ["b"], "changes": [{"path": "b", "status": "M "}]}]
+    plan["clusters"] = [{"group_key": "b", "files": ["b"], "hard_dependency_group_candidates": [],
+                         "dependency_component_keys": ["b"],
+                         "changes": [{"path": "b", "status": "M "}]}]
     result = execute_staged_commit({}, engine, leases, root=str(tmp_path.resolve()), paths=["b"],
                                    expected_revision="a" * 64, expected_tree=tree,
                                    sequence=[{"paths": ["b"], "message": "chore: reviewed"}], approved=True)
@@ -352,6 +483,8 @@ def test_commit_sequence_splits_one_file_by_exact_staged_hunks(tmp_path):
     groups = [{
         "group_key": "a" * 64,
         "files": ["a.txt"],
+        "hard_dependency_group_candidates": [],
+        "dependency_component_keys": ["a" * 64],
         "changes": [{
             "path": "a.txt", "status": "M ",
             "atoms": [{
@@ -369,7 +502,11 @@ def test_commit_sequence_splits_one_file_by_exact_staged_hunks(tmp_path):
     plan = plan_sequence(
         subprocess.check_output(["git", "ls-tree", "-r", "-z", parent], cwd=tmp_path),
         subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=tmp_path),
-        parent, target_tree, sequence, groups, "d" * 64, root=root,
+        parent, target_tree, sequence, groups, "d" * 64,
+        dependency_coverage={"complete": False, "input_scope": "git_visible_changes",
+                             "observed_edge_classes": [], "candidate_only_edge_classes": [],
+                             "unmodeled_edge_classes": []},
+        root=root,
         hunk_sources={"a.txt": {"before": before, "patch": patch, "atom_id": atom_id}},
     )
 
@@ -380,7 +517,11 @@ def test_commit_sequence_splits_one_file_by_exact_staged_hunks(tmp_path):
         plan_sequence(
             subprocess.check_output(["git", "ls-tree", "-r", "-z", parent], cwd=tmp_path),
             subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=tmp_path),
-            parent, target_tree, sequence[:1], groups, "d" * 64, root=root,
+            parent, target_tree, sequence[:1], groups, "d" * 64,
+            dependency_coverage={"complete": False, "input_scope": "git_visible_changes",
+                                 "observed_edge_classes": [], "candidate_only_edge_classes": [],
+                                 "unmodeled_edge_classes": []},
+            root=root,
             hunk_sources={"a.txt": {"before": before, "patch": patch, "atom_id": atom_id}},
         )
     duplicated = [sequence[0], {**sequence[1], "hunks": {"a.txt": [hunk_ids[0]]}}]
@@ -388,7 +529,11 @@ def test_commit_sequence_splits_one_file_by_exact_staged_hunks(tmp_path):
         plan_sequence(
             subprocess.check_output(["git", "ls-tree", "-r", "-z", parent], cwd=tmp_path),
             subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=tmp_path),
-            parent, target_tree, duplicated, groups, "d" * 64, root=root,
+            parent, target_tree, duplicated, groups, "d" * 64,
+            dependency_coverage={"complete": False, "input_scope": "git_visible_changes",
+                                 "observed_edge_classes": [], "candidate_only_edge_classes": [],
+                                 "unmodeled_edge_classes": []},
+            root=root,
             hunk_sources={"a.txt": {"before": before, "patch": patch, "atom_id": atom_id}},
         )
 
@@ -402,6 +547,10 @@ def test_commit_sequence_splits_one_file_by_exact_staged_hunks(tmp_path):
         "success": True, "observed_change_set_id": "d" * 64, "git_visible_observation_complete": True,
         "inventory_scope": "git_visible_changes", "comparison": None,
         "git_snapshot_metadata": {"head": parent, "index_tree_oid": target_tree},
+        "dependency_plan": {"method": "observed_import_edges_v4", "coverage": {
+            "complete": False, "input_scope": "git_visible_changes", "observed_edge_classes": [],
+            "candidate_only_edge_classes": [], "unmodeled_edge_classes": [],
+        }},
         "clusters": groups,
     }
     engine = MagicMock()
@@ -664,6 +813,72 @@ def test_external_git_ref_move_wins_compare_and_swap(tmp_path, monkeypatch):
     assert recovery["retry_authorized"] is False
 
 
+def test_update_ref_timeout_after_apply_requires_reconciliation(tmp_path, monkeypatch):
+    import subprocess
+
+    from local_ai_hub import change_commit_execution
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    engine, leases, parent, tree = _fixture(tmp_path)
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
+    kwargs = _verified_publish_inputs(tmp_path, engine, leases, parent, tree, ["a"], journal=journal)
+    original = change_commit_execution.run_hidden
+    timed_out = False
+
+    def timeout_after_update_ref(args, **run_kwargs):
+        nonlocal timed_out
+        result = original(args, **run_kwargs)
+        if "update-ref" in args and not timed_out:
+            timed_out = True
+            raise subprocess.TimeoutExpired(args, run_kwargs.get("timeout", 20))
+        return result
+
+    monkeypatch.setattr(change_commit_execution, "run_hidden", timeout_after_update_ref)
+    result = execute_staged_commit({}, engine, leases, **kwargs, approved=True)
+
+    assert timed_out is True
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
+    assert _git(tmp_path, "rev-parse", "HEAD") == result["candidate_commit_oid"]
+    recovery = journal.inspect(str(tmp_path.resolve()), result["operation_id"])
+    assert recovery["recovery_status"] == "candidate_is_branch_tip"
+    assert recovery["retry_authorized"] is False
+    assert journal.reconcile_published(str(tmp_path.resolve()), result["operation_id"])["journal_reconciled"] is True
+
+
+def test_update_ref_permission_denial_does_not_mutate_or_retry(tmp_path, monkeypatch):
+    import subprocess
+
+    from local_ai_hub import change_commit_execution
+    from local_ai_hub.change_commit_journal import CommitJournal
+
+    engine, leases, parent, tree = _fixture(tmp_path)
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
+    kwargs = _verified_publish_inputs(tmp_path, engine, leases, parent, tree, ["a"], journal=journal)
+    original = change_commit_execution.run_hidden
+    denied = False
+
+    def deny_update_ref(args, **run_kwargs):
+        nonlocal denied
+        if "update-ref" in args:
+            denied = True
+            return subprocess.CompletedProcess(args, 128, b"", b"permission denied")
+        return original(args, **run_kwargs)
+
+    monkeypatch.setattr(change_commit_execution, "run_hidden", deny_update_ref)
+    result = execute_staged_commit({}, engine, leases, **kwargs, approved=True)
+
+    assert denied is True
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
+    assert _git(tmp_path, "rev-parse", "HEAD") == parent
+    recovery = journal.inspect(str(tmp_path.resolve()), result["operation_id"])
+    assert recovery["recovery_status"] == "parent_is_branch_tip"
+    assert recovery["retry_authorized"] is False
+
+
 def test_explicit_mixed_scope_commit_preserves_unstaged_hunks(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path)
     (tmp_path / "a").write_text("additional unstaged content")
@@ -907,7 +1122,14 @@ def test_sequence_suggestion_is_editable_and_requires_exact_preview(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path)
     plan = engine.split_changes.return_value
     plan["inventory_scope"] = "git_visible_changes"
-    plan["dependency_plan"] = {"candidate_commit_units": [["a"], ["b"]]}
+    plan["dependency_plan"] = {
+        "method": "observed_import_edges_v4",
+        "candidate_commit_units": [["a"], ["b"]],
+        "coverage": {
+            "complete": False, "input_scope": "git_visible_changes", "observed_edge_classes": [],
+            "candidate_only_edge_classes": [], "unmodeled_edge_classes": [],
+        },
+    }
     plan["clusters"].append({"group_key": "c", "files": ["c"], "changes": [
         {"path": "c", "status": " M", "atoms": []},
     ]})
@@ -938,7 +1160,7 @@ def test_sequence_suggestion_is_editable_and_requires_exact_preview(tmp_path):
     assert preview["atom_accounting"] == proposal["atom_accounting"]
     assert _git(tmp_path, "rev-parse", "HEAD") == parent
     assert not suggest_sequence(plan, "b" * 64)["success"]
-    plan["clusters"][0]["dependency_group_candidates"] = ["b"]
+    plan["clusters"][0]["hard_dependency_group_candidates"] = ["b"]
     blocked = suggest_sequence(plan)
     assert not blocked["success"]
     assert "unselected_dependency_candidates" in blocked["blockers"]
@@ -999,10 +1221,11 @@ def test_tree_check_receipt_is_bound_to_persisted_attempt(tmp_path):
     assert journal.current_tree_checks(**scope) is None
 
 
-def test_opening_old_journal_invalidates_unbound_receipts_once(tmp_path):
+def test_opening_old_journal_requires_update_without_mutating_it(tmp_path):
     from contextlib import closing
     import sqlite3
     import time
+    import pytest
 
     from local_ai_hub.change_commit_journal import CommitJournal
 
@@ -1021,16 +1244,10 @@ def test_opening_old_journal_invalidates_unbound_receipts_once(tmp_path):
                    ("old-receipt", scope["root"], scope["tree"], scope["command_id"], scope["environment_id"],
                     "[]", "d" * 64, now, now + 60))
 
-    journal = CommitJournal(state_dir)
-    with closing(sqlite3.connect(path)) as db:
-        columns = {row[1] for row in db.execute("PRAGMA table_info(git_tree_checks_v1)")}
-        assert "attempt" in columns
-        assert db.execute("SELECT 1 FROM git_tree_checks_v1 WHERE id='old-receipt'").fetchone() is None
-    assert journal.current_tree_checks(**scope) is None
-    attempt = journal.begin_tree_checks(**scope)
-    receipt = journal.record_tree_checks(**scope, checks=[{"exit_code": 0, "output_complete": True}],
-                                         ttl=60, attempt=attempt)
-    assert CommitJournal(state_dir).current_tree_checks(**scope) == receipt
+    original = path.read_bytes()
+    with pytest.raises(RuntimeError, match="run the Local AI Hub updater"):
+        CommitJournal(state_dir)
+    assert path.read_bytes() == original
 
 
 def test_publication_guard_excludes_receipt_revocation(tmp_path, monkeypatch):

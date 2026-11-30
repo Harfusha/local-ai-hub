@@ -7,7 +7,7 @@ Confirms that:
    - Board view / Kanban (plan_board_view)
    - Session briefing (session_briefing)
    - Context compilation (ContextCompiler / context_compile)
-3. Legacy SQLite board items are cleanly adoptable into plan files without data loss.
+3. Update migration preserves legacy board data without leaving a runtime importer.
 4. Agent OS task checkpoints immediately synchronize to the bound plan task.
 """
 
@@ -246,8 +246,8 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
     assert "crash recovery" in spec_path.read_text(encoding="utf-8")
 
 
-def test_adopt_legacy_board_no_duplicate_planner(repo_env):
-    """Verify adopting legacy SQLite items converts them into the authoritative plan and removes dual writers."""
+def test_legacy_board_migration_has_no_runtime_importer(repo_env):
+    """The update archives old rows; normal runtime exposes no legacy import path."""
     root, state_dir, db_path, task_db_path = repo_env
     db_path = state_dir / "agent_board.sqlite"
     now = time.time()
@@ -276,21 +276,18 @@ def test_adopt_legacy_board_no_duplicate_planner(repo_env):
             ],
         )
 
-    # Update migration archives old rows; an explicit repo selection imports them.
+    # Update migration preserves rows in the update archive and removes SQLite.
     migrate_legacy_board_database(state_dir)
     services = make_services(state_dir)
-    adopt_res = services.plan_adopt_legacy_board(root=str(root), plan_id="plan_migrated", title="Migrated Plan")
-    assert adopt_res["success"] is True
-    assert adopt_res["tasks_imported"] == 2
-
-    # Verify plan file now holds both tasks
-    plan = RepoPlanWorkspace(str(root)).get_plan("plan_migrated")["plan"]
-    assert len(plan["tasks"]) == 2
-
-    # Board view reads only the resulting file-backed plan.
-    board = services.plan_board_view(root=str(root))
-    assert len(board["columns"]["planned"]) == 1
-    assert len(board["columns"]["in_progress"]) == 1
+    assert not hasattr(services, "plan_adopt_legacy_board")
+    assert not hasattr(RepoPlanWorkspace(str(root)), "adopt_legacy_board_items")
+    from local_ai_hub.legacy_board_archive import ARCHIVE_NAME, read_legacy_board_archive
+    from local_ai_hub.client import HubClient
+    assert not db_path.exists()
+    assert not hasattr(HubClient, "adopt_legacy_board")
+    assert [item["item_id"] for item in read_legacy_board_archive(state_dir)] == ["legacy-1", "legacy-2"]
+    assert (state_dir / ARCHIVE_NAME).is_file()
+    assert not (root / ".local-ai-hub" / "plans" / "plan_migrated.plan.json").exists()
 
 
 def test_all_public_plan_http_paths_are_registered():
@@ -299,8 +296,9 @@ def test_all_public_plan_http_paths_are_registered():
     actions = (
         "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
         "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
-        "plan_board_view", "plan_adopt_legacy_board", "plan_bind_task",
+        "plan_board_view", "plan_bind_task",
         "plan_reconcile_steering",
     )
     for action in actions:
         assert select_http_routes("POST", f"/api/coord/{action}")
+    assert not select_http_routes("POST", "/api/coord/plan_adopt_legacy_board")

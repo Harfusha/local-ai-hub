@@ -33,7 +33,7 @@ def test_browser_mcp_preserves_real_producer_failure_without_contract_bypass(mon
     monkeypatch.setattr(mcp_server.CONTEXT_LEDGER, 'record', lambda **_kwargs: None)
 
     response = asyncio.run(mcp_server.mcp.call_tool('local_ai_task', {
-        'action': 'browser', 'url': 'http://127.0.0.1:11435/dashboard', 'max_response_tokens': 1600,
+        'action': 'browser', 'url': 'http://127.0.0.1:11435/status', 'max_response_tokens': 1600,
     }))
     contents, structured = response if isinstance(response, tuple) else (response, None)
     result = json.loads(contents[0].text)

@@ -73,9 +73,12 @@ def test_runtime_has_no_managed_codegraph_or_kuzu_references():
             ).casefold()
             assert content.count(recommendation) == 1
             content = content.replace(recommendation, "", 1)
-        if path == ROOT / "src" / "local_ai_hub" / "repo_tools.py":
-            assert content.count('".codegraphcontext"') == 2
-            content = content.replace('".codegraphcontext"', "")
+        if path in {
+            ROOT / "src" / "local_ai_hub" / "repo_tools_constants.py",
+            ROOT / "src" / "local_ai_hub" / "repo_tools_inventory.py",
+        }:
+            assert content.count(".codegraphcontext") == 1
+            content = content.replace(".codegraphcontext", "", 1)
         if "codegraph" in content or "kuzu" in content:
             offenders.append(str(path.relative_to(ROOT)))
 

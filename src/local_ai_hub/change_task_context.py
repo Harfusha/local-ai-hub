@@ -27,6 +27,7 @@ _MANIFEST_LOCKFILES = {
     "pubspec.yaml": ("pubspec.lock",),
     "pyproject.toml": ("pdm.lock", "poetry.lock", "uv.lock"),
 }
+_BUILD_ROOT_MARKERS = {"CMakeLists.txt", "meson.build", "BUILD", "BUILD.bazel", "WORKSPACE", "WORKSPACE.bazel"}
 
 
 def scoped_tasks(store: Any, root: str, task_id: str = "") -> tuple[list[Any], bool]:
@@ -141,7 +142,7 @@ def _manifest_lockfile_candidates(result: dict[str, Any]) -> tuple[list[dict[str
 
 
 def _project_convention_candidates(result: dict[str, Any]) -> tuple[list[dict[str, Any]], int, bool]:
-    # shortcut: infer package scope from changed manifest paths only, upgrade when indexed package ownership is available.
+    # shortcut: infer package/build scope from changed markers only, upgrade when indexed ownership is available.
     groups_by_path: dict[str, str] = {}
     path_count = 0
     scan_truncated = False
@@ -160,25 +161,30 @@ def _project_convention_candidates(result: dict[str, Any]) -> tuple[list[dict[st
         if scan_truncated:
             break
 
-    marker_names = set(_MANIFEST_LOCKFILES)
+    marker_names = set(_MANIFEST_LOCKFILES) | _BUILD_ROOT_MARKERS
     marker_names.update(lockfile for lockfiles in _MANIFEST_LOCKFILES.values() for lockfile in lockfiles)
     markers = [
-        ("" if PurePosixPath(path).parent.as_posix() == "." else PurePosixPath(path).parent.as_posix(), path, group_key)
+        (
+            "" if PurePosixPath(path).parent.as_posix() == "." else PurePosixPath(path).parent.as_posix(),
+            path,
+            group_key,
+            "package_root_convention_candidate" if PurePosixPath(path).name in _MANIFEST_LOCKFILES else "build_root_convention_candidate",
+        )
         for path, group_key in groups_by_path.items()
-        if PurePosixPath(path).name in _MANIFEST_LOCKFILES
+        if PurePosixPath(path).name in _MANIFEST_LOCKFILES or PurePosixPath(path).name in _BUILD_ROOT_MARKERS
     ]
     pairs = set()
     for path, target_group in groups_by_path.items():
         if PurePosixPath(path).name in marker_names:
             continue
-        roots = [root for root, _, _ in markers if not root or path.startswith(root + "/")]
+        roots = [root for root, _, _, _ in markers if not root or path.startswith(root + "/")]
         if not roots:
             continue
         root = max(roots, key=len)
-        for marker_root, marker_path, marker_group in markers:
+        for marker_root, marker_path, marker_group, kind in markers:
             if marker_root != root or marker_group == target_group:
                 continue
-            pairs.add((marker_group, target_group, root, marker_path, path))
+            pairs.add((marker_group, target_group, root, marker_path, path, kind))
 
     ordered = sorted(pairs)
     candidates = [{
@@ -187,10 +193,10 @@ def _project_convention_candidates(result: dict[str, Any]) -> tuple[list[dict[st
         "project_root": root or ".",
         "marker_path": marker_path,
         "related_path": path,
-        "kind": "package_root_convention_candidate",
+        "kind": kind,
         "certainty": "uncertain_candidate",
         "ordering_applied": False,
-    } for marker_group, target_group, root, marker_path, path in ordered[:_MAX_ASSOCIATION_CANDIDATES]]
+    } for marker_group, target_group, root, marker_path, path, kind in ordered[:_MAX_ASSOCIATION_CANDIDATES]]
     return candidates, max(0, len(ordered) - len(candidates)), scan_truncated
 
 

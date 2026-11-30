@@ -145,3 +145,43 @@ def test_split_changes_forwards_disconnect_cancellation(monkeypatch: pytest.Monk
 
     assert responses == [(200, {"success": False, "cancelled": True})]
     assert received == [cancel_event]
+
+
+@pytest.mark.parametrize("arguments", [
+    {"mode": "full"},
+    {"mode": ""},
+    {"mode": "summary", "limit": 9},
+    {"mode": "delta"},
+    {"mode": "summary", "continuation_token": "short"},
+    {"mode": "summary", "changed_paths": ["src/a.py"], "continuation_token": "c" * 48},
+    {"mode": "summary", "continuation_revision": "c" * 64},
+])
+def test_split_changes_http_and_mcp_share_terminal_validation(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, object],
+) -> None:
+    from local_ai_hub import mcp_server
+    from local_ai_hub.mcp_tools_repo import _local_ai_repo_impl
+    from local_ai_hub.services import ServiceRepositoryMixin
+
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(
+        post=lambda *_args, **_kwargs: pytest.fail("invalid GCI contract reached HTTP client"),
+    ))
+
+    def service(root, paths, **kwargs):
+        return ServiceRepositoryMixin.split_changes(None, root, paths, **kwargs)
+
+    http_response = _post_split_changes(monkeypatch, arguments, service)[0]
+    mcp_response = _local_ai_repo_impl("split_changes", **arguments)
+
+    assert http_response == (200, mcp_response)
+
+
+def test_split_changes_rejects_explicit_null_page_limit_consistently() -> None:
+    from local_ai_hub.operation_contracts import contract_error, validate_operation_arguments
+    from local_ai_hub.services import ServiceRepositoryMixin
+
+    arguments = {"mode": "summary", "limit": None}
+    error = validate_operation_arguments("local_ai_repo", "split_changes", arguments)
+
+    assert error == "split_changes limit must be 1 through 8 and offset 0 through 100000"
+    assert ServiceRepositoryMixin.split_changes(None, ".", **arguments) == contract_error(error)

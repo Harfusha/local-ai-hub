@@ -411,6 +411,14 @@ def _agent_output(
     # Reconciliation updates accounting after the first projection. Project
     # once more so that private envelope fields stay off the wire by default.
     projected = projector(result, enabled=detail_enabled, extra_fields=extra)
+    if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
+            and isinstance(result, dict) and isinstance(projected, dict)):
+        projected.update({
+            key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS
+            if key in result
+        })
+        if "response_budget" in result:
+            projected["response_budget"] = result["response_budget"]
     projected = services_module._reconcile_existing_budget(projected) or projected
     # Error correlation is part of the public failure contract, not telemetry.
     if isinstance(value, dict) and isinstance(projected, dict) and projected.get("success") is False:

@@ -19,6 +19,8 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from .file_locks import exclusive_file_update
+
 DATABASE_NAME = "change_snapshot_sessions.sqlite3"
 SCHEMA_VERSION = 4
 _UPDATE_SCHEMA_VERSION = 3
@@ -31,7 +33,8 @@ MAX_SESSIONS_PER_ROOT = 8
 SESSION_TTL_SECONDS = 6 * 60 * 60
 MAX_PAGE_PATHS = 8
 MAX_REVALIDATION_PAGE_PATHS = 128
-MAX_SNAPSHOT_WORK_PAGE_PATHS = 32
+INITIAL_SNAPSHOT_WORK_PAGE_PATHS = 32
+MAX_SNAPSHOT_WORK_PAGE_PATHS = 128
 MAX_GRAPH_INDEX_PAGE_PATHS = 32
 MAX_DEPENDENCY_GRAPH_PAGE_RECORDS = 128
 MAX_PAGE_BYTES = 1024 * 1024
@@ -365,14 +368,16 @@ def migrate_v3_sessions_for_update(database: Path | str) -> None:
 
 def ensure_fresh_install_schema(state_dir: Path | str, initialization: dict[str, Any]) -> None:
     """Provision a fresh state directory, while refusing runtime repair of existing state."""
-    database = Path(state_dir) / DATABASE_NAME
-    if database.exists():
-        if not verify_schema(database):
-            raise RuntimeError("Git snapshot session database is corrupt or has an unsupported schema")
-        return
-    if initialization.get("status") != "initialized":
-        raise RuntimeError("Git snapshot session database is missing; run the one-time state update migration")
-    create_schema(database)
+    state_path = Path(state_dir)
+    database = state_path / DATABASE_NAME
+    with exclusive_file_update(state_path / f"{DATABASE_NAME}.init.lock", timeout=30.0):
+        if database.exists():
+            if not verify_schema(database):
+                raise RuntimeError("Git snapshot session database is corrupt or has an unsupported schema")
+            return
+        if initialization.get("status") != "initialized":
+            raise RuntimeError("Git snapshot session database is missing; run the one-time state update migration")
+        create_schema(database)
 
 
 def migrate_v1_sessions_for_update(database: Path | str) -> None:

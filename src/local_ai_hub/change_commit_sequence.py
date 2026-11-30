@@ -163,11 +163,32 @@ def _atom_accounting(groups: list[dict[str, Any]], unavailable: list[dict[str, A
 
 
 def plan_sequence(parent_raw: bytes, index_raw: bytes, parent: str, expected_tree: str,
-                  sequence: Any, groups: list[dict[str, Any]], revision: str, *, root: str = "",
+                  sequence: Any, groups: list[dict[str, Any]], revision: str, *,
+                  dependency_coverage: dict[str, Any], root: str = "",
                   hunk_sources: dict[str, dict[str, bytes]] | None = None,
                   unavailable_scopes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     if not isinstance(sequence, list) or not 1 <= len(sequence) <= _MAX_STEPS:
         raise ValueError("Supply 1–16 ordered commit groups")
+    coverage_lists = ("observed_edge_classes", "candidate_only_edge_classes", "unmodeled_edge_classes")
+    if (not isinstance(dependency_coverage, dict)
+            or type(dependency_coverage.get("complete")) is not bool
+            or not isinstance(dependency_coverage.get("input_scope"), str)
+            or not dependency_coverage["input_scope"] or len(dependency_coverage["input_scope"]) > 64
+            or any(not isinstance(dependency_coverage.get(key), list)
+                   or len(dependency_coverage[key]) > 256
+                   or any(not isinstance(value, str) or not value or len(value) > 128
+                          for value in dependency_coverage[key])
+                   for key in coverage_lists)):
+        raise ValueError("Dependency graph coverage metadata is required for a commit sequence")
+    try:
+        dependency_coverage_json = json.dumps(
+            dependency_coverage, sort_keys=True, ensure_ascii=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid dependency coverage metadata") from exc
+    if len(dependency_coverage_json) > 128 * 1024:
+        raise ValueError("Dependency coverage metadata exceeds the sequence budget")
     before = _entries(parent_raw, staged=False)
     target = _entries(index_raw, staged=True)
     changed = {p for p in set(before) | set(target) if before.get(p) != target.get(p)}
@@ -300,10 +321,19 @@ def plan_sequence(parent_raw: bytes, index_raw: bytes, parent: str, expected_tre
         if dependency_edge_count > 4096:
             raise ValueError("Dependency context exceeds sequence budget")
         dependency_rows.append({"group_key": key, "dependencies": sorted(set(dependencies))})
-    dependency_context_digest = hashlib.sha256(
-        json.dumps(sorted(dependency_rows, key=lambda row: row["group_key"]), sort_keys=True,
-                   ensure_ascii=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    dependency_context_data = {
+        "coverage": dependency_coverage,
+        "relations": sorted(dependency_rows, key=lambda row: row["group_key"]),
+    }
+    if not dependency_coverage["complete"]:
+        dependency_context_data["observed_change_set_id"] = revision
+    dependency_context = json.dumps(
+        dependency_context_data, sort_keys=True, ensure_ascii=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+    if len(dependency_context) > 1024 * 1024:
+        raise ValueError("Dependency context exceeds the sequence budget")
+    dependency_context_digest = hashlib.sha256(dependency_context).hexdigest()
     atom_accounting = _atom_accounting(groups, unavailable_scopes or [], steps)
     content = {"parent_oid": parent, "tree_oid": expected_tree, "observed_change_set_id": revision,
                "hunk_metadata": hunk_metadata, "steps": steps,

@@ -114,11 +114,13 @@ def _ast_import_candidates(path: str, text: str) -> tuple[list[str], bool] | Non
 def summarize_facts(
     path: str, before: str, after: str, extract: Callable[[str, str], Any],
 ) -> dict[str, Any]:
-    def collect(text: str) -> tuple[dict[tuple[str, str], list[str]], bool, int]:
+    def collect(text: str) -> tuple[dict[tuple[str, str], list[str]], bool, int, list[str], list[str]]:
         raw = extract(path, text)
         if not isinstance(raw, list):
             raise ValueError("Invalid source facts")
         output: dict[tuple[str, str], list[str]] = defaultdict(list)
+        package_identities: set[str] = set()
+        workspace_dependencies: set[str] = set()
         syntax_errors = 0
         for fact in raw[:2000]:
             if not isinstance(fact, dict):
@@ -137,11 +139,17 @@ def summarize_facts(
             if not isinstance(value, str):
                 continue
             output[(kind, name)].append(hashlib.sha256(value.encode("utf-8")).hexdigest())
-        return output, len(raw) > 2000, syntax_errors
+            name_hash = hashlib.sha256(name.encode("utf-8")).hexdigest()
+            if kind == "package_name":
+                package_identities.add(name_hash)
+            elif kind == "dependency" and value.startswith("workspace:"):
+                workspace_dependencies.add(name_hash)
+        return (output, len(raw) > 2000, syntax_errors,
+                sorted(package_identities), sorted(workspace_dependencies))
 
     try:
-        old, old_truncated, old_syntax_errors = collect(before)
-        new, new_truncated, new_syntax_errors = collect(after)
+        old, old_truncated, old_syntax_errors, _, _ = collect(before)
+        new, new_truncated, new_syntax_errors, package_identities, workspace_dependencies = collect(after)
     except (TypeError, ValueError, UnicodeError, RecursionError):
         return {"status": "unavailable", "reason": "source_fact_extraction_failed"}
     changes = []
@@ -160,7 +168,9 @@ def summarize_facts(
             change = "modified"
         else:
             continue
-        changes.append({"symbol": key[1], "types": [change], "fact_kind": key[0]})
+        symbol = (hashlib.sha256(key[1].encode("utf-8")).hexdigest()
+                  if key[0] in {"package_name", "dependency"} else key[1])
+        changes.append({"symbol": symbol, "types": [change], "fact_kind": key[0]})
     route_changes = [change for change in changes if change["fact_kind"] == "route"
                      and change["types"][0] in {"removed", "modified"}]
     ast_after = _ast_import_candidates(path, after)
@@ -171,7 +181,7 @@ def summarize_facts(
     declarations = sorted({name for kind, name in new if kind in {"php_class", "php_trait", "php_interface", "php_enum"}})
     old_declarations = sorted({name for kind, name in old if kind in {"php_class", "php_trait", "php_interface", "php_enum"}})
     return {
-        "status": "observed", "method": "source_fact_delta_v5",
+        "status": "observed", "method": "source_fact_delta_v6",
         "structural_equal": False, "formatting_only": False,
         "structural_equivalence_unknown": True,
         "change_counts": dict(Counter(c["types"][0] for c in changes)),
@@ -183,7 +193,7 @@ def summarize_facts(
         } for change in route_changes[:24]],
         "breaking_change_candidates_truncated": len(route_changes) > 24,
         "fact_coverage_partial": old_truncated or new_truncated or bool(ambiguous) or syntax_error_count > 0
-        or len(route_changes) > 24,
+                or len(route_changes) > 24 or len(package_identities) > 64 or len(workspace_dependencies) > 64,
         "ambiguous_fact_identities": ambiguous,
         "syntax_error_count": syntax_error_count,
         "imports_after": imports, "imports_truncated": imports_truncated,
@@ -193,6 +203,10 @@ def summarize_facts(
         "declarations_after": declarations[:32], "declarations_truncated": len(declarations) > 32,
         "declarations_before": old_declarations[:32],
         "declarations_before_truncated": old_truncated or len(old_declarations) > 32,
+        "package_identity_hashes_after": package_identities[:64],
+        "package_identity_hashes_truncated": len(package_identities) > 64,
+        "workspace_dependency_hashes_after": workspace_dependencies[:64],
+        "workspace_dependency_hashes_truncated": len(workspace_dependencies) > 64,
         "behavior_equivalence_proven": False,
     }
 
@@ -207,19 +221,22 @@ def _valid_summary_cache(value: Any) -> bool:
         "imports_after", "imports_truncated", "imports_before", "imports_before_truncated",
         "imports_ast_complete",
         "declarations_after", "declarations_truncated", "declarations_before", "declarations_before_truncated",
+        "package_identity_hashes_after", "package_identity_hashes_truncated",
+        "workspace_dependency_hashes_after", "workspace_dependency_hashes_truncated",
         "behavior_equivalence_proven",
     }
     if not isinstance(value, dict) or set(value) != keys:
         return False
     counts, symbols = value["change_counts"], value["symbols"]
     if (
-        value["status"] != "observed" or value["method"] != "source_fact_delta_v5"
+        value["status"] != "observed" or value["method"] != "source_fact_delta_v6"
         or value["structural_equal"] is not False or value["formatting_only"] is not False
         or value["structural_equivalence_unknown"] is not True
         or value["behavior_equivalence_proven"] is not False
         or any(type(value[k]) is not bool for k in (
             "symbols_truncated", "fact_coverage_partial", "imports_truncated", "imports_before_truncated",
             "declarations_truncated", "declarations_before_truncated", "breaking_change_candidates_truncated",
+            "package_identity_hashes_truncated", "workspace_dependency_hashes_truncated",
         ))
         or type(value["ambiguous_fact_identities"]) is not int
         or not 0 <= value["ambiguous_fact_identities"] <= 4000
@@ -259,5 +276,10 @@ def _valid_summary_cache(value: Any) -> bool:
             or (re.fullmatch(r"[A-Za-z0-9_.\\/@\-$]{1,200}", name) if key.startswith("imports") else _SAFE_NAME.fullmatch(name)) is None
             for name in values
         ):
+            return False
+    for key in ("package_identity_hashes_after", "workspace_dependency_hashes_after"):
+        hashes = value[key]
+        if (not isinstance(hashes, list) or len(hashes) > 64
+                or any(not isinstance(item, str) or re.fullmatch(r"[0-9a-f]{64}", item) is None for item in hashes)):
             return False
     return True

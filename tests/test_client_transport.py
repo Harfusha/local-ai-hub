@@ -667,6 +667,47 @@ def test_post_uses_explicit_request_id_across_safe_retry(tmp_path, monkeypatch):
     assert request_ids == ["stable-client-id", "stable-client-id"]
 
 
+def test_git_status_post_replays_after_transport_loss(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    request_ids = []
+
+    def pooled_open(_method, _path, _body, headers, _timeout):
+        request_ids.append(headers["X-LocalAI-Request-ID"])
+        if len(request_ids) == 1:
+            raise URLError("connection lost")
+        return b'{"success":true,"status":"clean"}'
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+
+    result = client.post("/api/git/status", {"root": "repo"}, timeout=1,
+                         request_id="stable-git-status-id")
+
+    assert result == {"success": True, "status": "clean"}
+    assert request_ids == ["stable-git-status-id", "stable-git-status-id"]
+
+
+def test_split_changes_continuation_replays_but_initial_snapshot_does_not(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    request_ids = []
+    cursor_payload = {"root": "repo", "continuation_token": "c" * 32}
+
+    assert HubClient._post_replay_safe("/api/repo/split_changes", {"root": "repo"}) is False
+
+    def pooled_open(_method, _path, _body, headers, _timeout):
+        request_ids.append(headers["X-LocalAI-Request-ID"])
+        if len(request_ids) == 1:
+            raise URLError("continuation response lost")
+        return b'{"success":true,"continuation_token":"next-cursor"}'
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+
+    result = client.post("/api/repo/split_changes", cursor_payload, timeout=1,
+                         request_id="stable-snapshot-cursor")
+
+    assert result == {"success": True, "continuation_token": "next-cursor"}
+    assert request_ids == ["stable-snapshot-cursor", "stable-snapshot-cursor"]
+
+
 def test_post_rejects_malformed_request_ids_before_network(tmp_path, monkeypatch):
     client = _client(tmp_path)
     calls = []

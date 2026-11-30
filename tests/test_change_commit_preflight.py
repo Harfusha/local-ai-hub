@@ -5,8 +5,10 @@ def _plan(*changes):
     return {
         "success": True, "observed_change_set_id": "a" * 64,
         "git_visible_observation_complete": True, "comparison": None,
+        "dependency_plan": {"method": "observed_import_edges_v4"},
         "clusters": [
-            {"group_key": path, "files": [path], "changes": [{"path": path, "status": status}]}
+            {"group_key": path, "files": [path], "changes": [{"path": path, "status": status}],
+             "hard_dependency_group_candidates": [], "dependency_component_keys": [path]}
             for path, status in changes
         ],
     }
@@ -33,6 +35,15 @@ def test_revision_and_untracked_fail_closed():
     plan["git_visible_observation_complete"] = False
     assert revision_error(plan, "a" * 64)
     assert not commit_preflight(plan, ["a.py"], "a" * 64)["success"]
+
+
+def test_legacy_dependency_graph_fails_closed():
+    plan = _plan(("a.py", " M"))
+    plan["dependency_plan"]["method"] = "observed_import_edges_v3"
+    result = commit_preflight(plan, ["a.py"], "a" * 64)
+    assert result["success"] is False
+    assert result["commit_ready"] is False
+    assert "current dependency graph contract" in result["error"]
 
 
 def test_staged_scope_does_not_prove_validation():

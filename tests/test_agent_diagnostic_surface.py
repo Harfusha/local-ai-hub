@@ -31,6 +31,20 @@ def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics()
     assert result["results"][0]["model_debug"] == "hidden"
 
 
+def test_checkpoint_projection_keeps_safe_empty_fields_and_hides_heartbeat():
+    result = {
+        "success": True,
+        "task": {
+            "heartbeat_expires_at": 123.0,
+            "checkpoint": {"blockers": [], "state_data_omitted": ["private"]},
+        },
+    }
+    assert project_agent_response(result, enabled=False) == {
+        "success": True,
+        "task": {"checkpoint": {"blockers": [], "state_data_omitted": ["private"]}},
+    }
+
+
 def test_budget_rejection_keeps_only_safe_required_token_counts():
     result = {
         "success": False,
@@ -123,7 +137,7 @@ def test_runtime_reset_does_not_restore_a_stale_startup_true(tmp_path):
 
 
 @pytest.mark.parametrize("enabled", [False, None, "true", 1])
-def test_dashboard_gate_requires_explicit_boolean_true(enabled):
+def test_diagnostics_gate_requires_explicit_boolean_true(enabled):
     assert detailed_diagnostics_enabled({}, store=SimpleNamespace(enabled=enabled)) is False
 
 
@@ -137,7 +151,7 @@ def test_live_store_is_authoritative_over_startup_config():
     {}, {"response_profile": "debug"}, {"extra_fields": ["telemetry", "raw_model_output"]},
     {"action": "diagnostics"},
 ])
-def test_mcp_callers_cannot_override_disabled_dashboard_diagnostics(monkeypatch, arguments):
+def test_mcp_callers_cannot_override_disabled_diagnostics(monkeypatch, arguments):
     from local_ai_hub import mcp_server
 
     monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
