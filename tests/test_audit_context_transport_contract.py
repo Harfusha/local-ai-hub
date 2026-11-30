@@ -88,6 +88,16 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
         "agent_output": {"detailed_diagnostics": detailed},
         "telemetry": {**mcp_server.CFG.get("telemetry", {}), "agent_diagnostics": False},
     })
+    context_identities = []
+    original_post = mcp_server.CLIENT.post
+
+    def capture_context_request(path, *args, **kwargs):
+        response = original_post(path, *args, **kwargs)
+        if path == "/api/agent-state/context":
+            context_identities.append((response["request_id"], response["task_context_artifact_id"]))
+        return response
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", capture_context_request)
     original = app.agent_tasks.get("isolated-task-0")
     large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(1100))
     task = app.agent_tasks.create(
@@ -116,13 +126,14 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert json_tokens(wire) <= budget, value
                     assert isinstance(value.get("response_budget"), dict), value
                     assert value["response_budget"]["requested_tokens"] == budget
-                    assert value["response_budget"]["returned_tokens"] <= budget
-                    if detailed:
-                        assert not {"token_efficiency", "reused"}.intersection(value)
-                        if "request_id" in value:
-                            assert isinstance(value["request_id"], str) and value["request_id"]
-                    else:
-                        assert not {"token_efficiency", "request_id", "reused"}.intersection(value)
+                    assert value["response_budget"]["returned_tokens"] == json_tokens(wire) <= budget
+                    assert not {"token_efficiency", "reused"}.intersection(value)
+                    # Correlation identity is retained independently of optional
+                    # diagnostics, as on task-memory and context-delta responses.
+                    if "request_id" in value:
+                        assert value["request_id"] == context_identities[-1][0]
+                    if budget > 128:
+                        assert value["request_id"] == context_identities[-1][0]
                     artifact_id = value.get("task_context_artifact_id")
                     if not artifact_id:
                         artifact_id = (value.get("task_context") or {}).get("artifact_id")
@@ -134,6 +145,7 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         continue
                     if not isinstance(artifact_id, str) or not artifact_id:
                         pytest.fail(f"{profile}/{budget}: {json.dumps(value)}", pytrace=False)
+                    assert artifact_id == context_identities[-1][1]
                     pages = []
                     offset = 0
                     for _ in range(1000):
@@ -144,9 +156,12 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         assert not recovered.isError, recovered
                         page = _value(recovered)
                         assert page["success"] is True, page
+                        assert page["artifact_id"] == artifact_id
+                        assert page["offset"] == offset
                         pages.append(page["text"])
                         if page["next_offset"] is None:
                             break
+                        assert page["next_offset"] == offset + len(page["text"])
                         assert page["next_offset"] > offset
                         offset = page["next_offset"]
                     else:
@@ -161,3 +176,37 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert stored["context_id"] and stored["etag"]
 
     asyncio.run(request_and_recover())
+
+
+@pytest.mark.parametrize("detailed", [False, True])
+@pytest.mark.parametrize("budget", [128, 1024])
+@pytest.mark.parametrize("tool,action", [
+    ("local_ai_coord", "context_compile"), ("local_ai_repo", "context"),
+])
+def test_context_budget_does_not_replace_scope_failure(monkeypatch, detailed, budget, tool, action):
+    monkeypatch.setattr(mcp_server, "CFG", {
+        "agent_output": {"detailed_diagnostics": detailed},
+        "telemetry": {"agent_diagnostics": False},
+    })
+    source = {
+        "success": False, "status_code": 403, "terminal": True,
+        "retryable": False, "error": "task scope mismatch",
+    }
+    content, result = mcp_server._mcp_budget_payload(tool, {
+        "action": action, "max_response_tokens": budget, "response_profile": "compact",
+    }, source)
+    assert result["success"] is False
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert result["error"] and source["error"].startswith(result["error"]), result
+    if budget == 1024:
+        assert result["error"] == source["error"]
+        assert result["status_code"] == source["status_code"]
+    assert "next_action" not in result
+    wire = {
+        "content": [item.model_dump(mode="json", exclude_none=True) for item in content],
+        "structuredContent": result, "isError": False,
+    }
+    # Repository-context text omits duplicate accounting metadata, so its
+    # declared estimate can be conservative. Neither envelope may exceed cap.
+    assert json_tokens(wire) <= result["response_budget"]["returned_tokens"] <= budget

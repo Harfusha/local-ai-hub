@@ -1197,10 +1197,22 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     # The generic compactor can create a minimum-budget rejection even from
     # a successful context. Retain the actionable protocol decision at the
     # final boundary, after all compaction, without relying on diagnostics.
+    # Compaction can discard an exact artifact pointer, shorten its generated
+    # error and drop rejection metadata. Recognize the original recovery
+    # decision; unrelated context/scope errors retain their own outcome.
+    context_budget_rejected = (
+        isinstance(value, dict)
+        and (
+            value.get("error") == "max_response_tokens too small"
+            or (value.get("next_action") == "read_task_context_artifact"
+                and isinstance(value.get("task_context_artifact_id"), str)
+                and bool(value["task_context_artifact_id"]))
+        )
+    )
     if (arguments.get("action") in {"context", "context_compile"}
             and isinstance(structured, dict)
             and structured.get("success") is False
-            and structured.get("error") == "max_response_tokens too small"
+            and (structured.get("error") == "max_response_tokens too small" or context_budget_rejected)
             and not structured.get("task_context_artifact_id")
             and not (isinstance(structured.get("task_context"), dict)
                      and structured["task_context"].get("artifact_id"))):
