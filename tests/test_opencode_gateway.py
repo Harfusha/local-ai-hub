@@ -127,8 +127,8 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
 ):
     from types import SimpleNamespace
 
+    from local_ai_hub import http_server
     from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
-    from local_ai_hub.http_server_proxy import services_module
     from local_ai_hub.services import LocalAIServices
 
     root = str(tmp_path.resolve())
@@ -162,7 +162,7 @@ def test_opencode_model_routing_respects_explicit_choice_and_repository_scope(
         submit=lambda model, *, execute, **_kwargs: (service.scheduled_models.append(model), execute())[1],
     )
     app = SimpleNamespace(config=config, runtime=service.runtime, services=service)
-    monkeypatch.setattr(services_module, "APP", app)
+    monkeypatch.setattr(http_server, "APP", app)
 
     class Handler(HTTPPostRoutesMixin):
         response = None
@@ -189,10 +189,19 @@ def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):
     from local_ai_hub import http_server
     from local_ai_hub.http_server_proxy import services_module
 
+    original = http_server.APP
     sentinel = object()
-    monkeypatch.setattr(services_module, "APP", sentinel)
+    with monkeypatch.context() as patch:
+        # Patch the canonical owner: proxy attributes are dynamically forwarded,
+        # not entries in the proxy's instance dictionary that pytest can restore.
+        patch.setattr(http_server, "APP", original)
+        services_module.APP = sentinel
 
-    assert http_server.APP is sentinel
+        assert http_server.APP is sentinel
+        assert services_module.APP is sentinel
+
+    assert http_server.APP is original
+    assert services_module.APP is original
 
 
 @pytest.mark.parametrize("payload", [
