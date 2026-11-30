@@ -1155,3 +1155,120 @@ by these bounded fixes; they are not claimed to be 148 independent causes.
 Full integration, historical behavioral parity, physical platform/screen-reader
 acceptance, installed-service/GPU evidence and signed/notarized installation
 remain open. The PR remains a draft.
+
+## Task workspace, navigation and result review — 2026-11-30
+
+This follow-up moves selected task results into the main workspace. Task and run
+inventories begin with the goal rather than an identifier, and numeric Unix
+timestamps have readable relative labels with their exact values on hover.
+Contract, Run history and Verification share an exact selected-task context.
+The contract prioritizes the next step, blockers and acceptance criteria; run
+events retain cursor/retention limits and recorded trace links; verification
+separates reported status from completion evidence and keeps missing counts
+unknown. Compact headers leave useful content visible at 800 × 500.
+
+Back/Forward and Alt+Left/Alt+Right use bounded navigation history within the
+current project/installation scope. Ordinary view preservation remains the only
+navigation path: confirmations or a full dirty cache cannot consume history.
+Tasks and Run history each retain their own server query, status and page cursor.
+Changing a selected task advances the response fence, including for a late empty
+event page. Expanded forms use the main workspace; returning to results keeps
+the loaded result and edited text.
+
+The Activity window provides search, outcome filters, scope labels and readable
+cards for running operations and retained results. Batch dismissal rechecks and
+removes only visible explicit successes. Failed, unknown and unreported results
+remain distinct; neither dismissal nor navigation repeats a write. Current-view
+failures appear in a scoped card, including on Home. Its Reload action uses the
+ordinary current-view read and is disabled during confirmation.
+
+Two linked journeys are now explicit. Jobs and work orders open their exact task
+contract even when the saved Tasks inventory has an unrelated status filter.
+The plan-task chooser carries its clean plan/task/revision selection into Tasks;
+the selected task exposes Link to plan task with the existing exact confirmation.
+Dirty task/plan forms and changed project references cannot be overwritten, and
+invalidated plan revisions require reloading the plan.
+
+### Production bridge correction
+
+Actual native interaction found that `task/get` incorrectly required mutation
+confirmation. The dispatcher now exempts only this read, after checking its
+explicit action allowlist. Revise, complete, fail and transition still require
+the boolean `true`; their root, identity, reason, revision and completion-gate
+checks remain in place. The actual HTTP/IPC acceptance path verifies read-only
+contract/history/verification, rejects a foreign root or missing task, rejects
+each unconfirmed mutation without changing the stored task, and keeps premature
+completion blocked. The client does not fabricate a confirmation for reads.
+
+### Native interaction evidence
+
+These checks used compiled native Linux windows against the real one-shot bridge
+and an isolated loopback Hub with a disposable Git project. Local model and
+optional-tool startup were disabled. The task/draft/activity checks used the
+debug build; the final plan-link and error-recovery checks used the final locked
+release build.
+
+| Scenario | Observed result |
+| --- | --- |
+| Task inventory → Contract at 800 × 500 | Goal and next step remain visible beneath the compact section controls |
+| Contract → Run history → Verification | Actual scoped reads succeed; recorded events and missing evidence are readable |
+| Edit goal → Home → Back → Edit → Alt+Right → Resume | Exact edited goal survives, and Home resumes the original editor |
+| Read finishes after leaving the view → Activity | Retained result appears under the current workspace; search, Needs attention and Clear filters work |
+| Invalid project path → read failure → correct project | Visible request failure is replaced by the valid project's board |
+| Clean plan task → execution chooser → selected contract | Link to plan task remains visible at 1200 × 760 and 800 × 500 |
+| Link to plan task → confirmation → Escape | Exact root, plan task, execution task and revision are displayed; Escape cancels before dispatch |
+
+The last scenario establishes the corrected native navigation and confirmation;
+it does not claim a new backend binding receipt. Existing backend binding guards
+remain authoritative. AccessKit/pointer regressions separately cover both linked
+job/order buttons, dirty drafts, invalidated plan revisions, previous scopes,
+late responses and compact geometry. They do not establish OS screen-reader
+acceptance.
+
+### Final local validation for this follow-up
+
+| Check | Result |
+| --- | --- |
+| Complete Rust desktop suite | **293 passed** |
+| Rust formatting, all-target Clippy with warnings denied, locked offline release build | Passed |
+| Combined seven-file Python cohort, including complete desktop controller and HTTP acceptance files | **518 passed, 6 skipped** |
+| Full-repository Ruff (`src tools tests`), Pyflakes (`src tools`), Python compilation | Passed |
+| Working-checkout release check (`--allow-installed`) | Passed |
+
+The six skips are five Windows-only cases and the existing opt-in detached
+supervisor smoke. The plain release check identified the editable installation's
+`src/local_ai_hub.egg-info`; the prescribed `--allow-installed` working-checkout
+mode passed without removing files or relaxing release-tree rules.
+
+The Python cohort also repairs five test files whose fixtures no longer matched
+the extracted module owners and canonical scope contracts. The corrections patch
+the real HTTP app owner, preserve proxy assignment/restore coverage, capture
+current project/worktree/snapshot identity, assert root-scoped incident lookup,
+and inject pipe/wait failures only into their owning modules. New negative scope
+cases reject access before reading events; stdout and stderr fault tests retain
+partial output and verify cleanup and uncached retries. At least 12 failed
+reports and four teardown errors were reproduced locally before these bounded
+fixes. No production authorization or completion guard was weakened.
+
+### Latest completed CI boundary
+
+The preceding candidate [c9f4b79](https://github.com/Harfusha/local-ai-hub/commit/c9f4b796c7dfee97f4686b824c2f28c20eb68b77)
+has a successful [native workflow](https://github.com/Harfusha/local-ai-hub/actions/runs/46336491660):
+all four native jobs, four bridge jobs and the dependency audit passed. Its
+[main CI](https://github.com/Harfusha/local-ai-hub/actions/runs/46336491865)
+also passed the previously failing critical coverage gate, but full integration
+remains unsuccessful:
+
+| Full integration job at c9f4b79 | Passed | Failed | Skipped | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| [Ubuntu / Python 3.14](https://github.com/Harfusha/local-ai-hub/actions/runs/46336491865/job/141578089576) | 19,035 | 143 | 264 | 4 |
+| [Windows / Python 3.14](https://github.com/Harfusha/local-ai-hub/actions/runs/46336491865/job/141578089528) | 19,151 | 139 | 152 | 5 |
+| [Windows / Python 3.11](https://github.com/Harfusha/local-ai-hub/actions/runs/46336491865/job/141578089548) | 19,146 | 144 | 152 | 5 |
+
+Only those three selected matrix cells ran the complete integration suite; the
+other integration cells skipped that step. Their successful job status is not
+evidence of nine additional full-suite passes. The current bounded corrections
+do not establish full integration success; fresh CI must assess the published
+follow-up. Historical behavioral parity, physical Windows/macOS and screen-reader
+acceptance, installed-service/GPU/performance evidence and signed/notarized
+release installation remain open. The PR remains a draft.

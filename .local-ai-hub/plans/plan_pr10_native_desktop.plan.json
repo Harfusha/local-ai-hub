@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Previous candidate native run 46330378243 passed all nine jobs. Main Linux full integration at PR merge checkout 8a278ed ended 18927 passed, 228 failed, 264 skipped and 4 teardown errors. Four fixed causes account for at least 80 failed reports; 148 remaining reports and 4 teardown errors are unclosed, not claimed independent causes. Combined final bounded Python verification passes 271 tests. New candidate full checks, historical parity, physical/screen-reader/GPU/installed-service and signed/notarized release acceptance remain open. PR stays draft.",
+      "blocker": "At c9f4b79, native run46336491660 and main critical coverage passed. Main run46336491865 full integration: Ubuntu3.14 19035 passed/143 failed/264 skipped/4 errors; Windows3.14 19151 passed/139 failed/152 skipped/5 errors; Windows3.11 19146 passed/144 failed/152 skipped/5 errors. Other integration cells skip the full-suite step. Current bounded fixes cover at least12 locally reproduced failures and4 teardown errors, not all remaining full-suite failures. Fresh full CI, historical parity, physical/screen-reader/GPU/installed-service/performance and signed/notarized release acceptance remain open; PR stays draft.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -101,7 +101,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Publish this verified product iteration and assess fresh CI. Local desktop 255/255 tests plus native Linux scenarios pass. Typed settings provenance and CI-selected audit now cover 26/26 branches without changing thresholds; bounded operator cohort 214/214. Four proven full-CI causes are corrected with 57/57 targeted tests: leaked CLI config environment, canonical SSE cursor parser/encoder imports, defaults-path redaction and scoped smoke clock mocks. Continue triage of remaining full-integration reports and historical/platform/release acceptance; do not infer merge readiness.",
+      "next_action": "Assess fresh native/main CI for the verified task-workspace, navigation, activity and scoped-fixture follow-up. Local final gates: 293 Rust passed; 518 Python passed, 6 expected skips; formatter, Clippy, release build, full Ruff/Pyflakes, compilation and working-checkout release check passed. Continue remaining historical parity and platform/release acceptance; keep PR draft until the current full integration and acceptance gates pass.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -143,7 +143,7 @@
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
         "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
       ],
-      "blocker": "Full integration and historical parity are open. Windows CI software rendering is not physical GPU evidence. Physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU evidence and signed/notarized installation remain open.",
+      "blocker": "Current bounded Linux interaction and local gates pass. Full integration and historical parity remain open; Windows CI software rendering is not physical GPU evidence. Physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU/performance evidence and signed/notarized installation remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Final local desktop source passed 255 Rust tests, formatting, Clippy and release build; actual Linux interaction covers draft continuation, project/close guards, save after navigation, Knowledge dirty-switch handling, and board filters/search at 1200x760/800x500. Previous-candidate native run 46330378243 passed all four native jobs, four bridge jobs and dependency audit, closing its repeated-F5 failures. Assess the new candidate matrix and remaining physical/accessibility/release checks.",
+      "next_action": "Final local source passes 293 Rust tests, formatting, all-target Clippy and locked offline release build; combined seven-file Python cohort passes 518 with 6 expected skips. Actual Linux interaction covers readable task tabs, exact draft Back/Forward/Resume, retained result filters, invalid-path recovery, and final release plan-link confirmation at 1200x760/800x500. Inspect fresh native/full CI and remaining physical/accessibility/release gates; detailed evidence is in docs/DESKTOP_PARITY.md.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -249,7 +249,7 @@
         "Home, project, work/task/run, knowledge, models, diagnostics and settings expose supported backend actions without CLI/raw JSON/internal IDs.",
         "Ordinary navigation preserves view state and scope changes isolate data."
       ],
-      "blocker": "This bounded native product iteration is verified; complete historical dashboard/CLI behavior and current full integration remain unestablished. The previous candidate native matrix passed all nine jobs; the new source needs fresh checks.",
+      "blocker": "This bounded iteration is verified; complete historical dashboard/CLI behavior remains unestablished. Preceding c9f4b79 native matrix and critical coverage passed, while its three selected full integration cells failed. Fresh checks on the published follow-up remain required.",
       "clarifications": [],
       "depends_on": [
         {
@@ -259,7 +259,7 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Core continuation journeys now include plan/task/config/Knowledge/new-item drafts, exact identity/revision restoration, successful background-save cleanup without losing later edits, safe Knowledge switching, and useful board search/status filters. Actual Linux verified edit -> Home -> Resume, project guard -> review, Alt+F4 -> keep, confirmed save -> Home cleanup -> persisted refresh, and Knowledge keep/discard. Complete historical operation-by-operation acceptance before full parity.",
+      "next_action": "Current iteration implements readable task contract/run/verification, exact links from jobs/orders and plan-task binding, Back/Forward preserving scoped drafts and filters, expanded editing and searchable activity results. Final local verification: 293 Rust tests and 518 Python tests (6 expected skips), with real native compact-window interaction and release plan-link confirmation. Continue remaining historical workflow parity and inspect fresh candidate CI.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
