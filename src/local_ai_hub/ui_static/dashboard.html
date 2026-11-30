@@ -860,6 +860,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
              <button class="btn" id="knowledgeReviewPreviewBtn">Preview decision</button>
              <button class="btn warn" id="knowledgeReviewApplyBtn" disabled>Publish reviewed decision</button>
              <button class="btn" id="knowledgeRemediationBtn">Preview remediation task</button>
+             <button class="btn ok" id="knowledgeRemediationCreateBtn" disabled>Create remediation task</button>
            </div>
            <pre id="knowledgeReviewResult" class="tiny" style="white-space:pre-wrap;max-height:300px;overflow:auto" aria-live="polite"></pre>
          </div>
@@ -7842,11 +7843,13 @@ switchTab(initTab);
 loadCoordinationView();
 let knowledgeFindings=[];
 let knowledgeReviewPreview=null;
+let knowledgeRemediationPreview=null;
 let knowledgeRecordPreview=null;
 function knowledgeRootValue(){return String($('knowledgeRoot')?.value||'').trim()}
 function knowledgeShow(id,value){const node=$(id);if(node)node.textContent=typeof value==='string'?value:JSON.stringify(value,null,2)}
 function knowledgeSetStatus(value,isError=false){const node=$('knowledgeStatus');if(!node)return;node.textContent=value;node.className=`tiny ${isError?'bad-t':'muted'}`}
 function knowledgeResetPreview(){knowledgeReviewPreview=null;if($('knowledgeReviewApplyBtn'))$('knowledgeReviewApplyBtn').disabled=true}
+function knowledgeResetRemediationPreview(){knowledgeRemediationPreview=null;if($('knowledgeRemediationCreateBtn'))$('knowledgeRemediationCreateBtn').disabled=true}
 function knowledgeResetRecordPreview(){knowledgeRecordPreview=null;if($('knowledgeRecordPublishBtn'))$('knowledgeRecordPublishBtn').disabled=true}
 function knowledgePopulateRoots(){
   const roots=[...new Set((last?.preprocessing?.projects||[]).map(item=>String(item?.root||'').trim()).filter(Boolean))].sort();
@@ -7858,16 +7861,24 @@ async function knowledgeRefreshInbox(){
   try{
     const [audit,sync]=await Promise.all([knowledgeManage('audit'),knowledgeManage('sync_status')]);
     knowledgeFindings=Array.isArray(audit.findings)?audit.findings:[];
+    const resolutions=Array.isArray(audit.resolutions)?audit.resolutions:[];
     const select=$('knowledgeFinding');select.replaceChildren();
     if(!knowledgeFindings.length){const option=document.createElement('option');option.value='';option.textContent='No current findings';select.append(option)}
     for(const finding of knowledgeFindings){const option=document.createElement('option');option.value=finding.id;option.textContent=`${finding.type||'finding'} · ${finding.review_disposition||'unreviewed'} · ${finding.id}`;select.append(option)}
-    knowledgeShow('knowledgeReviewResult',{finding_count:knowledgeFindings.length,inventory_complete:audit.inventory_complete,quality:audit.summary||audit.counts,sync});
-    knowledgeSetStatus(`Loaded ${knowledgeFindings.length} findings · sync ${sync.status||'unknown'}`);
+    knowledgeShow('knowledgeReviewResult',{finding_count:knowledgeFindings.length,resolutions,inventory_complete:audit.inventory_complete,quality:audit.summary||audit.counts,sync});
+    knowledgeSetStatus(`Loaded ${knowledgeFindings.length} findings · ${resolutions.filter(item=>item.status==='resolved_verified').length} verified resolutions · ${resolutions.filter(item=>item.status==='reopened').length} reopened · sync ${sync.status||'unknown'}`);
   }catch(error){knowledgeFindings=[];knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgeQuery(){
   knowledgeSetStatus('Querying project declarations…');
-  try{const result=await post('/api/repo/knowledge/query',{root:knowledgeRootValue(),query:String($('knowledgeQuery')?.value||'').trim(),limit:4});knowledgeShow('knowledgeAnswer',result);knowledgeSetStatus(result.success===false?'Query incomplete; inspect its status.':'Project answer ready.');}
+  try{
+    const result=await post('/api/repo/knowledge/query',{root:knowledgeRootValue(),query:String($('knowledgeQuery')?.value||'').trim(),limit:4});
+    knowledgeShow('knowledgeAnswer',result);
+    let status='Answer status unavailable; inspect query details.';
+    if(result.success===false)status='Query incomplete; inspect its status.';
+    else if(result.answer_status==='declarations_only')status=result.match_count>0?'Declaration-only result; source evidence is not verified.':'No matching project declaration was found.';
+    knowledgeSetStatus(status);
+  }
   catch(error){knowledgeShow('knowledgeAnswer',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgeImpact(){
@@ -7892,10 +7903,24 @@ async function knowledgeApplyReview(){
   catch(error){knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgePreviewRemediation(){
+  knowledgeResetRemediationPreview();
   const finding=knowledgeSelectedFinding();if(!finding){knowledgeSetStatus('Choose a finding first.',true);return}
   knowledgeSetStatus('Preparing a remediation preview…');
-  try{const result=await knowledgeManage('preview_remediation',{finding_id:finding.id,subject_digest:finding.subject_digest});knowledgeShow('knowledgeReviewResult',result);knowledgeSetStatus('Preview only; no task was created.')}
+  try{const result=await knowledgeManage('preview_remediation',{finding_id:finding.id,subject_digest:finding.subject_digest});knowledgeShow('knowledgeReviewResult',result);if(result.success!==true||result.preview!==true||!result.contract?.goal){knowledgeSetStatus('Remediation preview unavailable.',true);return}knowledgeRemediationPreview={finding_id:finding.id,subject_digest:finding.subject_digest,contract:result.contract};$('knowledgeRemediationCreateBtn').disabled=false;knowledgeSetStatus('Preview ready. Task criteria require revalidation of the current finding.')}
   catch(error){knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
+}
+async function knowledgeCreateRemediationTask(){
+  const finding=knowledgeSelectedFinding(),preview=knowledgeRemediationPreview,button=$('knowledgeRemediationCreateBtn');
+  if(!finding||!preview||finding.id!==preview.finding_id||finding.subject_digest!==preview.subject_digest){knowledgeResetRemediationPreview();knowledgeSetStatus('Finding changed; refresh and preview it again.',true);return}
+  button.disabled=true;knowledgeSetStatus('Creating the canonical Agent OS task…');
+  try{const current=await knowledgeManage('preview_remediation',{finding_id:preview.finding_id,subject_digest:preview.subject_digest});if(current.success!==true||current.preview!==true||JSON.stringify(current.contract)!==JSON.stringify(preview.contract)){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',current);knowledgeSetStatus('Finding changed after preview; review the current finding and preview again.',true);return}}
+  catch(error){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus('Finding could not be revalidated; refresh before creating a task.',true);return}
+  let result;
+  try{result=await post('/api/agent-state/tasks',{action:'create',root:knowledgeRootValue(),contract:preview.contract})}
+  catch(error){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus('Task creation outcome is unknown; refresh the task list before retrying.',true);try{await loadAgentOsView()}catch{}return}
+  if(result.success!==true||!result.task){knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',result);knowledgeSetStatus(result.error||'Task creation was not confirmed. Refresh the task list before retrying.',true);try{await loadAgentOsView()}catch{}return}
+  knowledgeResetRemediationPreview();knowledgeShow('knowledgeReviewResult',{task_id:result.task.task_id,finding_id:preview.finding_id,subject_digest:preview.subject_digest,task:result.task});knowledgeSetStatus(`Remediation task ${result.task.task_id} created and linked to this finding.`);
+  try{await loadAgentOsView();renderTaskModal(result.task)}catch(error){knowledgeSetStatus(`Task ${result.task.task_id} was created; task list refresh failed: ${error.message||error}`,true)}
 }
 async function knowledgePreviewRecord(){
   knowledgeResetRecordPreview();
@@ -7931,6 +7956,8 @@ function bindKnowledgeUI(){
   $('knowledgeReviewPreviewBtn')?.addEventListener('click',knowledgePreviewReview);
   $('knowledgeReviewApplyBtn')?.addEventListener('click',knowledgeApplyReview);
   $('knowledgeRemediationBtn')?.addEventListener('click',knowledgePreviewRemediation);
+  $('knowledgeRemediationCreateBtn')?.addEventListener('click',knowledgeCreateRemediationTask);
+  $('knowledgeFinding')?.addEventListener('change',knowledgeResetRemediationPreview);
   $('knowledgeRecordPreviewBtn')?.addEventListener('click',knowledgePreviewRecord);
   $('knowledgeRecordPublishBtn')?.addEventListener('click',knowledgePublishRecord);
   $('knowledgeRecordJson')?.addEventListener('input',knowledgeResetRecordPreview);

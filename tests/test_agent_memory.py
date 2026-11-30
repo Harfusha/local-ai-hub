@@ -139,7 +139,7 @@ def model_conclusion(scope: AgentScope = AgentScope.TASK) -> MemoryRecord:
 def confirmed_repository_record(store: MemoryStore) -> MemoryRecord:
     provenance = {"root": "C:/repository", "repository_id": "repository-a"}
     rec = MemoryRecord.create(
-        kind=MemoryKind.CONVENTION,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="style",
         value="black",
@@ -163,7 +163,7 @@ def test_default_repository_lookup_excludes_global_and_foreign_records(store: Me
         (AgentScope.REPOSITORY, {"root": "C:/foreign", "repository_id": "repository-b"}, "foreign-default-filter"),
     ):
         store.record(MemoryRecord.create(
-            kind=MemoryKind.CONVENTION, scope=scope, key=key, value="unrelated",
+            kind=MemoryKind.FINDING, scope=scope, key=key, value="unrelated",
             source="user", status=MemoryStatus.CONFIRMED, provenance=provenance,
         ), actor="user")
     identity = {"root": "C:/repository", "repository_id": "repository-a", "semantic": False}
@@ -218,7 +218,7 @@ def test_scoped_lookup_excludes_unscoped_task_and_session_records(store: MemoryS
 
 def test_unscoped_memory_find_only_returns_global_records(store: MemoryStore):
     repository_record = store.record(MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="unscoped-repository",
         value="repository value",
@@ -728,14 +728,14 @@ def test_find_for_context_excludes_stale_expired_and_corrupt_rows(store: MemoryS
     repo = str(tmp_path / "repo")
     records = {
         "valid": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="valid",
             value="safe current memory",
             provenance={"root": repo, "repository_id": "repo"},
         ),
         "expired": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="expired",
             value="expired memory",
@@ -743,7 +743,7 @@ def test_find_for_context_excludes_stale_expired_and_corrupt_rows(store: MemoryS
             expires_at=0.0,
         ),
         "stale": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="stale",
             value="stale memory",
@@ -751,7 +751,7 @@ def test_find_for_context_excludes_stale_expired_and_corrupt_rows(store: MemoryS
             provenance={"root": repo, "repository_id": "repo"},
         ),
         "quarantined": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="quarantined",
             value="quarantined memory",
@@ -759,7 +759,7 @@ def test_find_for_context_excludes_stale_expired_and_corrupt_rows(store: MemoryS
             provenance={"root": repo, "repository_id": "repo"},
         ),
         "bad_value": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="bad-value",
             value="well-formed before corruption",
@@ -772,7 +772,7 @@ def test_find_for_context_excludes_stale_expired_and_corrupt_rows(store: MemoryS
             value="global with corrupt provenance",
         ),
         "bad_evidence": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="bad-evidence",
             value="memory with corrupt evidence ids",
@@ -809,11 +809,11 @@ def test_find_filters_repository_rows_by_root_and_keeps_owner_global_rows(store:
         MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.GLOBAL, key="global-a", value="a"),
         MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.GLOBAL, key="global-b", value="b"),
         MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.GLOBAL, key="global-shared", value="shared"),
-        MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="repo-a", value="a", provenance={"root": repo_a, "repository_id": "repo-a"}),
-        MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="repo-b", value="b", provenance={"root": repo_a, "repository_id": "repo-a"}),
-        MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="repo-shared", value="shared", provenance={"root": repo_a, "repository_id": "repo-a"}),
-        MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="repo-other-root", value="other", provenance={"root": repo_b, "repository_id": "repo-b"}),
-        MemoryRecord.create(kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="repo-rootless", value="legacy"),
+        MemoryRecord.create(kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY, key="repo-a", value="a", provenance={"root": repo_a, "repository_id": "repo-a"}),
+        MemoryRecord.create(kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY, key="repo-b", value="b", provenance={"root": repo_a, "repository_id": "repo-a"}),
+        MemoryRecord.create(kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY, key="repo-shared", value="shared", provenance={"root": repo_a, "repository_id": "repo-a"}),
+        MemoryRecord.create(kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY, key="repo-other-root", value="other", provenance={"root": repo_b, "repository_id": "repo-b"}),
+        MemoryRecord.create(kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY, key="repo-rootless", value="legacy"),
     )
     for record in records:
         _seed_memory_projection(store, record, actor="user")
@@ -832,21 +832,21 @@ def test_find_skips_corrupt_rows_without_aborting_scoped_read(store: MemoryStore
     repo = str(tmp_path / "repo")
     records = {
         "good": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="good",
             value="safe",
             provenance={"root": repo, "repository_id": "repo",},
         ),
         "bad_value": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="bad-value",
             value="replace with invalid JSON",
             provenance={"root": repo, "repository_id": "repo",},
         ),
         "bad_evidence": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="bad-evidence",
             value="safe value",
@@ -854,7 +854,7 @@ def test_find_skips_corrupt_rows_without_aborting_scoped_read(store: MemoryStore
             provenance={"root": repo, "repository_id": "repo",},
         ),
         "scalar_evidence": MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="scalar-evidence",
             value="safe value",
@@ -893,7 +893,7 @@ def test_memory_write_redacts_private_fields_and_blocks_sensitive_records(store:
     raw_text = "private raw payload unique-raw-52af"
     credential_value = "tok" + "en=unique-secret-4e1f"
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="safe-key",
         value={
@@ -923,7 +923,7 @@ def test_memory_write_redacts_private_fields_and_blocks_sensitive_records(store:
     assert stored.provenance == {"root": repo, "repository_id": "repo", "source_root": repo,}
 
     sensitive = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="sensitive-key",
         value="unique-sensitive-payload-f01a",
@@ -981,7 +981,7 @@ def test_memory_correction_lineage_and_delete_survive_reopen(store: MemoryStore,
     repo = str(tmp_path / "repo")
     previous = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="old-value",
             value="old",
@@ -994,7 +994,7 @@ def test_memory_correction_lineage_and_delete_survive_reopen(store: MemoryStore,
     )
     corrected = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="corrected-value",
             value="new",
@@ -1282,7 +1282,7 @@ def test_promotion_requires_matching_repository_identity(store: MemoryStore):
 
 def test_conflicting_high_confidence_records_are_quarantined(store: MemoryStore):
     r1 = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="database_port",
         value=5432,
@@ -1293,7 +1293,7 @@ def test_conflicting_high_confidence_records_are_quarantined(store: MemoryStore)
     store.record(r1, actor="user", idempotency_key="r1")
 
     r2 = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="database_port",
         value=3306,
@@ -1376,7 +1376,7 @@ def test_repository_conflicts_are_isolated_by_root(store: MemoryStore, tmp_path:
     for root, value, key in ((root_one, "one", "repo-one"), (root_two, "two", "repo-two")):
         record = store.record(
             MemoryRecord.create(
-                kind=MemoryKind.FACT,
+                kind=MemoryKind.FINDING,
                 scope=AgentScope.REPOSITORY,
                 scope_id=key,
                 key="root-isolated-key",
@@ -1523,7 +1523,7 @@ def test_conflicting_high_confidence_insert_is_atomic_under_concurrency(tmp_path
     def record_attempt(index: int) -> MemoryRecord:
         return stores[index].record(
             MemoryRecord.create(
-                kind=MemoryKind.FACT,
+                kind=MemoryKind.FINDING,
                 scope=AgentScope.REPOSITORY,
                 scope_id="repo",
                 key="concurrent-conflict",
@@ -1814,7 +1814,7 @@ def test_mark_stale_batch_rolls_back_and_repeats_idempotently(store: MemoryStore
 def test_delete_rejects_repository_record_with_missing_root_provenance(store: MemoryStore):
     root = Path.cwd()
     record = store.record(MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         scope_id=str(root),
         key="missing-root-provenance",
@@ -1941,7 +1941,7 @@ def test_session_memory_requires_exact_session(store: MemoryStore):
 
 def test_t08_root_scoped_promotion_contract(store: MemoryStore):
     record = store.record(MemoryRecord.create(
-        kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
+        kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY,
         scope_id="repo-t08", key="t08-promote", value="verified",
         status=MemoryStatus.CONFIRMED,
         provenance={"repository_id": 'repo-evidence', "root": "C:/repo",},
@@ -1960,7 +1960,7 @@ def test_t08_root_scoped_promotion_contract(store: MemoryStore):
 
 def test_t08_root_repository_lookup_without_scope_id(store: MemoryStore):
     record = store.record(MemoryRecord.create(
-        kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
+        kind=MemoryKind.FINDING, scope=AgentScope.REPOSITORY,
         scope_id="repo-t08", key="t08-scoped-lookup", value="verified",
         provenance={"repository_id": 'repo-evidence', "root": "C:/repo",},
     ), actor="user")
@@ -2054,7 +2054,7 @@ def test_find_for_context_session_memory_requires_session(store: MemoryStore):
 def test_memory_record_updates_event_cursor_and_replay_keeps_sequence(store: MemoryStore):
     first = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="cursor-record",
             value="first",
@@ -2078,7 +2078,7 @@ def test_memory_record_updates_event_cursor_and_replay_keeps_sequence(store: Mem
 
     replay = store.record(
         MemoryRecord.create(
-            kind=MemoryKind.FACT,
+            kind=MemoryKind.FINDING,
             scope=AgentScope.REPOSITORY,
             key="cursor-record",
             value="changed replay payload",
@@ -2096,7 +2096,7 @@ def test_memory_record_updates_event_cursor_and_replay_keeps_sequence(store: Mem
 
 def test_memory_record_append_failure_rolls_back_record_event_and_cursor(store: MemoryStore, monkeypatch):
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="cursor-rollback",
         value="must roll back",
@@ -2225,7 +2225,7 @@ def test_get_global_requires_unowned_or_matching_scope(store: MemoryStore, tmp_p
 
 def test_mark_stale_for_revision_uses_bounded_write_transaction(store: MemoryStore, tmp_path: Path, monkeypatch) -> None:
     record = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="bounded-revision-memory",
         value="revision-scoped memory",

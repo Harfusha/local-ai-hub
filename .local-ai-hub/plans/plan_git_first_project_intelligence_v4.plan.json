@@ -57,7 +57,7 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Fresh targeted business behavior suites: repo project memory/incidents/tasks/questions + agent context/incident scope 67 passed; repo knowledge + knowledge quality + preprocessing enrichment + context-pack quality 97 passed. Existing evidence includes real HTTP and clone flows. Still not accepted: full process/business impact lifecycle, actual review/remediation receipt path, dashboard/browser and provider parity, Laya category evaluation/rollout, cross-surface parity, and performance limits.",
+      "next_action": "KI-111 implemented in candidate: successful non-waived canonical task updates publish bounded hash-only receipt summaries and source snapshot; management audit reports resolved_verified only for complete inventory at the same source snapshot, needs_revalidation on snapshot change, and reopened when a finding returns. Fresh focused quality/task/dashboard/projection set: 68 passed; pyflakes and diff-check pass. Open: complete business flow/provider/API parity and Laya evidence, exhaustive storage/cutover recovery inventory, all E01-E18/UPS scenarios, final full tests/release and master integration. Global security_audit was incomplete at the findings limit; no clean security claim.",
       "order": 2,
       "spec_refs": [
         {
@@ -69,6 +69,7 @@
         }
       ],
       "title": "Complete business intelligence and human workflow",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_v4_cutover": {
@@ -145,7 +146,7 @@
       "depends_on": [],
       "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
       "kind": "code",
-      "next_action": "Update migration for old checkouts: 5 targeted cases passed covering >64 roots paging, linked worktree root recognition, unmanifested old clone accepted only on matching origin, and release update bootstrap without legacy DB. Canonical cache now unified under cache.sqlite; Doctor/maintenance/cache regression tests 38 passed across latest runs. Still open: full physical-store/file/nested JSON owner-consumer inventory, rollback/crash/privacy/divergence and full multi-root cutover proof.",
+      "next_action": "Fresh targeted acceptance: 36 passed across independent old checkouts, stable origin identity, linked worktrees, branch changes and offline competing attempts; prior migration/HTTP/MCP groups passed. Handoff 62 passed, 1 symlink-privilege skip. Remaining exhaustive durable-store/consumer inventory, stale/crash/privacy/divergence matrix and migration rollback acceptance.",
       "order": 1,
       "spec_refs": [
         {
@@ -178,7 +179,7 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
-      "next_action": "Fresh evidence on candidate c43d3999: command cache/concurrency 97 passed with 11 platform skips; migration/no-runtime-legacy management and state inventory 37 passed; project memory/incidents/tasks/questions/context 67 passed; repo knowledge/business context/preprocessing/context-pack 97 passed. Earlier targeted Git-first E2E+HTTP 7 passed (198.57s), clone/checkout/multi-agent/recovery 7 passed, update migration 5 passed. Full V4/UPS matrices, dashboard browser/provider parity, complete persistence inventory, benchmark/performance/churn/privacy/security, full suite and final release checks remain open. Full suite deferred until implementation closes.",
+      "next_action": "Current candidate checks: handoff 62 passed/1 symlink skip; clone/migration 36; updater+HTTP/MCP 162; knowledge 66; preprocessing enrichment 63; cross-worktree 5. New red/green large-catalog publish tests 2 passed. E16 benchmark 1000-record fixture returned bounded partial 128; 25 reads p50 1.23s/p95 1.47s; 20 no-op saves kept record/manifest bytes and mtime, HEAD/index stable. Remaining complete E01-E18/UPS acceptance, inventory, crash/privacy/performance, provider/Laya, full tests/release gates.",
       "order": 3,
       "spec_refs": [
         {
@@ -190,6 +191,7 @@
         }
       ],
       "title": "Close E2E, security, quality, and release gates",
+      "work_phase": "verification",
       "work_status": "in_progress"
     },
     "task_v4_master": {
@@ -209,7 +211,7 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
-      "next_action": "Candidate codex/pr9-v4-completion at fbf817b1 has 124 dirty paths. Shared master d862f456 has 43 dirty paths, 15 overlapping paths, and is 0/56 (origin/master...HEAD counts). Keep candidate separate until acceptance is complete and overlapping owner changes are reconciled.",
+      "next_action": "Current audit after UI fix: candidate codex/pr9-v4-completion HEAD 15f8a0f9 has 7 dirty paths (plan, spec ledger, memory source/tests, dashboard source/test). Shared master C:/Users/Adam/.local-ai-hub is 9c9b36b7, 58 ahead of origin/master, with 10 owner-dirty/untracked entries including migration temp dirs. Candidate is 13 commits ahead / 5 behind master. Do not overwrite, commit, merge, push or restart shared state before acceptance and owner-work preservation are resolved.",
       "order": 4,
       "spec_refs": [
         {

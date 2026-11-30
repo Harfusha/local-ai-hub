@@ -856,7 +856,9 @@ class TaskPlanSyncMixin:
     ) -> None:
         """CAS-publish shared task progress before updating its SQLite projection."""
         from .repo_plan.schema_validation import RepoPlanConflictError
-        from .repo_project_tasks import build_project_task_record, validate_project_task_payload
+        from .repo_project_tasks import (
+            build_historical_verification, build_project_task_record, validate_project_task_payload,
+        )
         from .agent_task_core import _shared_project_task_store
 
         store = _shared_project_task_store(root)
@@ -866,7 +868,8 @@ class TaskPlanSyncMixin:
             raise ValueError("Task project identity no longer matches its repository manifest")
         from .project_identity import repository_snapshot_id
 
-        if scope.get("snapshot_id") != repository_snapshot_id(root):
+        source_snapshot_id = repository_snapshot_id(root)
+        if scope.get("snapshot_id") != source_snapshot_id:
             raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
 
         try:
@@ -880,18 +883,30 @@ class TaskPlanSyncMixin:
             raise RepoPlanConflictError("Canonical task belongs to a different project")
 
         def durable_projection(state: TaskState) -> dict[str, Any]:
-            candidate = build_project_task_record(store, {
+            task_data: dict[str, Any] = {
                 "task_id": state.task_id,
                 "status": state.status.value,
                 "contract": state.contract.to_dict(),
                 "checkpoint": state.checkpoint.to_dict(),
-            })
+            }
+            if (
+                state.status is TaskStatus.COMPLETED
+                and "completion_waiver" not in state.checkpoint.state_data
+            ):
+                export = self.verification_store.export_receipts(state.task_id, format="json")
+                if export.get("success") is not True:
+                    raise RuntimeError("Completed task verification receipts are unavailable for canonical publication")
+                task_data["verification_receipts"] = dict(state.verification_receipts)
+                task_data["historical_verification"] = build_historical_verification(
+                    task_data, export.get("receipts", []), source_snapshot_id=source_snapshot_id,
+                )
+            candidate = build_project_task_record(store, task_data)
             return candidate["payload"]
 
         current_payload = durable_projection(current)
         updated_payload = durable_projection(updated)
         actual_payload = existing_record.get("payload", {})
-        durable_fields = ("task_id", "status", "contract", "checkpoint")
+        durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
 
         def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
             return all(payload.get(key) == expected.get(key) for key in durable_fields)

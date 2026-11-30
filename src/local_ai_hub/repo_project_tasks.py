@@ -7,6 +7,7 @@ events stay local to the node's SQLite projection.
 from __future__ import annotations
 
 import re
+import hashlib
 from collections.abc import Mapping
 from itertools import islice
 from pathlib import Path
@@ -73,6 +74,26 @@ def validate_project_task_payload(record: Mapping[str, Any]) -> None:
             or not re.fullmatch(r"[0-9a-f]{64}", attempt["parent_revision"])
         ):
             raise _reject("Invalid project task attempt ancestry")
+
+    if "historical_verification" in payload:
+        summaries = payload["historical_verification"]
+        if not isinstance(summaries, list) or len(summaries) > 8 or any(
+            not isinstance(item, dict)
+            or set(item) != {
+                "criterion_digest", "revision_digest", "source_snapshot_digest", "evidence_type", "reported_pass",
+            }
+            or not isinstance(item["criterion_digest"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", item["criterion_digest"]) is None
+            or not isinstance(item["revision_digest"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", item["revision_digest"]) is None
+            or not isinstance(item["source_snapshot_digest"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", item["source_snapshot_digest"]) is None
+            or not isinstance(item["evidence_type"], str)
+            or item["evidence_type"] not in {"test", "benchmark", "source_review"}
+            or item["reported_pass"] is not True
+            for item in summaries
+        ):
+            raise _reject("Invalid historical task verification summary")
 
     contract = payload["contract"]
     checkpoint = payload["checkpoint"]
@@ -155,6 +176,58 @@ def build_project_task_record(
     }
     validate_project_task_payload(record)
     return record
+
+
+def build_historical_verification(
+    task: Mapping[str, Any], receipts: list[Any], *, source_snapshot_id: str,
+) -> list[dict[str, Any]]:
+    """Return bounded completion summaries without publishing receipt identities or contents."""
+    if task.get("status") != TaskStatus.COMPLETED.value:
+        return []
+    contract = task.get("contract")
+    links = task.get("verification_receipts")
+    criteria = contract.get("acceptance_criteria") if isinstance(contract, Mapping) else None
+    if not isinstance(criteria, list) or not all(isinstance(item, str) for item in criteria):
+        raise _reject("Invalid completed task verification criteria")
+    if len(criteria) > 8:
+        return []
+    if re.fullmatch(r"[0-9a-f]{64}", source_snapshot_id) is None:
+        raise _reject("Completed task source snapshot is unavailable")
+    if not criteria:
+        return []
+    if not isinstance(links, Mapping) or not isinstance(receipts, list):
+        raise _reject("Completed task verification inventory is unavailable")
+    if len(receipts) > 64:
+        return []
+    indexed: dict[str, Mapping[str, Any]] = {}
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            raise _reject("Invalid task verification receipt")
+        receipt_id = receipt.get("receipt_id")
+        if not isinstance(receipt_id, str) or not receipt_id or receipt_id in indexed:
+            raise _reject("Invalid or duplicate task verification receipt")
+        indexed[receipt_id] = receipt
+    summaries = []
+    for criterion in criteria:
+        receipt_id = links.get(criterion)
+        receipt = indexed.get(receipt_id) if isinstance(receipt_id, str) else None
+        revision = receipt.get("repository_revision") if receipt else None
+        if (
+            receipt is None or receipt.get("task_id") != task.get("task_id")
+            or receipt.get("criterion") != criterion or receipt.get("passed") is not True
+            or not isinstance(revision, str) or not revision.strip()
+            or not isinstance(receipt.get("evidence_type"), str)
+            or receipt["evidence_type"] not in {"test", "benchmark", "source_review"}
+        ):
+            raise _reject("Completed task receipt is missing, stale, or mismatched")
+        summaries.append({
+            "criterion_digest": hashlib.sha256(criterion.encode("utf-8")).hexdigest(),
+            "revision_digest": hashlib.sha256(revision.encode("utf-8")).hexdigest(),
+            "source_snapshot_digest": source_snapshot_id,
+            "evidence_type": receipt["evidence_type"],
+            "reported_pass": True,
+        })
+    return summaries
 
 
 def task_file_path(repo_root: Path | str, task_id: str) -> Path:

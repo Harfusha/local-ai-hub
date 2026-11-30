@@ -223,6 +223,21 @@ def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path
     assert manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)["status_code"] == 409
     report = manage_repository_knowledge({}, {"root": str(root), "action": "audit"}, authorize_operator_write=lambda: False)
     assert report["findings"][0]["type"] == "unverified_knowledge"
+    assert report["resolutions"] == []
+    finding = report["findings"][0]
+    remediation = manage_repository_knowledge({}, {
+        "root": str(root), "action": "preview_remediation",
+        "finding_id": finding["id"], "subject_digest": finding["subject_digest"],
+    }, authorize_operator_write=lambda: False)
+    assert remediation["success"] and remediation["preview"]
+    assert finding["id"] in remediation["contract"]["description"]
+    assert finding["subject_digest"] in remediation["contract"]["description"]
+    assert any("Revalidate" in item for item in remediation["contract"]["acceptance_criteria"])
+    stale = manage_repository_knowledge({}, {
+        "root": str(root), "action": "preview_remediation",
+        "finding_id": finding["id"], "subject_digest": "0" * 64,
+    }, authorize_operator_write=lambda: False)
+    assert stale["success"] is False and stale["status_code"] == 400
     assert manage_repository_knowledge({"security": {"allowed_roots": []}}, request,
                                        authorize_operator_write=lambda: True)["status_code"] == 403
 

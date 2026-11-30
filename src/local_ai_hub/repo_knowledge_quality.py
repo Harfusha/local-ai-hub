@@ -7,12 +7,18 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Mapping
+import hashlib
+import re
 from typing import Any
 
 from .repo_knowledge_graph import process_flow_findings
 from .repo_plan.schema_validation import RepoPlanValidationError
 
 _MAX_FINDINGS = 128
+_REMEDIATION_TASK = re.compile(
+    r"^Repository quality candidate (f-[0-9a-f]{24}) \([a-z0-9_]+\)\. "
+    r"Subject digest: ([0-9a-f]{64})\."
+)
 
 
 def _identity(item: Mapping[str, Any]) -> tuple[str, str]:
@@ -83,7 +89,10 @@ def knowledge_impact(catalog: Mapping[str, Any], changed_paths: list[str]) -> di
     }
 
 
-def quality_report(catalog: Mapping[str, Any]) -> dict[str, Any]:
+def quality_report(
+    catalog: Mapping[str, Any], *, project_tasks: list[Mapping[str, Any]] | None = None,
+    repository_revision: str = "",
+) -> dict[str, Any]:
     """Aggregate current findings and historic review dispositions, bounded."""
     from .repo_knowledge import _digest_value, detect_declared_claim_conflicts
 
@@ -165,12 +174,50 @@ def quality_report(catalog: Mapping[str, Any]) -> dict[str, Any]:
     deduped = {finding["id"]: finding for finding in findings}
     ordered = sorted(deduped.values(), key=lambda row: (row["type"], row["id"]))
     complete = catalog["complete"] and len(ordered) < _MAX_FINDINGS
+    resolutions = []
+    if complete and isinstance(repository_revision, str) and repository_revision:
+        current = {row["id"]: row["subject_digest"] for row in ordered}
+        for record in sorted(project_tasks or [], key=lambda value: str(value.get("id", ""))):
+            if record.get("kind") != "task" or record.get("project_id") != catalog["project_id"]:
+                continue
+            payload = record.get("payload", {})
+            contract = payload.get("contract", {})
+            if payload.get("status") != "completed" or not isinstance(contract, Mapping):
+                continue
+            match = _REMEDIATION_TASK.match(str(contract.get("description", "")))
+            summaries = payload.get("historical_verification", [])
+            criteria = contract.get("acceptance_criteria", [])
+            criterion_digests = {
+                hashlib.sha256(str(value).encode("utf-8")).hexdigest() for value in criteria
+            } if isinstance(criteria, list) else set()
+            if (
+                match is None or not criterion_digests or not isinstance(summaries, list)
+                or len(summaries) != len(criterion_digests)
+                or {summary.get("criterion_digest") for summary in summaries if isinstance(summary, Mapping)}
+                != criterion_digests
+                or any(summary.get("reported_pass") is not True for summary in summaries if isinstance(summary, Mapping))
+            ):
+                continue
+            source_snapshots = {summary["source_snapshot_digest"] for summary in summaries}
+            if len(source_snapshots) != 1:
+                continue
+            finding_id, subject_digest = match.groups()
+            resolutions.append({
+                "finding_id": finding_id, "subject_digest": subject_digest,
+                "task_id": payload["task_id"],
+                "status": (
+                    "reopened" if finding_id in current else "resolved_verified"
+                    if source_snapshots == {repository_revision} else "needs_revalidation"
+                ),
+            })
+        resolutions.sort(key=lambda row: (row["finding_id"], row["task_id"]))
     return {
         "project_id": catalog["project_id"], "complete": complete,
         "inventory_complete": catalog["complete"], "issues": catalog["issues"],
         "findings": ordered[:_MAX_FINDINGS],
         "record_count": len(rows), "finding_count_lower_bound": len(ordered),
         "reviewed_count": sum(row["review_disposition"] in {"acceptable", "expected", "false_positive", "confirmed_issue", "deferred"} for row in ordered[:_MAX_FINDINGS]),
+        "resolutions": resolutions,
         "authority": "repository_declaration",
     }
 

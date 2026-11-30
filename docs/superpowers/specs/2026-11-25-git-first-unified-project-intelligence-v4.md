@@ -2193,3 +2193,31 @@ Praktický druhý update nejprve odhalil konflikt: filename migrace zachovávala
 | Příkaz / scénář | Výsledek | Rozsah a limit |
 |---|---|---|
 | `python -m pytest tests/test_e2e_git_first_agent_os.py -q` | 4 passed | Zahrnuje offline E13 s nezávislými Agent State DB: oba klony provedou handoff preview, `TaskStore.create`, lokální claim/aktivaci; po publikaci/merge projekce ukáže oba konkurenční attempt IDs a lease druhého klonu se nepřenese. Ověřuje task state, ne dlouhotrvající modelovou práci ani více fyzických strojů. |
+
+### 40.20 Live browser business-workflow acceptance (2026-11-29)
+
+| Příkaz / scénář | Výsledek | Rozsah a limit |
+|---|---|---|
+| Kandidátní Hub přes izolovaný loopback server, disposable Git repo, skutečný dashboard v Browser MCP | PASS pro query, impact, review preview a remediation preview | Dotaz na payment timeout vrátil deklarované idempotency pravidlo jako `repository_declaration` / `declarations_only`; chybějící důkazy zůstaly explicitní. Nezmapovaný `src/payments.py` byl `unmapped_paths`, bez domyšlené vazby. Review preview svázal přesný subject digest; remediation byl preview bez vytvoření tasku. Review nebyl publikován. Neuzavírá CZ/EN, všechny transporty, zdrojově ukotvenou synchronizaci, provider parity ani kompletní E14/E15. |
+| `python -m pytest tests/test_pr9_business_acceptance_http.py -q` | 3 passed | Cílené HTTP task/business/recovery/cutover; ne kompletní E01–E18. |
+| `python -m pytest tests/test_repo_knowledge_sync.py tests/test_git_first_task_scope_migration.py tests/test_e2e_git_first_agent_os.py -q` | 15 passed | Offline clone conflict/merge, stale writer, old-checkout one-time migration a task claims; ne dlouhotrvající práci na více fyzických strojích. |
+| `python -m pytest tests/test_repo_knowledge.py::test_cosmetic_change_stays_compact_and_payment_change_gets_business_context -q` | 1 passed | Jeden CSS-vs-payment context fixture; ne celý E12 ani benchmark recall/latency. |
+| Runtime legacy-boundary + one-time migration targeted tests | 6 passed | Legacy runtime publish/import/adoption aliases odmítnuty a povolená one-time migration funguje; neúplný audit všech durable stores/formatů. |
+| Concurrent checkpoint + Git publication recovery targeted tests | 5 passed | Stejný checkout, projection-write failure, pending publication a changed-manifest recovery fence; ne kompletní crash/power-loss/disk-full matrix. |
+| Dashboard query status TDD regression + `tests/test_dashboard_repository_knowledge.py -q` | 5 passed | UI rozlišuje deklaraci bez source proof a prázdnou shodu; neznámý/chybějící status je fail-closed. |
+| Opakovaný live Browser MCP query po UI opravě | PASS | Skutečný candidate dashboard a disposable Git repo zobrazily `Declaration-only result; source evidence is not verified.` současně s `answer_status=declarations_only`; izolovaný server/tab zavřeny. |
+| `python -m pytest tests/test_repo_knowledge.py::test_czech_query_and_changed_paths_select_business_context tests/test_repo_knowledge.py::test_declared_knowledge_query_preserves_freshness_and_authority -q` | 2 passed | CZ query a freshness/authority contract; pouze fixture retrieval, ne plný CZ/EN browser-to-API parity. |
+
+Tyto čerstvé výsledky zvyšují dílčí důkaz pro V4-E04/E07/E09/E12/E14 a UPS-004/007/009/011, ale žádný částečný scénář výše nemění na PASS. Zbývá úplná storage/consumer klasifikace, crash/privacy/performance/churn matice, CZ/EN a interface parity, provider/Laya evaluace, ostatní E01–E18/UPS acceptance a závěrečný full-suite/release gate.
+
+### 40.21 Finding resolution evidence and reopening (2026-11-30)
+
+Kanonické dokončení tasku nyní publikuje pouze bounded SHA-256 shrnutí každého navázaného úspěšného receipt: digest kritéria, digest receipt revision, source-snapshot digest, typ důkazu a výsledek. Receipt ID, evidence/command ID a obsah details zůstávají v lokálním SQLite. Waived task žádné shrnutí nevytvoří. Audit rozpozná `resolved_verified` pouze při úplném aktuálním quality inventory a shodném zdrojovém snapshotu; změna snapshotu vyžádá revalidaci a návrat stejného findingu jej otevře znovu.
+
+| Příkaz / scénář | Výsledek | Rozsah a limit |
+|---|---|---|
+| Cílený repo-knowledge/task/dashboard/projection výběr: `tests/test_repo_knowledge.py tests/test_repo_knowledge_quality.py tests/test_repo_knowledge_graph.py tests/test_repo_knowledge_assertions.py tests/test_repo_knowledge_management.py tests/test_repo_project_tasks.py tests/test_dashboard_repository_knowledge.py tests/test_agent_state_projection_rebuild.py::test_completed_canonical_task_publishes_only_redacted_verification` | 68 passed | Zahrnuje audit přes management API, resolved/reopened/needs_revalidation, hash-only task history a waiver bez verified statusu. Publisher regression volá canonical update seam přímo; samostatný completion-gate test pokrývá receipt acceptance. Nejde o živý browser completion ani všechny adapters. |
+| `python -m pyflakes` nad dotčenými Python zdroji/testy a `git diff --check` | PASS | Pouze kandidátní checkout; Git vydal známé upozornění LF→CRLF u file-backed plánu. |
+| `local_ai_repo(action="security_audit", root=..., limit=20)` | Incomplete | Audit zastavil na limitu: 20 untriaged příkladů (7 high), 1 441 scanned, 406 skipped a `docs/API_COVERAGE.json` oversized. Nálezy jsou převážně test fixtures; jde o starší/širší inventář, nikoli cílený review změněných souborů. Celkový security gate zůstává otevřený. |
+
+Tento dílčí důkaz uzavírá KI-111 implementaci v kandidátním stromu, ne celé V4. Stále otevřené zůstávají storage/consumer inventory, crash/privacy/performance/churn matice, provider/Laya a browser parity, zbývající E01–E18/UPS scénáře, full test suite a release/integrační brány.

@@ -419,6 +419,7 @@ def test_e2e_ups_01_real_clone_shares_business_records_plans_findings_and_tasks(
 
 
 def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and_incidents(tmp_path: Path):
+    from local_ai_hub.agent_context import ContextCompiler, ContextRequest, _canonical_project_memory_records
     from local_ai_hub.agent_events import AgentStateStore
     from local_ai_hub.agent_identity import AgentScope
     from local_ai_hub.agent_incidents import IncidentStore, ToolOutcome
@@ -490,15 +491,22 @@ def test_e2e_ups_05_repository_consumers_publish_and_rebuild_approved_memory_and
     state_b = AgentStateStore(tmp_path / "developer-b-state" / "agent_state.sqlite")
     projection = rebuild_agent_state_projection(repo_b, state_b.db_path.parent)
     assert projection["success"] is True
-    memories_b = MemoryStore(state_b).find(
+    projected_memory = MemoryStore(state_b)
+    assert projected_memory.find(
         root=str(repo_b), task_id=task_id, key="billing.payment_state", semantic=False,
-    )
-    assert len(memories_b) == 1 and memories_b[0].value == "Paid orders retain their payment state."
-    negative_b = MemoryStore(state_b).find(
-        root=str(repo_b), task_id=task_id, key="billing.payment_retry", semantic=False,
-    )
-    assert len(negative_b) == 1 and negative_b[0].value == \
-        "Do not retry payment mutation after an unknown outcome."
+    ) == []
+    canonical_memory = _canonical_project_memory_records(ContextRequest(
+        root=str(repo_b), repository_id=project_id, coordination_id=project_id, task_id=task_id,
+        include_kinds=("decision", "negative_knowledge"),
+    ))
+    assert {record.key for record in canonical_memory} == {"billing.payment_state", "billing.payment_retry"}
+    context = ContextCompiler(state_b, memory_store=projected_memory).compile(ContextRequest(
+        root=str(repo_b), repository_id=project_id, coordination_id=project_id, task_id=task_id,
+    ))
+    memory_content = {item.element_id: item.content for item in context.elements}
+    assert any("Paid orders retain their payment state." in content for content in memory_content.values())
+    assert any("Do not retry payment mutation after an unknown outcome." in content
+               for content in memory_content.values()), (memory_content, context.warnings)
     incidents_b = IncidentStore(state_b).list_incidents(root=str(repo_b))
     assert len(incidents_b) == 1
     assert incidents_b[0].fingerprint.signature_hash == captured.fingerprint.signature_hash
