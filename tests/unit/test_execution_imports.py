@@ -160,4 +160,3 @@ def test_macro_cpp_include_fails_closed(tmp_path: Path):
     with pytest.raises(ValueError, match="macro C or C\\+\\+ includes"):
         language_import_dependents(str(tmp_path), ["model.hpp", "app.cpp"],
                                    ["model.hpp"], deadline=10**12)
-

@@ -212,4 +212,3 @@ def test_operator_settings_provenance_omits_invalid_missing_and_private_settings
         },
     }
     assert "private-" not in json.dumps(result)
-

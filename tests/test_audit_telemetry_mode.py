@@ -44,4 +44,3 @@ def test_telemetry_mode_rejects_non_enum_values(hub_server, value):
         status = 0
     assert status == 400
     assert not config.with_name("config.runtime.toml").exists()
-

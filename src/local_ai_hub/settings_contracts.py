@@ -32,4 +32,3 @@ def settings_patch(requested: Any) -> dict[str, Any]:
         table, name = dotted.split(".", 1)
         patch.setdefault(table, {})[name] = value
     return patch
-

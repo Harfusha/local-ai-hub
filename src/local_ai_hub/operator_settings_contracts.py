@@ -74,4 +74,3 @@ def operator_settings_provenance(
             source = "hardware profile" if key.startswith("features.") else "active runtime"
         entries.append({"key": key, "default": default, "effective": current, "source": source})
     return {"available": True, "entries": entries}
-

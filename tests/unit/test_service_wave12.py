@@ -36,4 +36,3 @@ def test_service_null_bytes_and_path_traversal() -> None:
     # run helper handles null bytes without raising unhandled ValueError
     cp = run(["echo\x00bad"])
     assert cp.returncode == 127
-
