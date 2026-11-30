@@ -2438,6 +2438,28 @@ def _state_schema_v16(state: Path) -> bool:
             and verify_commit_journal_for_update(state / "git-commit-journal.sqlite"))
 
 
+# These transformations exercise the release/update harness fixture only. Keep them
+# separate from the production registry: the fixture database and columns do not
+# describe the Hub's version 6 state schema.
+def _qa_sql(root: Path, statement: str) -> None:
+    with closing(sqlite3.connect(root / "updates-fixture.sqlite3")) as database, database:
+        database.execute(statement)
+
+
+def _qa_note_is(root: Path, expected: str) -> bool:
+    with closing(sqlite3.connect(root / "updates-fixture.sqlite3")) as database:
+        records = database.execute("SELECT id, label, note FROM records ORDER BY id").fetchall()
+    return records == [(42, "preserved", expected)]
+
+
+QA_FIXTURE_MIGRATIONS: tuple[StateMigration, ...] = (
+    StateMigration(6, 7, lambda root: _qa_sql(root, "ALTER TABLE records ADD COLUMN note TEXT DEFAULT 'first'"),
+                   lambda root: _qa_note_is(root, "first")),
+    StateMigration(7, 8, lambda root: _qa_sql(root, "UPDATE records SET note = 'second'"),
+                   lambda root: _qa_note_is(root, "second")),
+)
+
+
 MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(6, 7, _migrate_agent_schema_6_to_7, _state_schema_v7),
     StateMigration(7, 8, _migrate_legacy_board_7_to_8, _state_schema_v8),
