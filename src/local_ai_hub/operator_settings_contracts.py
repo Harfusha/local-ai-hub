@@ -61,10 +61,13 @@ def operator_settings_provenance(
             continue
         runtime_value, in_runtime = read(runtime, key)
         user_value, in_user = read(user, key)
+        # Files are reread after Hub startup: numeric 0 is not a loaded False toggle.
         if in_runtime:
-            source = "runtime overrides" if runtime_value == current else "file changed since Hub load"
+            unchanged = type(runtime_value) is type(current) and runtime_value == current
+            source = "runtime overrides" if unchanged else "file changed since Hub load"
         elif in_user:
-            source = "user config" if user_value == current else "file changed since Hub load"
+            unchanged = type(user_value) is type(current) and user_value == current
+            source = "user config" if unchanged else "file changed since Hub load"
         elif default == current:
             source = "defaults"
         else:
