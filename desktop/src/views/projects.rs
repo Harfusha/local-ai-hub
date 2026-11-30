@@ -53,6 +53,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         !patch.as_object().is_some_and(serde_json::Map::is_empty)
+                            && !self.project_config_revision.is_empty()
                             && self.can_edit_context(),
                         egui::Button::new("Save project settings"),
                     )
@@ -68,6 +69,17 @@ impl Desktop {
                     );
                 }
                 ui.small("Only changed fields are saved. Refresh after saving to edit again.");
+                if self.project_config_revision.is_empty() && self.project_settings_dirty() {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        "Your changes are kept, but their saved revision could not be confirmed. Review or copy them before reloading.");
+                }
+                if self.project_settings_dirty()
+                    && ui.button("Discard changes and reload").clicked()
+                {
+                    self.project_config_baseline = None;
+                    self.project_config_revision.clear();
+                    self.refresh(ctx);
+                }
             } else {
                 ui.small("Load / refresh project configuration before editing.");
             }

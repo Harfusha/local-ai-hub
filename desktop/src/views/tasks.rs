@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::drafts::TaskContractLists;
 
 fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
     scope != "repository" && !repository_root.trim().is_empty()
@@ -139,36 +140,6 @@ fn receipt_outcome(receipt: &Value) -> &'static str {
         Some(true) => "Passing evidence",
         Some(false) => "Evidence did not pass",
         None => "Evidence outcome unavailable",
-    }
-}
-
-#[derive(Clone)]
-struct TaskContractLists {
-    observed_task: Value,
-    criteria: Vec<String>,
-    non_goals: Vec<String>,
-    constraints: Vec<String>,
-}
-
-impl TaskContractLists {
-    fn from_task(task: &Value) -> Option<Self> {
-        let strings = |key: &str| {
-            task["contract"][key]
-                .as_array()?
-                .iter()
-                .map(|value| value.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()
-        };
-        Some(Self {
-            observed_task: task.clone(),
-            criteria: strings("acceptance_criteria")?,
-            non_goals: strings("non_goals")?,
-            constraints: strings("constraints")?,
-        })
-    }
-
-    fn values(&self) -> Value {
-        json!({"acceptance_criteria": self.criteria, "non_goals": self.non_goals, "constraints": self.constraints})
     }
 }
 
@@ -695,8 +666,9 @@ impl Desktop {
                 if ui.button("Open repository Knowledge").clicked() {
                     let (page, view) =
                         view_destination("Knowledge").expect("Knowledge view exists");
-                    self.navigate(page, view);
-                    self.refresh(ctx);
+                    if self.navigate(page, view) {
+                        self.refresh(ctx);
+                    }
                 }
             }
             if ui
@@ -950,8 +922,9 @@ impl Desktop {
             ui.small("Search uses a separate server operation and is not constrained by the list status filter. Both results are bounded.");
             if ui.button("Open repository Knowledge").clicked() {
                 let (page, view) = view_destination("Knowledge").expect("Knowledge view exists");
-                self.navigate(page, view);
-                self.refresh(ctx);
+                if self.navigate(page, view) {
+                    self.refresh(ctx);
+                }
             }
             return;
         }
@@ -1114,13 +1087,11 @@ impl Desktop {
                     }
                     if ui.add_enabled(self.can_navigate(), egui::Button::new("Back to plan task")).clicked() {
                         if let Some((page, view)) = view_destination("Plan board") {
-                            self.navigate(page, view);
-                            self.entity = plan_id.clone();
-                            self.plan_task = plan_task_id.clone();
-                            self.board_plan_filter = plan_id.clone();
-                            self.revision = revision.clone();
-                            self.submit(ctx, "Plan detail".into(), request("plan_detail",
-                                json!({"root": self.repo, "id": plan_id})));
+                            if self.navigate(page, view) && self.select_plan_target(&plan_id,&plan_task_id,&revision) {
+                                self.board_plan_filter = plan_id.clone();
+                                self.submit(ctx, "Plan detail".into(), request("plan_detail",
+                                    json!({"root": self.repo, "id": plan_id})));
+                            }
                         }
                     }
                 });
@@ -1137,7 +1108,9 @@ impl Desktop {
             {
                 let task_id = self.entity.clone();
                 if let Some((page, view)) = view_destination("Run history") {
-                    self.navigate(page, view);
+                    if !self.navigate(page, view) {
+                        return;
+                    }
                     self.clear_response();
                     self.entity = task_id.clone();
                     self.history_cursor = 0;
@@ -1198,12 +1171,8 @@ impl Desktop {
             return;
         }
         self.render_task_workflow(ui, ctx);
-        let lists_key = egui::Id::unique((
-            "task_contract_entries",
-            self.repo.as_str(),
-            self.entity.as_str(),
-            self.task_contract_revision.as_str(),
-        ));
+        let task_dirty = self.task_form_dirty();
+        let mut discard_draft = false;
         let observed_task = self
             .snapshot
             .as_ref()
@@ -1217,12 +1186,15 @@ impl Desktop {
                     .unwrap_or(Some(1))
                     == self.task_contract_revision.parse::<u64>().ok()
             });
-        let mut lists = ui
-            .data_mut(|data| data.get_temp::<TaskContractLists>(lists_key))
+        let mut lists = self
+            .task_contract_lists
+            .take()
             .or_else(|| observed_task.and_then(TaskContractLists::from_task));
         let revising_contract =
             !self.entity.is_empty() && !self.task_contract_revision.is_empty() && lists.is_some();
-        ui.collapsing(if revising_contract { "Edit selected task contract" } else { "Create a task" }, |ui| {
+        egui::CollapsingHeader::new(if revising_contract { "Edit selected task contract" } else { "Create a task" })
+            .open(self.shell.open_plan_editor.then_some(true)).show(ui, |ui| {
+            if self.shell.open_plan_editor { ui.scroll_to_cursor(Some(egui::Align::Min)); }
             ui.small(if revising_contract {
                 "Review the loaded goal and acceptance criteria. Saving creates a new contract revision and the Hub rechecks its evidence."
             } else {
@@ -1271,6 +1243,7 @@ impl Desktop {
             if let Some(error) = &self.task_form_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
+            if task_dirty && ui.button("Discard task draft").clicked() { discard_draft = true; }
             if ui.add_enabled(!self.repo.trim().is_empty() && !self.goal.trim().is_empty(), egui::Button::new(if revising_contract { "Create separate task from these fields" } else { "Create task" })).clicked() {
                 match task_create_payload(TaskCreateInput {
                     root: &self.repo,
@@ -1320,8 +1293,9 @@ impl Desktop {
                 }
             }
         });
-        if let Some(lists) = lists {
-            ui.data_mut(|data| data.insert_temp(lists_key, lists));
+        self.task_contract_lists = lists;
+        if discard_draft {
+            self.discard_task_form();
         }
     }
 }

@@ -590,13 +590,12 @@ impl Desktop {
                     });
                 }
                 if let Some(task_id) = linked_task {
-                    self.reset_scope();
-                    self.task_query = task_id;
-                    self.task_offset = 0;
                     let (page, view) = view_destination("Tasks").expect("task view exists");
-                    self.page = page;
-                    self.view = view;
-                    self.refresh(ctx);
+                    if self.navigate(page, view) {
+                        self.task_query = task_id;
+                        self.task_offset = 0;
+                        self.refresh(ctx);
+                    }
                     return;
                 }
                 if let Some(job_id) = retry_job {
@@ -753,13 +752,12 @@ impl Desktop {
                     });
                 }
                 if let Some(task_id) = linked_task {
-                    self.reset_scope();
-                    self.task_query = task_id;
-                    self.task_offset = 0;
                     let (page, view) = view_destination("Tasks").expect("task view exists");
-                    self.page = page;
-                    self.view = view;
-                    self.refresh(ctx);
+                    if self.navigate(page, view) {
+                        self.task_query = task_id;
+                        self.task_offset = 0;
+                        self.refresh(ctx);
+                    }
                     return;
                 }
             }

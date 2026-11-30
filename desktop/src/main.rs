@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod contracts;
+mod drafts;
 mod inspector;
 mod knowledge_workflow;
 mod navigation;
@@ -15,6 +16,7 @@ mod trace;
 mod transport;
 mod views;
 mod window;
+mod work_board;
 
 use contracts::*;
 use eframe::egui;
@@ -153,6 +155,8 @@ struct TaskFormState {
     task_slo: String,
     task_session: String,
     task_risk: String,
+    baseline: Option<Value>,
+    lists: Option<drafts::TaskContractLists>,
 }
 
 #[derive(Clone)]
@@ -211,6 +215,17 @@ impl CachedView {
             + self.plan_draft.as_ref().map_or(0, |draft| {
                 serde_json::to_vec(&draft.original).map_or(0, |bytes| bytes.len())
                     + serde_json::to_vec(&draft.edited).map_or(0, |bytes| bytes.len())
+            })
+            + self.task_form.baseline.as_ref().map_or(0, json_bytes)
+            + self.task_form.lists.as_ref().map_or(0, |lists| {
+                json_bytes(&lists.observed_task)
+                    + lists
+                        .criteria
+                        .iter()
+                        .chain(&lists.non_goals)
+                        .chain(&lists.constraints)
+                        .map(String::len)
+                        .sum::<usize>()
             })
             + [
                 self.task_form.goal.as_str(),
@@ -325,6 +340,7 @@ struct Desktop {
     mode: String,
     appearance: settings::Appearance,
     shell: shell::State,
+    drafts: drafts::State,
     knowledge_workflow: knowledge_workflow::Workflow,
     settings_draft: settings::Draft,
     metrics_period: String,
@@ -335,6 +351,8 @@ struct Desktop {
     criteria: String,
     task_contract_revision: String,
     task_form_error: Option<String>,
+    task_form_baseline: Option<Value>,
+    task_contract_lists: Option<drafts::TaskContractLists>,
     memory_key: String,
     memory_value: String,
     memory_scope: String,
@@ -444,6 +462,7 @@ struct Desktop {
     plan_limit: i64,
     board_plan_filter: String,
     board_compact: bool,
+    board_filter: work_board::Filter,
     vision_path: String,
     filter: String,
     operator_catalog: Vec<Value>,
@@ -547,6 +566,7 @@ impl Desktop {
             mode: "active".into(),
             appearance: settings::Appearance::System,
             shell: shell::State::default(),
+            drafts: drafts::State::default(),
             knowledge_workflow: knowledge_workflow::Workflow::default(),
             settings_draft: settings::Draft::default(),
             metrics_period: "process".into(),
@@ -557,6 +577,8 @@ impl Desktop {
             criteria: String::new(),
             task_contract_revision: String::new(),
             task_form_error: None,
+            task_form_baseline: None,
+            task_contract_lists: None,
             memory_key: String::new(),
             memory_value: String::new(),
             memory_scope: "repository".into(),
@@ -666,6 +688,7 @@ impl Desktop {
             plan_limit: 100,
             board_plan_filter: String::new(),
             board_compact: true,
+            board_filter: work_board::Filter::default(),
             vision_path: String::new(),
             filter: String::new(),
             operator_catalog: Vec::new(),
@@ -747,7 +770,7 @@ impl Desktop {
             operations => Some(format!("{} operations", operations.len())),
         };
     }
-    fn cache_current_view(&mut self) {
+    fn cache_current_view(&mut self) -> bool {
         let key = (self.scope_id, self.current().to_owned());
         self.view_cache
             .retain(|(scope_id, view, _)| (*scope_id, view.as_str()) != (key.0, key.1.as_str()));
@@ -755,7 +778,7 @@ impl Desktop {
             .retain(|(scope_id, view)| (*scope_id, view.as_str()) != (key.0, key.1.as_str()));
         self.view_cache.push_back((
             key.0,
-            key.1,
+            key.1.clone(),
             CachedView {
                 snapshot: self.snapshot.clone(),
                 snapshot_view: self.snapshot_view.clone(),
@@ -781,18 +804,7 @@ impl Desktop {
                 prompt: self.prompt.clone(),
                 revision: self.revision.clone(),
                 settings_draft: self.settings_draft.clone(),
-                task_form: TaskFormState {
-                    goal: self.goal.clone(),
-                    criteria: self.criteria.clone(),
-                    task_contract_revision: self.task_contract_revision.clone(),
-                    task_form_error: self.task_form_error.clone(),
-                    task_scope: self.task_scope.clone(),
-                    task_non_goals: self.task_non_goals.clone(),
-                    task_constraints: self.task_constraints.clone(),
-                    task_slo: self.task_slo.clone(),
-                    task_session: self.task_session.clone(),
-                    task_risk: self.task_risk.clone(),
-                },
+                task_form: self.current_task_form(),
                 plan_task: self.plan_task.clone(),
                 plan_execution_id: self.plan_execution_id.clone(),
                 plan_draft: self.plan_draft.clone(),
@@ -800,6 +812,19 @@ impl Desktop {
             },
         ));
         self.trim_view_cache(MAX_VIEW_CACHE_BYTES);
+        if self
+            .view_cache
+            .iter()
+            .map(|(_, _, cached)| cached.estimated_bytes())
+            .sum::<usize>()
+            > MAX_VIEW_CACHE_BYTES
+        {
+            self.view_cache
+                .retain(|(scope, view, _)| *scope != key.0 || view != &key.1);
+            self.status = "Save or discard a draft before leaving this view; retained drafts have reached the session memory limit.".into();
+            return false;
+        }
+        true
     }
     fn trim_view_cache(&mut self, max_bytes: usize) {
         let max_views = PAGES.iter().map(|(_, views)| views.len()).sum::<usize>();
@@ -811,9 +836,14 @@ impl Desktop {
                 .sum::<usize>()
                 > max_bytes
         {
-            let Some((scope_id, view, _)) = self.view_cache.pop_front() else {
+            let Some(index) = self
+                .view_cache
+                .iter()
+                .position(|(_, view, cached)| !cached.has_draft(view))
+            else {
                 break;
             };
+            let (scope_id, view, _) = self.view_cache.remove(index).expect("cache entry exists");
             self.evicted_views.push_back((scope_id, view));
             while self.evicted_views.len() > max_views {
                 self.evicted_views.pop_front();
@@ -822,6 +852,7 @@ impl Desktop {
     }
     fn restore_view(&mut self, page: usize, view: usize) {
         self.clear_response();
+        self.filter.clear();
         self.entity.clear();
         self.reason.clear();
         self.description.clear();
@@ -835,6 +866,8 @@ impl Desktop {
         self.criteria.clear();
         self.task_contract_revision.clear();
         self.task_form_error = None;
+        self.task_form_baseline = None;
+        self.task_contract_lists = None;
         self.task_scope = "task".into();
         self.task_non_goals.clear();
         self.task_constraints.clear();
@@ -898,6 +931,8 @@ impl Desktop {
         self.task_slo = cached.task_form.task_slo;
         self.task_session = cached.task_form.task_session;
         self.task_risk = cached.task_form.task_risk;
+        self.task_form_baseline = cached.task_form.baseline;
+        self.task_contract_lists = cached.task_form.lists;
         self.plan_task = cached.plan_task;
         self.plan_execution_id = cached.plan_execution_id;
         self.plan_draft = cached.plan_draft;
@@ -942,6 +977,7 @@ impl Desktop {
         }
         self.next_request_id = self.next_request_id.wrapping_add(1);
         let request_id = self.next_request_id;
+        self.remember_draft_submission(request_id, &payload);
         let scope_id = self.scope_id;
         let view_id = self.view_id;
         self.operation_views.insert(request_id, view_id);
@@ -1106,6 +1142,12 @@ impl Desktop {
             self.status = retained_result_status(&done.label, outcome, true);
             return;
         }
+        if !done.probe {
+            self.finish_draft_submission(
+                operation.request_id,
+                done.result.as_ref().unwrap_or(&json!({"success":false})),
+            );
+        }
         if done.view_id != self.view_id && !done.probe {
             self.retain_background_result(done.clone());
             let outcome = match &done.result {
@@ -1167,40 +1209,7 @@ impl Desktop {
                     summary::observe_live_telemetry(&mut self.live_telemetry_samples, &value);
                 }
                 if done.label == "Project config" {
-                    let settings = value.get("settings").cloned();
-                    self.project_config_revision =
-                        value["config_revision"].as_str().unwrap_or("").to_owned();
-                    self.project_config_baseline = settings.clone();
-                    self.project_config_exclude_paths = settings
-                        .as_ref()
-                        .and_then(|s| s["exclude_paths"].as_array())
-                        .map(|rows| {
-                            rows.iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        })
-                        .unwrap_or_default();
-                    self.project_config_force_include_paths = settings
-                        .as_ref()
-                        .and_then(|s| s["force_include_paths"].as_array())
-                        .map(|rows| {
-                            rows.iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        })
-                        .unwrap_or_default();
-                    self.project_config_model_profile = settings
-                        .as_ref()
-                        .and_then(|s| s["model_profile"].as_str())
-                        .unwrap_or("balanced")
-                        .to_owned();
-                }
-                if done.label.starts_with("Update .local-ai.toml: ") && value["success"] == true {
-                    self.project_config_revision =
-                        value["revision"].as_str().unwrap_or("").to_owned();
-                    self.project_config_baseline = None;
+                    self.observe_project_settings(&value);
                 }
                 if done.label == "Service health" {
                     self.last_log = Instant::now();
@@ -1293,7 +1302,12 @@ impl Desktop {
                         | "Archive plan"
                         | "Bind execution task"
                 ) {
-                    if value["success"] == true {
+                    if value["success"] == true
+                        && self
+                            .plan_draft
+                            .as_ref()
+                            .is_some_and(|draft| draft.patch().is_empty())
+                    {
                         self.plan_draft = None;
                     }
                     // A rejected write keeps the user's edits, but requires
@@ -1307,11 +1321,7 @@ impl Desktop {
                     );
                 }
                 if done.label == "Save settings" || done.label == "Reset configuration overrides" {
-                    if value["success"] == true {
-                        self.settings_draft = settings::Draft::default();
-                    } else {
-                        self.settings_draft.invalidate();
-                    }
+                    self.settings_draft.invalidate();
                 }
                 if matches!(done.label.as_str(), "Run events" | "Trace index") {
                     value = trace::sanitize(&value);
@@ -1397,6 +1407,8 @@ impl Desktop {
                             "Task contract loaded at revision {}",
                             self.task_contract_revision,
                         );
+                    } else if self.task_form_dirty() {
+                        self.status = "Task details received. Your unsaved draft was kept; save or discard it before loading another revision.".into();
                     }
                 }
             }
@@ -1464,6 +1476,15 @@ impl Desktop {
         self.view_id = self.view_id.wrapping_add(1);
         self.view_cache.clear();
         self.evicted_views.clear();
+        self.drafts = drafts::State::default();
+        self.shell.drafts_open = false;
+        self.settings_draft = settings::Draft::default();
+        self.knowledge_workflow = knowledge_workflow::Workflow::default();
+        self.project_config_baseline = None;
+        self.project_config_revision.clear();
+        self.project_config_exclude_paths.clear();
+        self.project_config_force_include_paths.clear();
+        self.project_config_model_profile = "balanced".into();
         self.clear_response();
         self.pending = None;
         self.entity.clear();
@@ -1475,6 +1496,7 @@ impl Desktop {
         self.plan_query.clear();
         self.plan_lifecycle.clear();
         self.board_plan_filter.clear();
+        self.board_filter = work_board::Filter::default();
         self.description.clear();
         self.memory_scope_id.clear();
         self.memory_record_id.clear();
@@ -1486,6 +1508,8 @@ impl Desktop {
         self.goal.clear();
         self.criteria.clear();
         self.task_contract_revision.clear();
+        self.task_form_baseline = None;
+        self.task_contract_lists = None;
         self.task_scope = "task".into();
         self.task_risk = "normal".into();
         self.task_non_goals.clear();
@@ -1608,73 +1632,36 @@ impl Desktop {
         true
     }
     fn load_task_contract(&mut self, task: &Value) -> bool {
+        if self.task_form_dirty() {
+            return false;
+        }
         if task["task_id"].as_str() != Some(self.entity.as_str()) {
             return false;
         }
-        let contract = &task["contract"];
-        let lines = |value: &Value| -> Option<String> {
-            Some(
-                value
-                    .as_array()?
-                    .iter()
-                    .map(Value::as_str)
-                    .collect::<Option<Vec<_>>>()?
-                    .join("\n"),
-            )
-        };
-        let Some(goal) = contract["goal"].as_str() else {
+        let Some((form, description)) = TaskFormState::from_observed(task) else {
             return false;
         };
-        let Some(description) = contract["description"].as_str() else {
-            return false;
-        };
-        let Some(criteria) = lines(&contract["acceptance_criteria"]) else {
-            return false;
-        };
-        let Some(non_goals) = lines(&contract["non_goals"]) else {
-            return false;
-        };
-        let Some(constraints) = lines(&contract["constraints"]) else {
-            return false;
-        };
-        let Some(scope) = contract["scope"].as_str() else {
-            return false;
-        };
-        let Some(risk) = contract["risk_profile"].as_str() else {
-            return false;
-        };
-        let session_id = task["context"]["session_id"].as_str().unwrap_or_default();
-        let Some(slo) = contract["slo_profile"].as_object() else {
-            return false;
-        };
-        let revision = task["checkpoint"]["state_data"]["contract_revision"]
-            .as_u64()
-            .unwrap_or(1);
-        if revision == 0 {
-            return false;
-        }
-        self.goal = goal.into();
-        self.description = description.into();
-        self.criteria = criteria;
-        self.task_non_goals = non_goals;
-        self.task_constraints = constraints;
-        self.task_scope = scope.into();
-        self.task_risk = risk.into();
-        self.task_session = session_id.into();
-        self.task_slo = Value::Object(slo.clone()).to_string();
-        self.task_contract_revision = revision.to_string();
+        self.apply_task_form(form, description);
         true
     }
-    fn navigate(&mut self, page: usize, view: usize) {
-        if !self.can_navigate() || (self.page == page && self.view == view) {
-            return;
+    fn navigate(&mut self, page: usize, view: usize) -> bool {
+        if !self.can_navigate() {
+            return false;
         }
-        self.cache_current_view();
+        if self.page == page && self.view == view {
+            return true;
+        }
+        if !self.cache_current_view() {
+            return false;
+        }
+        self.drafts.created_plan = None;
+        self.drafts.created_plan_task = None;
         self.deferred_read_refresh = None;
         self.view_id = self.view_id.wrapping_add(1);
         self.page = page;
         self.view = view;
         self.restore_view(page, view);
+        true
     }
     fn open_project(&mut self, ctx: &egui::Context, root: String) {
         self.open_project_view(ctx, root, "Project config");
@@ -1683,26 +1670,28 @@ impl Desktop {
         if !self.can_navigate() {
             return;
         }
-        self.reset_scope();
-        self.repo = root;
-        if target == "Project config" {
-            self.project_config_revision.clear();
-            self.project_config_baseline = None;
-            self.project_config_exclude_paths.clear();
-            self.project_config_force_include_paths.clear();
-            self.project_config_model_profile = "balanced".into();
-        }
         let (page, view) = view_destination(target).expect("native project target exists");
-        self.page = page;
-        self.view = view;
-        self.refresh(ctx);
+        let target = PAGES[page].1[view];
+        if root == self.repo {
+            self.open_destination(ctx, page, view);
+        } else {
+            self.request_workspace_transition(
+                ctx,
+                drafts::Transition::Project {
+                    root,
+                    destination: Some(target),
+                },
+            );
+        }
     }
     fn open_linked_trace(&mut self, ctx: &egui::Context, id: String) {
         if !self.can_navigate() {
             return;
         }
-        self.reset_scope();
-        (self.page, self.view) = view_destination("Trace index").expect("Trace index view");
+        let (page, view) = view_destination("Trace index").expect("Trace index view");
+        if !self.navigate(page, view) {
+            return;
+        }
         self.entity = id;
         self.trace_cursor = 0;
         self.trace_before = 0;
@@ -1725,7 +1714,9 @@ impl Desktop {
         let Some((page, view)) = view_destination("Trace index") else {
             return;
         };
-        self.navigate(page, view);
+        if !self.navigate(page, view) {
+            return;
+        }
         self.trace_request_id = request_id;
         self.trace_offset = 0;
         self.filter.clear();
@@ -1782,13 +1773,15 @@ impl Desktop {
     }
     fn open_failed_request_history(&mut self, ctx: &egui::Context) {
         let (page, view) = view_destination("Requests").expect("request history view exists");
-        self.navigate(page, view);
+        if !self.navigate(page, view) {
+            return;
+        }
         self.select_failed_request_history();
         self.clear_response();
         self.refresh(ctx);
     }
     fn can_edit_context(&self) -> bool {
-        self.pending.is_none() && !self.installation_open
+        self.pending.is_none() && !self.installation_open && self.drafts.pending.is_none()
     }
     fn operation_conflicts(&self, key: &str) -> bool {
         key == "mutation" && self.operations.iter().any(|operation| operation.mutating)
@@ -1809,7 +1802,7 @@ impl Desktop {
         })
     }
     fn can_navigate(&self) -> bool {
-        self.pending.is_none() && !self.installation_open
+        self.pending.is_none() && !self.installation_open && self.drafts.pending.is_none()
     }
     fn memory_args(&self, op: &str) -> Value {
         let mut args = json!({"root": self.repo, "scope": self.memory_scope});

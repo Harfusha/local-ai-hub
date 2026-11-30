@@ -202,7 +202,9 @@ mod tests {
             let original_id = app.next_request_id;
             match change {
                 0 => app.reset_scope(),
-                1 => app.navigate(1, 0),
+                1 => {
+                    app.navigate(1, 0);
+                }
                 2 => app.metrics_period = "window".into(),
                 3 => app.entity = "a different selected record".into(),
                 4 => app.confirm("Stop Hub", request("lifecycle", json!({"action":"stop"}))),

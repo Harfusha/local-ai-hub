@@ -122,6 +122,11 @@ pub struct Preview {
     pub writable: bool,
 }
 
+enum Selection {
+    New,
+    Catalog(Value),
+}
+
 #[derive(Default)]
 pub struct Editor {
     pub project_id: String,
@@ -135,9 +140,39 @@ pub struct Editor {
     pub outcome: Option<Outcome>,
     staged: Option<Staged>,
     preview_pending: bool,
+    pending_selection: Option<Selection>,
 }
 
 impl Editor {
+    pub fn has_unsaved_changes(&self) -> bool {
+        if self
+            .outcome
+            .as_ref()
+            .is_some_and(|outcome| outcome.confirmed)
+        {
+            return false;
+        }
+        if self.recovery_ready() {
+            return true;
+        }
+        self.draft.as_ref().is_some_and(|draft| {
+            if draft.new_record {
+                !draft.title.is_empty()
+                    || !draft.statement.is_empty()
+                    || draft.layer != "intended"
+                    || draft.record["kind"] != "requirement"
+            } else {
+                draft.record["payload"]["title"].as_str() != Some(draft.title.as_str())
+                    || draft.record["payload"]["statement"].as_str()
+                        != Some(draft.statement.as_str())
+                    || draft.record["payload"]["layer"]
+                        .as_str()
+                        .unwrap_or_default()
+                        != draft.layer
+            }
+        })
+    }
+
     pub fn can_edit(item: &Value) -> bool {
         KINDS
             .iter()
@@ -154,17 +189,7 @@ impl Editor {
         if self.project_id.is_empty() {
             return;
         }
-        self.discard_review();
-        self.draft = Some(Draft {
-            record: json!({"schema_version":1,"project_id":self.project_id,
-            "kind":"requirement","id":identifier("note"),"payload":{},
-            "provenance":{"origin_kind":"manual"},"evidence":[],"relations":[]}),
-            title: String::new(),
-            statement: String::new(),
-            layer: "intended".into(),
-            revision: String::new(),
-            new_record: true,
-        });
+        self.request_selection(Selection::New);
     }
 
     pub fn select(&mut self, index: usize) {
@@ -179,24 +204,107 @@ impl Editor {
         if item["record"]["project_id"] != self.project_id {
             return;
         }
+        if self.draft.as_ref().is_some_and(|draft| {
+            !draft.new_record
+                && draft.record == item["record"]
+                && item["revision"] == draft.revision
+        }) {
+            return;
+        }
+        self.request_selection(Selection::Catalog(item));
+    }
+
+    pub fn pending_selection_title(&self) -> Option<&str> {
+        match self.pending_selection.as_ref()? {
+            Selection::New => Some("New declaration"),
+            Selection::Catalog(item) => item["record"]["payload"]["title"].as_str(),
+        }
+    }
+
+    pub fn keep_editing(&mut self) {
+        self.pending_selection = None;
+    }
+
+    pub fn discard_and_continue(&mut self) -> bool {
+        if self.pending_selection.is_none() || self.selection_blocked() {
+            return false;
+        }
+        let selection = self.pending_selection.take().expect("checked above");
+        self.activate_selection(selection)
+    }
+
+    fn selection_blocked(&mut self) -> bool {
+        if self.recovery_ready() {
+            self.pending_selection = None;
+            self.notice = Some("Resolve the reviewed save before switching declarations. The exact draft and recovery input are still here.".into());
+            return true;
+        }
+        if self.preview_pending {
+            self.notice =
+                Some("Wait for the current preview before switching declarations.".into());
+            return true;
+        }
+        false
+    }
+
+    fn request_selection(&mut self, selection: Selection) {
+        if self.selection_blocked() || self.pending_selection.is_some() {
+            return;
+        }
+        if self.has_unsaved_changes() {
+            self.notice = None;
+            self.pending_selection = Some(selection);
+        } else {
+            self.activate_selection(selection);
+        }
+    }
+
+    fn activate_selection(&mut self, selection: Selection) -> bool {
+        let draft = match selection {
+            Selection::New if !self.project_id.is_empty() => Draft {
+                record: json!({"schema_version":1,"project_id":self.project_id,
+                    "kind":"requirement","id":identifier("note"),"payload":{},
+                    "provenance":{"origin_kind":"manual"},"evidence":[],"relations":[]}),
+                title: String::new(),
+                statement: String::new(),
+                layer: "intended".into(),
+                revision: String::new(),
+                new_record: true,
+            },
+            Selection::Catalog(item)
+                if item["record"]["project_id"] == self.project_id
+                    && Self::can_edit(&item)
+                    && self.records.iter().any(|current| {
+                        current["record"] == item["record"]
+                            && current["revision"] == item["revision"]
+                    }) =>
+            {
+                Draft {
+                    title: item["record"]["payload"]["title"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    statement: item["record"]["payload"]["statement"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    layer: item["record"]["payload"]["layer"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    revision: item["revision"].as_str().unwrap_or_default().to_owned(),
+                    record: item["record"].clone(),
+                    new_record: false,
+                }
+            }
+            _ => {
+                self.notice = Some("The requested declaration changed or is no longer in this catalog. Your current edits are still here; choose the declaration again.".into());
+                return false;
+            }
+        };
         self.discard_review();
-        self.draft = Some(Draft {
-            title: item["record"]["payload"]["title"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            statement: item["record"]["payload"]["statement"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            layer: item["record"]["payload"]["layer"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            revision: item["revision"].as_str().unwrap_or_default().to_owned(),
-            record: item["record"].clone(),
-            new_record: false,
-        });
+        self.draft = Some(draft);
+        true
     }
 
     pub fn discard_review(&mut self) {
@@ -205,9 +313,19 @@ impl Editor {
         self.preview_pending = false;
         self.outcome = None;
         self.notice = None;
+        self.pending_selection = None;
     }
 
     pub fn begin_preview(&mut self) -> Result<Value, String> {
+        if self.pending_selection.is_some() {
+            return Err(
+                "Choose Keep editing or Discard and continue before reviewing another change."
+                    .into(),
+            );
+        }
+        if self.recovery_ready() {
+            return Err("Resolve the reviewed save before starting a new preview.".into());
+        }
         let draft = self
             .draft
             .as_ref()
@@ -236,9 +354,11 @@ impl Editor {
     }
 
     pub fn apply_ready(&self) -> bool {
-        self.preview
-            .as_ref()
-            .is_some_and(|preview| preview.writable)
+        self.pending_selection.is_none()
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.writable)
             && self.outcome.is_none()
     }
 
@@ -252,6 +372,9 @@ impl Editor {
     }
 
     pub fn apply_fields(&mut self, recover: bool) -> Option<Value> {
+        if self.pending_selection.is_some() {
+            return None;
+        }
         if if recover {
             !self.recovery_ready()
         } else {
@@ -350,6 +473,7 @@ impl Editor {
         } else if [SAVE, RECOVER].contains(&label)
             && self.staged.as_ref().is_some_and(|staged| staged.retain)
         {
+            self.pending_selection = None;
             let confirmed = successful && body["success"] == true;
             if confirmed {
                 if let Some(staged) = &mut self.staged {
@@ -374,6 +498,7 @@ impl Editor {
             self.preview = None;
             self.notice = Some(error.chars().take(1000).collect());
         } else if [SAVE, RECOVER].contains(&label) && self.staged.is_some() {
+            self.pending_selection = None;
             if let Some(staged) = &mut self.staged {
                 staged.retain = true;
             }
@@ -409,6 +534,155 @@ mod tests {
             "success":true,"preview":true,"project_id":editor.project_id,"preview_digest":HASH,
             "writable_mode":true,"records":[expected]}}),
         );
+    }
+
+    fn catalog_editor() -> Editor {
+        let mut editor = Editor {
+            project_id: "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb".into(),
+            mode: "shared".into(),
+            loaded: true,
+            ..Editor::default()
+        };
+        editor.records = ["first", "second"]
+            .iter()
+            .map(|id| {
+                json!({
+                    "revision":HASH,
+                    "record":{"schema_version":1,"project_id":editor.project_id,
+                        "id":id,"kind":"requirement","payload":{"title":format!("{id} declaration"),
+                            "statement":"A saved declaration.","layer":"intended"},
+                        "provenance":{"origin_kind":"manual"},"evidence":[],"relations":[]}
+                })
+            })
+            .collect();
+        editor.select(0);
+        editor
+    }
+
+    #[test]
+    fn selecting_another_record_preserves_dirty_text_and_review_until_decided() {
+        let mut editor = catalog_editor();
+        editor.draft.as_mut().unwrap().statement = "Unsaved work that must survive.".into();
+        let fields = editor.begin_preview().unwrap();
+        editor.select(1);
+        assert_eq!(editor.draft.as_ref().unwrap().record["id"], "first");
+        assert!(editor.pending_selection_title().is_none());
+        accept_preview(&mut editor);
+        let path = PathBuf::from(fields["record-file"].as_str().unwrap());
+        let operation = editor.staged.as_ref().unwrap().operation_id.clone();
+        editor.select(0);
+        assert!(editor.pending_selection_title().is_none());
+        assert!(editor.apply_ready());
+        editor.select(1);
+        let draft = editor.draft.as_ref().unwrap();
+        assert_eq!(draft.record["id"], "first");
+        assert_eq!(draft.statement, "Unsaved work that must survive.");
+        assert!(editor.preview.is_some() && path.exists());
+        assert_eq!(editor.pending_selection_title(), Some("second declaration"));
+        assert!(editor.begin_preview().is_err());
+        assert!(editor.apply_fields(false).is_none());
+        assert_eq!(editor.staged.as_ref().unwrap().operation_id, operation);
+        editor.keep_editing();
+        assert!(editor.pending_selection_title().is_none());
+        assert!(editor.apply_ready());
+        assert_eq!(editor.staged.as_ref().unwrap().operation_id, operation);
+        assert_eq!(
+            editor.draft.as_ref().unwrap().statement,
+            "Unsaved work that must survive."
+        );
+
+        editor.select(1);
+        editor.records.reverse();
+        editor.records[0]["freshness"] = json!("refreshed source checks");
+        assert!(editor.discard_and_continue());
+        assert_eq!(editor.draft.as_ref().unwrap().record["id"], "second");
+        assert_eq!(
+            editor.draft.as_ref().unwrap().statement,
+            "A saved declaration."
+        );
+        assert!(!editor.has_unsaved_changes());
+        assert!(editor.preview.is_none() && !path.exists());
+    }
+
+    #[test]
+    fn starting_a_new_record_requires_an_explicit_dirty_draft_decision() {
+        let mut editor = editor();
+        let original = editor.draft.as_ref().unwrap().materialize().unwrap();
+        editor.new_record();
+        assert_eq!(editor.pending_selection_title(), Some("New declaration"));
+        assert_eq!(
+            editor.draft.as_ref().unwrap().materialize().unwrap(),
+            original
+        );
+        editor.keep_editing();
+        assert_eq!(
+            editor.draft.as_ref().unwrap().materialize().unwrap(),
+            original
+        );
+        editor.new_record();
+        assert!(editor.discard_and_continue());
+        let draft = editor.draft.as_ref().unwrap();
+        assert!(draft.new_record && draft.title.is_empty() && draft.statement.is_empty());
+        assert_ne!(draft.record["id"], original["id"]);
+        assert_eq!(draft.record["project_id"], original["project_id"]);
+        assert!(!editor.has_unsaved_changes());
+    }
+
+    #[test]
+    fn a_changed_or_missing_pending_target_never_discards_current_edits() {
+        for missing in [false, true] {
+            let mut editor = catalog_editor();
+            editor.draft.as_mut().unwrap().title = "Retain this local edit".into();
+            editor.select(1);
+            if missing {
+                editor.records.pop();
+            } else {
+                editor.records[1]["revision"] = json!("b".repeat(64));
+            }
+            assert!(!editor.discard_and_continue());
+            let draft = editor.draft.as_ref().unwrap();
+            assert_eq!(draft.record["id"], "first");
+            assert_eq!(draft.title, "Retain this local edit");
+            assert!(editor.has_unsaved_changes());
+            assert!(editor.pending_selection_title().is_none());
+            assert!(editor
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("current edits are still here"));
+        }
+    }
+
+    #[test]
+    fn unknown_save_cannot_be_discarded_through_record_switching() {
+        let mut editor = catalog_editor();
+        editor.draft.as_mut().unwrap().statement = "The exact submitted change".into();
+        editor.begin_preview().unwrap();
+        accept_preview(&mut editor);
+        let fields = editor.apply_fields(false).unwrap();
+        editor.observe_error(SAVE, "Connection interrupted after dispatch");
+        editor.select(1);
+        editor.new_record();
+        assert!(!editor.discard_and_continue());
+        assert!(editor.pending_selection_title().is_none());
+        assert!(editor.recovery_ready());
+        assert_eq!(editor.draft.as_ref().unwrap().record["id"], "first");
+        assert_eq!(
+            editor.draft.as_ref().unwrap().statement,
+            "The exact submitted change"
+        );
+        assert!(editor.begin_preview().is_err());
+        assert_eq!(editor.apply_fields(true).unwrap(), fields);
+        let path = PathBuf::from(fields["record-file"].as_str().unwrap());
+        assert!(path.exists());
+        editor.observe(
+            RECOVER,
+            &json!({"success":true,"exit_code":0,"report":{"success":true}}),
+        );
+        editor.select(1);
+        assert_eq!(editor.draft.as_ref().unwrap().record["id"], "second");
+        assert!(editor.pending_selection_title().is_none());
+        assert!(!path.exists());
     }
 
     #[test]

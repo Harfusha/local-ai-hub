@@ -174,13 +174,17 @@ impl Desktop {
         }
     }
 
-    fn knowledge_editor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let busy = self.pending.is_some()
+    fn knowledge_editor_busy(&self) -> bool {
+        !self.can_navigate()
             || self.operations.iter().any(|operation| {
                 operation.scope_id == self.scope_id
                     && (operation.label.starts_with("Knowledge")
                         || [editor::SAVE, editor::RECOVER].contains(&operation.label.as_str()))
-            });
+            })
+    }
+
+    fn knowledge_editor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let busy = self.knowledge_editor_busy();
         let unresolved = self.knowledge_workflow.editor.recovery_ready();
         let ready = !self.repo.trim().is_empty() && !busy;
         ui.heading("Knowledge records");
@@ -193,6 +197,11 @@ impl Desktop {
                 .add_enabled(
                     ready
                         && !unresolved
+                        && self
+                            .knowledge_workflow
+                            .editor
+                            .pending_selection_title()
+                            .is_none()
                         && self.knowledge_workflow.editor.loaded
                         && self.knowledge_workflow.editor.mode != "read_only",
                     egui::Button::new("New declaration"),
@@ -254,27 +263,71 @@ impl Desktop {
                 .find(|(_, id, _, _)| id == &selected_id)
                 .map(|(_, _, title, _)| title.clone())
                 .unwrap_or_else(|| "Select a declaration to edit…".into());
-            ui.add_enabled_ui(ready && !unresolved, |ui| {
-                egui::ComboBox::from_id_salt("knowledge_edit_record")
-                    .selected_text(selected)
-                    .width(ui.available_width().min(640.0))
-                    .show_ui(ui, |ui| {
-                        for (index, id, title, kind) in choices {
-                            if ui
-                                .selectable_label(selected_id == id, format!("{title} · {kind}"))
-                                .clicked()
-                            {
-                                self.knowledge_workflow.editor.select(index);
+            ui.add_enabled_ui(
+                ready
+                    && !unresolved
+                    && self
+                        .knowledge_workflow
+                        .editor
+                        .pending_selection_title()
+                        .is_none(),
+                |ui| {
+                    egui::ComboBox::from_id_salt("knowledge_edit_record")
+                        .selected_text(selected)
+                        .width(ui.available_width().min(640.0))
+                        .show_ui(ui, |ui| {
+                            for (index, id, title, kind) in choices {
+                                if ui
+                                    .selectable_label(
+                                        selected_id == id,
+                                        format!("{title} · {kind}"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.knowledge_workflow.editor.select(index);
+                                }
                             }
-                        }
-                    });
+                        });
+                },
+            );
+        }
+        if let Some(target) = self
+            .knowledge_workflow
+            .editor
+            .pending_selection_title()
+            .map(str::to_owned)
+        {
+            ui.add_space(10.0);
+            theme::card(ui).show(ui, |ui| {
+                ui.strong("Unsaved declaration changes");
+                ui.label("Switching declarations will discard the changes in the current form.");
+                ui.label(format!("Continue to: {target}"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Keep editing").clicked() {
+                        self.knowledge_workflow.editor.keep_editing();
+                    }
+                    if ui
+                        .add_enabled(
+                            ready && !unresolved,
+                            egui::Button::new("Discard and continue"),
+                        )
+                        .clicked()
+                    {
+                        self.knowledge_workflow.editor.discard_and_continue();
+                    }
+                });
             });
         }
+        let switching = self
+            .knowledge_workflow
+            .editor
+            .pending_selection_title()
+            .is_some();
         let mut edited = false;
         if let Some(draft) = &mut self.knowledge_workflow.editor.draft {
             ui.add_space(10.0);
             ui.group(|ui| {
-                ui.add_enabled_ui(ready && !unresolved && self.knowledge_workflow.editor.mode != "read_only", |ui| {
+                ui.add_enabled_ui(ready && !unresolved && !switching && self.knowledge_workflow.editor.mode != "read_only", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let mut kind = draft.record["kind"].as_str().unwrap_or("requirement").to_owned();
                         if draft.new_record {
@@ -319,7 +372,7 @@ impl Desktop {
             ui,
             "Review changes",
             "Knowledge batch preview",
-            valid && !unresolved,
+            valid && !unresolved && !switching,
             busy,
         ) {
             match self.knowledge_workflow.editor.begin_preview() {
@@ -405,6 +458,13 @@ impl Desktop {
     }
 
     fn knowledge_catalog_results(&mut self, ui: &mut egui::Ui) {
+        let can_select = !self.knowledge_editor_busy()
+            && !self.knowledge_workflow.editor.recovery_ready()
+            && self
+                .knowledge_workflow
+                .editor
+                .pending_selection_title()
+                .is_none();
         let search = self.knowledge_workflow.search_result.as_ref();
         let rows = if let Some(search) = search {
             search["records"].as_array().cloned().unwrap_or_default()
@@ -463,10 +523,7 @@ impl Desktop {
                             })
                     {
                         if ui
-                            .add_enabled(
-                                !self.knowledge_workflow.editor.recovery_ready(),
-                                egui::Button::new("Edit this declaration"),
-                            )
+                            .add_enabled(can_select, egui::Button::new("Edit this declaration"))
                             .clicked()
                         {
                             self.knowledge_workflow.editor.select(index);
@@ -1119,6 +1176,164 @@ mod tests {
             collect(&shape.shape, &mut text);
         }
         text.join("\n")
+    }
+
+    fn editor_frame(
+        app: &mut Desktop,
+        context: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        crate::run_ui_frame(
+            context,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.knowledge_editor(ui, context),
+        )
+    }
+
+    fn click_editor_control(app: &mut Desktop, context: &egui::Context, text: &str) {
+        let output = editor_frame(app, context, vec![]);
+        let update = output.platform_output.accesskit_update.unwrap();
+        let bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label().or_else(|| node.value()) == Some(text)
+                    && matches!(
+                        node.role(),
+                        egui::accesskit::Role::Button
+                            | egui::accesskit::Role::ComboBox
+                            | egui::accesskit::Role::ListBoxOption
+                    ))
+                .then(|| node.bounds().unwrap())
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "Missing interactive {text}: {:?}",
+                    update
+                        .nodes
+                        .iter()
+                        .map(|(_, node)| (node.role(), node.label(), node.value()))
+                        .collect::<Vec<_>>()
+                )
+            });
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = editor_frame(
+                app,
+                context,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn declaration_switch_confirmation_keeps_or_discards_only_after_a_real_choice() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/fixture-repository".into();
+        app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
+        let project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb";
+        let records: Vec<_> = ["first", "second"]
+            .iter()
+            .map(|id| {
+                json!({
+                    "revision":"a".repeat(64), "record":{"schema_version":1,"project_id":project,
+                        "id":id,"kind":"requirement","payload":{"title":format!("{id} declaration"),
+                            "statement":"Saved declaration text","layer":"intended"},
+                        "provenance":{"origin_kind":"manual"},"evidence":[],"relations":[]}
+                })
+            })
+            .collect();
+        app.knowledge_workflow.editor.observe(
+            "Knowledge catalog",
+            &json!({
+                "success":true,"exit_code":0,"report":{"project_id":project,"mode":"shared",
+                    "complete":true,"records":records}
+            }),
+        );
+        app.knowledge_workflow.editor.select(0);
+        app.knowledge_workflow
+            .editor
+            .draft
+            .as_mut()
+            .unwrap()
+            .statement = "My unsaved declaration text".into();
+        let context = egui::Context::default();
+        theme::install(&context);
+        context.enable_accesskit();
+
+        click_editor_control(&mut app, &context, "first declaration");
+        click_editor_control(&mut app, &context, "second declaration · requirement");
+        assert_eq!(
+            app.knowledge_workflow.editor.pending_selection_title(),
+            Some("second declaration")
+        );
+        assert_eq!(
+            app.knowledge_workflow.editor.draft.as_ref().unwrap().record["id"],
+            "first"
+        );
+        let output = editor_frame(&mut app, &context, vec![]);
+        assert!(rendered_text(&output).contains("Unsaved declaration changes"));
+        assert!(rendered_text(&output).contains("Continue to: second declaration"));
+        click_editor_control(&mut app, &context, "Keep editing");
+        assert!(app
+            .knowledge_workflow
+            .editor
+            .pending_selection_title()
+            .is_none());
+        assert_eq!(
+            app.knowledge_workflow
+                .editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .statement,
+            "My unsaved declaration text"
+        );
+
+        click_editor_control(&mut app, &context, "New declaration");
+        assert_eq!(
+            app.knowledge_workflow.editor.pending_selection_title(),
+            Some("New declaration")
+        );
+        assert_eq!(
+            app.knowledge_workflow
+                .editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .statement,
+            "My unsaved declaration text"
+        );
+        click_editor_control(&mut app, &context, "Discard and continue");
+        let draft = app.knowledge_workflow.editor.draft.as_ref().unwrap();
+        assert!(draft.new_record && draft.title.is_empty() && draft.statement.is_empty());
+        assert_ne!(draft.record["id"], "first");
+        assert!(app
+            .knowledge_workflow
+            .editor
+            .pending_selection_title()
+            .is_none());
+        assert!(!app.knowledge_workflow.editor.has_unsaved_changes());
+        assert!(app.operations.is_empty() && app.pending.is_none());
     }
 
     #[test]

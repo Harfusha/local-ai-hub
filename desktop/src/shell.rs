@@ -11,6 +11,7 @@ pub(super) struct State {
     command_focus: bool,
     pub project_open: bool,
     pub results_open: bool,
+    pub drafts_open: bool,
     project_draft: String,
     recent_repositories: Vec<String>,
     pub collapsed: bool,
@@ -87,11 +88,12 @@ impl Desktop {
         {
             self.choose_repository();
         }
-        if (self.shell.command_open || self.shell.project_open)
+        if (self.shell.command_open || self.shell.project_open || self.shell.drafts_open)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.shell.command_open = false;
             self.shell.project_open = false;
+            self.shell.drafts_open = false;
         }
     }
 
@@ -104,15 +106,33 @@ impl Desktop {
         if !self.can_edit_context() {
             return;
         }
-        if root != self.repo {
-            self.reset_scope();
-            self.repo = root;
+        if root == self.repo {
+            self.shell.project_open = false;
+            return;
         }
+        self.request_workspace_transition(
+            ctx,
+            drafts::Transition::Project {
+                root,
+                destination: None,
+            },
+        );
+    }
+
+    pub(super) fn apply_repository(
+        &mut self,
+        ctx: &egui::Context,
+        root: String,
+        destination: Option<&'static str>,
+    ) {
+        self.reset_scope();
+        self.repo = root;
         self.shell.remember_repository(&self.repo);
         self.shell.project_open = false;
-        if self.repo.is_empty() {
-            let (page, view) = view_destination("Projects").unwrap();
-            self.navigate(page, view);
+        if let Some(target) = destination.or_else(|| self.repo.is_empty().then_some("Projects")) {
+            let (page, view) = view_destination(target).unwrap();
+            self.page = page;
+            self.view = view;
         }
         self.refresh(ctx);
     }
@@ -121,7 +141,9 @@ impl Desktop {
         if !self.can_navigate() {
             return;
         }
-        self.navigate(page, view);
+        if !self.navigate(page, view) {
+            return;
+        }
         if self.snapshot.is_none() && (!needs_repository(self.current()) || !self.repo.is_empty()) {
             self.refresh(ctx);
         }
@@ -455,29 +477,57 @@ impl Desktop {
         if self.shell.project_open {
             let mut open = true;
             let mut selected = None;
-            egui::Window::new("Choose a project").open(&mut open).collapsible(false).default_width(550.0)
+            egui::Window::new("Choose a project")
+                .open(&mut open)
+                .collapsible(false)
+                .default_width(550.0)
                 .show(ctx, |ui| {
                     ui.label("Select the repository you want to work in.");
-                    ui.small("Changing projects clears selections and unsaved drafts for the current repository.");
+                    ui.small(
+                        "If you have unsaved work, you can review it before switching projects.",
+                    );
                     let label = ui.label("Repository path");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.shell.project_draft).hint_text("Repository path").desired_width(370.0)).labelled_by(label.id);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.shell.project_draft)
+                                .hint_text("Repository path")
+                                .desired_width(370.0),
+                        )
+                        .labelled_by(label.id);
                         if ui.button("Browse…").clicked() {
-                            if let Some(path) = rfd::FileDialog::new().set_title("Select repository").pick_folder() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title("Select repository")
+                                .pick_folder()
+                            {
                                 self.shell.project_draft = path.to_string_lossy().into_owned();
                             }
                         }
                     });
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(!self.shell.project_draft.trim().is_empty(), egui::Button::new("Open project")).clicked() {
+                        if ui
+                            .add_enabled(
+                                !self.shell.project_draft.trim().is_empty(),
+                                egui::Button::new("Open project"),
+                            )
+                            .clicked()
+                        {
                             selected = Some(self.shell.project_draft.trim().to_owned());
                         }
-                        if ui.button("Show all projects").clicked() { selected = Some(String::new()); }
+                        if ui.button("Show all projects").clicked() {
+                            selected = Some(String::new());
+                        }
                     });
                     if !self.shell.recent_repositories.is_empty() {
-                        ui.separator(); theme::section(ui, "RECENT PROJECTS");
+                        ui.separator();
+                        theme::section(ui, "RECENT PROJECTS");
                         for root in &self.shell.recent_repositories {
-                            if ui.button(repository_name(root)).on_hover_text(root).clicked() { selected = Some(root.clone()); }
+                            if ui
+                                .button(repository_name(root))
+                                .on_hover_text(root)
+                                .clicked()
+                            {
+                                selected = Some(root.clone());
+                            }
                             ui.small(root);
                         }
                     }

@@ -5,9 +5,12 @@ impl Desktop {
         let ctx_handle = ui.ctx().clone();
         let ctx = &ctx_handle;
         self.receive();
+        self.protect_window_close(ctx);
         self.shell_shortcuts(ctx);
         // Keyboard navigation never confirms a mutation implicitly.
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.drafts.pending.is_none()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
             if self.pending.take().is_some() {
                 self.status = "Operation cancelled before dispatch.".into();
             } else if self.installation_open {
@@ -81,6 +84,14 @@ impl Desktop {
         }
         self.shell_toolbar(ui, ctx);
         egui::Panel::bottom("status").show(ui, |ui| {
+            let draft_count = self.draft_inventory().len();
+            if draft_count > 0
+                && ui
+                    .small_button(format!("Unsaved work ({draft_count})"))
+                    .clicked()
+            {
+                self.shell.drafts_open = true;
+            }
             if !self.background_results.is_empty() {
                 ui.horizontal(|ui| {
                     if ui
@@ -174,8 +185,9 @@ impl Desktop {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let label = ui.label("Filter");
+                let filter_hint = if self.current() == "Plan board" { "Search task, plan, blocker or next step…" } else { "Filter this view…" };
                 let response = ui.add(egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter this view…").desired_width(240.0)).labelled_by(label.id);
+                    .hint_text(filter_hint).desired_width(240.0)).labelled_by(label.id);
                 if self.can_edit_context() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) { response.request_focus(); }
                 if response.changed() { self.refilter(); }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -388,51 +400,11 @@ impl Desktop {
                         );
                     }
                     if self.current() == "Plan board" {
-                        if let Some(columns) = records::board_columns(snapshot) {
-                            let (base_width, _title_chars, item_spacing) = board_density(self.board_compact);
-                            let column_width = base_width + 16.0;
-                            let progress = records::progress(snapshot);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.checkbox(&mut self.board_compact, "Compact cards");
-                                if let Some((total, declared, verified)) = progress {
-                                    ui.label(format!("{verified} verified / {total} tasks · {declared} declared done"));
-                                }
-                            });
-                            if let Some((total, _, verified)) = progress.filter(|(total, _, _)| *total > 0) {
-                                ui.add(egui::ProgressBar::new(verified as f32 / total as f32).desired_height(6.0));
-                            }
-                            let mut selected = None;
-                            let needle = self.filter.to_lowercase();
-                            egui::ScrollArea::both().id_salt("kanban").show(ui, |ui| {
-                                ui.horizontal_top(|ui| {
-                                    for (state, cards) in columns {
-                                        egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8).inner_margin(10).show(ui, |ui| ui.vertical(|ui| {
-                                            ui.set_width(column_width);
-                                            ui.set_min_height(240.0);
-                                            ui.spacing_mut().item_spacing.y = item_spacing.max(8.0);
-                                            ui.label(egui::RichText::new(format!("{} · {}", records::column_label(state), cards.len())).size(13.0).strong());
-                                            ui.add_space(3.0);
-                                            let mut shown = 0;
-                                            for card in cards.iter().take(500) {
-                                                if !needle.is_empty() && !card.to_string().to_lowercase().contains(&needle) { continue; }
-                                                let safe = inspector::sanitized_record(card);
-                                                let title = records::display(&safe["title"]);
-                                                if ui.add_enabled_ui(self.can_edit_context(), |ui| ui.add_sized(
-                                                    [column_width, if self.board_compact { 64.0 } else { 82.0 }],
-                                                    egui::Button::new(egui::RichText::new(&title).size(13.0)).wrap(),
-                                                )).inner.on_hover_text(&title).clicked() { selected = Some(card.clone()); }
-                                                if state == "done" {
-                                                    ui.small(if card["verified"].as_bool() == Some(true) { "Verified complete" } else { "Awaiting verification" });
-                                                }
-                                                shown += 1;
-                                            }
-                                            if shown == 0 { ui.add_space(12.0); ui.weak("No tasks"); }
-                                            if cards.len() > 500 { ui.small("Display capped at 500 cards"); }
-                                        }));
-                                    }
-                                });
-                            });
-                            if let Some(card) = selected {
+                        let can_select = self.can_edit_context();
+                        if let Some(out) = work_board::render(ui, snapshot, &mut self.board_filter,
+                            &mut self.filter, &mut self.board_compact, can_select) {
+                            if out.query_changed { self.refilter(); }
+                            if let Some(card) = out.selected {
                                 if self.select_plan_target(
                                     card["plan_id"].as_str().unwrap_or(""),
                                     card["task_id"].as_str().unwrap_or(""),
@@ -584,6 +556,7 @@ impl Desktop {
                                 return;
                             }
                             if let Some(id) = records::selection_id(self.current(), &item) {
+                                if self.current() == "Tasks" && !self.select_task_target(id) { return; }
                                 if self.entity != id { self.task_contract_revision.clear(); self.history_cursor = 0; self.trace_cursor = 0; self.trace_before = 0; self.trace_content_offset = 0; }
                                 self.entity = id.to_owned();
                             }
@@ -630,8 +603,9 @@ impl Desktop {
         });
         if open_filtered_requests {
             if let Some((page, view)) = view_destination("Requests") {
-                self.navigate(page, view);
-                self.refresh(ctx);
+                if self.navigate(page, view) {
+                    self.refresh(ctx);
+                }
             }
         }
         let mut open_trace = None;
@@ -781,23 +755,19 @@ impl Desktop {
                 if ui.button("Apply for this session").clicked() { apply = true; }
             });
             if apply {
-                self.install = Install {
-                    root: PathBuf::from(&self.root_input),
-                    python: PathBuf::from(&self.python_input),
-                    config: (!self.config_input.trim().is_empty())
-                        .then(|| PathBuf::from(&self.config_input)),
-                };
-                self.service = None;
-                self.live_telemetry_samples.clear();
-                self.settings_draft = settings::Draft::default();
-                self.reset_scope();
-                self.operator_catalog.clear();
-                self.repo.clear();
-                self.last_probe = Instant::now() - Duration::from_secs(30);
-                open = false;
+                self.request_workspace_transition(
+                    ctx,
+                    drafts::Transition::Installation {
+                        root: self.root_input.clone(),
+                        python: self.python_input.clone(),
+                        config: self.config_input.clone(),
+                    },
+                );
+                open = self.installation_open;
             }
             self.installation_open = open;
         }
+        self.draft_dialogs(ctx);
     }
 }
 
