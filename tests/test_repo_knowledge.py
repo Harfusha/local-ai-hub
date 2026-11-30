@@ -475,6 +475,9 @@ def test_portable_task_handoff_uses_fresh_attempt_without_local_state(tmp_path):
         "task_id": "task_123", "repo_root": str(root), "status": "completed",
         "contract": GoalContract(
             goal="Reschedule paid service", acceptance_criteria=("tests pass",),
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"tests pass": {"evidence_type": "test"}},
+            }},
         ).to_dict(),
         "checkpoint": {"phase": "verify", "next_action": "Run focused tests",
                        "affected_paths": ["order.py"], "blockers": [],
@@ -531,7 +534,13 @@ def test_handoff_resume_policy_stays_unique_through_reexports(tmp_path, existing
         expected.append(policy)
     task = {
         "task_id": "original-task", "repo_root": str(root), "status": "blocked",
-        "contract": {"goal": "Continue the implementation", "constraints": initial_constraints},
+        "contract": GoalContract(
+            goal="Continue the implementation", constraints=initial_constraints,
+            acceptance_criteria=("Preserve behavior",),
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"Preserve behavior": {"evidence_type": "test"}},
+            }},
+        ).to_dict(),
         "checkpoint": {},
     }
     record = build_task_handoff(store, task)

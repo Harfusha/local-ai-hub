@@ -1819,18 +1819,11 @@ class VerificationStore:
                         }
                         selective = True
                     affected = list(dict.fromkeys(list(task.checkpoint.affected_paths or ()) + list(change.affected_paths or ())))
-                    from .agent_tasks import TaskCheckpoint
-
-                    new_chk = TaskCheckpoint(
-                        phase=task.checkpoint.phase,
-                        next_action=task.checkpoint.next_action,
-                        affected_paths=tuple(affected),
-                        evidence_ids=task.checkpoint.evidence_ids,
-                        state_data=current_sd,
-                    )
+                    new_chk = replace(task.checkpoint, affected_paths=tuple(affected), state_data=current_sd)
                     self.task_store.checkpoint(
                         change.task_id, new_chk, actor="agent",
                         idempotency_key=f"chg_gen_{change.change_id}_{generation}",
+                        expected_revision=task.updated_at,
                         _allow_server_mutation_freshness_refresh=selective,
                     )
             except KeyError:

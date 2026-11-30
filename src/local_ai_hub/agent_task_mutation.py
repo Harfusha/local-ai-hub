@@ -829,9 +829,6 @@ class TaskMutationMixin:
             expected_root=expected_root,
             expected_criteria=expected_criteria,
             _allow_server_memory_refresh=True,
-            expected_binding=expected_binding,
-            expected_root=expected_root,
-            expected_criteria=expected_criteria,
         )
 
     def heartbeat(

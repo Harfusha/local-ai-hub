@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
-from .repo_plan.schema_validation import RepoPlanValidationError
 
 _RAG_WORKSPACE_PAGE_LIMIT = 100
 _RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647

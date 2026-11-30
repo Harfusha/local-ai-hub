@@ -199,9 +199,7 @@ _CURRENT_ROUTE_PATHS = {
 }
 _CURRENT_ADDED_ROUTES = {
     'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
-    'post_updates_1': {'paths': ['/api/updates'], 'before': 'post_admin_mode_1'},
     'post_project_config_1': {'paths': ['/api/project/config'], 'before': 'post_browser_capability_1'},
-    'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
     'post_recovery_journal_1': {'paths': ['/api/recovery-journal'], 'before': 'post_agent_state_tasks_1'},
     'post_managed_updates_1': {'paths': ['/api/managed-updates'], 'before': 'post_admin_mode_1'},
  'post_laya_decision_1': {'paths': ['/api/laya/decision'], 'before': 'post_agent_state_memory_1'},

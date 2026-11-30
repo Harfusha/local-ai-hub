@@ -9,6 +9,7 @@ struct CommitStepUi {
     message: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct State {
     change_offset: i64,
     change_mode: String,
@@ -414,8 +415,7 @@ impl Desktop {
     pub(super) fn changes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label("Commit planning and explicitly approved local Git transactions.");
         ui.horizontal_wrapped(|ui| {
-            ui.label("View");
-            if egui::ComboBox::from_id_salt("change_mode")
+            if egui::ComboBox::from_label("View")
                 .selected_text(&self.changes.change_mode)
                 .show_ui(ui, |ui| {
                     let mut changed = false;
@@ -433,27 +433,18 @@ impl Desktop {
                 self.changes.change_expected.clear();
                 self.clear_response();
             }
-            ui.label("Base (optional)");
-            if ui
-                .text_edit_singleline(&mut self.changes.change_base)
-                .changed()
-            {
+            if labelled_input(ui, "Base (optional)", &mut self.changes.change_base).changed() {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
                 self.clear_response();
             }
-            ui.label("Head");
-            if ui
-                .text_edit_singleline(&mut self.changes.change_head)
-                .changed()
-            {
+            if labelled_input(ui, "Head", &mut self.changes.change_head).changed() {
                 self.changes.change_offset = 0;
                 self.changes.change_expected.clear();
                 self.clear_response();
             }
         });
-        ui.label("Optional repository-relative file (details)");
-        if ui.text_edit_singleline(&mut self.entity).changed() {
+        if labelled_input(ui, "Optional repository-relative file (details)", &mut self.entity).changed() {
             self.changes.change_offset = 0;
             self.changes.change_expected.clear();
             self.clear_response();
@@ -591,11 +582,9 @@ impl Desktop {
         });
         ui.collapsing("Review and assign observed atoms", |ui| {
             ui.small("Local declarations only; not authenticated ownership or verification. Use the observed revision above.");
-            ui.label("Actor");
-            ui.text_edit_singleline(&mut self.changes.change_annotation_actor);
-            ui.label("Optional task ID");
-            ui.text_edit_singleline(&mut self.changes.change_annotation_task);
-            egui::ComboBox::from_id_salt("change_annotation_status")
+            labelled_input(ui, "Actor", &mut self.changes.change_annotation_actor);
+            labelled_input(ui, "Optional task ID", &mut self.changes.change_annotation_task);
+            egui::ComboBox::from_label("Review status")
                 .selected_text(&self.changes.change_annotation_status)
                 .show_ui(ui, |ui| {
                     for status in ["assigned", "reviewed", "needs_review", "withdrawn"] {
@@ -705,7 +694,7 @@ impl Desktop {
                         }
                     });
                     let mut message = self.changes.change_sequence_steps[step_index].message.clone();
-                    if ui.text_edit_singleline(&mut message).changed() {
+                    if labelled_input(ui, "Commit message", &mut message).changed() {
                         self.changes.change_sequence_steps[step_index].message = message;
                         sequence_changed = true;
                     }
@@ -789,8 +778,7 @@ impl Desktop {
                 }
             }
             ui.small("Supply the actual environment capsule SHA-256; the template never generates or certifies it.");
-            ui.label("Environment capsule SHA-256");
-            if ui.text_edit_singleline(&mut self.changes.change_verification_environment).changed() {
+            if labelled_input(ui, "Environment capsule SHA-256", &mut self.changes.change_verification_environment).changed() {
                 self.changes.change_preview_digest.clear();
             }
             let mut manifest_changed = false;
@@ -811,8 +799,7 @@ impl Desktop {
                     for argument_index in 0..self.changes.change_verification_commands[command_index].len() {
                         let mut argument = self.changes.change_verification_commands[command_index][argument_index].clone();
                         ui.horizontal(|ui| {
-                            ui.label(if argument_index == 0 { "Executable" } else { "Argument" });
-                            if ui.text_edit_singleline(&mut argument).changed() {
+                            if labelled_input(ui, if argument_index == 0 { "Executable" } else { "Argument" }, &mut argument).changed() {
                                 self.changes.change_verification_commands[command_index][argument_index] = argument;
                                 manifest_changed = true;
                             }
@@ -891,8 +878,7 @@ impl Desktop {
                 self.submit(ctx, "Commit operations".into(), request("change_transaction",
                     json!({"action":"commit-list", "root": self.repo})));
             }
-            ui.label("Operation ID");
-            ui.text_edit_singleline(&mut self.changes.change_operation);
+            labelled_input(ui, "Operation ID", &mut self.changes.change_operation);
             if ui.button("Inspect operation (no retry)").clicked() {
                 self.submit(ctx, "Commit inspection".into(), request("change_transaction",
                     json!({"action":"commit-inspect", "root": self.repo, "operation_id": self.changes.change_operation})));

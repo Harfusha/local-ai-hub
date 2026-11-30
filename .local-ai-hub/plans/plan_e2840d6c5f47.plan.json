@@ -36,7 +36,7 @@
       ],
       "description": "Reconcile overlapping HUB-001–030 and 031–048 plans, later HUB-049–075, audit HUB-076–112, HUB-113–140, rounds 3–6, and prompt coverage. Carry forward only current items. Explicitly reconcile stale duplicate draft plan_a543955bee5d, whose tasks carry HUB-001–015, HUB-016–024, HUB-025–026 and HUB-027–030; verify every criterion against current source and receipts, then archive the duplicate board after transfer. Preserve plan_8a8d211b8ccc as the current HUB-001–030 audit board, including HUB-002 blocked.",
       "kind": "code",
-      "next_action": "Auditní regrese kol 4, 5 a 6 (51 testů), HUB-113-140 (57 testů) a bezpečnostní testy (14 testů) úspěšně prošly v čerstvém běhu. Všechny auditní nálezy uzavřeny nebo explicitně označeny jako BLOCKED s konkrétními podmínkami.",
+      "next_action": "Audit consolidated master 77fa31e5; repair import/build blockers, Git-first/VEE durability, desktop cutover, MCP contracts, and verify complete candidate.",
       "spec_refs": [
         {
           "path": "docs/FINAL_COMPLETION_PLAN.md",
@@ -48,7 +48,7 @@
       ],
       "title": "Close still-valid audit findings HUB-001 through HUB-140",
       "work_phase": "verification",
-      "work_status": "done"
+      "work_status": "in_progress"
     },
     "task_canonical_cleanup": {
       "acceptance_criteria": [

@@ -9,6 +9,7 @@ from local_ai_hub.repo_project_memory import (
     build_project_memory_record,
     list_project_memory,
     load_project_memory,
+    validate_project_memory_payload,
 )
 from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 
@@ -123,4 +124,50 @@ def test_memory_rejects_nonportable_evidence(tmp_path: Path):
         build_project_memory_record(store, {
             "record_id": "mem-invalid-evidence", "kind": "fact", "scope": "project",
             "key": "safe_key", "value": "safe value", "evidence": [{"path": "README.md"}],
+        })
+
+
+@pytest.mark.parametrize("expiry", [None, 0, 9_000_000_000.25])
+def test_memory_builder_preserves_lifetime_and_relationship_metadata(tmp_path: Path, expiry):
+    store = _setup_repo(tmp_path)
+    metadata = {
+        "created_at": 100.25,
+        "updated_at": 200.5,
+        "expires_at": expiry,
+        "contradicts_record_id": "mem-old-assumption",
+        "supersedes_record_id": "mem-old-rule",
+    }
+    record = build_project_memory_record(store, {
+        "record_id": "mem-complete", "kind": "rule", "scope": "project",
+        "key": "deployment_target", "value": "cloud-run", **metadata,
+    })
+    assert {key: record["payload"].get(key) for key in metadata} == metadata
+    assert all(key in record["payload"] for key in metadata)
+
+
+@pytest.mark.parametrize("field", ["created_at", "updated_at", "expires_at"])
+@pytest.mark.parametrize("invalid", [True, "123", -1, float("nan"), float("inf"), {}, []])
+def test_memory_metadata_requires_finite_timestamps(tmp_path: Path, field, invalid):
+    store = _setup_repo(tmp_path)
+    memory = {
+        "record_id": "mem-invalid-time", "kind": "fact", "scope": "project",
+        "key": "deployment_target", "value": "cloud-run",
+    }
+    with pytest.raises(RepoPlanValidationError):
+        build_project_memory_record(store, {**memory, field: invalid})
+    # Hand-edited canonical files use the same validation as the builder.
+    record = build_project_memory_record(store, memory)
+    record["payload"][field] = invalid
+    with pytest.raises(RepoPlanValidationError):
+        validate_project_memory_payload(record)
+
+
+@pytest.mark.parametrize("field", ["contradicts_record_id", "supersedes_record_id"])
+@pytest.mark.parametrize("invalid", [123, True, "../other-project", "bad id"])
+def test_memory_relationships_require_canonical_identifiers(tmp_path: Path, field, invalid):
+    store = _setup_repo(tmp_path)
+    with pytest.raises(RepoPlanValidationError):
+        build_project_memory_record(store, {
+            "record_id": "mem-invalid-link", "kind": "fact", "scope": "project",
+            "key": "deployment_target", "value": "cloud-run", field: invalid,
         })

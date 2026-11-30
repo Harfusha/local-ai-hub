@@ -92,19 +92,27 @@ def validate_project_memory_payload(record: Mapping[str, Any]) -> None:
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not (0.0 <= confidence <= 1.0):
         raise _reject("Memory confidence must be between 0.0 and 1.0")
 
-    for field in ("created_at", "updated_at", "expires_at"):
-        timestamp = payload.get(field)
-        if timestamp is not None and (
-            isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
-            or not math.isfinite(timestamp) or timestamp < 0
-        ):
-            raise _reject("Memory timestamps must be finite nonnegative numbers")
-
     sensitivity = payload.get("sensitivity", "internal")
     if sensitivity == "confidential":
         raise _reject("confidential memory cannot be published in the shared Git store")
     if sensitivity not in _ALLOWED_SENSITIVITIES:
         raise _reject("Invalid memory sensitivity")
+
+    for field in ("created_at", "updated_at", "expires_at"):
+        if field not in payload:
+            continue
+        timestamp = payload[field]
+        if field == "expires_at" and timestamp is None:
+            continue
+        try:
+            valid = type(timestamp) in (int, float) and math.isfinite(timestamp) and timestamp >= 0
+        except OverflowError:
+            valid = False
+        if not valid:
+            raise _reject(f"Memory {field} must be a finite nonnegative timestamp")
+    for field in ("contradicts_record_id", "supersedes_record_id"):
+        if field in payload and not _identifier(payload[field]):
+            raise _reject(f"Memory {field} must be a canonical record identifier")
 
 
 def build_project_memory_record(
@@ -145,10 +153,11 @@ def build_project_memory_record(
         payload["scope_id"] = scope_id
     if "quarantine_reason" in memory_data and memory_data["quarantine_reason"]:
         payload["quarantine_reason"] = str(memory_data["quarantine_reason"])
-    if "supersedes_record_id" in memory_data and memory_data["supersedes_record_id"]:
-        payload["supersedes_record_id"] = str(memory_data["supersedes_record_id"])
+    for field in ("contradicts_record_id", "supersedes_record_id"):
+        if field in memory_data and memory_data[field] not in (None, ""):
+            payload[field] = memory_data[field]
     for field in ("created_at", "updated_at", "expires_at"):
-        if memory_data.get(field) is not None:
+        if field in memory_data:
             payload[field] = memory_data[field]
 
     record = {

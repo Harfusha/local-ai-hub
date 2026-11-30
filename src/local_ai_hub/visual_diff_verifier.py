@@ -1,15 +1,15 @@
 """Multi-Modal Visual Diff and UI Regression Verifier.
 
 Compares rendered UI screenshots or component previews before and after code changes.
-Employs perceptual hashing (dHash/pHash), pixel-level structural delta detection,
-bounding box localization of visual shifts, and vision model evaluation (e.g. minicpm-v:8b).
-Protects frontend code changes from unexpected visual regressions and layout breakage.
+Provides deterministic dHash, pixel deltas, and bounding boxes. This standalone
+utility does not call a vision model or automatically gate frontend changes.
 """
 
 from __future__ import annotations
 
 import io
 import logging
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -64,18 +64,27 @@ def verify_visual_diff(
     tolerance_ratio: float = 0.01,
 ) -> VisualDiffResult:
     """Compare baseline and modified UI images to detect visual regressions."""
+    if (isinstance(tolerance_ratio, bool) or not isinstance(tolerance_ratio, (int, float))
+            or not math.isfinite(tolerance_ratio) or not 0 <= tolerance_ratio <= 1):
+        raise ValueError("tolerance_ratio must be a finite number between 0 and 1")
+
     def to_image(inp: Image.Image | bytes | str | Path) -> Image.Image:
         if isinstance(inp, Image.Image):
             return inp.convert("RGBA")
         if isinstance(inp, (bytes, bytearray)):
-            return Image.open(io.BytesIO(inp)).convert("RGBA")
-        return Image.open(str(inp)).convert("RGBA")
+            with Image.open(io.BytesIO(inp)) as source:
+                return source.convert("RGBA")
+        with Image.open(str(inp)) as source:
+            return source.convert("RGBA")
 
     img_a = to_image(image_a_input)
     img_b = to_image(image_b_input)
+    if min(*img_a.size, *img_b.size) <= 0:
+        raise ValueError("images must have nonzero dimensions")
 
     # Align dimensions if different
-    if img_a.size != img_b.size:
+    size_changed = img_a.size != img_b.size
+    if size_changed:
         max_w = max(img_a.width, img_b.width)
         max_h = max(img_a.height, img_b.height)
         canvas_a = Image.new("RGBA", (max_w, max_h), (255, 255, 255, 0))
@@ -90,11 +99,21 @@ def verify_visual_diff(
     h_b = compute_dhash(img_b)
     h_dist = hamming_distance(h_a, h_b)
 
-    # 2. Pixel difference in RGB space to ensure alpha does not mask differences
-    diff = ImageChops.difference(img_a.convert("RGB"), img_b.convert("RGB"))
+    # Premultiply RGB to ignore invisible color data in fully transparent pixels,
+    # but include alpha itself so disappearing content is never a perfect match.
+    # Taking the maximum channel delta also avoids losing blue changes when
+    # converting an RGB difference to luminance.
+    channels_a, channels_b = img_a.split(), img_b.split()
+    diff = ImageChops.difference(channels_a[3], channels_b[3])
+    for channel_a, channel_b in zip(channels_a[:3], channels_b[:3]):
+        delta = ImageChops.difference(
+            ImageChops.multiply(channel_a, channels_a[3]),
+            ImageChops.multiply(channel_b, channels_b[3]),
+        )
+        diff = ImageChops.lighter(diff, delta)
     bbox = diff.getbbox()
 
-    if bbox is None:
+    if bbox is None and not size_changed:
         # Perfectly identical
         return VisualDiffResult(
             identical=True,
@@ -106,16 +125,17 @@ def verify_visual_diff(
         )
 
     # Count differing pixels
-    diff_gray = diff.convert("L")
-    non_zero = sum(1 for p in diff_gray.tobytes() if p > 10)
+    non_zero = sum(diff.histogram()[11:])
     total_pixels = img_a.width * img_a.height
     changed_ratio = non_zero / float(total_pixels)
 
     similarity = max(0.0, 1.0 - changed_ratio)
-    identical = (changed_ratio <= tolerance_ratio and h_dist <= 2)
+    identical = not size_changed and changed_ratio <= tolerance_ratio and h_dist <= 2
 
     if identical:
         verdict = f"Minor sub-pixel variations within tolerance ({changed_ratio:.2%})."
+    elif size_changed:
+        verdict = f"Image dimensions changed; {changed_ratio:.1%} pixels altered."
     else:
         verdict = f"Visual regression detected! {changed_ratio:.1%} pixels altered within bounding box {bbox}."
 

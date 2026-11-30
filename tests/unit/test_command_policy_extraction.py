@@ -131,7 +131,7 @@ def test_broker_classification_reads_canonical_policy_after_class_attributes_wer
     command, config, allowed, cacheable, replay_safe,
 ):
     # Classification needs only configuration; do not create stores or processes.
-    broker = CommandBroker.__new__(CommandBroker)
+    broker = command_broker.CommandBroker.__new__(command_broker.CommandBroker)
     broker.config = {"commands": config}
 
     result = broker.classify(command)

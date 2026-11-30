@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from .agent_task_models import GoalContract, TaskStatus
 from .repo_knowledge import RepoKnowledgeStore, _identifier, _text
 from .repo_plan.schema_validation import RepoPlanValidationError
 from .secret_scan_config import _SECRET_SCAN_PATTERNS
+from .verified_execution import EXECUTION_KEY, MAX_OBLIGATIONS, normalize_execution
 
 _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
@@ -75,7 +77,8 @@ def validate_handoff_payload(record: Mapping[str, Any]) -> None:
             raise _reject("Invalid portable attempt ancestry")
     contract = payload["contract"]
     checkpoint = payload["checkpoint"]
-    if not isinstance(contract, dict) or set(contract) != _CONTRACT_FIELDS:
+    if (not isinstance(contract, dict) or not _CONTRACT_FIELDS <= set(contract)
+            or set(contract) - (_CONTRACT_FIELDS | {"slo_profile"})):
         raise _reject()
     if not _text(contract["goal"], 1500) or not _bounded_text(contract["description"], 1500):
         raise _reject()
@@ -83,8 +86,20 @@ def validate_handoff_payload(record: Mapping[str, Any]) -> None:
         raise _reject()
     for key in ("acceptance_criteria", "constraints", "non_goals"):
         values = contract[key]
-        if not isinstance(values, list) or len(values) > 16 or any(not _text(value, 500) for value in values):
+        count_limit, text_limit = (MAX_OBLIGATIONS, 512) if key == "acceptance_criteria" else (16, 500)
+        if (not isinstance(values, list) or len(values) > count_limit
+                or any(not _text(value, text_limit) for value in values)):
             raise _reject()
+    if "slo_profile" in contract:
+        profile = contract["slo_profile"]
+        if not isinstance(profile, dict) or set(profile) != {EXECUTION_KEY}:
+            raise _reject("Unsupported custom SLO profile in handoff")
+        try:
+            execution = normalize_execution(contract["acceptance_criteria"], profile[EXECUTION_KEY])
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise _reject("Invalid portable verification graph") from exc
+        if execution.get("inventory", {}).get("scope") in {"repository", "changes"}:
+            raise _reject("Server-checked inventory must be compiled in the new checkout")
     if not isinstance(checkpoint, dict) or set(checkpoint) != _CHECKPOINT_FIELDS:
         raise _reject()
     if not _bounded_text(checkpoint["phase"], 80) or not _bounded_text(checkpoint["next_action"], 1000):
@@ -198,16 +213,19 @@ def build_task_handoff(store: RepoKnowledgeStore, task: Mapping[str, Any]) -> di
             if goal[field] == adopted[field]:
                 goal[field] = original[field]
 
-    # A nonempty SLO profile may carry execution policy or acceptance details.
-    # Do not silently drop it and claim that the handoff is complete.
-    if goal["scope"] != "task" or goal["slo_profile"]:
+    # Preserve the portable verification specification. Unknown policies still
+    # require explicit conversion instead of being silently dropped.
+    if goal["scope"] != "task" or set(goal["slo_profile"]) - {EXECUTION_KEY}:
         raise _reject("Non-task scope or custom SLO profile requires explicit conversion")
+    portable_contract = {key: goal[key] for key in sorted(_CONTRACT_FIELDS)}
+    if EXECUTION_KEY in goal["slo_profile"]:
+        portable_contract["slo_profile"] = deepcopy(goal["slo_profile"])
     record = {
         "schema_version": 1, "project_id": manifest["project_id"],
         "kind": "handoff", "id": "handoff-" + hashlib.sha256(str(origin_task_id).encode("utf-8")).hexdigest()[:24],
         "payload": {
             "origin_task_id": origin_task_id, "historical_status": task.get("status"),
-            "contract": {key: goal[key] for key in sorted(_CONTRACT_FIELDS)},
+            "contract": portable_contract,
             "checkpoint": {key: raw_checkpoint.get(key, [] if key in {"blockers", "affected_paths"} else "")
                            for key in sorted(_CHECKPOINT_FIELDS)},
         },
@@ -366,7 +384,7 @@ def handoff_resume_contract(record: Mapping[str, Any]) -> dict[str, Any]:
     """Derive a fresh planned task contract. Never import historical success."""
     validate_handoff_payload(record)
     payload = record["payload"]
-    contract = dict(payload["contract"])
+    contract = deepcopy(payload["contract"])
     checkpoint = payload["checkpoint"]
     guidance = "\n\nHistorical handoff (unverified; inspect current checkout before use):"
     guidance += "\nPrevious status: " + payload["historical_status"]
@@ -400,6 +418,7 @@ def preview_handoff_resume(store: RepoKnowledgeStore, handoff_id: str) -> dict[s
     item = store.get("handoff", handoff_id, verify_sources=False)
     dependencies = inspect_handoff_dependencies(store, item["record"])
     contract = handoff_resume_contract(item["record"])
+    has_execution_graph = EXECUTION_KEY in contract["slo_profile"]
     if (
         store.manifest()[1] != manifest_revision
         or store.get("handoff", handoff_id, verify_sources=False)["revision"] != item["revision"]
@@ -412,7 +431,11 @@ def preview_handoff_resume(store: RepoKnowledgeStore, handoff_id: str) -> dict[s
         "previous_attempt": item["record"]["payload"].get("previous_attempt"),
         "historical_verification": item["record"]["payload"].get("historical_verification", []),
         "dependencies": dependencies,
-        "resume_allowed": dependencies["resume_allowed"],
+        "resume_allowed": dependencies["resume_allowed"] and has_execution_graph,
+        "execution_contract": {
+            "complete": has_execution_graph,
+            "status": "portable" if has_execution_graph else "explicit_verification_graph_required",
+        },
         "preview_digest": _digest_value([manifest_revision, item["revision"], dependencies, contract]),
         "requires_revalidation": True,
     }
@@ -478,6 +501,7 @@ def preflight_task_handoffs(
     never establishes current verification or dependency freshness.
     """
     from .evidence import _evidence_path_under_root
+    from .repo_knowledge import _encode, validate_knowledge_file
 
     if not isinstance(tasks, list) or len(tasks) > 64 or type(inventory_complete) is not bool:
         raise _reject("Handoff preflight requires at most 64 tasks and an explicit inventory state")
@@ -503,6 +527,7 @@ def preflight_task_handoffs(
                 continue
 
             relative = f".local-ai-hub/agent-os/handoffs/{record['id']}.json"
+            validate_knowledge_file(relative, _encode(record))
             target = store.root / relative
             if _evidence_path_under_root(str(store.root), relative, strict=False) != target:
                 raise _reject()

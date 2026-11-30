@@ -254,11 +254,13 @@ class AppRuntimeMixin:
             blackboard=self.agent_blackboard,
             repository_tools=self.repo_tools,
             code_index=self.code_index,
+            config=self.config,
         )
         self.agent_task_memory_context = ContextCompiler(
             self.agent_state,
             task_store=self.agent_tasks,
             memory_store=self.agent_memory,
+            config=self.config,
         )
         self.agent_tasks.set_memory_adoption(
             memory_store=self.agent_memory,

@@ -542,15 +542,6 @@ class HTTPPostRoutesMixin:
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
-            if 'post_git_synthesize_commit_1' in post_route_ids:
-                root = str(payload.get("root", "."))
-                hint = str(payload.get("hint", ""))
-                task_id = str(payload.get("task_id", ""))
-                if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.services.synthesize_commit(root, hint, task_id=task_id))
-                else:
-                    self._send(200, {"success": False, "error": "deterministic engine disabled"})
-                return
             if 'post_affected_tests_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 paths = payload.get("paths")

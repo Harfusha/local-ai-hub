@@ -67,17 +67,18 @@ impl State {
     pub(crate) fn reject_changed_page(
         &mut self,
         label: &str,
+        previous_view: &str,
         previous: Option<&Value>,
         next: &Value,
     ) -> bool {
         let (paging, identities): (bool, &[&str]) = match label {
             "Plan execution" if self.plan_task_offset > 0 => (
-                self.snapshot_view == "Plan execution",
+                previous_view == "Plan execution",
                 &["/execution/execution_snapshot_id"],
             ),
             "Work Center" if self.work_center_offset > 0 || self.work_center_receipt_offset > 0 => {
                 (
-                    self.snapshot_view == "Work Center",
+                    previous_view == "Work Center",
                     &[
                         "/completion/execution/obligation_page/snapshot_id",
                         "/receipt_history/snapshot_id",
@@ -310,8 +311,7 @@ fn completion_ready(snapshot: &Value) -> bool {
 impl Desktop {
     pub(super) fn execution(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Work Center" {
-            ui.label("Agent OS task ID");
-            if ui.text_edit_singleline(&mut self.entity).changed() {
+            if labelled_input(ui, "Agent OS task ID", &mut self.entity).changed() {
                 self.execution = State::default();
                 self.clear_response();
             }
@@ -376,11 +376,7 @@ impl Desktop {
             }
             self.work_center_mutations(ui, ctx, &snapshot);
         } else {
-            ui.label("Repository plan ID");
-            if ui
-                .text_edit_singleline(&mut self.plan_execution_id)
-                .changed()
-            {
+            if labelled_input(ui, "Repository plan ID", &mut self.plan_execution_id).changed() {
                 self.execution.plan_task_offset = 0;
                 self.clear_response();
             }
@@ -440,8 +436,8 @@ impl Desktop {
         ui.collapsing("Amend execution graph", |ui| {
             ui.small("Add obligations or strengthen metadata. Existing obligations, inventory, and prerequisites cannot be removed; changed proofs are invalidated by the Hub.");
             ui.label(format!("Current contract revision: {}", if revision > 0 { revision.to_string() } else { "unavailable; refresh before editing".into() }));
-            ui.label("Graph amendment reason"); ui.text_edit_singleline(&mut self.reason);
-            ui.label("Additive graph amendment JSON object"); ui.add(egui::TextEdit::multiline(&mut self.execution.graph_patch).desired_rows(5));
+            labelled_input(ui, "Graph amendment reason", &mut self.reason);
+            labelled_multiline(ui, "Additive graph amendment JSON object", &mut self.execution.graph_patch, 5);
             let patch_is_object = serde_json::from_str::<Value>(&self.execution.graph_patch).is_ok_and(|value| value.is_object());
             if ui.add_enabled(revision > 0 && !task_id.trim().is_empty() && !self.reason.trim().is_empty() && patch_is_object,
                 egui::Button::new("Revise graph (Hub validates)")).clicked() {
@@ -450,28 +446,14 @@ impl Desktop {
             ui.small("Plan-bound tasks require plan reconciliation; the Hub rejects standalone amendments.");
         });
         ui.collapsing("Reconcile plan-bound task contract", |ui| {
-            ui.label("Stable steering ID");
-            ui.text_edit_singleline(&mut self.execution.steering_id);
-            ui.label("Repository-relative specification path and full updated content");
-            ui.text_edit_singleline(&mut self.execution.steering_spec_path);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.execution.steering_spec_content)
-                    .desired_rows(6),
-            );
-            ui.label("Acceptance criteria (one per line)");
-            ui.add(
-                egui::TextEdit::multiline(&mut self.execution.steering_criteria).desired_rows(4),
-            );
-            ui.label("Expected plan SHA-256 revision");
-            ui.text_edit_singleline(&mut self.execution.steering_plan_revision);
-            ui.label("Expected specification SHA-256");
-            ui.text_edit_singleline(&mut self.execution.steering_spec_revision);
-            ui.label("Change summary and optional execution patch JSON object");
-            ui.text_edit_singleline(&mut self.execution.steering_summary);
-            ui.add(
-                egui::TextEdit::multiline(&mut self.execution.steering_execution_patch)
-                    .desired_rows(3),
-            );
+            labelled_input(ui, "Stable steering ID", &mut self.execution.steering_id);
+            labelled_input(ui, "Repository-relative specification path", &mut self.execution.steering_spec_path);
+            labelled_multiline(ui, "Full updated specification content", &mut self.execution.steering_spec_content, 6);
+            labelled_multiline(ui, "Acceptance criteria (one per line)", &mut self.execution.steering_criteria, 4);
+            labelled_input(ui, "Expected plan SHA-256 revision", &mut self.execution.steering_plan_revision);
+            labelled_input(ui, "Expected specification SHA-256", &mut self.execution.steering_spec_revision);
+            labelled_input(ui, "Change summary", &mut self.execution.steering_summary);
+            labelled_multiline(ui, "Optional execution patch JSON object", &mut self.execution.steering_execution_patch, 3);
             let patch_ok = self.execution.steering_execution_patch.trim().is_empty()
                 || serde_json::from_str::<Value>(&self.execution.steering_execution_patch)
                     .is_ok_and(|value| value.is_object());
@@ -509,17 +491,11 @@ impl Desktop {
             }
         });
         ui.collapsing("Report blocking problem", |ui| {
-            ui.label("Unique problem ID");
-            if ui
-                .text_edit_singleline(&mut self.execution.problem_id)
-                .changed()
-            {
+            if labelled_input(ui, "Unique problem ID", &mut self.execution.problem_id).changed() {
                 self.execution.clear_publication_preview();
             }
-            ui.label("Problem title");
-            ui.text_edit_singleline(&mut self.execution.problem_title);
-            ui.label("Affected criterion");
-            ui.text_edit_singleline(&mut self.execution.problem_criterion);
+            labelled_input(ui, "Problem title", &mut self.execution.problem_title);
+            labelled_input(ui, "Affected criterion", &mut self.execution.problem_criterion);
             ui.checkbox(
                 &mut self.execution.share_problem,
                 "Share this problem with repository knowledge",
@@ -548,14 +524,12 @@ impl Desktop {
             }
         });
         ui.collapsing("Record problem disposition", |ui| {
-            ui.label("Problem ID");
-            ui.text_edit_singleline(&mut self.execution.disposition_id);
-            ui.label("Stable decision ID");
-            ui.text_edit_singleline(&mut self.execution.disposition_decision_id);
-            egui::ComboBox::from_id_salt("execution_problem_action")
+            labelled_input(ui, "Problem ID", &mut self.execution.disposition_id);
+            labelled_input(ui, "Stable decision ID", &mut self.execution.disposition_decision_id);
+            egui::ComboBox::from_label("Problem disposition")
                 .selected_text(&self.execution.disposition_action)
                 .show_ui(ui, |ui| {
-                    for action in ["defer", "reject", "resolve"] {
+                    for action in ["defer", "reject", "resume", "publish"] {
                         ui.selectable_value(
                             &mut self.execution.disposition_action,
                             action.into(),
@@ -563,11 +537,9 @@ impl Desktop {
                         );
                     }
                 });
-            ui.label("Reason");
-            ui.text_edit_multiline(&mut self.execution.disposition_reason);
-            ui.label("Reviewer identity and signature");
-            ui.text_edit_singleline(&mut self.execution.disposition_reviewer);
-            ui.text_edit_singleline(&mut self.execution.disposition_signature);
+            labelled_multiline(ui, "Reason", &mut self.execution.disposition_reason, 3);
+            labelled_input(ui, "Reviewer identity", &mut self.execution.disposition_reviewer);
+            labelled_input(ui, "Reviewer signature", &mut self.execution.disposition_signature);
             let ready = !self.execution.disposition_id.trim().is_empty()
                 && !self.execution.disposition_decision_id.trim().is_empty()
                 && !self.execution.disposition_reason.trim().is_empty()
@@ -593,18 +565,10 @@ impl Desktop {
             }
         });
         ui.collapsing("Publish reviewed knowledge", |ui| {
-            ui.label("Problem ID");
-            if ui
-                .text_edit_singleline(&mut self.execution.problem_id)
-                .changed()
-            {
+            if labelled_input(ui, "Problem ID", &mut self.execution.problem_id).changed() {
                 self.execution.clear_publication_preview();
             }
-            ui.label("Expected knowledge revision");
-            if ui
-                .text_edit_singleline(&mut self.execution.publication_revision)
-                .changed()
-            {
+            if labelled_input(ui, "Expected knowledge revision", &mut self.execution.publication_revision).changed() {
                 self.execution.clear_publication_preview();
             }
             if ui
@@ -636,8 +600,7 @@ impl Desktop {
                     preview["preview_digest"].as_str().unwrap_or("unavailable")
                 ));
             }
-            ui.label("Operation ID (stable for replay)");
-            ui.text_edit_singleline(&mut self.execution.publication_operation_id);
+            labelled_input(ui, "Operation ID (stable for replay)", &mut self.execution.publication_operation_id);
             let digest_ready = self.execution.publication_digest.len() == 64
                 && self
                     .execution
@@ -666,8 +629,7 @@ impl Desktop {
             }
         });
         let ready = self.snapshot_view == "Work Center" && completion_ready(snapshot);
-        ui.label("Task action reason");
-        ui.text_edit_singleline(&mut self.reason);
+        labelled_input(ui, "Task action reason", &mut self.reason);
         ui.horizontal(|ui| {
             if ui.add_enabled(ready && !self.reason.trim().is_empty(), egui::Button::new("Complete task")).clicked() {
                 self.confirm("Complete task", request("task", json!({"root":root,"id":task_id,"action":"complete","reason":self.reason,"confirmed":true})));

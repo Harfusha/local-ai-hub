@@ -246,7 +246,10 @@ def test_related_execution_problem_leads_require_explicit_publication_and_checko
             task_id=task_id, context=SimpleNamespace(**(context or identity)),
             contract=SimpleNamespace(acceptance_criteria=("review",)),
             checkpoint=SimpleNamespace(state_data={
-                "_agent_task_scope": {"version": 2, "repo_root": str(root)},
+                "_agent_task_scope": {
+                    "version": 4, "repo_root": str(root), "project_id": identity["repository_id"],
+                    "worktree_id": identity["worktree_id"], "snapshot_id": "fixture-snapshot",
+                },
                 PROBLEM_STATE_KEY: registry or {},
             }),
         )
@@ -333,7 +336,10 @@ def test_execution_portable_problem_preview_apply_and_clone_retrieval(tmp_path):
         return SimpleNamespace(task_id="local-task", context=SimpleNamespace(**scope),
                                contract=SimpleNamespace(acceptance_criteria=("review",)),
                                checkpoint=SimpleNamespace(state_data={
-                                   "_agent_task_scope": {"version": 2, "repo_root": str(path)},
+                                   "_agent_task_scope": {
+                                       "version": 4, "repo_root": str(path), "project_id": scope["repository_id"],
+                                       "worktree_id": scope["worktree_id"], "snapshot_id": "fixture-snapshot",
+                                   },
                                    PROBLEM_STATE_KEY: reports,
                                }))
 

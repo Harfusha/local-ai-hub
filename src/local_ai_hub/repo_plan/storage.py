@@ -867,12 +867,12 @@ class RepoPlanStorage:
     def _reject_handoff_lineage_reset(self, path: str, data: bytes, actual: str) -> None:
         if not actual or not path.startswith(".local-ai-hub/agent-os/handoffs/"):
             return
-        from ..repo_knowledge import validate_knowledge_file
+        from ..repo_knowledge import _MAX_TASK_BYTES, validate_knowledge_file
 
         candidate = validate_knowledge_file(path, data)
         if candidate["payload"].get("previous_attempt") is not None:
             return
-        previous = self._read_record(self.repo_root / path, max_record_bytes=10000)
+        previous = self._read_record(self.repo_root / path, max_record_bytes=_MAX_TASK_BYTES)
         if self._target_sha256(path) != actual:
             raise RepoPlanConflictError("Handoff changed during lineage check")
         if not isinstance(previous.get("payload"), dict) or previous["payload"].get("previous_attempt") is not None:

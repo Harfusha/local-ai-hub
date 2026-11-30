@@ -255,6 +255,52 @@ def test_update_migration_publishes_portable_records_once(tmp_path: Path):
     assert again["records"] == 0
 
 
+@pytest.mark.parametrize("value", ["cloud-run", {"provider": "cloud-run"}, ["cloud-run", "local"]])
+@pytest.mark.parametrize("expiry", [None, 0.0, 9_000_000_000.25])
+def test_memory_update_and_clean_clone_preserve_value_lifetime_and_links(tmp_path: Path, monkeypatch, value, expiry):
+    from local_ai_hub.repo_agent_state import rebuild_agent_state_projection
+
+    root, store, state_dir = _setup_migration_env(tmp_path)
+    db = state_dir / "agent_state.sqlite"
+    with closing(sqlite3.connect(db)) as con:
+        con.execute(
+            """UPDATE agent_memory_records SET value=?, created_at=100.25, updated_at=200.5,
+               expires_at=?, contradicts_record_id='mem-old-assumption', supersedes_record_id='mem-old-rule'
+               WHERE record_id='mem-mig-1'""",
+            (json.dumps(value), expiry),
+        )
+        con.commit()
+    original_database = db.read_bytes()
+
+    assert migrate_project_state_on_update(state_dir, root)["status"] == "migrated"
+    payload = store.get("memory", "mem-mig-1", verify_sources=False)["record"]["payload"]
+    assert payload["value"] == value
+    assert payload["created_at"] == 100.25
+    assert payload["updated_at"] == 200.5
+    assert payload["expires_at"] == expiry
+    assert payload["contradicts_record_id"] == "mem-old-assumption"
+    assert payload["supersedes_record_id"] == "mem-old-rule"
+    assert db.read_bytes() == original_database
+
+    clone = tmp_path / "clone"
+    shutil.copytree(root, clone, ignore=shutil.ignore_patterns("local"))
+    clone_state = tmp_path / "clone-state"
+    assert rebuild_agent_state_projection(clone, clone_state)["success"]
+    with closing(sqlite3.connect(clone_state / "agent_state.sqlite")) as con:
+        row = con.execute(
+            """SELECT value, created_at, updated_at, expires_at, contradicts_record_id, supersedes_record_id
+               FROM agent_memory_records WHERE record_id='mem-mig-1'"""
+        ).fetchone()
+    assert json.loads(row[0]) == value
+    assert row[1:] == (100.25, 200.5, expiry, "mem-old-assumption", "mem-old-rule")
+
+    def reject_legacy_read(*args, **kwargs):
+        pytest.fail("A completed one-time migration must not read its legacy database again")
+
+    monkeypatch.setattr("local_ai_hub.agent_state_migration._database_snapshot", reject_legacy_read)
+    assert migrate_project_state_on_update(state_dir, root)["status"] == "already_migrated"
+
+
 def test_update_migration_resumes_after_a_late_blocker(tmp_path: Path):
     root, _, state_dir = _setup_migration_env(tmp_path)
     db = state_dir / "agent_state.sqlite"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import hashlib
+from copy import deepcopy
 from collections.abc import Mapping
 from itertools import islice
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 from .agent_task_models import TaskStatus
 from .repo_knowledge import RepoKnowledgeStore, _identifier, _text, validate_knowledge_file
 from .repo_plan.schema_validation import RepoPlanValidationError
+from .verified_execution import EXECUTION_KEY, MAX_OBLIGATIONS, normalize_execution
 
 _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
@@ -97,7 +99,8 @@ def validate_project_task_payload(record: Mapping[str, Any]) -> None:
 
     contract = payload["contract"]
     checkpoint = payload["checkpoint"]
-    if not isinstance(contract, dict) or set(contract) != _CONTRACT_FIELDS:
+    if (not isinstance(contract, dict) or not _CONTRACT_FIELDS <= set(contract)
+            or set(contract) - (_CONTRACT_FIELDS | {"slo_profile"})):
         raise _reject("Invalid task contract schema")
     if not _text(contract["goal"], 1500) or not _bounded_text(contract["description"], 1500):
         raise _reject("Invalid task contract text bounds")
@@ -105,10 +108,22 @@ def validate_project_task_payload(record: Mapping[str, Any]) -> None:
         raise _reject("Invalid task contract risk profile")
     for key in ("acceptance_criteria", "constraints", "non_goals"):
         items = contract[key]
-        if not isinstance(items, list) or len(items) > 32 or not all(_text(item, 300) for item in items):
+        count_limit, text_limit = (MAX_OBLIGATIONS, 512) if key == "acceptance_criteria" else (32, 300)
+        if (not isinstance(items, list) or len(items) > count_limit
+                or not all(_text(item, text_limit) for item in items)):
             raise _reject(f"Invalid task contract {key}")
     if not contract["acceptance_criteria"]:
         raise _reject("Task contract requires at least one acceptance criterion")
+    if "slo_profile" in contract:
+        profile = contract["slo_profile"]
+        # Only the portable verification specification belongs in Git. Other
+        # SLO data can contain private runtime hints or local receipt identities.
+        if not isinstance(profile, dict) or set(profile) != {EXECUTION_KEY}:
+            raise _reject("Invalid portable task execution profile")
+        try:
+            normalize_execution(contract["acceptance_criteria"], profile[EXECUTION_KEY])
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise _reject("Invalid portable task verification graph") from exc
 
     if not isinstance(checkpoint, dict) or set(checkpoint) != _CHECKPOINT_FIELDS:
         raise _reject("Invalid task checkpoint schema")
@@ -159,6 +174,11 @@ def build_project_task_record(
             "affected_paths": sorted(set(checkpoint.get("affected_paths") or [])),
         },
     }
+    profile = contract.get("slo_profile", {})
+    if not isinstance(profile, dict):
+        raise _reject("Invalid task execution profile")
+    if EXECUTION_KEY in profile:
+        payload["contract"]["slo_profile"] = {EXECUTION_KEY: deepcopy(profile[EXECUTION_KEY])}
     if "previous_attempt" in task:
         payload["previous_attempt"] = dict(task["previous_attempt"])
     if "historical_verification" in task:

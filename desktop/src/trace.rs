@@ -255,4 +255,5 @@ mod tests {
     fn ordinary_trace_text_is_preserved() {
         let raw = json!("Ordinary trace output stays readable.");
         assert_eq!(sanitize(&raw), raw);
+    }
 }

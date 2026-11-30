@@ -559,11 +559,13 @@ def test_service_reconcile_routes_to_real_persistence(test_environment):
 
 
 def test_http_reconcile_updates_bound_task_and_plan(test_environment, tmp_path, monkeypatch):
+    import asyncio
     import json
     import threading
     import urllib.error
     import urllib.request
-    from local_ai_hub import http_server
+    from local_ai_hub import http_server, mcp_server
+    from local_ai_hub.client import HubClient
     from local_ai_hub.app import LocalAIApp
 
     root, storage, task_store, plan_path, plan_rev, spec = setup_bound_task(test_environment)

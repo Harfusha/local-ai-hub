@@ -931,7 +931,7 @@ def test_hub_forwarder_uses_only_loopback_fixed_route_and_configured_token():
     assert result == (200, "text/event-stream; charset=utf-8", b"data: [DONE]\n\n")
 
 
-def test_hub_forwarder_injects_managed_repository_scope_over_client_value(tmp_path):
+def test_hub_forwarder_injects_managed_repository_scope_over_client_value():
     observed = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -951,7 +951,9 @@ def test_hub_forwarder_injects_managed_repository_scope_over_client_value(tmp_pa
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     body = json.dumps({"model": "auto", "root": "C:/attacker", "messages": [{"role": "user", "content": "scope"}]}).encode()
-    managed_root = str(tmp_path.resolve())
+    # This Windows pipe broker forwards an opaque Windows root even when this
+    # HTTP-only contract test runs on a Unix CI host.
+    managed_root = r"C:\managed repository"
     try:
         result = pipe_broker.forward_hub_chat(
             body, hub_port=server.server_port, repository_root=managed_root,

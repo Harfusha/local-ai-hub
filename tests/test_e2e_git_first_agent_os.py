@@ -349,6 +349,9 @@ def test_e2e_ups_01_real_clone_shares_business_records_plans_findings_and_tasks(
             goal="Validate paid order policy",
             acceptance_criteria=("Run paid policy tests",),
             risk_profile="high",
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "Run paid policy tests": {"evidence_type": "test"},
+            }}},
         ),
         ScopeContext(task_id=task_id),
         task_id=task_id,

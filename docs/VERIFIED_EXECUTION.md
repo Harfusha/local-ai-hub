@@ -1,9 +1,10 @@
 # Verified execution
 
-Verified execution is an opt-in extension of Agent OS, not a separate task
-store or orchestration service. It supports audits, implementation, refactoring,
+Verified execution defines the completion contract for every new Agent OS task.
+It uses the existing task store and supports audits, implementation, refactoring,
 migrations, debugging and other tasks with explicit evidence-backed criteria.
-VEE contracts require explicit `version: 1`; older persisted tasks receive one
+Every contract requires a nonempty `slo_profile.verified_execution` graph, explicit
+`version: 1`, and an `evidence_type` for every criterion. Older persisted tasks receive one
 updater migration, and runtime rejects missing or unsupported versions.
 Persisted task contracts must use the complete canonical field set; only the
 updater migration normalizes older stored shapes. Request parsers do not accept
@@ -23,17 +24,18 @@ containing `slo_profile.verified_execution`:
       "require_independent_critic": true,
       "required_dimensions": ["contract", "integration", "documentation"],
       "units": {
-        "review API contract": {"dimension": "contract", "priority": 80, "risk": 70, "verification_cost": 20},
-        "consumer integration test": {"dimension": "integration", "depends_on": ["review API contract"], "priority": 90},
-        "review documentation": {"dimension": "documentation"}
+        "review API contract": {"dimension": "contract", "evidence_type": "source_review", "priority": 80, "risk": 70, "verification_cost": 20},
+        "consumer integration test": {"dimension": "integration", "evidence_type": "test", "depends_on": ["review API contract"], "priority": 90},
+        "review documentation": {"dimension": "documentation", "evidence_type": "source_review"}
       }
     }
   }
 }
 ```
 
-All acceptance criteria are mandatory obligations. Missing metadata means an
-independent obligation in the general dimension. No status can be submitted
+All acceptance criteria are mandatory obligations with explicit unit metadata
+and an evidence type. An omitted dimension defaults to `general`; omitted
+dependencies make the unit independent. No status can be submitted
 in unit metadata. Criteria are unique canonical strings (up to 512 units);
 dependencies must reference exact criteria, be acyclic and nonduplicated.
 Required dimensions must have at least one criterion. Profiles are labels,
@@ -60,12 +62,24 @@ Independent valid receipts remain counted, subject to the existing
 repository revision and mutation-generation gates. Project-configured verification obligations are
 included when the evaluator applies project rules. Receipt IDs are informational.
 
-Use authorized contract steering to add newly discovered obligations; criteria
-without metadata are independent mandatory units. The graph cannot silently
+Use authorized contract steering to add newly discovered obligations with
+explicit evidence types. The graph cannot silently
 refer to removed criteria. Existing task state, receipts and Git plan bindings
-remain authoritative. Unresolved checkpoint blockers stop opted-in completion,
+remain authoritative. Unresolved checkpoint blockers stop completion,
 including through the receipt-waiver path. Preview is not authorization:
 the lifecycle gate rechecks conditions before transition.
+
+Canonical Git task records preserve the verification graph, including evidence
+types, dependencies and declared inventory. A clean local database rebuild keeps
+those requirements and starts without local verification receipts. Reviewed
+handoffs also preserve explicit and declared-inventory graphs, so a new checkout
+can create a fresh attempt with the same requirements. Server-checked repository
+and change inventories must be compiled again in the destination checkout.
+Historical handoffs without a graph remain readable, but their resume preview
+reports `explicit_verification_graph_required` and does not allow creation until
+the contract has been explicitly converted. Task and handoff JSON records are
+bounded to 1 MiB; oversized graphs are rejected without truncation. Other
+repository knowledge records retain their existing size bounds.
 
 `require_independent_critic` is opt-in per task. When true, completion also
 requires a current reviewer invocation with a Hub-verified local model digest
@@ -90,12 +104,13 @@ manually writing one criterion per combination. For example:
   "goal": "Review both modules for correctness and consistency",
   "slo_profile": {
     "verified_execution": {
+      "version": 1,
       "profile": "audit",
       "inventory": {
         "resources": ["module-a", "module-b"],
         "checks": [
-          {"name": "review correctness", "dimension": "correctness", "priority": 80},
-          {"name": "review consistency", "dimension": "consistency"}
+          {"name": "review correctness", "dimension": "correctness", "evidence_type": "source_review", "priority": 80},
+          {"name": "review consistency", "dimension": "consistency", "evidence_type": "source_review"}
         ]
       },
       "required_dimensions": ["correctness", "consistency"]
@@ -191,14 +206,14 @@ history is reported as `completion_attempt_history_unavailable`, and the Stop
 hook permits exit for either status. These warnings do not change completion
 authority.
 
-An inventory check or explicit unit can declare `evidence_type` as
+Every inventory check and explicit unit must declare `evidence_type` as
 `source_review`, `test`, or `benchmark`. This is persisted in the contract
 and used by the canonical receipt gate, avoiding accidental classification
 from a resource path such as `tests/test_file.py`. Test and benchmark kinds
 still require command evidence. Project-mandated command rules retain their
 classification and proof requirements. A requirement without a declared kind
-uses the fixed `source_review` policy, but every receipt creator and HTTP
-receipt payload must explicitly provide `evidence_type`; the server never fills
+is rejected. Every receipt creator and HTTP receipt payload must also explicitly
+provide `evidence_type`; the server never fills
 it from criterion text or the contract. The receipt gate rejects a type that
 does not match the contract. Criterion wording never changes evidence policy.
 When `include_kinds` requests `execution_source`, context includes a bounded

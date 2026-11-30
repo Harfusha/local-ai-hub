@@ -177,9 +177,6 @@ def local_ai_coord(
     plan_id: str = "",
     expected_revision: str | None = None,
     idempotency_key: str = "",
-    expected_binding: dict[str, Any] | None = None,
-    expected_root: str | None = None,
-    expected_criteria: list[str] | None = None,
     task_data: dict[str, Any] | None = None,
     lifecycle: str | None = None,
     default_target_ref: str | None = None,
@@ -265,7 +262,7 @@ def local_ai_coord(
                     "task_id": task_id,
                 }
         result = services_module.CLIENT.coord(action=action, **arguments)
-        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_adopt_legacy_board"} and isinstance(result, dict) and result.get("success") is True:
+        if action in {"plan_create", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive"} and isinstance(result, dict) and result.get("success") is True:
             no_op = result.get("no_op")
             if isinstance(no_op, bool):
                 result = {**result, "mutation_applied": not no_op}

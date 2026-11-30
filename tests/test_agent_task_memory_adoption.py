@@ -448,7 +448,7 @@ def test_scope_filtering_survives_real_producer_deadline_and_same_agent_resume(t
 
 
 def test_create_and_resume_ignore_sqlite_incident_projection(tmp_path: Path):
-    tasks, _, incidents = build_task_store(tmp_path)
+    tasks, memory, incidents = build_task_store(tmp_path)
     root_a, root_b = tmp_path / "repo-a", tmp_path / "repo-b"
     root_a.mkdir()
     root_b.mkdir()

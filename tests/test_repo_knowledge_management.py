@@ -177,7 +177,7 @@ def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
             capture_output=True, text=True, timeout=15,
         )
         assert result.returncode == 2
-        assert "knowledge requires catalog" in result.stderr
+        assert "knowledge requires a supported" in result.stderr
 
 
 def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
@@ -469,7 +469,7 @@ def test_handoff_preflight_blocks_changed_corrupt_and_read_only_targets(tmp_path
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     store = RepoKnowledgeStore(root)
     task = {"task_id": "task-review", "status": "planned", "repo_root": str(root),
-            "contract": {"goal": "Current private intent"}, "checkpoint": {}}
+            "contract": _canonical_task_contract("Current private intent", "Review current intent"), "checkpoint": {}}
     record = build_task_handoff(store, task)
     target = directory / (record["id"] + ".json")
     published = {**record, "payload": {**record["payload"], "contract": {
@@ -542,7 +542,7 @@ def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
     from local_ai_hub import http_server
     from local_ai_hub.http_post_tasks import handle_agent_state_tasks
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
-    from local_ai_hub.repo_task_handoff import attach_source_dependencies, inspect_handoff_dependencies
+    from local_ai_hub.repo_task_handoff import attach_source_dependencies, build_task_handoff, inspect_handoff_dependencies
 
     if shutil.which("git") is None:
         pytest.skip("Git unavailable")
@@ -572,7 +572,7 @@ def test_handoff_resume_requires_matching_source_dependencies(tmp_path):
     store = RepoKnowledgeStore(root)
     task = {
         "task_id": "task-1", "repo_root": str(root), "status": "blocked",
-        "contract": {"goal": "Fix order", "acceptance_criteria": ["Correct order state"]},
+        "contract": _canonical_task_contract("Fix order", "Correct order state"),
         "checkpoint": {"affected_paths": ["order.py"]},
     }
     legacy = build_task_handoff(store, task)

@@ -31,6 +31,16 @@ from local_ai_hub.services import LocalAIServices
 from local_ai_hub.swarm import SwarmCoordinator, SwarmState
 from local_ai_hub.leases import ScopeLeaseStore
 import local_ai_hub.sqlite_support as sqlite_support
+def _contract(goal: str) -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=("tests",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "tests": {"evidence_type": "test"},
+        }}},
+    )
+
+
 def test_event_insert_failure_does_not_advance_cursor_or_survive_restart(tmp_path):
     db_path = tmp_path / "agent_state.sqlite3"
     store = AgentStateStore(db_path)
@@ -41,15 +51,6 @@ def test_event_insert_failure_does_not_advance_cursor_or_survive_restart(tmp_pat
             "WHEN NEW.kind = 'test.fault' BEGIN SELECT RAISE(ABORT, 'event fault'); END"
         )
 
-
-def _contract(goal: str) -> GoalContract:
-    return GoalContract(
-        goal=goal,
-        acceptance_criteria=("tests",),
-        slo_profile={"verified_execution": {"version": 1, "units": {
-            "tests": {"evidence_type": "test"},
-        }}},
-    )
 
     failed = store.append(AgentEvent.create("task:fault", "test.fault", {"x": 1}))
     assert failed.error == "event fault"

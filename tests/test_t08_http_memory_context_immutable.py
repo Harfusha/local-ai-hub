@@ -533,6 +533,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
 ):
     app, root, post = _public_task_client(tmp_path, monkeypatch)
     project_id = _coordination_id(root, app)
+    reason = "Current task did not rely on these advisory facts"
     try:
         _prepare_project_memory_root(root)
         record = MemoryRecord.create(

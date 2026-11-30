@@ -3,5 +3,5 @@
   "version": "8.2.1",
   "release_date": "2026-11-26",
   "status": "release-candidate",
-  "focus": "Release v8.2.1 - Comprehensive Stabilization, Performance & Provider Integration"
+  "focus": "Source stabilization after integration; complete release verification is pending"
 }

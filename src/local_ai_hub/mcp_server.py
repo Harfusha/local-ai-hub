@@ -1139,6 +1139,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "_restore_checkpoint_projection_fields",
     'AGENT_NAME',
     'AdoptionMetricsStore',
     'AgentProjector',

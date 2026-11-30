@@ -553,7 +553,7 @@ def test_http_task_resume_reports_persisted_update_when_plan_sync_fails(live_api
     assert app.agent_tasks.get(task_id).updated_at > before.updated_at
 
 
-def test_http_task_query_rejects_non_string_payload(live_api) -> None:
+def test_http_task_query_rejects_non_string_payload(live_api, tmp_path: Path) -> None:
     _app, client = live_api
 
     result = client.post("/api/agent-state/tasks", {

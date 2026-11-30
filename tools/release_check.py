@@ -126,6 +126,27 @@ def _version_from_init(root: Path) -> str:
     return match.group(1)
 
 
+def _python_toolchain_errors(pyproject: dict[str, object]) -> list[str]:
+    """Keep compatibility checks on the oldest supported Python interpreter."""
+    project = pyproject.get("project", {})
+    tools = pyproject.get("tool", {})
+    if not isinstance(project, dict) or not isinstance(tools, dict):
+        return ["project and tool metadata must be tables"]
+    requirement = project.get("requires-python", "")
+    minimum = re.search(r"(?:^|,)\s*>=\s*(3)\.(\d+)(?:\.\d+)?\s*(?:$|,)", str(requirement))
+    if minimum is None:
+        return ["requires-python must declare the minimum supported Python interpreter"]
+    major, minor = minimum.groups()
+    expected = {"mypy": ("python_version", f"{major}.{minor}"), "ruff": ("target-version", f"py{major}{minor}")}
+    errors = []
+    for name, (key, value) in expected.items():
+        config = tools.get(name, {})
+        actual = config.get(key) if isinstance(config, dict) else None
+        if actual != value:
+            errors.append(f"tool.{name}.{key} must target supported Python {major}.{minor}: expected {value!r}, found {actual!r}")
+    return errors
+
+
 def _release_status_error(status: object, *, strict_tree: bool) -> str | None:
     if status == "production-ready":
         return None
@@ -323,6 +344,9 @@ def run_checks(root: Path, *, expected_version: str | None = None, post_test: bo
         init_version = _version_from_init(root)
         release = json.loads((root / "RELEASE.json").read_text(encoding="utf-8"))
         release_version = str(release.get("version", ""))
+        toolchain_errors = _python_toolchain_errors(pyproject)
+        checks.append({"name": "python-toolchain", "ok": not toolchain_errors, "errors": toolchain_errors})
+        errors.extend(toolchain_errors)
         version_ok = len({package_version, init_version, release_version}) == 1
         checks.append({
             "name": "version-consistency",
@@ -405,15 +429,16 @@ def run_checks(root: Path, *, expected_version: str | None = None, post_test: bo
         import subprocess
         try:
             git_proc = subprocess.run(
-                ["git", "ls-files"],
+                ["git", "ls-files", "-z"],
                 cwd=str(root),
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=30,
             )
             if git_proc.returncode == 0:
                 tracked_violations = []
-                for line in git_proc.stdout.splitlines():
+                for line in filter(None, git_proc.stdout.split("\0")):
                     fn = Path(line).name
                     if fn.startswith("setup-report") and fn.endswith(".json"):
                         tracked_violations.append(f"tracked install report: {line}")
@@ -425,8 +450,13 @@ def run_checks(root: Path, *, expected_version: str | None = None, post_test: bo
                         tracked_violations.append(f"tracked telemetry payload: {line}")
                 checks.append({"name": "tracked-file-hygiene", "ok": not tracked_violations, "violations": tracked_violations})
                 errors.extend(tracked_violations)
+            else:
+                error = f"tracked-file hygiene could not be verified: git ls-files exited {git_proc.returncode}"
+                checks.append({"name": "tracked-file-hygiene", "ok": False, "error": error})
+                errors.append(error)
         except Exception as exc:
             checks.append({"name": "tracked-file-hygiene", "ok": False, "error": str(exc)})
+            errors.append(f"tracked-file hygiene could not be verified: {exc}")
 
     if package_version:
         readme = (root / "README.md").read_text(encoding="utf-8")

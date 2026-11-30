@@ -2,7 +2,7 @@
 
 import pytest
 
-torch = pytest.importorskip("torch", exc_type=ModuleNotFoundError)
+torch = pytest.importorskip("torch", reason="install the ml-tests extra", exc_type=ModuleNotFoundError)
 
 from tools.model_training.train_dpo import compute_sequence_logps, dpo_loss
 

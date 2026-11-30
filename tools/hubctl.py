@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.client import HubClient
 from local_ai_hub.config import load_config
 from local_ai_hub.llama_cpp_runtime import llama_cpp_backend_selection
-from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state, terminate_tree
+from local_ai_hub.process_utils import hidden_run_kwargs, process_owner_state
 
 ROOT_CONFIG = ROOT / "config.toml"
 ACTIVITY_MODES = ("active", "gaming", "maintenance", "preprocessing")

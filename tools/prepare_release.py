@@ -72,12 +72,42 @@ def prepare_release(root: Path, bump: str, tags: list[str], release_date: date) 
     entry = f"## {version} — {release_date.isoformat()}"
     notes = f"- [Changes in {tag}](https://github.com/Harfusha/local-ai-hub/releases/tag/{tag})"
 
+    # Validate all optional metadata edits before changing any release files.
+    # Only the Hub field is versioned; interpreter/tool versions are independent.
+    extra_writes: dict[Path, str] = {}
+    bug_report = root / ".github/ISSUE_TEMPLATE/bug_report.yml"
+    if bug_report.is_file():
+        sections = re.split(r"(?m)(?=^[ \t]*- type:)", bug_report.read_text(encoding="utf-8"))
+        matches = [index for index, section in enumerate(sections)
+                   if re.search(r"(?m)^[ \t]+id:[ \t]*version[ \t]*$", section)]
+        if len(matches) != 1:
+            raise ValueError("bug report template must have exactly one Hub version field")
+        index = matches[0]
+        sections[index], replaced = re.subn(
+            r"(?m)^([ \t]+placeholder:)[^\r\n]*$", rf'\g<1> "{version}"', sections[index],
+        )
+        if replaced != 1:
+            raise ValueError("bug report template is missing its Hub version placeholder")
+        extra_writes[bug_report] = "".join(sections)
+    security = root / "SECURITY.md"
+    if security.is_file():
+        security_text, replaced = re.subn(
+            r"(?m)^Security fixes target the current [0-9]+\.x release\.$",
+            f"Security fixes target the current {parts[0]}.x release.",
+            security.read_text(encoding="utf-8"),
+        )
+        if replaced != 1:
+            raise ValueError("SECURITY.md is missing its supported release series")
+        extra_writes[security] = security_text
+
     release.update(version=version, release_date=release_date.isoformat(), status="production-ready", focus=f"Release {tag}")
     package.write_text(_PACKAGE_VERSION.sub(f'version = "{version}"', package_text), encoding="utf-8")
     init.write_text(_INIT_VERSION.sub(f'__version__ = "{version}"', init_text), encoding="utf-8")
     manifest.write_text(json.dumps(release, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     readme.write_text(readme_text, encoding="utf-8")
     changelog.write_text(f"{heading}\n\n{entry}\n\n{notes}\n\n{history}", encoding="utf-8")
+    for path, text in extra_writes.items():
+        path.write_text(text, encoding="utf-8")
     return tag
 
 

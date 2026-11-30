@@ -585,7 +585,7 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
         and (
             "review_scope_complete" in value
             or services_module.json_tokens(services_module._mcp_wire_view(value, structured=True)) > requested
-            or (value.get("next_action") == "request_larger_response_budget" and metadata_wire_exceeds_budget)
+            or metadata_wire_exceeds_budget
         )
     ):
         detail_checker = getattr(services_module, "agent_diagnostics_enabled", None)
@@ -1005,6 +1005,14 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             source=value,
             protected_keys=tuple(dict.fromkeys(("error", "evidence_id", "evidence_ids", *services_module._CONTEXT_PROTECTED_KEYS, *protected))),
         )
+        if action in {"context", "context_compile"} and isinstance(value, dict) and not value.get("error"):
+            # The inner quota only selects a rejection projection; the outer
+            # loop below measures the actual MCP envelope. Keep actionable
+            # recovery ahead of optional accounting metadata when the context
+            # cannot fit, instead of spending the wire budget on a duplicated
+            # error with no way for the agent to obtain the complete context.
+            rejection_value["error"] = "max_response_tokens too small"
+            rejection_value["next_action"] = "request_larger_response_budget"
         metadata_variants = (
             {
                 "requested_tokens": requested, "original_tokens": original_tokens,

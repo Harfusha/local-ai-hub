@@ -1075,7 +1075,7 @@ def create_git_workspace_snapshot(
         top = Path(os.fsdecode(_git(source, "rev-parse", "--show-toplevel", env=git_env).strip())).resolve(strict=True)
         if top != source:
             raise WorkspaceSnapshotError("project path must be the Git worktree root")
-        head = _git(source, "rev-parse", "--verify", "HEAD", env=git_env).decode("ascii").strip()
+        _git(source, "rev-parse", "--verify", "HEAD", env=git_env)
         paths = _git_workspace_project_paths(source, git_env)
         if len(paths) > max_files:
             raise WorkspaceSnapshotError("workspace file count exceeds the configured limit")

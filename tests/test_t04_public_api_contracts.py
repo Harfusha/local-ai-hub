@@ -126,6 +126,7 @@ def test_chat_completions_uses_only_configured_installed_models_through_hub(live
 
 def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live_api, monkeypatch):
     app, client = live_api
+    model = "gemma4:12b-128k"
     app.config.setdefault("models", {})["opencode"] = model
     monkeypatch.setattr(app.runtime, "installed_models", lambda: [model])
     monkeypatch.setattr(app.services, "_available_vram_mb", lambda: None)
@@ -150,6 +151,7 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
     assert scheduled == [(model, "proxy:opencode")]
 
 
+@pytest.mark.parametrize("model", ["gemma4:12b-128k", "qwen3.5:9b-nvfp4", "qwen2.5-coder:7b"])
 def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeypatch, model):
     app, client = live_api
     app.config.setdefault("models", {})["opencode"] = model

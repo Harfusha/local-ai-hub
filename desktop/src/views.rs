@@ -14,6 +14,22 @@ mod settings;
 mod tasks;
 mod transfers;
 
+fn labelled_input(ui: &mut egui::Ui, label: &str, value: &mut String) -> egui::Response {
+    let label = ui.label(label);
+    ui.text_edit_singleline(value).labelled_by(label.id)
+}
+
+fn labelled_multiline(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    rows: usize,
+) -> egui::Response {
+    let label = ui.label(label);
+    ui.add(egui::TextEdit::multiline(value).desired_rows(rows))
+        .labelled_by(label.id)
+}
+
 impl Desktop {
     pub(super) fn operations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Updates" {

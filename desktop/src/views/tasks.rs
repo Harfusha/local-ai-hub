@@ -2751,7 +2751,7 @@ mod tests {
         let (page, view) = crate::view_destination("Work orders").unwrap();
         assert!(app.navigate(page, view));
         app.entity = "work_exact".into();
-        let (_, payload) = TaskResultKind::Contract.request("/repo", "another_task", 0);
+        let (_, payload) = TaskResultKind::Contract.request("/repo", "task_linked", 0);
         let (key, mutating) = crate::request_operation_key(&payload);
         let (_sender, receiver) = mpsc::channel();
         app.operations.push(RunningOperation {

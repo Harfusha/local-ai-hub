@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .agent_state_inventory import _identity, _sidecars_absent
-from .repo_knowledge import RepoKnowledgeStore, _encode, _path_for, validate_knowledge_file
+from .repo_knowledge import RepoKnowledgeStore, _MAX_TASK_BYTES, _encode, _path_for, validate_knowledge_file
 from .repo_knowledge_batch import preview_knowledge_batch
 from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
 from .project_identity import (
@@ -339,7 +339,7 @@ def preview_legacy_canonical_task_batch(
                     AND json_extract({_CHECKPOINT}, '{_SCOPE}.repo_root') IN ({root_placeholders})
                     AND task_id > ?
                     ORDER BY task_id LIMIT ?""",
-                (_MAX_JSON_BYTES, _MAX_JSON_BYTES, *roots, after_task_id, limit + 1),
+                (_MAX_TASK_BYTES, _MAX_JSON_BYTES, *roots, after_task_id, limit + 1),
             ).fetchall()
             unscoped = con.execute(
                 f"SELECT COUNT(*) FROM agent_tasks_projection WHERE NOT COALESCE(({_SCOPED}), 0)"
@@ -437,7 +437,8 @@ def preview_legacy_memory_batch(
             con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             rows = con.execute(
                 f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
-                          quarantine_reason, provenance
+                          quarantine_reason, provenance, created_at, updated_at, expires_at,
+                          contradicts_record_id, supersedes_record_id
                    FROM agent_memory_records
                    WHERE record_id > ? AND sensitivity != 'confidential' AND status = 'active'
                      AND COALESCE(json_extract(
@@ -451,7 +452,8 @@ def preview_legacy_memory_batch(
 
     records: list[dict[str, Any]] = []
     states: list[dict[str, Any]] = []
-    for rec_id, kind, legacy_scope, legacy_scope_id, key, val_raw, conf, src, sens, quar, provenance_raw in rows[:limit]:
+    for (rec_id, kind, legacy_scope, legacy_scope_id, key, val_raw, conf, src, sens, quar, provenance_raw,
+         created_at, updated_at, expires_at, contradicts_record_id, supersedes_record_id) in rows[:limit]:
         entry: dict[str, Any] = {"record_id": str(rec_id), "state": "blocked_invalid_memory"}
         try:
             provenance = json.loads(provenance_raw) if isinstance(provenance_raw, str) else {}
@@ -492,6 +494,9 @@ def preview_legacy_memory_batch(
                 "value": val, "confidence": conf, "source": src,
                 "sensitivity": "internal" if sens == "normal" else sens,
                 "quarantine_reason": quar or "",
+                "created_at": created_at, "updated_at": updated_at, "expires_at": expires_at,
+                "contradicts_record_id": contradicts_record_id,
+                "supersedes_record_id": supersedes_record_id,
             }
             rec = build_project_memory_record(store, mem_data, provenance={"origin_kind": "human_review"})
             validate_knowledge_file(_path_for("memory", rec["id"]), _encode(rec))

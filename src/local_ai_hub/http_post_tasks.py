@@ -63,7 +63,7 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
         }); return
 
     from .work_fencing import (
-        FencingLeaseStore, LeaseLostError, LeaseUnavailableError, canonical_resource,
+        FencingLeaseStore, LeaseLostError, LeaseUnavailableError,
     )
 
     store = getattr(services_module.APP.agent_tasks, "fencing_store", None)
@@ -125,7 +125,6 @@ def _handle_agent_state_tasks_with_fence(self: Any, payload: dict[str, Any]) -> 
 
 def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
-    from .agent_task_models import ConcurrentTaskUpdateError
 
     try:
         return _handle_agent_state_tasks_with_fence(self, payload)
@@ -733,9 +732,6 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 expected_criteria=payload.get("expected_criteria") if expected_binding is not None else None,
                 checkpoint=checkpoint,
                 response_budget_tokens=payload.get("response_budget_tokens"),
-                expected_binding=payload.get("expected_binding"),
-                expected_root=payload.get("expected_root"),
-                expected_criteria=payload.get("expected_criteria"),
             )
             self._send(200, {"success": True, "task": task.to_dict()}); return
         except ConcurrentTaskUpdateError as exc:

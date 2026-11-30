@@ -31,6 +31,32 @@ python -m pytest -q tests/test_release_contract.py tests/test_release_runtime.py
 
 Regression tests cover configuration/hardware profiles, setup behavior, repository filtering, external MCP transport/session lifecycle, preprocessing controls, deterministic/security/import analysis, code-index queries, cache recovery/LRU, semantic-cache vector decoding, command policy, bundles including binary embeddings/integrity/path limits, native desktop and bridge controls, retired dashboard CLI rejection, GCI snapshot/commit flows, and a real HTTP subprocess with request authentication, body limits, security headers and binary bundle upload.
 
+## Optional numerical and image tests
+
+The core development extra deliberately excludes PyTorch. Collection of the
+distillation, DPO loss, and speculative decoding test modules reports an explicit
+skip when PyTorch is absent; the remaining suite still runs. These standalone
+numerical helpers do not prove integration into HTTP or MCP workflows.
+
+Pillow is a core dependency for desktop vision and visual comparison. The
+`ml-tests` extra pins compatible PyTorch and Pillow versions for the additional
+test cohort. To reproduce the Linux CPU CI lane, install its CPU wheel first and then the
+extra:
+
+```bash
+TORCH_REQUIREMENT=$(python -c 'import tomllib; print(next(item for item in tomllib.load(open("pyproject.toml", "rb"))["project"]["optional-dependencies"]["ml-tests"] if item.startswith("torch==")))')
+python -m pip install "$TORCH_REQUIREMENT" --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -e ".[dev,ml-tests]"
+python -m pytest --no-cache -q tests/test_distill.py tests/test_dpo_loss.py tests/test_speculative_decoding.py tests/test_visual_diff.py tests/test_visual_diff_integrity.py
+```
+
+The required `optional-ml` CI job runs this cohort on Python 3.11 and 3.13 with
+model downloads disabled, verifies both dependencies import successfully, and
+retains JUnit results. Packaging depends on this job, so missing optional
+dependencies cannot silently turn the release check into an all-skipped success.
+Tests use small tensors, synthetic models, and generated in-memory images; no
+weights or GPU are needed.
+
 ## Performance probes
 
 Use the bounded probe for representative workloads. It reports wall-clock min/mean/P50/P95/P99/max and suppresses target stdout/stderr:

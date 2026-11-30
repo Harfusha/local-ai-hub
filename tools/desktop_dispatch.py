@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import http.client as http
+import http.client
 import json
 import os
 import stat
