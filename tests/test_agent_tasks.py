@@ -948,7 +948,8 @@ def test_repeated_complete_revalidates_completed_task_with_trusted_project_evalu
         idempotency_key="verify-revision",
     )
     receipt = VerificationReceipt.create(
-        task.task_id, "tests", evidence_id="ev-tests", evidence_type="source_review"
+        task.task_id, "tests", evidence_id="ev-tests", evidence_type="source_review",
+        repository_revision=revision,
     )
     VerificationStore(store.state_store, task_store=store).record(receipt)
     project_config = ModuleType("local_ai_hub.project_config")

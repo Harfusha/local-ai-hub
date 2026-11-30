@@ -610,8 +610,9 @@ def local_ai_coord(
             "root": root, "task_id": task_id, "checkpoint": checkpoint,
         },
         "ask": {
-            "root": root, "session_id": session_id,
-            "question_id": question_id, "question": question, "task_id": task_id,
+            "root": root, "question_id": question_id, "question": question,
+            "task_id": task_id,
+            **({} if task_id else {"session_id": session_id}),
         },
         "answer": {"root": root, "question_id": question_id, "answer": answer, "task_id": task_id},
         "task_cleanup_worktree": {"root": root, "task_id": task_id},

@@ -1,0 +1,46 @@
+{
+  "evidence": [],
+  "id": "task_pr9_complete_v4_20261130",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "src/local_ai_hub/agent_context.py",
+        "src/local_ai_hub/agent_memory.py",
+        "src/local_ai_hub/agent_task_lifecycle.py",
+        "src/local_ai_hub/agent_task_models.py",
+        "src/local_ai_hub/agent_task_mutation.py",
+        "src/local_ai_hub/http_post_tasks.py",
+        "src/local_ai_hub/verification_rules.py",
+        "tests/test_agent_crash_recovery.py"
+      ],
+      "blockers": [
+        "Full acceptance matrix and complete V4 scenario inventory still open."
+      ],
+      "next_action": "Run complete PR9 focused acceptance matrix; defer full suite until implementation is frozen.",
+      "phase": "targeted_acceptance"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Active PR9 plan criteria each have fresh command evidence.",
+        "Focused practical Git tests pass for relocation, linked worktrees, clone identity, branch switch, concurrent stale/disjoint writes, migration resume, and legacy rejection.",
+        "No PR10 files or large package artifacts enter the published branch.",
+        "Full validation runs after implementation is frozen and failures are classified.",
+        "Commit and push verified PR9-only changes without rewriting history."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Complete practical PR #9 V4 acceptance on a clean publication branch, preserving Git-first ownership, one-time migration, multi-checkout behavior, and independent dirty work.",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "active",
+    "task_id": "task_pr9_complete_v4_20261130"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

@@ -603,6 +603,10 @@ def test_same_project_projection_survives_checkout_relocation(tmp_path: Path):
 
     assert first["success"] is True
     assert second["success"] is True, second
+    relocated_again = tmp_path / "second-relocation"
+    shutil.copytree(relocated, relocated_again)
+    third = rebuild_agent_state_projection(relocated_again, state_dir)
+    assert third["success"] is True, third
     divergent = tmp_path / "divergent-checkout"
     shutil.copytree(original, divergent)
     divergent_task_path = divergent / ".local-ai-hub/agent-os/tasks/task-relocated-project.json"
@@ -620,7 +624,7 @@ def test_same_project_projection_survives_checkout_relocation(tmp_path: Path):
     assert row is not None
     scope = json.loads(row[0])["state_data"]["_agent_task_scope"]
     assert scope["project_id"] == project_id
-    assert scope["repo_root"] == str(relocated.resolve())
+    assert scope["repo_root"] == str(relocated_again.resolve())
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
         assert con.execute(
             "SELECT COUNT(*) FROM agent_memory_records WHERE record_id=?",

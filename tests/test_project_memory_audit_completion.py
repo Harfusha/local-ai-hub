@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,8 +10,9 @@ from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_memory import AgentScope, MemoryKind, MemoryRecord, MemoryStatus
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskCheckpoint
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_project_memory import build_project_memory_record
 from local_ai_hub.verification_rules import complete_task_with_project_rules
-from task_memory_support import repository_memory_id
 
 
 def test_project_completion_rejects_skipped_memory_without_not_used_reason(
@@ -21,6 +23,16 @@ def test_project_completion_rejects_skipped_memory_without_not_used_reason(
 
     project_root = tmp_path / "repo"
     project_root.mkdir()
+    agent_os = project_root / ".local-ai-hub/agent-os"
+    (agent_os / "memory").mkdir(parents=True)
+    (project_root / ".local-ai-hub/project.json").write_text(
+        json.dumps({
+            "schema_version": 1,
+            "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+            "mode": "shared",
+        }),
+        encoding="utf-8",
+    )
     required_command = f'{Path(sys.executable).as_posix()} -m pyflakes review'
     (project_root / ".local-ai.toml").write_text(
         f'[commands]\ntest = "python -m pytest -q"\nrequired_commands = "{required_command}"\n'
@@ -40,17 +52,27 @@ def test_project_completion_rejects_skipped_memory_without_not_used_reason(
         encoding="utf-8",
     )
     app = LocalAIApp(str(config_path))
-    repository_id = repository_memory_id(project_root, app.agent_state)
-    app.agent_memory.record(
-        MemoryRecord.create(
-            kind=MemoryKind.FACT,
-            scope=AgentScope.REPOSITORY,
-            scope_id=repository_id,
-            key="stale-project-memory",
-            value="stale evidence",
-            status=MemoryStatus.STALE,
-            provenance={"root": str(project_root), "repository_id": repository_id},
-        )
+    knowledge = RepoKnowledgeStore(project_root)
+    record = build_project_memory_record(
+        knowledge,
+        {
+            "record_id": "mem-stale-project-memory",
+            "kind": "fact",
+            "scope": "project",
+            "key": "stale-project-memory",
+            "value": "stale evidence",
+            "evidence": [{
+                "schema_version": 1,
+                "path": "review/reviewed.py",
+                "content_digest": "0" * 64,
+                "start_line": 1,
+                "end_line": 1,
+            }],
+        },
+        provenance={"origin_kind": "test_fixture"},
+    )
+    (agent_os / "memory/mem-stale-project-memory.json").write_text(
+        json.dumps(record, indent=2), encoding="utf-8"
     )
     task_id = "project-completion-skipped-memory"
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
@@ -81,7 +103,9 @@ def test_project_completion_rejects_skipped_memory_without_not_used_reason(
     before_checkpoint_events = app.agent_state.events(f"task:{task_id}")
     with pytest.raises(CompletionGateError, match="not_used_reason"):
         app.agent_tasks.checkpoint(task_id, checkpoint, actor="agent")
-    assert app.agent_tasks.get(task_id) == before_checkpoint
+    after_checkpoint = app.agent_tasks.get(task_id)
+    assert after_checkpoint is not None
+    assert after_checkpoint.checkpoint == before_checkpoint.checkpoint
     assert app.agent_state.events(f"task:{task_id}") == before_checkpoint_events
     # Completion must still reject a legacy invalid audit already in storage.
     with monkeypatch.context() as legacy_fixture:

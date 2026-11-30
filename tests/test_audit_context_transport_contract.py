@@ -49,7 +49,7 @@ def test_http_and_mcp_reject_invalid_identity_without_context_compilation(isolat
         raise AssertionError("invalid context reached compiler")
 
     monkeypatch.setattr(app.agent_context, "compile", forbidden_compile)
-    base = {"action": "compile", "root": str(roots[0]), "task_id": "isolated-task-0",
+    base = {"action": "compile", "root": str(roots[0]), "task_id": "task_isolated_0",
             "session_id": "isolated-chat-0"}
     for field in ("task_id", "session_id", "repository_id", "clone_id", "worktree_id", "branch"):
         for invalid in (123, " padded", "bad\0id", "x" * 201):
@@ -80,10 +80,11 @@ def test_http_and_mcp_reject_invalid_identity_without_context_compilation(isolat
 
 def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated_hub):
     app, roots, _post, _retrievals = isolated_hub
-    original = app.agent_tasks.get("isolated-task-0")
-    large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(1100))
+    original = app.agent_tasks.get("task_isolated_0")
+    large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(50))
+    criteria = tuple(f"Criterion {index}: " + "detail " * 35 for index in range(32))
     task = app.agent_tasks.create(
-        GoalContract(goal=large_goal, acceptance_criteria=()),
+        GoalContract(goal=large_goal, acceptance_criteria=criteria),
         ScopeContext(repository_id=original.context.repository_id, session_id="large-context-session"),
         repo_root=str(roots[0]),
     )
@@ -139,7 +140,7 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert stored["root"] == str(roots[0].resolve())
                     assert stored["session_id"] == "large-context-session"
                     assert stored["success"] is True and stored["complete"] is True
-                    assert stored["omitted_task_goal"] == f"Task Goal: {large_goal}\nCriteria: "
+                    assert stored["omitted_task_goal"] == f"Task Goal: {large_goal}\nCriteria: {', '.join(criteria)}"
                     assert stored["truncated"] is True
                     assert stored["context_id"] and stored["etag"]
 

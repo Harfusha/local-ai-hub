@@ -1,0 +1,50 @@
+{
+  "evidence": [],
+  "id": "task-pr9-v4-continue-20261129",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
+        "src/local_ai_hub/agent_task_plan.py",
+        "src/local_ai_hub/repo_knowledge_management.py",
+        "src/local_ai_hub/repo_knowledge_quality.py",
+        "src/local_ai_hub/repo_project_tasks.py",
+        "src/local_ai_hub/ui_static/dashboard.html",
+        "tests/test_agent_state_projection_rebuild.py",
+        "tests/test_dashboard_repository_knowledge.py",
+        "tests/test_repo_knowledge_assertions.py",
+        "tests/test_repo_knowledge_management.py",
+        "tests/test_repo_project_tasks.py"
+      ],
+      "blockers": [
+        "Other V4 Definition of Done gaps remain; global security audit was incomplete at its findings limit and the semantic review request was previously rate-limited. Full suite is intentionally deferred."
+      ],
+      "next_action": "Continue remaining business flow and provider/Laya parity, then close exhaustive storage/migration recovery and E01-E18/UPS gaps. Keep full pytest, release/selftest and master integration gates deferred until implementation is complete.",
+      "phase": "verification"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Preserve Git as sole durable owner; SQLite remains rebuildable and local/private only.",
+        "Support normal task progress, checkout churn, concurrent agents and conflict-safe recovery without stale writes.",
+        "Permit only one-time update migration for old checkout state; runtime exposes no legacy compatibility behavior.",
+        "Exercise real business workflows and all planned V4-E01..E18 and UPS acceptance scenarios.",
+        "Focused regressions pass during implementation; after implementation, full required verification passes or exact external blockers are recorded.",
+        "Integrate verified work on master, preserve existing dirty owner changes, and publish only after final checks."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Close PR #9 V4 implementation and acceptance gaps on master-derived candidate",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "active",
+    "task_id": "task-pr9-v4-continue-20261129"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

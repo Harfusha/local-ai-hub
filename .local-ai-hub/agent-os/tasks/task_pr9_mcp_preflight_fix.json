@@ -1,0 +1,38 @@
+{
+  "evidence": [],
+  "id": "task_pr9_mcp_preflight_fix",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "src/local_ai_hub/mcp_wire.py",
+        "src/local_ai_hub/operation_contracts.py",
+        "tests/unit/test_task_mutation_preflight.py"
+      ],
+      "blockers": [],
+      "next_action": "fix MCP-only default session normalization and resolve budget metadata assertion; rerun focused acceptance",
+      "phase": "targeted_validation"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "MCP omission marker/checkpoint focused tests pass",
+        "Task mutation preflight tests pass with canonical project identity fixtures",
+        "Do not add legacy runtime compatibility",
+        "Focused PR #9 acceptance matrix remains green"
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Repair PR #9 task mutation preflight regressions in the isolated continuation worktree",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "planned",
+    "task_id": "task_pr9_mcp_preflight_fix"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}
