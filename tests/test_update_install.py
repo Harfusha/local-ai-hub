@@ -239,6 +239,11 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "7.9.9")
     layout(source, "8.0.0")
+<<<<<<< HEAD
+=======
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-master-publish
     subprocess.run(["git", "init", "--quiet", str(install)], check=True, capture_output=True)
     (install / ".local-ai-hub").mkdir()
     (install / ".local-ai-hub" / ".gitignore").write_text("local/\n", encoding="utf-8")
@@ -252,6 +257,10 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
          "https://example.invalid/org/update-install.git"],
         check=True,
     )
+<<<<<<< HEAD
+=======
+>>>>>>> 2cf24b5b (fix migration identity for old checkouts)
+>>>>>>> codex/pr9-v4-master-publish
     (install / "config.toml").write_text("# preserve\n", encoding="utf-8")
     venv = install / ".venv"
     venv.mkdir()

@@ -29,11 +29,20 @@ from .repo_project_tasks import competing_project_task_attempts, list_project_ta
 >>>>>>> codex/pr9-v4-final-publish-20261130
 from .repo_project_memory import list_project_memory
 from .repo_project_incidents import list_project_incidents
+<<<<<<< HEAD
 from .repo_project_questions import list_project_questions
+=======
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-master-publish
 from .repo_knowledge import _git_checkout_generation
 from .repo_plan.schema_validation import RepoPlanValidationError
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from .json_utils import dumps as json_dumps
+<<<<<<< HEAD
+=======
+>>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
+>>>>>>> codex/pr9-v4-master-publish
 
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -146,7 +155,10 @@ def rebuild_agent_state_projection(
         tasks = list_project_tasks(root)
         memory_records = list_project_memory(root)
         incidents = list_project_incidents(root)
+<<<<<<< HEAD
         list_project_questions(root)
+=======
+>>>>>>> codex/pr9-v4-master-publish
     except (OSError, ValueError, RepoPlanValidationError) as exc:
         return {"success": False, "error": f"Canonical Agent OS inventory is incomplete: {exc}"}
     db_path = Path(state_dir).resolve() / "agent_state.sqlite"

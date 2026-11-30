@@ -172,6 +172,7 @@ def test_coord_task_create_requires_canonical_contract():
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     for field in ("goal", "objective", "task"):
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/fixture", field: "g"},
@@ -188,6 +189,8 @@ def test_coord_task_create_contract_requires_non_empty_goal():
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
     for criteria in (None, [], ["  "], [1]):
         contract = {"goal": "g"}
         if criteria is not None:
@@ -215,6 +218,7 @@ def test_coord_task_create_non_empty_contract_uses_object_constraint():
     contract = task_create["properties"]["contract"]
     assert contract["required"] == ["goal", "acceptance_criteria"]
     assert contract["properties"]["acceptance_criteria"]["minItems"] == 1
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 =======
@@ -251,6 +255,8 @@ def test_context_guard_schema_requires_task_identity_when_guarded():
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
 
 
 def test_coord_laya_decision_is_base_action_and_requires_only_repository_root():

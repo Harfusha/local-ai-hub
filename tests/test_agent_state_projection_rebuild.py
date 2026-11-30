@@ -203,12 +203,20 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         assert i_row[1] == "Applied input sanitization before processing"
         assert con.execute(
             "SELECT repository_key FROM agent_incidents WHERE incident_id='inc-rebuild-1'"
+<<<<<<< HEAD
         ).fetchone()[0] == _incident_scope_key("repository", project)
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+=======
+<<<<<<< HEAD
+        ).fetchone()[0] == _incident_scope_key("repository", str(root))
+>>>>>>> codex/pr9-v4-master-publish
 
+=======
+        ).fetchone()[0] == _incident_scope_key("repository", project)
+>>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
     with closing(sqlite3.connect(state_dir / "agent_project_projection.sqlite")) as con:
         assert con.execute("SELECT COUNT(*) FROM records").fetchone()[0] == 3
 =======
@@ -282,6 +290,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         )
 
 
+<<<<<<< HEAD
 def test_update_migrates_old_projection_ownership_before_runtime_rebuild(tmp_path: Path):
     root = tmp_path / "repo"
     root.mkdir()
@@ -397,6 +406,8 @@ def test_update_recreates_local_projection_when_only_old_sidecar_survives(tmp_pa
         ).fetchone() == ("task-old",)
 
 
+=======
+>>>>>>> codex/pr9-v4-master-publish
 @pytest.mark.parametrize("record_dir,record_name", [
     ("tasks", "task-broken.json"),
     ("memory", "mem-broken.json"),

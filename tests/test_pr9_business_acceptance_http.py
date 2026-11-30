@@ -205,6 +205,11 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
+<<<<<<< HEAD
+=======
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-master-publish
         ordinary_contract = {
             "goal": "Keep billing retries idempotent", "description": "",
             "acceptance_criteria": ["Only one charge is created per request key"],
@@ -228,6 +233,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             "task_id": "task-ordinary-billing", "contract": ordinary_contract,
         })
         assert status == 200 and replayed_task["success"] is True, replayed_task
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -260,6 +266,8 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
 
         from concurrent.futures import ThreadPoolExecutor
 
@@ -325,6 +333,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         assert "stable project_id" in uninitialized_task["error"]
 =======
         assert "stable project identity" in uninitialized_task["error"]
@@ -335,6 +344,9 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 =======
         assert "stable project identity" in uninitialized_task["error"]
 >>>>>>> codex/pr9-v4-completion
+=======
+        assert "stable project identity" in uninitialized_task["error"]
+>>>>>>> codex/pr9-v4-master-publish
         assert not app.agent_tasks.has_task("task-uninitialized-project")
 
         readonly_root = tmp_path / "readonly-project"
@@ -362,6 +374,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         assert status == 200 and readonly_task["success"] is True, readonly_task
         assert app.agent_tasks.has_task("task-readonly-project")
 =======
@@ -381,6 +394,14 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 >>>>>>> codex/pr9-v4-completion
         assert not (readonly_control / "agent-os/tasks/task-readonly-project.json").exists()
 
+=======
+        assert status == 400 and readonly_task["success"] is False, readonly_task
+        assert "shared Git-backed Agent OS storage" in readonly_task["error"]
+        assert not app.agent_tasks.has_task("task-readonly-project")
+        assert not (readonly_control / "agent-os/tasks/task-readonly-project.json").exists()
+
+>>>>>>> d44d9c42 (test(agent-os): align business acceptance with Git ownership)
+>>>>>>> codex/pr9-v4-master-publish
         status, preview = _post(base_url, "/api/repo/knowledge/manage", batch)
         assert status == 200 and preview["success"] is True
 

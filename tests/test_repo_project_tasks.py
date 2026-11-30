@@ -70,6 +70,7 @@ def test_build_and_validate_canonical_task(tmp_path: Path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
@@ -88,6 +89,9 @@ def test_sibling_attempts_detected_even_when_started_from_different_parent_revis
     }
 
 
+=======
+=======
+>>>>>>> codex/pr9-v4-master-publish
 def test_project_task_inventory_fails_closed_on_invalid_json(tmp_path: Path):
     store = _setup_repo(tmp_path)
     (store.root / ".local-ai-hub/agent-os/tasks/task-broken.json").write_text("{broken", encoding="utf-8")
@@ -98,11 +102,14 @@ def test_project_task_inventory_fails_closed_on_invalid_json(tmp_path: Path):
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
 def test_canonical_task_rejects_legacy_in_progress_status(tmp_path: Path):
     store = _setup_repo(tmp_path)
     record = build_project_task_record(store, {
@@ -129,6 +136,7 @@ def test_canonical_task_rejects_legacy_in_progress_status(tmp_path: Path):
         validate_project_task_payload(record)
 
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -198,6 +206,9 @@ def test_completed_task_verification_summary_is_scoped_and_redacted():
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> 60f08850 (fix(agent-os): fail closed on incomplete Git inventories)
+>>>>>>> codex/pr9-v4-master-publish
 def test_task_validation_rejects_missing_criteria(tmp_path: Path):
     store = _setup_repo(tmp_path)
     invalid_task = {

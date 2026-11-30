@@ -12,6 +12,7 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     """MCP public tool entrypoint. Fetch contract-defined artifacts; evidence IDs start with E."""
 >>>>>>> origin/feat/native-desktop-hub
@@ -21,6 +22,8 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
     from . import mcp_server as services_module
     if not services_module.operation_enabled(services_module.FEATURES, "local_ai_artifact"):
         return {"success": False, "unsupported": True, "error": "local_ai_artifact is disabled in configuration"}

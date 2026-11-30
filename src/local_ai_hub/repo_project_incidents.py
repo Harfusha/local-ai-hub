@@ -20,6 +20,7 @@ from .repo_plan.schema_validation import RepoPlanValidationError
 
 _ALLOWED_OPERATION_CLASSES = {"agent", "command", "tool", "mcp", "verification"}
 _MAX_PROJECT_INCIDENT_RECORDS = 10000
+<<<<<<< HEAD
 _VAGUE_VERIFIED_FIXES = {
     "resolved", "resolved by operator", "manual fix applied",
     "operator cleared unresolved incidents", "operator manual resolve",
@@ -30,6 +31,8 @@ def canonical_project_operation_class(value: Any) -> str:
     """Keep project records in the bounded operation taxonomy."""
     normalized = str(value or "command").strip().casefold()
     return normalized if normalized in _ALLOWED_OPERATION_CLASSES else "tool"
+=======
+>>>>>>> codex/pr9-v4-master-publish
 
 
 def _reject(message: str = "Invalid canonical project incident") -> RepoPlanValidationError:

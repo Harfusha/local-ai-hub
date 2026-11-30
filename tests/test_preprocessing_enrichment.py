@@ -760,6 +760,7 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
@@ -785,10 +786,13 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         "evidence": [{
             "field": "side_effects",
             "value": "Payment retries reuse the same idempotency key.",
             "quote": "idempotency_key=idempotency_key",
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -814,6 +818,8 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         }],
     }
     config = {
@@ -839,6 +845,7 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         head_before = subprocess.run(git_args + ["rev-parse", "HEAD"], check=True,
                                      capture_output=True, text=True).stdout.strip()
@@ -859,6 +866,8 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
                                      capture_output=True, text=True).stdout.strip()
         index_before = (root / ".git" / "index").read_bytes()
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         digest = _card_ref(prep, root, "billing.py", (root / "billing.py").read_bytes())
         assert prep._file_card_enrichment_enabled()
         with closing(prep._connect()) as con:
@@ -873,6 +882,7 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         records = RepoKnowledgeStore(root).catalog()["records"]
         observations = [row for row in records if row["record"]["kind"] == "observation"]
         assert len(observations) == 1
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -901,6 +911,8 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         observation = observations[0]["record"]
         assert observation["payload"]["layer"] == "interpretation"
         assert observation["evidence"][0]["content_digest"] == digest
@@ -915,6 +927,7 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert len(business_context) == 1
         assert "unreviewed" in business_context[0].content.casefold()
         assert "idempotency key" in business_context[0].content.casefold()
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -941,10 +954,13 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         unrelated_context = ContextCompiler(AgentStateStore(tmp_path / "context-unrelated.sqlite")).compile(
             ContextRequest(task_id="css-only", root=str(root), changed_paths=("styles.css",)),
         )
         assert not unrelated_context.get_elements_by_kind("business_observation")
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -961,6 +977,8 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 =======
         assert not unrelated_context.get_elements_by_kind("business_process")
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         (root / "billing.py").write_text(source.replace("idempotency_key=idempotency_key", "idempotency_key=other_key"),
                                           encoding="utf-8")
         stale_context = ContextCompiler(AgentStateStore(tmp_path / "context-stale.sqlite")).compile(ContextRequest(
@@ -971,6 +989,7 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         assert not stale_context.get_elements_by_kind("business_process")
 >>>>>>> codex/pr9-v4-snapshot
@@ -983,6 +1002,8 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 =======
         assert not stale_context.get_elements_by_kind("business_process")
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         (root / "billing.py").write_text(source, encoding="utf-8")
         publish_files = subprocess.run(git_args + ["add", "-f", ".local-ai-hub/project.json",
                                                    ".local-ai-hub/knowledge"], capture_output=True)
@@ -999,6 +1020,7 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
         assert len(clone_observations) == 1, (clone_context.warnings, RepoKnowledgeStore(clone).catalog(),
                                               hashlib.sha256((clone / "billing.py").read_bytes()).hexdigest(), digest)
         assert clone_observations[0].element_id == business_context[0].element_id
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1027,6 +1049,8 @@ def test_preprocessing_publishes_source_grounded_business_observation(tmp_path):
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
     finally:
         prep.close()
 

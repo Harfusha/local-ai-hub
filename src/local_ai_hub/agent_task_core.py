@@ -63,6 +63,11 @@ def _shared_project_task_store(repo_root: str) -> Any:
 
 
 class TaskCoreMixin:
+<<<<<<< HEAD
+=======
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-master-publish
     def _publish_project_task_contract(
         self,
         state: TaskState,
@@ -77,13 +82,17 @@ class TaskCoreMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         from .repo_knowledge import RepoKnowledgeStore
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import build_project_task_record
         store = _shared_project_task_store(repo_root)
         manifest, _ = store.manifest()
+<<<<<<< HEAD
 <<<<<<< HEAD
         if manifest["mode"] != "shared":
             return None
@@ -100,6 +109,8 @@ class TaskCoreMixin:
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
         task_payload: dict[str, Any] = {
             "task_id": state.task_id,
             "status": state.status.value,
@@ -132,6 +143,7 @@ class TaskCoreMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 return False
 =======
                 return False if existing_payload == record["payload"] else None
@@ -145,6 +157,9 @@ class TaskCoreMixin:
 =======
                 return False if existing_payload == record["payload"] else None
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+                return False
+>>>>>>> codex/pr9-v4-master-publish
             raise RepoPlanConflictError("Canonical project task already exists with different contents")
         result = store.save(
             record, expected_revision="", owner="agent-task-create",
@@ -171,6 +186,7 @@ class TaskCoreMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                     return False
 =======
                     return False if concurrent_payload == record["payload"] else None
@@ -187,6 +203,13 @@ class TaskCoreMixin:
             raise RepoPlanConflictError("Canonical project task publication was not confirmed")
         return True
 
+=======
+                    return False
+            raise RepoPlanConflictError("Canonical project task publication was not confirmed")
+        return True
+
+>>>>>>> beaa1cfc (fix(agent-os): require canonical Git task owner)
+>>>>>>> codex/pr9-v4-master-publish
     def create(
         self,
         contract: GoalContract,
@@ -238,6 +261,7 @@ class TaskCoreMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         from .execution_inventory import check_repository_scope, repository_scope
         from .verified_execution import EXECUTION_KEY
 
@@ -265,6 +289,10 @@ class TaskCoreMixin:
         if canonical_root:
             _shared_project_task_store(canonical_root)
 >>>>>>> codex/pr9-v4-completion
+=======
+        if canonical_root:
+            _shared_project_task_store(canonical_root)
+>>>>>>> codex/pr9-v4-master-publish
         if _handoff_resume is not None:
             from .repo_task_handoff import validate_resume_creation
 

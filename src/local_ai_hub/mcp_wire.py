@@ -318,11 +318,14 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
                                         "untracked_files_excluded",
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
                                         "total_matches", "has_more", "offset", "limit",
                                         "task_context_artifact_id", "next_action",
                                         "plan_id", "file_revision", "rel_path", "task_id", "plan_task_id")

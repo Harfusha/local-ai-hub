@@ -981,10 +981,16 @@ class TaskPlanSyncMixin:
             ) from exc
         return res
 
+<<<<<<< HEAD
+=======
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-master-publish
     def _publish_project_task_update(
         self, current: TaskState, updated: TaskState, event: AgentEvent, root: str,
     ) -> None:
         """CAS-publish shared task progress before updating its SQLite projection."""
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1020,6 +1026,10 @@ class TaskPlanSyncMixin:
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import build_project_task_record, validate_project_task_payload
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+        from .repo_plan.schema_validation import RepoPlanConflictError
+        from .repo_project_tasks import build_project_task_record, validate_project_task_payload
+>>>>>>> codex/pr9-v4-master-publish
         from .agent_task_core import _shared_project_task_store
 
         store = _shared_project_task_store(root)
@@ -1027,6 +1037,7 @@ class TaskPlanSyncMixin:
         scope = current.checkpoint.state_data.get("_agent_task_scope", {})
         if scope.get("project_id") != manifest["project_id"]:
             raise ValueError("Task project identity no longer matches its repository manifest")
+<<<<<<< HEAD
         from .project_identity import repository_snapshot_id
 
 <<<<<<< HEAD
@@ -1050,6 +1061,8 @@ class TaskPlanSyncMixin:
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
 
         try:
             existing = store.get("task", current.task_id, verify_sources=False)
@@ -1062,6 +1075,7 @@ class TaskPlanSyncMixin:
             raise RepoPlanConflictError("Canonical task belongs to a different project")
 
         def durable_projection(state: TaskState) -> dict[str, Any]:
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1079,10 +1093,14 @@ class TaskPlanSyncMixin:
 =======
             task_data: dict[str, Any] = {
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+            candidate = build_project_task_record(store, {
+>>>>>>> codex/pr9-v4-master-publish
                 "task_id": state.task_id,
                 "status": state.status.value,
                 "contract": state.contract.to_dict(),
                 "checkpoint": state.checkpoint.to_dict(),
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1116,11 +1134,15 @@ class TaskPlanSyncMixin:
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+            })
+>>>>>>> codex/pr9-v4-master-publish
             return candidate["payload"]
 
         current_payload = durable_projection(current)
         updated_payload = durable_projection(updated)
         actual_payload = existing_record.get("payload", {})
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1138,6 +1160,9 @@ class TaskPlanSyncMixin:
 =======
         durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+        durable_fields = ("task_id", "status", "contract", "checkpoint")
+>>>>>>> codex/pr9-v4-master-publish
 
         def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
             return all(payload.get(key) == expected.get(key) for key in durable_fields)
@@ -1182,6 +1207,10 @@ class TaskPlanSyncMixin:
             f"Canonical task {current.task_id} changed in Git; reload before retrying"
         )
 
+<<<<<<< HEAD
+=======
+>>>>>>> beaa1cfc (fix(agent-os): require canonical Git task owner)
+>>>>>>> codex/pr9-v4-master-publish
     def _row_to_state(self, row: tuple[Any, ...]) -> TaskState:
         (
             task_id,

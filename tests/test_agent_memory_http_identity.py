@@ -21,11 +21,16 @@ from local_ai_hub.app import LocalAIApp
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+def test_http_global_memory_identity_uses_repository_scope_and_session_id(tmp_path, monkeypatch):
+=======
+>>>>>>> codex/pr9-v4-master-publish
 def test_repository_memory_listing_maps_invalid_canonical_inventory_to_client_error(monkeypatch, tmp_path):
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 
@@ -64,12 +69,17 @@ def test_repository_memory_listing_maps_invalid_canonical_inventory_to_client_er
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
 def test_http_repository_memory_is_git_owned_and_global_identity_stays_scoped(tmp_path, monkeypatch):
+=======
+def test_http_repository_memory_is_git_owned_and_global_identity_stays_scoped(tmp_path, monkeypatch):
+>>>>>>> b5651e95 (test(agent-os): reject corrupt project memory reads)
+>>>>>>> codex/pr9-v4-master-publish
     state_dir = tmp_path / "state"
     repo_a = tmp_path / "repo-a"
     repo_b = tmp_path / "repo-b"

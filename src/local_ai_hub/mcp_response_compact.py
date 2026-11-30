@@ -422,6 +422,7 @@ def _compact(
             not isinstance(compacted, dict) or compacted.get("delta") != expected_context_delta
         ):
             return services_module._context_delta_budget_error(raw_value, requested, reuse_key)
+<<<<<<< HEAD
     if artifact_page and exact_artifact_text is not None:
         returned_text = compacted.get("text") if isinstance(compacted, dict) else None
         marker = " […truncated…]"
@@ -446,6 +447,25 @@ def _compact(
 =======
         if isinstance(returned_text, str) and returned_text.endswith(marker):
 >>>>>>> codex/pr9-v4-completion
+=======
+<<<<<<< HEAD
+    if artifact_page and exact_artifact_text is not None and (
+        not isinstance(compacted, dict)
+        or compacted.get("text") != exact_artifact_text
+        or compacted.get("offset") != raw_value.get("offset")
+        or compacted.get("next_offset") != raw_value.get("next_offset")
+    ):
+        compacted = {
+            "success": False, "status_code": 413, "terminal": True, "retryable": False,
+            "error": "Reduce max_chars or increase max_response_tokens: artifact page exceeds response budget",
+            "artifact_id": raw_value["artifact_id"],
+        }
+=======
+    if artifact_page and exact_artifact_text is not None:
+        returned_text = compacted.get("text") if isinstance(compacted, dict) else None
+        marker = " […truncated…]"
+        if isinstance(returned_text, str) and returned_text.endswith(marker):
+>>>>>>> codex/pr9-v4-master-publish
             returned_text = returned_text[:-len(marker)]
         if (
             not isinstance(compacted, dict)
@@ -454,6 +474,7 @@ def _compact(
             or not exact_artifact_text.startswith(returned_text)
         ):
             compacted = {key: raw_value[key] for key in (
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections", "response_budget",
@@ -499,6 +520,8 @@ def _compact(
 >>>>>>> origin/feat/native-desktop-hub
 =======
 =======
+=======
+>>>>>>> codex/pr9-v4-master-publish
                 "success", "artifact_id", "offset", "kind", "total_chars", "sections",
                 "sections_truncated", "response_budget",
             ) if key in raw_value}
@@ -506,15 +529,19 @@ def _compact(
                              truncated=True, complete=False, has_more=True, budget_limited=True)
         else:
             compacted["text"] = returned_text
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-master-publish
             if raw_value.get("next_offset") is None:
                 compacted["next_offset"] = None
             else:
                 compacted["next_offset"] = raw_value["offset"] + len(returned_text)
             if type(raw_value.get("next_offset")) is int and compacted["next_offset"] < raw_value["next_offset"]:
                 compacted.update(partial=True, truncated=True, complete=False, has_more=True)
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
@@ -561,6 +588,9 @@ def _compact(
                 compacted["partial"] = True
 <<<<<<< HEAD
 =======
+=======
+>>>>>>> 4ff358ec (feat(agent-os): enforce git-first business contracts)
+>>>>>>> codex/pr9-v4-master-publish
     if source_slice and raw_value.get("success") is True and isinstance(compacted, dict) and compacted.get("success") is True:
         if any(compacted.get(key) != raw_value.get(key) for key in SOURCE_SLICE_FIELDS):
             compacted = {

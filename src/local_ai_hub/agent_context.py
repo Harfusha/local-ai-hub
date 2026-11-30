@@ -377,6 +377,7 @@ def _memory_record_matches_context(record: Any, request: ContextRequest) -> bool
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
 def _canonical_project_memory_records(
@@ -396,6 +397,10 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+=======
+def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) -> list[MemoryRecord]:
+>>>>>>> codex/pr9-v4-master-publish
     if not request.root:
         return []
     from .repo_knowledge import RepoKnowledgeStore
@@ -406,6 +411,7 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         manifest, _ = store.manifest()
     except (OSError, ValueError):
         return []
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -433,6 +439,8 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
     records = []
     kind_map = {
         "concept": MemoryKind.FACT, "fact": MemoryKind.FACT, "pattern": MemoryKind.PLAYBOOK,
@@ -440,6 +448,7 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         "negative_knowledge": MemoryKind.GOTCHA,
     }
     include_kinds = {str(kind).strip().lower() for kind in request.include_kinds}
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -509,6 +518,11 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
         elif scope in {"project", "workspace"}:
             memory_scope, memory_scope_id = AgentScope.REPOSITORY, manifest["project_id"]
         else:
+=======
+    for item in list_project_memory(request.root):
+        payload = item.get("payload", {})
+        if item.get("project_id") != manifest.get("project_id") or payload.get("quarantine_reason"):
+>>>>>>> codex/pr9-v4-master-publish
             continue
         kind = kind_map.get(str(payload.get("kind", "fact")))
         if kind is None or (include_kinds and str(payload.get("kind", "fact")) not in include_kinds
@@ -519,6 +533,7 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
             "repository_id": manifest["project_id"],
             "canonical_project_id": manifest["project_id"],
             "project_memory_kind": str(payload.get("kind", "fact")),
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -578,6 +593,15 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+        }
+        freshness = store.get("memory", str(item.get("id", ""))).get("freshness", "unknown")
+        if freshness == "stale":
+            continue
+        records.append(MemoryRecord(
+            record_id=str(item.get("id", "")), kind=kind, scope=AgentScope.REPOSITORY,
+            scope_id=manifest["project_id"], key=str(payload.get("key", "")), value=payload.get("value"),
+>>>>>>> codex/pr9-v4-master-publish
             confidence=float(payload.get("confidence", 1.0)), status=MemoryStatus.ACTIVE,
             source=str(payload.get("source", "git")),
             evidence_ids=tuple(
@@ -595,6 +619,7 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     if stale_skipped and warnings is not None:
         warnings.append({"code": "memory_stale_skipped", "message": "stale canonical project memory was skipped"})
 =======
@@ -607,6 +632,8 @@ def _canonical_project_memory_records(request: ContextRequest, limit: int = 20) 
     if stale_skipped and warnings is not None:
         warnings.append({"code": "memory_stale_skipped", "message": "stale canonical project memory was skipped"})
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
     return records
 
 
@@ -631,10 +658,14 @@ def _canonical_project_business_observations(
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
+=======
+>>>>>>> codex/pr9-v4-master-publish
         payload = record.get("payload", {})
         provenance = record.get("provenance", {})
         if (
             record.get("kind") != "observation"
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
@@ -659,12 +690,15 @@ def _canonical_project_business_observations(
         if (
             kind not in {"observation", "process"}
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
             or record.get("project_id") != manifest.get("project_id")
             or payload.get("layer") != "interpretation"
             or item.get("freshness") != "matching_sources"
             or contains_private_project_data(record)
         ):
             continue
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -696,6 +730,8 @@ def _canonical_project_business_observations(
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
         evidence_paths = tuple(
             str(ref.get("path", "")) for ref in record.get("evidence", ())
             if isinstance(ref, Mapping) and isinstance(ref.get("path"), str)
@@ -707,6 +743,7 @@ def _canonical_project_business_observations(
         ):
             continue
         review_status = "review link present but unverified" if provenance.get("review_ref") else "unreviewed"
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -782,6 +819,19 @@ def _canonical_project_business_observations(
             reason=reason,
             confidence=0.4 if kind == "process" else 0.5,
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+        content = (
+            f"[PROJECT BUSINESS OBSERVATION; {review_status}; source-current] "
+            f"{payload.get('title', 'Business interpretation')}: {payload.get('statement', '')}"
+        )[:3000]
+        observations.append(ContextElement(
+            element_id=f"business_observation_{record.get('id', '')}",
+            source_kind="business_observation",
+            content=content,
+            estimated_tokens=_estimate_tokens(content),
+            reason="source-current project business interpretation; verify before treating as policy",
+            confidence=0.5,
+>>>>>>> codex/pr9-v4-master-publish
             freshness=time.time(),
             provenance={
                 "project_id": manifest.get("project_id"),
@@ -796,6 +846,10 @@ def _canonical_project_business_observations(
     return observations
 
 
+<<<<<<< HEAD
+=======
+>>>>>>> 3899d2ad (feat(context): use source-grounded business observations)
+>>>>>>> codex/pr9-v4-master-publish
 def _rollback_after_failure(connection: Any, *, operation: str) -> None:
     try:
         connection.execute("ROLLBACK")
@@ -1560,6 +1614,7 @@ class ContextCompiler:
                     ),
                 ))
 
+<<<<<<< HEAD
         try:
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1578,6 +1633,13 @@ class ContextCompiler:
 =======
             canonical_project_memory = _canonical_project_memory_records(request, 20, warnings)
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+<<<<<<< HEAD
+        candidates.extend(self._load_preloads(request, warnings))
+=======
+        try:
+            canonical_project_memory = _canonical_project_memory_records(request, 20)
+>>>>>>> codex/pr9-v4-master-publish
         except Exception as exc:
             canonical_project_memory = []
             warnings.append(self._warning(
@@ -1594,6 +1656,10 @@ class ContextCompiler:
                 error=type(exc).__name__,
             ))
         candidates.extend((40, item) for item in business_observations)
+<<<<<<< HEAD
+=======
+>>>>>>> 3899d2ad (feat(context): use source-grounded business observations)
+>>>>>>> codex/pr9-v4-master-publish
         if changed_paths_truncated and request.include_diagnostics:
             diagnostic_content = (
                 "[CONTEXT DIAGNOSTICS] changed_paths_truncated=true "
@@ -2055,6 +2121,12 @@ class ContextCompiler:
         if (isinstance(request.root, str)
                 and request.root == request.root.strip() and "\x00" not in request.root
                 and is_rooted_path(request.root)):
+<<<<<<< HEAD
+=======
+<<<<<<< HEAD
+            incidents = self.incident_store.list_incidents(limit=10, root=request.root)
+=======
+>>>>>>> codex/pr9-v4-master-publish
             try:
                 from .repo_knowledge import RepoKnowledgeStore
                 from .repo_project_incidents import list_project_incidents
@@ -2062,6 +2134,7 @@ class ContextCompiler:
                 manifest, _ = project_store.manifest()
                 incidents = [item for item in list_project_incidents(request.root)
                              if item.get("project_id") == manifest.get("project_id")][:10]
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -2076,6 +2149,11 @@ class ContextCompiler:
             except (OSError, ValueError, RepoPlanValidationError):
 >>>>>>> codex/pr9-v4-completion
                 incidents = []
+=======
+            except (OSError, ValueError, RepoPlanValidationError):
+                incidents = []
+>>>>>>> 5ed9ec93 (fix(agent-os): handle incomplete project inventories)
+>>>>>>> codex/pr9-v4-master-publish
             for inc in incidents:
                 payload = inc.get("payload", {})
                 if payload.get("ignored"):

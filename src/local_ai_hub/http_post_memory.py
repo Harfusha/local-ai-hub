@@ -5,6 +5,7 @@ from typing import Any
 
 from .repo_plan.schema_validation import RepoPlanValidationError
 <<<<<<< HEAD
+<<<<<<< HEAD
 
 
 def _canonical_project_memory(
@@ -114,6 +115,9 @@ def _canonical_project_memory(
 
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+=======
+
+>>>>>>> codex/pr9-v4-master-publish
 
 def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
@@ -313,6 +317,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         if scope_val is services_module.AgentScope.REPOSITORY:
 =======
         if scope_val in (services_module.AgentScope.REPOSITORY, services_module.AgentScope.TASK,
@@ -384,6 +389,20 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
 >>>>>>> codex/pr9-v4-final-publish-20261130
                 self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
             self._send(200, {"success": True, "record": records[0]}); return
+=======
+=======
+        if scope_val is services_module.AgentScope.REPOSITORY:
+            if not root_val:
+                self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
+            try:
+                records = _canonical_project_memory(str(root_val), record_id=str(payload.get("record_id", "")))
+            except (OSError, ValueError, RepoPlanValidationError) as exc:
+                self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+            if not records:
+                self._send(404, {"success": False, "error": "memory record not found", "terminal": True, "retryable": False}); return
+            self._send(200, {"success": True, "record": records[0]}); return
+>>>>>>> 5ed9ec93 (fix(agent-os): handle incomplete project inventories)
+>>>>>>> codex/pr9-v4-master-publish
         if scope_val is services_module.AgentScope.TASK:
             task_id_val = scope_id_val
         elif scope_val is services_module.AgentScope.SESSION:
@@ -587,6 +606,7 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         if scope_val is services_module.AgentScope.REPOSITORY:
 =======
         if scope_val in (services_module.AgentScope.REPOSITORY, services_module.AgentScope.TASK,
@@ -630,6 +650,20 @@ def handle_agent_state_memory(self: Any, payload: dict[str, Any]) -> None:
 >>>>>>> codex/pr9-v4-completion
                 self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
             self._send(200, {"success": True, "records": records}); return
+=======
+=======
+        if scope_val is services_module.AgentScope.REPOSITORY:
+            if not root_val:
+                self._send(400, {"success": False, "error": "repository memory requires root", "terminal": True, "retryable": False}); return
+            try:
+                records = _canonical_project_memory(
+                    str(root_val), key=key_val or "", query=query_val or "", limit=limit_val,
+                )
+            except (OSError, ValueError, RepoPlanValidationError) as exc:
+                self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
+            self._send(200, {"success": True, "records": records}); return
+>>>>>>> 5ed9ec93 (fix(agent-os): handle incomplete project inventories)
+>>>>>>> codex/pr9-v4-master-publish
         if scope_val is services_module.AgentScope.TASK:
             task_id_val = scope_id_val
         elif scope_val is services_module.AgentScope.SESSION:

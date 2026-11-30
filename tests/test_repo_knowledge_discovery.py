@@ -154,6 +154,7 @@ def test_source_card_with_credential_in_business_claim_cannot_publish(tmp_path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
@@ -237,3 +238,5 @@ def test_process_flow_candidate_is_source_bound_opt_in_and_preserves_human_edit(
 >>>>>>> codex/pr9-v4-completion
 =======
 >>>>>>> codex/pr9-v4-final-publish-20261130
+=======
+>>>>>>> codex/pr9-v4-master-publish
