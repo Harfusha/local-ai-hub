@@ -15,7 +15,7 @@ Only the `desktop` CLI command launches this application. There is no web fallba
 
 ## Find your work
 
-The desktop has seven main sections. Their secondary views are grouped by purpose; narrow windows use a compact navigation rail and a view selector in the page heading.
+The desktop has seven main sections in one sidebar: 204 px when expanded or 76 px in compact form. Narrow windows start with compact navigation, and the toolbar toggle can explicitly expand it even when the window is narrow. Frequently used views appear as tabs at the top of each section. **More views** opens the section's complete list of destinations, grouped by purpose; when one of those additional views is active, the menu shows its name.
 
 | Section | Main workflows |
 | --- | --- |
@@ -33,11 +33,13 @@ Projects, knowledge, settings, asynchronous jobs and other full workflows open i
 
 ### Read the visual workspace
 
-The navigation rail uses native vector icons; wide windows keep the active section beside it. Cards, semantic status badges, aligned tables and the same spacing and typography are shared across light, dark and system appearance. Status text remains visible alongside color.
+The unified sidebar uses native vector icons and shows section names when expanded. Open Sans body text, semibold neutral headings and blue action accents establish a shared hierarchy across light, dark and system appearance. Cards, semantic status badges, aligned records and consistent spacing help distinguish actions from information. Status text remains visible alongside color.
 
-Home and operational views expose workload, request latency, hardware, model usage, token efficiency and live samples directly. Comparison bars show recorded counts; capacity gauges require a valid measured percentage. Live curves retain missing samples as gaps. No chart substitutes zero for unavailable data. Narrow windows stack panels, while larger windows show related metrics side by side.
+Home offers one primary action suited to the current state: continue a draft, choose a project, start the Hub, check the connection or open tasks. Project tools sit on the left and **At a glance** on the right in a wide workspace; narrow windows stack them. At a glance shows the connection state, loaded workload counts and available latency observations. **Performance & health** opens detailed workload, request latency, hardware, token-efficiency and live-sample summaries; **Back to overview** returns to the entry screen.
 
-The plan board combines status columns with a distribution of the loaded tasks. Tasks and generic record details separate goals, next actions, blockers, criteria and evidence into readable cards. Project cards show repository state and measured preprocessing progress; settings use distinct editing groups. The command palette, navigation history, drafts and technical record access remain available.
+Comparison bars show recorded counts; capacity gauges require a valid reported percentage. Live curves retain missing samples as gaps, and a missing latest observation is labeled separately from the last reported value. Latency summaries describe only the loaded valid samples. No chart substitutes zero for unavailable data. Narrow windows stack panels, while larger windows show related metrics side by side.
+
+The plan board uses flat status columns with a distribution of the loaded tasks. Record details lead with the title, next steps and acceptance criteria; contextual facts and full-width repository paths follow, while identifiers and technical data remain secondary. Project cards show repository state and measured preprocessing progress; settings use distinct editing groups. The command palette, navigation history, drafts and technical record access remain available.
 
 **Models overview** groups inventories, routing, retrieval, benchmarks, machine capacity, agent runtime and efficiency into navigable cards. Its **Results** tab retains the recorded analytics. **Settings → Activity mode** shows the observed mode separately from a proposed choice; applying a choice uses the Hub's existing operation review.
 
@@ -53,7 +55,7 @@ The event list deduplicates sequence numbers and keeps at most 500 events within
 
 ### Understand a task
 
-**New task** is the first action above the inventory filters. It opens the full editor; **Close editor** returns to the inventory and **Resume task draft** restores unfinished work. Compact board cards still show a next step or blocker, and columns use the available workspace width.
+**New task** is the first action above the inventory filters. It opens the full editor; **Close editor** returns to the inventory and **Resume task draft** restores unfinished work. The editor follows three steps: **Define the outcome**, **Set the acceptance criteria**, and **Add boundaries & context**. In a wide editor, outcome and acceptance occupy the main column while optional context sits on the right; narrow windows stack the steps. Identifiers and other administrative metadata stay secondary to the requested outcome and its checks.
 
 The task inventory starts with the goal, followed by reported status, owner and update time. Select a row to open its readable workspace. **Contract** shows the next step, blockers, goal, criteria and scope. **Run history** shows recorded events with explicit paging and retention limits. **Verification** reports the completion gate and individual evidence; reported task status is separate from verified completion. Missing observations remain unknown.
 
@@ -63,7 +65,7 @@ Read-only task inspection does not need a mutation confirmation. Contract revisi
 
 **Open task** from an asynchronous job or work order opens the recorded task directly, regardless of saved inventory filters. To connect a plan task to execution, select the clean plan task, choose **Choose execution task from Tasks**, select its execution task, then use **Link to plan task**. The confirmation retains the exact plan, task and observed revision. Existing unsaved work is preserved; a stale plan revision requires returning to the plan and reloading it.
 
-The plan board offers **All**, **Open**, **Blocked** and **Completed** filters. Search matches words across task/plan titles, identifiers, descriptions, next steps, blockers and acceptance criteria. Counts describe the loaded inventory; any display limit is explicit. Completed and verified are separate observations. Cancelled tasks remain visible in All and do not appear as open work. **Clear filters** restores the loaded board without another server request.
+The plan board offers **All**, **Open**, **Blocked** and **Completed** filters. Depending on workspace width, it shows one, two or three status columns at a time. **Previous columns** and **Next columns** reveal the remaining columns, with the visible range shown above the board. The whole task card opens its record; **Compact cards** shortens cards while retaining a next step or blocker. Search matches words across task/plan titles, identifiers, descriptions, next steps, blockers and acceptance criteria. Counts describe the loaded inventory; any display limit is explicit. Completed and verified are separate observations. Cancelled tasks remain visible in All and do not appear as open work. **Clear filters** restores the loaded board without another server request.
 
 ### Continue safely
 
@@ -89,7 +91,7 @@ Select a repository for scoped operations. The typed CLI operation catalog suppl
 
 Models → Routing & configuration shows allowlisted values from the redacted Hub configuration: configured role defaults, provider/fallback preferences, and execution-profile settings. Hardware overlays may change the active route; installed and loaded inventories and live runtime profiles are separate views.
 
-Overview shows Hub health, active and queued work, and available request metrics. **Models → Hardware** and **Models → Accelerators** show detected CPU/RAM/GPU/NPU inventories and live readings when the platform provider reports them. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
+Home's **At a glance** shows the connection state, active and queued work, and available request observations; **Performance & health** provides the detailed summaries. **Models → Hardware** opens a dedicated summary that leads with detected processor capacity, memory and graphics inventory. Live usage is secondary and appears only when the platform provider reports it. Detected accelerator identities are visible; **Reported hardware details** contains the bounded inventory and measurement descriptions, and **Technical data** retains the underlying response. **Models → Accelerators** also exposes the reported reservation state. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
 
 Instruction Compression uses the configured staging directory by default. An optional override is applied consistently to staging, review, apply, and restore; staging may create it beneath an existing non-link parent, while manifest operations require an existing non-link directory. The selected path is included in confirmations.
 

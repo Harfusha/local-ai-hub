@@ -2,7 +2,7 @@
 use eframe::egui;
 use serde_json::Value;
 
-/// Summary tiles share the same geometry across operational views. Values stay
+/// Summary metrics share the same geometry across operational views. Values stay
 /// explicit about missing evidence; a missing counter never produces a zero bar.
 fn metric_grid(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
     let columns = if ui.available_width() >= 780.0 {
@@ -15,11 +15,43 @@ fn metric_grid(ui: &mut egui::Ui, values: &[(&str, String, &str)]) {
     for row in values.chunks(columns) {
         ui.columns(columns.min(row.len()), |columns| {
             for (ui, (label, value, detail)) in columns.iter_mut().zip(row) {
-                let accent = crate::theme::accent(ui);
-                crate::theme::metric(ui, label, value, detail, accent);
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(*label)
+                                .size(12.0)
+                                .color(crate::theme::muted(ui)),
+                        )
+                        .wrap(),
+                    );
+                    let unavailable = matches!(value.as_str(), "Unavailable" | "Unknown" | "Stale");
+                    ui.add(
+                        egui::Label::new(
+                            crate::theme::title(value, if unavailable { 20.0 } else { 28.0 })
+                                .color(if unavailable {
+                                    crate::theme::muted(ui)
+                                } else {
+                                    ui.visuals().text_color()
+                                }),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(value);
+                    if !detail.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(*detail)
+                                    .size(11.0)
+                                    .color(crate::theme::muted(ui)),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(14.0);
     }
 }
 
@@ -32,10 +64,10 @@ fn section_card(
     crate::theme::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         crate::theme::section_heading(ui, title, subtitle);
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         content(ui);
     });
-    ui.add_space(12.0);
+    ui.add_space(16.0);
 }
 
 fn numeric(value: &Value) -> Option<f64> {
@@ -70,25 +102,31 @@ fn comparison_bars(ui: &mut egui::Ui, rows: &[(String, f64)], unit: &str) {
         .max(1.0);
     let signed = rows.iter().any(|(_, value)| *value < 0.0);
     for (label, value) in rows.iter().filter(|(_, value)| value.is_finite()) {
-        ui.horizontal(|ui| {
-            let label_width = (ui.available_width() - 110.0 - ui.spacing().item_spacing.x)
-                .max(ui.available_width() * 0.5);
+        ui.horizontal_top(|ui| {
+            let value_width = (ui.available_width() * 0.25).clamp(72.0, 124.0);
+            let label_width =
+                (ui.available_width() - value_width - ui.spacing().item_spacing.x).max(1.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(label_width, 0.0),
-                egui::Layout::left_to_right(egui::Align::Center),
+                egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(label_width);
-                    ui.add(egui::Label::new(egui::RichText::new(label).strong()).truncate())
-                        .on_hover_text(label);
+                    ui.add(egui::Label::new(crate::theme::title(label, 13.0)).wrap());
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.monospace(format!("{} {unit}", number_label(*value)))
-                    .on_hover_text(format!("{value} {unit}"));
+                ui.add(
+                    egui::Label::new(crate::theme::title(
+                        format!("{} {unit}", number_label(*value)),
+                        13.0,
+                    ))
+                    .truncate(),
+                )
+                .on_hover_text(format!("{value} {unit}"));
             });
         });
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width().max(1.0), 8.0),
+            egui::vec2(ui.available_width().max(1.0), 9.0),
             egui::Sense::hover(),
         );
         ui.painter()
@@ -120,7 +158,7 @@ fn comparison_bars(ui: &mut egui::Ui, rows: &[(String, f64)], unit: &str) {
             );
         }
         response.on_hover_text(format!("{label}: {value} {unit}"));
-        ui.add_space(8.0);
+        ui.add_space(12.0);
     }
 }
 
@@ -557,17 +595,51 @@ fn hardware_lines(snapshot: &Value) -> Vec<String> {
 
 fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
     let hardware = snapshot.get("hardware").unwrap_or(snapshot);
+    let cpu = &hardware["cpu"];
+    let ram = &hardware["ram"];
     let gpu = &snapshot["gpu"];
+    let gpus = hardware["gpus"].as_array();
+    let npus = hardware["npus"].as_array();
     let gpu_current = gpu["telemetry_stale"] != true && gpu["live_metrics"] != false;
     let current = snapshot["snapshot_stale"] != true;
     section_card(
         ui,
-        "Host capacity and accelerator telemetry",
-        "Utilization from the latest reported sample",
+        "Hardware at a glance",
+        "Detected capacity, with live usage when the host reports it.",
         |ui| {
+            if !cpu.is_object()
+                && !ram.is_object()
+                && gpus.is_none()
+                && npus.is_none()
+                && !gpu.is_object()
+            {
+                crate::theme::empty_state(
+                    ui,
+                    "Hardware has not been reported",
+                    "Refresh Hardware to read the host inventory and available measurements.",
+                );
+                return;
+            }
+            let cpu_capacity = count(cpu.get("logical_cores"))
+                .map(|cores| format!("{cores} cores"))
+                .unwrap_or_else(|| "Unknown".into());
+            let ram_capacity = detected_capacity(&ram["total_gb"]);
+            let ram_capacity = if ram_capacity == "Unknown" {
+                ram_capacity
+            } else {
+                format!("{ram_capacity} GB")
+            };
+            let gpu_capacity = match gpus {
+                Some(devices) if devices.is_empty() => "None detected".into(),
+                Some(devices) => format!("{} detected", devices.len()),
+                None => "Unknown inventory".into(),
+            };
             let readings = [
                 (
-                    "CPU",
+                    "Processor",
+                    cpu_capacity,
+                    crate::records::display(&cpu["name"]),
+                    "Live utilization",
                     if current {
                         reported_percent(snapshot.get("cpu_utilization_pct"))
                     } else {
@@ -578,12 +650,21 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
                         .flatten(),
                 ),
                 (
-                    "RAM · detected use",
-                    reported_percent(hardware["ram"].get("used_pct")),
-                    percentage(&hardware["ram"]["used_pct"]),
+                    "Memory",
+                    ram_capacity,
+                    format!(
+                        "{} GB available at detection",
+                        detected_capacity(&ram["available_gb"])
+                    ),
+                    "Use at detection",
+                    reported_percent(ram.get("used_pct")),
+                    percentage(&ram["used_pct"]),
                 ),
                 (
-                    "GPU",
+                    "Graphics",
+                    gpu_capacity,
+                    "Detected GPU inventory".into(),
+                    "Live utilization",
                     if current {
                         gpu_utilization(gpu)
                     } else {
@@ -596,28 +677,106 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value) {
             ];
             let columns_count = if ui.available_width() < 570.0 { 1 } else { 3 };
             ui.columns(columns_count, |columns| {
-                for (index, (label, value, percent)) in readings.iter().enumerate() {
+                for (index, (label, capacity, detail, measurement, value, percent)) in
+                    readings.iter().enumerate()
+                {
                     let ui = &mut columns[index % columns_count];
-                    crate::theme::section(ui, label);
-                    ui.label(egui::RichText::new(value).size(27.0).strong());
-                    if let Some(percent) = percent {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        crate::theme::section(ui, label);
+                        let unknown =
+                            capacity.starts_with("Unknown") || capacity == "None detected";
                         ui.add(
-                            egui::ProgressBar::new(*percent)
-                                .fill(crate::theme::accent(ui))
-                                .desired_height(7.0),
+                            egui::Label::new(crate::theme::title(
+                                capacity,
+                                if unknown { 20.0 } else { 28.0 },
+                            ))
+                            .wrap(),
                         );
-                    } else {
-                        ui.label(egui::RichText::new("No current measurement").small().weak());
-                    }
-                    ui.add_space(10.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(detail)
+                                    .size(12.0)
+                                    .color(crate::theme::muted(ui)),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(*measurement)
+                                    .size(12.0)
+                                    .color(crate::theme::muted(ui)),
+                            );
+                            ui.label(crate::theme::title(value, 13.0).color(
+                                if percent.is_some() {
+                                    crate::theme::accent(ui)
+                                } else {
+                                    crate::theme::muted(ui)
+                                },
+                            ));
+                        });
+                        if let Some(percent) = percent {
+                            ui.add(
+                                egui::ProgressBar::new(*percent)
+                                    .fill(crate::theme::accent(ui))
+                                    .desired_height(6.0),
+                            );
+                        }
+                        ui.add_space(12.0);
+                    });
                 }
             });
-            ui.separator();
-            // Inventory remains complete and readable below the utilization gauges.
-            // Capacity discovered once is deliberately not presented as a live trend.
-            for line in hardware_lines(snapshot) {
-                ui.add(egui::Label::new(egui::RichText::new(line).small()).wrap());
+            if gpus.is_some_and(|devices| !devices.is_empty())
+                || npus.is_some_and(|devices| !devices.is_empty())
+            {
+                ui.add_space(4.0);
+                crate::theme::section(ui, "Detected accelerators");
+                if let Some(devices) = gpus {
+                    for gpu in devices.iter().take(8) {
+                        ui.add(egui::Label::new(gpu_inventory_line(gpu)).wrap());
+                    }
+                    if devices.len() > 8 {
+                        ui.small(format!(
+                            "{} additional GPUs in technical data",
+                            devices.len() - 8
+                        ));
+                    }
+                }
+                if let Some(devices) = npus {
+                    for npu in devices.iter().take(8) {
+                        let runtime = match npu["runtime_available"].as_bool() {
+                            Some(true) => "runtime available",
+                            Some(false) => "runtime unavailable",
+                            None => "runtime unknown",
+                        };
+                        ui.add(
+                            egui::Label::new(format!(
+                                "NPU: {} · {runtime}",
+                                crate::records::display(&npu["name"])
+                            ))
+                            .wrap(),
+                        );
+                    }
+                    if devices.len() > 8 {
+                        ui.small(format!(
+                            "{} additional NPUs in technical data",
+                            devices.len() - 8
+                        ));
+                    }
+                }
+            } else if npus.is_some_and(Vec::is_empty) {
+                ui.small("No NPU detected.");
             }
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new("Reported hardware details")
+                .id_salt("hardware_reported_details")
+                .show(ui, |ui| {
+                    ui.small("Capacity is detected inventory. Utilization is only live when a current measurement is reported.");
+                    for line in hardware_lines(snapshot) {
+                        ui.add(egui::Label::new(line).wrap());
+                    }
+                });
         },
     );
 }
@@ -722,6 +881,33 @@ fn measured_series(values: &[Option<f64>]) -> Vec<Option<f64>> {
         .collect()
 }
 
+fn chart_axes(ui: &egui::Ui, rect: egui::Rect, maximum: f64, unit: &str) -> egui::Rect {
+    let plot = egui::Rect::from_min_max(
+        rect.min + egui::vec2(if unit.is_empty() { 42.0 } else { 58.0 }, 9.0),
+        rect.max - egui::vec2(10.0, 24.0),
+    );
+    for fraction in [0.0, 0.5, 1.0] {
+        let y = plot.bottom() - fraction * plot.height();
+        ui.painter().line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+        );
+        let label = if unit.is_empty() {
+            number_label(maximum * f64::from(fraction))
+        } else {
+            format!("{} {unit}", number_label(maximum * f64::from(fraction)))
+        };
+        ui.painter().text(
+            egui::pos2(plot.left() - 7.0, y),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            egui::FontId::proportional(10.0),
+            crate::theme::muted(ui),
+        );
+    }
+    plot
+}
+
 fn render_live_series(
     ui: &mut egui::Ui,
     label: &str,
@@ -730,38 +916,48 @@ fn render_live_series(
 ) {
     let values = measured_series(values);
     let measured: Vec<_> = values.iter().flatten().copied().collect();
-    ui.strong(label);
+    ui.add(egui::Label::new(crate::theme::title(label, 13.0)).wrap());
     if measured.is_empty() {
-        ui.label(format!("{label}: unavailable"));
+        ui.label(
+            egui::RichText::new(format!("{label}: unavailable")).color(crate::theme::muted(ui)),
+        );
         ui.add_space(16.0);
         return;
     }
-    let latest = measured.last().copied().unwrap_or_default();
+    let last_reported = measured.last().copied().unwrap_or_default();
+    let latest = values.last().copied().flatten();
     ui.label(
-        egui::RichText::new(number_label(latest))
-            .size(27.0)
-            .strong()
-            .color(color),
+        crate::theme::title(
+            latest
+                .map(number_label)
+                .unwrap_or_else(|| "Unavailable".into()),
+            if latest.is_some() { 28.0 } else { 20.0 },
+        )
+        .color(if latest.is_some() {
+            ui.visuals().text_color()
+        } else {
+            crate::theme::muted(ui)
+        }),
     );
-    ui.small(format!(
-        "{label}: last reported {latest:.1} · {} measured samples",
-        measured.len()
-    ));
+    ui.label(
+        egui::RichText::new(format!(
+            "{}last reported {last_reported:.1} · {} measured samples",
+            if latest.is_none() {
+                "Latest sample missing · "
+            } else {
+                ""
+            },
+            measured.len(),
+        ))
+        .size(11.0)
+        .color(crate::theme::muted(ui)),
+    );
     let maximum = measured.iter().copied().fold(0.0, f64::max).max(1.0);
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(1.0), 112.0),
+        egui::vec2(ui.available_width().max(1.0), 124.0),
         egui::Sense::hover(),
     );
-    ui.painter()
-        .rect_filled(rect, 8.0, ui.visuals().faint_bg_color);
-    let plot = rect.shrink2(egui::vec2(10.0, 17.0));
-    for fraction in [0.0, 0.5, 1.0] {
-        let y = plot.bottom() - fraction * plot.height();
-        ui.painter().line_segment(
-            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-            egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
-        );
-    }
+    let plot = chart_axes(ui, rect, maximum, "");
     let denominator = values.len().saturating_sub(1).max(1) as f32;
     let positions: Vec<_> = values
         .iter()
@@ -777,39 +973,49 @@ fn render_live_series(
         .collect();
     for pair in positions.windows(2) {
         if let [Some(from), Some(to)] = pair {
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    *from,
+                    *to,
+                    egui::pos2(to.x, plot.bottom()),
+                    egui::pos2(from.x, plot.bottom()),
+                ],
+                color.gamma_multiply(0.10),
+                egui::Stroke::NONE,
+            ));
             ui.painter()
                 .line_segment([*from, *to], egui::Stroke::new(2.0, color));
         }
     }
-    // Show isolated observations as dots. Missing samples break the line.
+    // Dots preserve isolated and measured-zero observations; gaps are never filled.
     for point in positions.iter().flatten() {
-        ui.painter().circle_filled(*point, 2.3, color);
+        ui.painter().circle_filled(*point, 2.5, color);
     }
-    ui.painter().text(
-        egui::pos2(plot.left(), rect.top() + 2.0),
-        egui::Align2::LEFT_TOP,
-        number_label(maximum),
-        egui::FontId::proportional(10.0),
-        ui.visuals().weak_text_color(),
-    );
-    ui.painter().text(
-        egui::pos2(plot.left(), rect.bottom() - 1.0),
-        egui::Align2::LEFT_BOTTOM,
-        "0 · oldest observation",
-        egui::FontId::proportional(10.0),
-        ui.visuals().weak_text_color(),
-    );
-    ui.painter().text(
-        egui::pos2(plot.right(), rect.bottom() - 1.0),
-        egui::Align2::RIGHT_BOTTOM,
-        "latest",
-        egui::FontId::proportional(10.0),
-        ui.visuals().weak_text_color(),
-    );
+    for (x, alignment, text) in [
+        (plot.left(), egui::Align2::LEFT_BOTTOM, "Older samples"),
+        (plot.right(), egui::Align2::RIGHT_BOTTOM, "Latest"),
+    ] {
+        ui.painter().text(
+            egui::pos2(x, rect.bottom() - 1.0),
+            alignment,
+            text,
+            egui::FontId::proportional(10.0),
+            crate::theme::muted(ui),
+        );
+    }
     if let Some(pointer) = response.hover_pos() {
         let index = (((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0)
             * denominator)
             .round() as usize;
+        let x = plot.left() + plot.width() * index as f32 / denominator;
+        ui.painter().line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            egui::Stroke::new(1.0, color.gamma_multiply(0.45)),
+        );
+        if let Some(point) = positions.get(index).copied().flatten() {
+            ui.painter()
+                .circle_stroke(point, 4.5, egui::Stroke::new(1.5, color));
+        }
         if let Some(value) = values.get(index).copied().flatten() {
             response.on_hover_text(format!("Observation {} · {label}: {value:.2}", index + 1));
         } else {
@@ -1023,17 +1229,6 @@ fn gpu_reservation_lines(status: &Value) -> Vec<String> {
 
 fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
     let (label, notes) = health(snapshot);
-    section_card(ui, "Hub health", "Service and workload at a glance", |ui| {
-        let color = match label {
-            "Live" => crate::theme::status_color(ui, Some(true)),
-            "Attention" | "Offline" => ui.visuals().warn_fg_color,
-            _ => crate::theme::muted(ui),
-        };
-        crate::theme::badge(ui, &format!("Hub health: {label}"), color);
-        for note in notes {
-            ui.small(note);
-        }
-    });
     let mut metrics = Vec::new();
     if !overview {
         let active = snapshot
@@ -1101,7 +1296,26 @@ fn render_health_workload(ui: &mut egui::Ui, snapshot: &Value, overview: bool) {
             },
         ));
     }
-    metric_grid(ui, &metrics);
+    section_card(ui, "Hub health", "Service and workload at a glance", |ui| {
+        let color = match label {
+            "Live" => crate::theme::status_color(ui, Some(true)),
+            "Attention" | "Offline" => ui.visuals().warn_fg_color,
+            _ => crate::theme::muted(ui),
+        };
+        crate::theme::badge(ui, &format!("Hub health: {label}"), color);
+        for note in notes {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(note)
+                        .size(12.0)
+                        .color(crate::theme::muted(ui)),
+                )
+                .wrap(),
+            );
+        }
+        ui.add_space(12.0);
+        metric_grid(ui, &metrics);
+    });
 }
 
 fn render_request_durations(
@@ -1123,7 +1337,7 @@ fn render_request_durations(
                             ui.selectable_value(&mut *request_period, period.into(), label);
                         }
                     });
-                if ui.button("Open filtered Requests").clicked() {
+                if crate::theme::quiet_button(ui, "Open filtered Requests").clicked() {
                     open_filtered_requests = true;
                 }
             });
@@ -1141,33 +1355,40 @@ fn render_request_durations(
             }
             let peak = samples.iter().copied().fold(0.0_f64, f64::max);
             let maximum = peak.max(1.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{peak:.1} ms"))
-                        .size(26.0)
-                        .strong(),
-                );
-                ui.weak("slowest loaded request");
-            });
+            let mut ordered = samples.clone();
+            ordered.sort_by(f64::total_cmp);
+            let middle = ordered.len() / 2;
+            let median = if ordered.len().is_multiple_of(2) {
+                ordered[middle - 1] / 2.0 + ordered[middle] / 2.0
+            } else {
+                ordered[middle]
+            };
+            ui.add_space(10.0);
+            metric_grid(
+                ui,
+                &[
+                    (
+                        "Median loaded latency",
+                        format!("{median:.1} ms"),
+                        "Middle of the loaded sample",
+                    ),
+                    (
+                        "Slowest loaded request",
+                        format!("{peak:.1} ms"),
+                        "Highest measured duration",
+                    ),
+                ],
+            );
             ui.small(format!(
                 "{} loaded samples · {} · bounded server response",
                 samples.len(),
                 crate::records::request_period_label(request_period)
             ));
             let (rect, response) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width().max(1.0), 130.0),
+                egui::vec2(ui.available_width().max(1.0), 150.0),
                 egui::Sense::hover(),
             );
-            ui.painter()
-                .rect_filled(rect, 8.0, ui.visuals().faint_bg_color);
-            let plot = rect.shrink2(egui::vec2(10.0, 18.0));
-            for fraction in [0.0, 0.5, 1.0] {
-                let y = plot.bottom() - fraction * plot.height();
-                ui.painter().line_segment(
-                    [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-                    egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
-                );
-            }
+            let plot = chart_axes(ui, rect, maximum, "ms");
             let width = plot.width() / samples.len() as f32;
             for (index, duration) in samples.iter().enumerate() {
                 let height = (*duration / maximum) as f32 * plot.height();
@@ -1182,22 +1403,20 @@ fn render_request_durations(
                 );
             }
             ui.painter().text(
-                egui::pos2(plot.left(), rect.top() + 2.0),
-                egui::Align2::LEFT_TOP,
-                format!("{} ms", number_label(maximum)),
-                egui::FontId::proportional(10.0),
-                ui.visuals().weak_text_color(),
-            );
-            ui.painter().text(
                 egui::pos2(plot.left(), rect.bottom() - 1.0),
                 egui::Align2::LEFT_BOTTOM,
-                "0 ms · loaded request order",
+                "Loaded request order",
                 egui::FontId::proportional(10.0),
                 ui.visuals().weak_text_color(),
             );
             if let Some(pointer) = response.hover_pos() {
                 let index = (((pointer.x - plot.left()) / width.max(0.001)).max(0.0) as usize)
                     .min(samples.len() - 1);
+                let x = plot.left() + (index as f32 + 0.39) * width;
+                ui.painter().line_segment(
+                    [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+                    egui::Stroke::new(1.0, crate::theme::accent(ui).gamma_multiply(0.4)),
+                );
                 response.on_hover_text(format!(
                     "Loaded request {} · {:.2} ms",
                     index + 1,
@@ -1917,6 +2136,100 @@ pub fn render(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hardware_leads_with_detected_capacity_and_retains_missing_and_zero_measurements() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::install(&ctx);
+        let mut width = 0.0;
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            ui.set_width(640.0);
+            render_hardware(
+                ui,
+                &json!({"hardware": {
+                    "cpu":{"name":"Fixture CPU", "logical_cores":8},
+                    "ram":{"total_gb":16.0, "available_gb":16.0, "used_gb":0.0, "used_pct":0.0},
+                    "gpus":[], "npus":[]
+                }}),
+            );
+            width = ui.min_rect().width();
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        for expected in [
+            "8 cores",
+            "16.0 GB",
+            "None detected",
+            "Fixture CPU",
+            "0.0%",
+            "Unavailable",
+            "Reported hardware details",
+        ] {
+            assert!(
+                labels.contains(&expected),
+                "Missing hardware evidence: {expected}"
+            );
+        }
+        assert!(width <= 641.0, "Hardware overflowed to {width}");
+    }
+
+    #[test]
+    fn live_chart_does_not_present_a_previous_value_as_the_latest_missing_sample() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_live_series(
+                ui,
+                "Queue wait",
+                &[Some(12.0), None],
+                crate::theme::accent(ui),
+            );
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Unavailable"));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("Latest sample missing · last reported 12.0")));
+        assert!(!labels.contains(&"12"));
+    }
+
+    #[test]
+    fn latency_summary_uses_only_loaded_valid_samples_for_its_median() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            render_request_durations(
+                ui,
+                &json!({"observability":{"recent_http":[
+                    {"duration_ms":30.0}, {"duration_ms":0.0}, {"duration_ms":20.0},
+                    {"duration_ms":10.0}, {"duration_ms":-100.0}, {}
+                ]}}),
+                &mut String::new(),
+            );
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"15.0 ms"));
+        assert!(labels.contains(&"30.0 ms"));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("4 loaded samples")
+                && label.contains("bounded server response")));
+    }
 
     #[test]
     fn route_chart_labels_preserve_backend_group_dimensions() {

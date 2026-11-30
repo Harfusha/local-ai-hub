@@ -242,7 +242,7 @@ fn completion_outcome(completion: &Value) -> (&'static str, &'static str, Option
 }
 
 fn render_observed_list(ui: &mut egui::Ui, title: &str, value: &Value, empty: &str) {
-    ui.strong(title);
+    ui.label(theme::title(title, 14.0));
     let Some(items) = value.as_array() else {
         ui.small("Not reported in the loaded task.");
         return;
@@ -252,22 +252,23 @@ fn render_observed_list(ui: &mut egui::Ui, title: &str, value: &Value, empty: &s
         return;
     }
     for (index, item) in items.iter().take(64).enumerate() {
-        egui::Frame::new()
-            .fill(ui.visuals().faint_bg_color)
-            .corner_radius(6)
-            .inner_margin(8)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    theme::badge(ui, &format!("{:02}", index + 1), theme::accent(ui));
-                    ui.add(
-                        egui::Label::new(
-                            task_text(item, 4_000).unwrap_or_else(|| "Entry unavailable".into()),
-                        )
-                        .wrap(),
-                    );
-                });
-            });
+        ui.horizontal_top(|ui| {
+            ui.add_sized(
+                [22.0, 20.0],
+                egui::Label::new(
+                    egui::RichText::new(format!("{:02}", index + 1))
+                        .size(11.0)
+                        .color(theme::muted(ui)),
+                ),
+            );
+            ui.add(
+                egui::Label::new(
+                    task_text(item, 4_000).unwrap_or_else(|| "Entry unavailable".into()),
+                )
+                .wrap(),
+            );
+        });
+        ui.add_space(3.0);
     }
     if items.len() > 64 {
         ui.small(format!(
@@ -284,15 +285,14 @@ fn render_contract_entries(
     items: &mut Vec<String>,
 ) {
     ui.push_id(title, |ui| {
-        ui.strong(title);
-        ui.small("Each entry is kept as one item, including any line breaks.");
+        ui.label(theme::title(title, 13.0));
         let mut remove = None;
         for (index, entry) in items.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
                 let label = ui
                     .horizontal_wrapped(|ui| {
                         let label = ui.label(format!("{item_label} {}", index + 1));
-                        if ui.small_button("Remove").clicked() {
+                        if theme::quiet_button(ui, "Remove").clicked() {
                             remove = Some(index);
                         }
                         label
@@ -309,13 +309,28 @@ fn render_contract_entries(
         if let Some(index) = remove {
             items.remove(index);
         }
-        if ui
-            .button(format!("Add {}", item_label.to_lowercase()))
-            .clicked()
-        {
+        if theme::quiet_button(ui, &format!("Add {}", item_label.to_lowercase())).clicked() {
             items.push(String::new());
         }
     });
+}
+
+fn task_editor_step(ui: &mut egui::Ui, number: &str, title: &str, detail: &str) {
+    ui.horizontal_top(|ui| {
+        theme::badge(ui, number, theme::accent(ui));
+        ui.vertical(|ui| {
+            ui.label(theme::title(title, 16.0));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(detail)
+                        .size(12.0)
+                        .color(theme::muted(ui)),
+                )
+                .wrap(),
+            );
+        });
+    });
+    ui.add_space(10.0);
 }
 
 impl Desktop {
@@ -520,7 +535,7 @@ impl Desktop {
         let mut destination = None;
         let mut back_to_list = false;
         let compact = ctx.input(|input| input.content_rect().height() < 650.0);
-        theme::card(ui).inner_margin(if compact { 10 } else { 16 }).show(ui, |ui| {
+        ui.scope(|ui| {
             ui.set_min_width(ui.available_width());
             if compact {
                 ui.spacing_mut().button_padding.x = 8.0;
@@ -530,20 +545,19 @@ impl Desktop {
             if compact {
                 let compact_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.can_edit_context(), egui::Button::new("Back to task list")).clicked() {
+                    if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "Back to task list")).inner.clicked() {
                         back_to_list = true;
                     }
-                    ui.add(egui::Label::new(egui::RichText::new(compact_title).size(18.0).strong())
+                    ui.add(egui::Label::new(theme::title(compact_title, 18.0))
                         .truncate()).on_hover_text(&title);
                 });
             } else {
                 ui.horizontal_wrapped(|ui| {
-                    theme::section(ui, "TASK WORKSPACE");
-                    if ui.add_enabled(self.can_edit_context(), egui::Button::new("Back to task list")).clicked() {
+                    if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "Back to task list")).inner.clicked() {
                         back_to_list = true;
                     }
                 });
-                ui.add(egui::Label::new(egui::RichText::new(&title).size(20.0).strong()).wrap());
+                ui.add(egui::Label::new(theme::title(&title, 24.0)).wrap());
             }
             if let Some(task) = &task {
                 ui.horizontal_wrapped(|ui| {
@@ -587,21 +601,21 @@ impl Desktop {
             ui.add_space(if compact { 2.0 } else { 4.0 });
             ui.horizontal_wrapped(|ui| {
                 for target in [TaskResultKind::Contract, TaskResultKind::Events, TaskResultKind::Verification] {
-                    if ui.add_enabled(self.can_edit_context() && !self.entity.is_empty(),
-                        egui::Button::new(target.label()).selected(kind == target)).clicked() {
+                    if ui.add_enabled_ui(self.can_edit_context() && !self.entity.is_empty(),
+                        |ui| theme::tab(ui, target.label(), kind == target)).inner.clicked() {
                         destination = Some(target);
                     }
                 }
                 if kind == TaskResultKind::Contract && self.current() == "Tasks"
-                    && ui.add_enabled(self.can_edit_context() && !self.task_contract_revision.is_empty(),
-                        egui::Button::new("Edit contract")).clicked() {
+                    && ui.add_enabled_ui(self.can_edit_context() && !self.task_contract_revision.is_empty(),
+                        |ui| theme::quiet_button(ui, "Edit contract")).inner.clicked() {
                     self.shell.open_plan_editor = true;
                 }
                 if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
                     let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| "Selected plan task".into());
                     let plan_title = task_text(&json!(draft.plan_title), 160).unwrap_or_else(|| "Selected plan".into());
-                    if ui.add_enabled(self.can_edit_context() && self.plan_binding_is_ready(&draft),
-                        egui::Button::new("Link to plan task"))
+                    if ui.add_enabled_ui(self.can_edit_context() && self.plan_binding_is_ready(&draft),
+                        |ui| theme::quiet_button(ui, "Link to plan task")).inner
                         .on_hover_text(format!("{plan_title} / {title}"))
                         .on_disabled_hover_text("Save or discard task edits and reload the plan if its revision is no longer current.")
                         .clicked() {
@@ -609,7 +623,7 @@ impl Desktop {
                             &draft.plan_id, &draft.task_id, &self.entity, &draft.revision));
                     }
                 }
-                if ui.add_enabled(self.can_edit_context(), egui::Button::new("More actions")).clicked() {
+                if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "More actions")).inner.clicked() {
                     self.shell.expanded_actions = true;
                 }
             });
@@ -662,12 +676,7 @@ impl Desktop {
         let task = inspector::sanitized_record(task);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                egui::RichText::new("Next step")
-                    .size(20.0)
-                    .strong()
-                    .color(theme::accent(ui)),
-            );
+            ui.label(theme::title("Next step", 17.0));
             ui.add(
                 egui::Label::new(
                     task_text(&task["checkpoint"]["next_action"], 4_000)
@@ -692,7 +701,7 @@ impl Desktop {
         ui.add_space(10.0);
         theme::card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("Goal & acceptance");
+            ui.label(theme::title("Goal & acceptance", 18.0));
             ui.add(egui::Label::new(task_text(&task["contract"]["goal"], 8_000)
                 .unwrap_or_else(|| "Goal unavailable.".into())).wrap());
             if let Some(description) = task_text(&task["contract"]["description"], 8_000) {
@@ -1116,10 +1125,11 @@ impl Desktop {
         let dirty = self.task_form_dirty();
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(
+                .add_enabled_ui(
                     self.can_edit_context() && (!dirty || self.entity.is_empty()),
-                    egui::Button::new("New task"),
+                    |ui| theme::primary_button(ui, "New task"),
                 )
+                .inner
                 .on_disabled_hover_text(
                     "Resume your current task draft to save or discard its edits first.",
                 )
@@ -1131,13 +1141,15 @@ impl Desktop {
                 self.shell.open_plan_editor = true;
             }
             if (dirty || !self.task_contract_revision.is_empty())
-                && ui
-                    .button(if dirty {
+                && theme::quiet_button(
+                    ui,
+                    if dirty {
                         "Resume task draft"
                     } else {
                         "Edit selected task contract"
-                    })
-                    .clicked()
+                    },
+                )
+                .clicked()
             {
                 ui.data_mut(|data| data.insert_temp(self.task_composer_id(), true));
                 self.shell.expanded_actions = true;
@@ -1146,9 +1158,148 @@ impl Desktop {
         });
     }
 
+    fn render_task_editor_outcome(
+        &mut self,
+        ui: &mut egui::Ui,
+        lists: &mut Option<TaskContractLists>,
+    ) {
+        task_editor_step(
+            ui,
+            "01",
+            "Define the outcome",
+            "What should be true when this task is finished?",
+        );
+        let label = ui.label("Goal");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.goal)
+                .desired_rows(3)
+                .hint_text("Describe the result you want to achieve")
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(label.id);
+        ui.add_space(8.0);
+        let label = ui.label("Description");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.description)
+                .desired_rows(3)
+                .hint_text("Optional context, background or useful references")
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(label.id);
+        ui.add_space(22.0);
+        ui.separator();
+        ui.add_space(14.0);
+        task_editor_step(
+            ui,
+            "02",
+            "Set the acceptance criteria",
+            "Describe the checks that will prove the outcome is complete.",
+        );
+        if let Some(lists) = lists.as_mut() {
+            render_contract_entries(ui, "Acceptance criteria", "Criterion", &mut lists.criteria);
+            self.criteria = lists.criteria.join("\n");
+        } else {
+            let label = ui.label("Acceptance criteria (one per line)");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.criteria)
+                    .desired_rows(5)
+                    .hint_text("Each line should be one observable, verifiable result")
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        }
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "The Hub checks current evidence before a task can be completed.",
+                )
+                .size(12.0)
+                .color(theme::muted(ui)),
+            )
+            .wrap(),
+        );
+    }
+
+    fn render_task_editor_context(
+        &mut self,
+        ui: &mut egui::Ui,
+        lists: &mut Option<TaskContractLists>,
+    ) {
+        task_editor_step(
+            ui,
+            "03",
+            "Add boundaries & context",
+            "Optional settings to guide execution.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_label("Contract scope")
+                .selected_text(&self.task_scope)
+                .show_ui(ui, |ui| {
+                    for scope in [
+                        "task",
+                        "session",
+                        "repository",
+                        "branch",
+                        "worktree",
+                        "clone",
+                        "global",
+                    ] {
+                        ui.selectable_value(&mut self.task_scope, scope.into(), scope);
+                    }
+                });
+            egui::ComboBox::from_label("Risk profile")
+                .selected_text(&self.task_risk)
+                .show_ui(ui, |ui| {
+                    for risk in ["low", "normal", "high", "critical"] {
+                        ui.selectable_value(&mut self.task_risk, risk.into(), risk);
+                    }
+                });
+        });
+        ui.add_space(8.0);
+        if let Some(lists) = lists.as_mut() {
+            render_contract_entries(ui, "Non-goals", "Non-goal", &mut lists.non_goals);
+            ui.add_space(8.0);
+            render_contract_entries(ui, "Constraints", "Constraint", &mut lists.constraints);
+            self.task_non_goals = lists.non_goals.join("\n");
+            self.task_constraints = lists.constraints.join("\n");
+        } else {
+            let label = ui.label("Non-goals (one per line)");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.task_non_goals)
+                    .desired_rows(2)
+                    .hint_text("What is outside this task?")
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+            ui.add_space(8.0);
+            let label = ui.label("Constraints (one per line)");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.task_constraints)
+                    .desired_rows(2)
+                    .hint_text("Limits or conditions to respect")
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        }
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        let label = ui.label("Session ID (optional; required for plan binding)");
+        ui.add(egui::TextEdit::singleline(&mut self.task_session).desired_width(f32::INFINITY))
+            .labelled_by(label.id);
+        ui.add_space(8.0);
+        let label = ui.label("SLO profile (optional JSON object)");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.task_slo)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(label.id);
+    }
+
     fn render_task_editor(&mut self, ui: &mut egui::Ui) {
         let task_dirty = self.task_form_dirty();
-        let mut discard_draft = false;
         let observed_task = self
             .snapshot
             .as_ref()
@@ -1169,9 +1320,10 @@ impl Desktop {
         let revising_contract =
             !self.entity.is_empty() && !self.task_contract_revision.is_empty() && lists.is_some();
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("Close editor")
-                .on_hover_text("Keep your draft and return to tasks.")
+            if theme::quiet_button(ui, "Close editor")
+                .on_hover_text(
+                    "Keep your draft and return to tasks. Use Resume task draft to continue.",
+                )
                 .clicked()
             {
                 ui.data_mut(|data| data.insert_temp(self.task_composer_id(), false));
@@ -1182,111 +1334,163 @@ impl Desktop {
                 theme::badge(ui, "Unsaved draft", ui.visuals().warn_fg_color);
             }
         });
-        theme::card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            theme::section_heading(ui, if revising_contract { "Edit task contract" } else { "New task" },
-                "Define an outcome and the evidence that will prove it is complete.");
-            if self.shell.open_plan_editor { ui.scroll_to_cursor(Some(egui::Align::Min)); }
-            ui.small(if revising_contract {
-                "Review the loaded goal and acceptance criteria. Saving creates a new contract revision and the Hub rechecks its evidence."
-            } else {
-                "Describe the outcome and the checks that will prove it is complete."
-            });
-            ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label("Contract scope").selected_text(&self.task_scope).show_ui(ui, |ui| {
-                    for scope in ["task", "session", "repository", "branch", "worktree", "clone", "global"] { ui.selectable_value(&mut self.task_scope, scope.into(), scope); }
-                });
-                egui::ComboBox::from_label("Risk profile").selected_text(&self.task_risk).show_ui(ui, |ui| {
-                    for risk in ["low", "normal", "high", "critical"] { ui.selectable_value(&mut self.task_risk, risk.into(), risk); }
-                });
-            });
-            let label = ui.label("Goal");
-            ui.add(egui::TextEdit::multiline(&mut self.goal).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(label.id);
-            if let Some(lists) = lists.as_mut() {
-                render_contract_entries(ui, "Acceptance criteria", "Criterion", &mut lists.criteria);
-                self.criteria = lists.criteria.join("\n");
-            } else {
-                let label = ui.label("Acceptance criteria (one per line)");
-                ui.add(egui::TextEdit::multiline(&mut self.criteria).desired_rows(4).desired_width(f32::INFINITY)).labelled_by(label.id);
-            }
-            ui.add_space(8.0);
-            theme::section_heading(ui, "Additional contract fields", "Add context, boundaries and execution settings when needed.");
-            ui.vertical(|ui| {
-                let label = ui.label("Description");
-                ui.add(egui::TextEdit::multiline(&mut self.description).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(label.id);
-                if let Some(lists) = lists.as_mut() {
-                    render_contract_entries(ui, "Non-goals", "Non-goal", &mut lists.non_goals);
-                    render_contract_entries(ui, "Constraints", "Constraint", &mut lists.constraints);
-                    self.task_non_goals = lists.non_goals.join("\n");
-                    self.task_constraints = lists.constraints.join("\n");
-                } else {
-                    let label = ui.label("Non-goals (one per line)");
-                    ui.add(egui::TextEdit::multiline(&mut self.task_non_goals).desired_rows(3)).labelled_by(label.id);
-                    let label = ui.label("Constraints (one per line)");
-                    ui.add(egui::TextEdit::multiline(&mut self.task_constraints).desired_rows(3)).labelled_by(label.id);
-                }
-                let label = ui.label("Session ID (optional; required for plan binding)");
-                ui.text_edit_singleline(&mut self.task_session).labelled_by(label.id);
-                let label = ui.label("SLO profile (optional JSON object)");
-                ui.text_edit_multiline(&mut self.task_slo).labelled_by(label.id);
-            });
+        ui.add_space(4.0);
+        ui.label(theme::title(
             if revising_contract {
-                let label = ui.label("Reason for revising this contract");
-                ui.add(egui::TextEdit::singleline(&mut self.reason).desired_width(f32::INFINITY)).labelled_by(label.id);
+                "Edit task contract"
+            } else {
+                "New task"
+            },
+            25.0,
+        ));
+        ui.add(egui::Label::new(egui::RichText::new(if revising_contract {
+            "Review the loaded contract. Saving creates a new revision and rechecks its evidence."
+        } else {
+            "Start with the outcome. Add measurable checks, then any useful context."
+        }).color(theme::muted(ui))).wrap());
+        if self.shell.open_plan_editor {
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
+        ui.add_space(22.0);
+        let width = ui.available_width();
+        if width >= 780.0 {
+            let main_width = (width - 28.0) * 0.6;
+            let context_width = width - main_width - 28.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 28.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(main_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(main_width);
+                        self.render_task_editor_outcome(ui, &mut lists);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(context_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(context_width);
+                        self.render_task_editor_context(ui, &mut lists);
+                    },
+                );
+            });
+        } else {
+            self.render_task_editor_outcome(ui, &mut lists);
+            ui.add_space(22.0);
+            ui.separator();
+            ui.add_space(14.0);
+            self.render_task_editor_context(ui, &mut lists);
+        }
+        ui.add_space(22.0);
+        ui.separator();
+        ui.add_space(12.0);
+        if revising_contract {
+            let label = ui.label("Reason for revising this contract");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.reason)
+                    .hint_text("Explain what changed and why")
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+            ui.add_space(8.0);
+        }
+        if let Some(error) = &self.task_form_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        let mut create = false;
+        let mut revise = false;
+        let mut discard_draft = false;
+        ui.horizontal_wrapped(|ui| {
+            if revising_contract {
+                revise = ui
+                    .add_enabled_ui(
+                        !self.repo.trim().is_empty()
+                            && !self.entity.trim().is_empty()
+                            && !self.reason.trim().is_empty()
+                            && !self.task_contract_revision.trim().is_empty(),
+                        |ui| theme::primary_button(ui, "Revise selected task contract"),
+                    )
+                    .inner
+                    .on_disabled_hover_text("Add a reason for this revision before saving.")
+                    .clicked();
+                create = ui
+                    .add_enabled_ui(
+                        !self.repo.trim().is_empty() && !self.goal.trim().is_empty(),
+                        |ui| theme::quiet_button(ui, "Create separate task from these fields"),
+                    )
+                    .inner
+                    .clicked();
+            } else {
+                create = ui
+                    .add_enabled_ui(
+                        !self.repo.trim().is_empty() && !self.goal.trim().is_empty(),
+                        |ui| theme::primary_button(ui, "Create task"),
+                    )
+                    .inner
+                    .on_disabled_hover_text("Select a project and enter a goal to create the task.")
+                    .clicked();
             }
-            if let Some(error) = &self.task_form_error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            if task_dirty && ui.button("Discard task draft").clicked() { discard_draft = true; }
-            if ui.add_enabled(!self.repo.trim().is_empty() && !self.goal.trim().is_empty(), egui::Button::new(if revising_contract { "Create separate task from these fields" } else { "Create task" })).clicked() {
-                match task_create_payload(TaskCreateInput {
-                    root: &self.repo,
-                    goal: &self.goal,
-                    criteria: &self.criteria,
-                    scope: &self.task_scope,
-                    risk_profile: &self.task_risk,
-                    description: &self.description,
-                    non_goals: &self.task_non_goals,
-                    constraints: &self.task_constraints,
-                    session_id: &self.task_session,
-                    slo_json: &self.task_slo,
-                }).and_then(|mut payload| {
-                    if let Some(lists) = lists.as_ref() { apply_task_contract_lists(&mut payload, &lists.values())?; }
-                    Ok(payload)
-                }) {
-                    Ok(payload) => {
-                        self.task_form_error = None;
-                        self.confirm("Create task", payload);
-                    }
-                    Err(error) => self.task_form_error = Some(error),
-                }
-            }
-            if revising_contract && ui.add_enabled(
-                !self.repo.trim().is_empty() && !self.entity.trim().is_empty() && !self.reason.trim().is_empty()
-                    && !self.task_contract_revision.trim().is_empty(),
-                egui::Button::new("Revise selected task contract"),
-            ).clicked() {
-                let lists = lists.as_ref().expect("Revision requires the exact observed task draft");
-                match task_revision_from_observed(TaskCreateInput {
-                    root: &self.repo,
-                    goal: &self.goal,
-                    criteria: &self.criteria,
-                    scope: &self.task_scope,
-                    risk_profile: &self.task_risk,
-                    description: &self.description,
-                    non_goals: &self.task_non_goals,
-                    constraints: &self.task_constraints,
-                    session_id: &self.task_session,
-                    slo_json: &self.task_slo,
-                }, &self.entity, &self.reason, &self.task_contract_revision, &lists.observed_task, &lists.values()) {
-                    Ok(payload) => {
-                        self.task_form_error = None;
-                        self.confirm("Revise selected task contract", payload);
-                    }
-                    Err(error) => self.task_form_error = Some(error),
-                }
+            if task_dirty && theme::quiet_button(ui, "Discard task draft").clicked() {
+                discard_draft = true;
             }
         });
+        if create {
+            match task_create_payload(TaskCreateInput {
+                root: &self.repo,
+                goal: &self.goal,
+                criteria: &self.criteria,
+                scope: &self.task_scope,
+                risk_profile: &self.task_risk,
+                description: &self.description,
+                non_goals: &self.task_non_goals,
+                constraints: &self.task_constraints,
+                session_id: &self.task_session,
+                slo_json: &self.task_slo,
+            })
+            .and_then(|mut payload| {
+                if let Some(lists) = lists.as_ref() {
+                    apply_task_contract_lists(&mut payload, &lists.values())?;
+                }
+                Ok(payload)
+            }) {
+                Ok(payload) => {
+                    self.task_form_error = None;
+                    self.confirm("Create task", payload);
+                }
+                Err(error) => self.task_form_error = Some(error),
+            }
+        }
+        if revise {
+            let lists = lists
+                .as_ref()
+                .expect("Revision requires the exact observed task draft");
+            match task_revision_from_observed(
+                TaskCreateInput {
+                    root: &self.repo,
+                    goal: &self.goal,
+                    criteria: &self.criteria,
+                    scope: &self.task_scope,
+                    risk_profile: &self.task_risk,
+                    description: &self.description,
+                    non_goals: &self.task_non_goals,
+                    constraints: &self.task_constraints,
+                    session_id: &self.task_session,
+                    slo_json: &self.task_slo,
+                },
+                &self.entity,
+                &self.reason,
+                &self.task_contract_revision,
+                &lists.observed_task,
+                &lists.values(),
+            ) {
+                Ok(payload) => {
+                    self.task_form_error = None;
+                    self.confirm("Revise selected task contract", payload);
+                }
+                Err(error) => self.task_form_error = Some(error),
+            }
+        }
         self.task_contract_lists = lists;
         if discard_draft {
             self.discard_task_form();
@@ -1792,7 +1996,6 @@ impl Desktop {
         }
         if self.current() == "Tasks" {
             let expanded_on_entry = self.shell.expanded_actions;
-            self.task_primary_actions(ui);
             if self.shell.open_plan_editor {
                 ui.data_mut(|data| data.insert_temp(self.task_composer_id(), true));
                 self.shell.expanded_actions = true;
@@ -1808,6 +2011,11 @@ impl Desktop {
                 .unwrap_or(false);
             if self.shell.expanded_actions && editor_open {
                 self.render_task_editor(ui);
+                return;
+            }
+            self.task_primary_actions(ui);
+            // The editor needs its full-height parent on the next frame.
+            if self.shell.expanded_actions && !expanded_on_entry {
                 return;
             }
             ui.add_space(6.0);
@@ -2555,6 +2763,88 @@ mod tests {
             "Žluť… [display shortened]"
         );
         assert_eq!(task_text(&json!(null), 4), None);
+    }
+
+    #[test]
+    fn task_editor_reflows_without_overflow_or_changing_multiline_contract_entries() {
+        use eframe::egui;
+        for width in [520.0, 1000.0] {
+            let mut app = workspace_app();
+            let mut task = observed_task();
+            task["contract"]["acceptance_criteria"] =
+                json!(["First check\nwith a second line", "Another check"]);
+            task["contract"]["non_goals"] = json!(["Keep this\nboundary intact"]);
+            task["contract"]["constraints"] = json!(["Preserve exact task identity"]);
+            assert!(app.load_task_contract(&task));
+            app.goal = "Keep my edited goal".into();
+            app.task_contract_lists.as_mut().unwrap().criteria[0] =
+                "Edited check\nkeeps its own line breaks".into();
+            let expected_lists = app.task_contract_lists.as_ref().unwrap().values();
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width + 40.0, 2000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    app.render_task_editor(ui);
+                },
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            let bounds = |text: &str| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.value().or_else(|| node.label()) == Some(text))
+                    .and_then(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("Missing {text}"))
+            };
+            let outcome = bounds("Define the outcome");
+            let evidence = bounds("Set the acceptance criteria");
+            let context = bounds("Add boundaries & context");
+            assert!(evidence.y0 > outcome.y1);
+            if width >= 780.0 {
+                assert!(
+                    context.x0 > outcome.x1 && context.y0 < evidence.y0,
+                    "Wide editor should use its right column: {context:?}"
+                );
+            } else {
+                assert!(
+                    context.y0 > evidence.y1,
+                    "Narrow editor should stack its groups: {context:?}"
+                );
+            }
+            for (_, node) in update.nodes.iter().filter(|(_, node)| {
+                matches!(
+                    node.role(),
+                    egui::accesskit::Role::TextInput | egui::accesskit::Role::MultilineTextInput
+                )
+            }) {
+                let bounds = node.bounds().unwrap();
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width) + 0.5,
+                    "Editor field overflows width {width}: {bounds:?}"
+                );
+            }
+            assert_eq!(app.goal, "Keep my edited goal");
+            assert_eq!(
+                app.task_contract_lists.as_ref().unwrap().values(),
+                expected_lists
+            );
+            assert_eq!(
+                app.task_contract_lists.as_ref().unwrap().observed_task,
+                task
+            );
+            assert_eq!(app.task_contract_revision, "1");
+            assert!(app.pending.is_none());
+        }
     }
 
     #[test]

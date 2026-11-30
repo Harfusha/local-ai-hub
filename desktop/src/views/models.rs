@@ -156,6 +156,50 @@ fn model_overview_metric(snapshot: Option<&Value>, path: &str) -> String {
         .map_or_else(|| "Not reported".into(), |value| value.to_string())
 }
 
+fn model_workspace_card(
+    ui: &mut egui::Ui,
+    group: &ModelWorkspace,
+    icon: usize,
+) -> Option<&'static str> {
+    let (title, description, links) = group;
+    let mut destination = None;
+    theme::card(ui).inner_margin(14).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+            theme::icon(ui.painter(), rect.shrink(2.0), icon, theme::accent(ui));
+            ui.label(theme::title(
+                if *title == "Models" {
+                    "Model library"
+                } else {
+                    title
+                },
+                16.0,
+            ))
+            .on_hover_text(*description);
+        });
+        ui.add_space(3.0);
+        for (label, target) in *links {
+            // The library is the page's single primary action, directly above.
+            if *target == "Model inventory" {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                if theme::quiet_button(ui, label)
+                    .on_hover_text(view_description(target))
+                    .clicked()
+                {
+                    destination = Some(*target);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("›").size(16.0).color(theme::muted(ui)));
+                });
+            });
+        }
+    });
+    destination
+}
+
 impl Desktop {
     pub(super) fn models(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.current() == "Ollama management" {
@@ -169,84 +213,64 @@ impl Desktop {
     }
 
     fn model_overview(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        theme::section_heading(
-            ui,
-            "Models & search",
-            "Manage your models, inspect retrieval and measure how the Hub performs.",
-        );
+        let mut destination = None;
         ui.horizontal_wrapped(|ui| {
-            let color = theme::status_color(ui, self.service);
-            theme::badge(
-                ui,
-                match self.service {
-                    Some(true) => "Hub online",
-                    Some(false) => "Hub offline",
-                    None => "Connection not checked",
-                },
-                color,
+            ui.label(
+                egui::RichText::new("Open the library or choose a workspace.")
+                    .color(theme::muted(ui)),
             );
-            ui.small("Inventories show installed and resident availability separately.");
+            if theme::primary_button(ui, "Installed models").clicked() {
+                destination = view_destination("Model inventory");
+            }
         });
+        ui.add_space(10.0);
         let snapshot = self
             .snapshot
             .as_ref()
             .filter(|_| self.snapshot_view == "Models & search");
-        if snapshot.is_none() || snapshot.is_some_and(|value| value["success"] == false) {
-            theme::empty_state(ui, "Runtime snapshot unavailable", "Refresh to load current activity. Model and search workspaces remain available below.");
-        }
-        let metric_columns = if ui.available_width() >= 600.0 { 3 } else { 1 };
-        ui.columns(metric_columns, |columns| {
-            for (index, (label, path, detail)) in [
-                (
-                    "Active requests",
-                    "/observability/active_request_count",
-                    "Reported API activity",
-                ),
-                (
-                    "Queued jobs",
-                    "/scheduler/pending_jobs_total",
-                    "Waiting in the scheduler",
-                ),
-                (
-                    "Running jobs",
-                    "/scheduler/inflight_jobs_total",
-                    "Reported scheduler activity",
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let ui = &mut columns[index % metric_columns];
-                let value = model_overview_metric(snapshot, path);
-                let color = if value == "Not reported" {
-                    theme::muted(ui)
-                } else {
-                    theme::accent(ui)
-                };
-                theme::metric(ui, label, &value, detail, color);
-            }
-        });
-        ui.add_space(8.0);
-        let count = if ui.available_width() >= 850.0 { 2 } else { 1 };
-        let mut destination = None;
-        ui.columns(count, |columns| {
-            for (index, (title, description, links)) in MODEL_WORKSPACES.iter().enumerate() {
-                let ui = &mut columns[index % count];
-                theme::card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    theme::section_heading(ui, title, description);
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, target) in *links {
-                            if ui.button(*label).clicked() {
-                                destination = view_destination(target);
-                            }
-                        }
-                    });
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(8)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let color = theme::status_color(ui, self.service);
+                    theme::badge(
+                        ui,
+                        match self.service {
+                            Some(true) => "Hub online",
+                            Some(false) => "Hub offline",
+                            None => "Connection not checked",
+                        },
+                        color,
+                    );
+                    for (label, path) in [
+                        ("Active", "/observability/active_request_count"),
+                        ("Queued", "/scheduler/pending_jobs_total"),
+                        ("Running", "/scheduler/inflight_jobs_total"),
+                    ] {
+                        let value = model_overview_metric(snapshot, path);
+                        let compact = if value == "Not reported" { "—" } else { &value };
+                        ui.label(egui::RichText::new(format!("{label}: {compact}")).size(12.0))
+                            .on_hover_text(format!("{label}: {value} · last loaded Hub observation"));
+                    }
+                    ui.small(if snapshot.is_some() { "Last observed" } else { "Not loaded" })
+                        .on_hover_text("Refresh to load runtime activity. A dash means the Hub has not reported this value.");
                 });
-                ui.add_space(8.0);
+            });
+        ui.add_space(12.0);
+        let count = if ui.available_width() >= 620.0 { 2 } else { 1 };
+        ui.columns(count, |columns| {
+            for (index, group) in MODEL_WORKSPACES.iter().enumerate() {
+                let ui = &mut columns[index % count];
+                if let Some(target) = model_workspace_card(ui, group, [4, 3, 1, 5, 2, 0][index]) {
+                    destination = view_destination(target);
+                }
+                ui.add_space(10.0);
             }
         });
-        ui.small("Open Results for this snapshot's token-efficiency and circuit-breaker details.");
+        ui.small("Installed availability, resident memory and configured routes are checked in their own workspaces.");
         if let Some((page, view)) = destination {
             self.open_destination(ctx, page, view);
         }
@@ -864,6 +888,7 @@ mod tests {
         ollama_inventory_status, workspace_inventory_state, workspace_matches,
         workspace_root_label, workspace_status, WORKSPACE_REVIEW_LABEL,
     };
+    use eframe::egui;
     use serde_json::json;
 
     #[test]
@@ -875,6 +900,52 @@ mod tests {
                     "Missing model workspace {target}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn model_overview_exposes_every_destination_once_at_compact_and_full_width() {
+        for width in [420.0, 920.0] {
+            let mut app = crate::Desktop::new();
+            app.auto_probe = false;
+            let context = egui::Context::default();
+            crate::theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.model_overview(ui, &context),
+            );
+            let update = output.platform_output.accesskit_update.unwrap();
+            for (_, _, links) in super::MODEL_WORKSPACES {
+                for (label, _) in *links {
+                    let buttons: Vec<_> = update
+                        .nodes
+                        .iter()
+                        .filter(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(*label)
+                        })
+                        .collect();
+                    assert_eq!(
+                        buttons.len(),
+                        1,
+                        "Each model destination needs exactly one visible action: {label}"
+                    );
+                    let bounds = buttons[0].1.bounds().unwrap();
+                    assert!(
+                        bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width),
+                        "Model navigation overflows at {width}: {label} at {bounds:?}"
+                    );
+                }
+            }
+            assert!(app.operations.is_empty());
         }
     }
 

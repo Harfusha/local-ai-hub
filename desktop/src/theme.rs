@@ -2,47 +2,68 @@
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle};
 
 pub(super) fn install(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "hub-regular".into(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/OpenSans-Regular.ttf")).into(),
+    );
+    fonts.font_data.insert(
+        "hub-semibold".into(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/OpenSans-Semibold.ttf")).into(),
+    );
+    let proportional = fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
+    proportional.insert(0, "hub-regular".into());
+    let mut semibold = proportional.clone();
+    semibold.insert(0, "hub-semibold".into());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("hub-semibold".into()), semibold);
+    ctx.set_fonts(fonts);
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
         ctx.style_mut_of(theme, |style| {
             let dark = theme == egui::Theme::Dark;
             let background = if dark {
-                rgb(17, 19, 24)
+                rgb(17, 20, 27)
             } else {
-                rgb(244, 246, 249)
+                rgb(245, 247, 251)
             };
             let surface = if dark {
-                rgb(26, 29, 36)
+                rgb(25, 29, 38)
             } else {
                 Color32::WHITE
             };
             let border = if dark {
-                rgb(47, 52, 63)
+                rgb(43, 49, 62)
             } else {
-                rgb(224, 229, 237)
+                rgb(226, 231, 240)
             };
             let ink = if dark {
-                rgb(234, 238, 246)
+                rgb(235, 239, 247)
             } else {
                 rgb(31, 39, 55)
             };
             let secondary = if dark {
-                rgb(157, 167, 186)
+                rgb(157, 169, 189)
             } else {
                 rgb(94, 108, 129)
             };
             let accent = if dark {
-                rgb(148, 162, 255)
+                rgb(139, 173, 255)
             } else {
-                rgb(83, 76, 198)
+                rgb(49, 91, 214)
             };
             let selection = if dark {
-                rgb(47, 47, 76)
+                rgb(35, 50, 77)
             } else {
-                rgb(236, 234, 255)
+                rgb(231, 239, 255)
             };
-            style
-                .text_styles
-                .insert(TextStyle::Heading, FontId::proportional(25.0));
+            style.text_styles.insert(
+                TextStyle::Heading,
+                FontId::new(26.0, egui::FontFamily::Name("hub-semibold".into())),
+            );
             style
                 .text_styles
                 .insert(TextStyle::Body, FontId::proportional(14.0));
@@ -55,7 +76,7 @@ pub(super) fn install(ctx: &egui::Context) {
             style
                 .text_styles
                 .insert(TextStyle::Monospace, FontId::monospace(12.0));
-            style.spacing.item_spacing = egui::vec2(10.0, 9.0);
+            style.spacing.item_spacing = egui::vec2(10.0, 10.0);
             style.spacing.button_padding = egui::vec2(12.0, 8.0);
             style.spacing.interact_size = egui::vec2(40.0, 32.0);
             style.spacing.window_margin = Margin::same(20);
@@ -106,8 +127,12 @@ pub(super) fn install(ctx: &egui::Context) {
             style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, accent);
             style.visuals.widgets.active.bg_fill = selection;
             style.visuals.widgets.active.weak_bg_fill = selection;
-            style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, accent);
+            style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, ink);
             style.visuals.widgets.open.weak_bg_fill = selection;
+            style.visuals.widgets.noninteractive.fg_stroke.color = ink;
+            style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
+            style.visuals.striped = false;
         });
     }
 }
@@ -124,13 +149,121 @@ pub(super) fn card(ui: &egui::Ui) -> egui::Frame {
         .inner_margin(16)
 }
 
-pub(super) fn section(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        egui::RichText::new(text)
-            .size(11.0)
-            .strong()
-            .color(ui.visuals().weak_text_color()),
+/// Product headings use the embedded semibold face while default test contexts
+/// can still fall back to their standard Heading style.
+pub(super) fn title(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text)
+        .text_style(TextStyle::Heading)
+        .size(size)
+        .strong()
+}
+
+pub(super) fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let fill = if ui.visuals().dark_mode {
+        rgb(64, 101, 225)
+    } else {
+        rgb(45, 87, 214)
+    };
+    ui.add(
+        egui::Button::new(title(label, 13.0).color(Color32::WHITE))
+            .fill(fill)
+            .stroke(Stroke::NONE)
+            .corner_radius(8)
+            .min_size(egui::vec2(0.0, 36.0)),
+    )
+}
+
+pub(super) fn quiet_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(label)
+            .frame(false)
+            .min_size(egui::vec2(0.0, 32.0)),
+    )
+}
+
+pub(super) fn navigation_toggle(ui: &mut egui::Ui, collapsed: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+    let label = if collapsed {
+        "Expand navigation"
+    } else {
+        "Collapse navigation"
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if response.hovered() || response.has_focus() {
+        ui.painter()
+            .rect_filled(rect, 6.0, ui.visuals().faint_bg_color);
+    }
+    for y in [-5.0, 0.0, 5.0] {
+        ui.painter().line_segment(
+            [
+                rect.center() + egui::vec2(-7.0, y),
+                rect.center() + egui::vec2(7.0, y),
+            ],
+            Stroke::new(1.5, muted(ui)),
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0, accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+pub(super) fn tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let color = if selected {
+        ui.visuals().text_color()
+    } else {
+        muted(ui)
+    };
+    let mut font = TextStyle::Heading.resolve(ui.style());
+    font.size = 13.0;
+    let width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), color)
+        .size()
+        .x
+        + 28.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    if response.hovered() || response.has_focus() {
+        ui.painter()
+            .rect_filled(rect, 6.0, ui.visuals().faint_bg_color);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        color,
     );
+    if selected {
+        ui.painter().line_segment(
+            [
+                rect.left_bottom() + egui::vec2(12.0, -1.0),
+                rect.right_bottom() + egui::vec2(-12.0, -1.0),
+            ],
+            Stroke::new(2.0, accent(ui)),
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0, accent(ui)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+pub(super) fn section(ui: &mut egui::Ui, text: &str) {
+    ui.label(title(text, 10.5).color(ui.visuals().weak_text_color()));
 }
 
 pub(super) fn status_color(ui: &egui::Ui, state: Option<bool>) -> Color32 {
@@ -163,7 +296,7 @@ pub(super) fn badge(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Resp
 }
 
 pub(super) fn section_heading(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(title).size(17.0).strong()).wrap());
+    ui.add(egui::Label::new(self::title(title, 17.0)).wrap());
     if !subtitle.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(subtitle).color(muted(ui)).size(12.0)).wrap());
     }
@@ -181,7 +314,7 @@ pub(super) fn metric(ui: &mut egui::Ui, label: &str, value: &str, detail: &str, 
             )
             .on_hover_text(label);
         });
-        ui.add(egui::Label::new(egui::RichText::new(value).size(28.0).strong()).truncate())
+        ui.add(egui::Label::new(title(value, 27.0)).truncate())
             .on_hover_text(value);
         if !detail.is_empty() {
             ui.add(
@@ -195,7 +328,7 @@ pub(super) fn empty_state(ui: &mut egui::Ui, title: &str, detail: &str) {
     card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(title).size(17.0).strong());
+        ui.label(self::title(title, 17.0));
         ui.add(egui::Label::new(egui::RichText::new(detail).color(muted(ui))).wrap());
         ui.add_space(8.0);
     });
@@ -308,7 +441,7 @@ pub(super) fn nav_button(
     selected: bool,
     compact: bool,
 ) -> egui::Response {
-    let height = if compact { 52.0 } else { 40.0 };
+    let height = if compact { 50.0 } else { 44.0 };
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
@@ -360,7 +493,15 @@ pub(super) fn nav_button(
             egui::Align2::LEFT_CENTER
         },
         label,
-        FontId::proportional(if compact { 10.0 } else { 13.5 }),
+        {
+            let mut font = if selected {
+                TextStyle::Heading.resolve(ui.style())
+            } else {
+                TextStyle::Body.resolve(ui.style())
+            };
+            font.size = if compact { 10.0 } else { 13.0 };
+            font
+        },
         color,
     );
     response

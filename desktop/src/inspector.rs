@@ -527,24 +527,22 @@ fn projection(view: &str, record: &Value) -> RecordDetail {
 pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
     let detail = projection(view, record);
     ui.set_max_width(ui.available_width().min(1040.0));
-    crate::theme::card(ui).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
+    ui.horizontal_wrapped(|ui| {
         crate::theme::section(ui, &detail.kind);
-        ui.add(egui::Label::new(egui::RichText::new(&detail.title).size(22.0).strong()).wrap());
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let status_color = crate::theme::state_color(ui, &detail.status);
-            crate::theme::badge(ui, &detail.status, status_color);
-            if let Some(verification) = detail.verification {
-                let color = if verification == "Verified" {
-                    crate::theme::status_color(ui, Some(true))
-                } else {
-                    crate::theme::muted(ui)
-                };
-                crate::theme::badge(ui, verification, color);
-            }
-        });
+        let status_color = crate::theme::state_color(ui, &detail.status);
+        crate::theme::badge(ui, &detail.status, status_color);
+        if let Some(verification) = detail.verification {
+            let color = if verification == "Verified" {
+                crate::theme::status_color(ui, Some(true))
+            } else {
+                crate::theme::muted(ui)
+            };
+            crate::theme::badge(ui, verification, color);
+        }
     });
+    ui.add_space(3.0);
+    ui.add(egui::Label::new(crate::theme::title(&detail.title, 24.0)).wrap());
+    ui.add_space(8.0);
     let is_next_step = |section: &&DetailSection| {
         matches!(section.title, "Needs attention" | "Blockers" | "Next step")
             && !section.items.is_empty()
@@ -552,30 +550,48 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
     for section in detail.sections.iter().filter(is_next_step) {
         render_section(ui, section);
     }
-    let context: Vec<_> = detail
+    // The contract is actionable context: keep it ahead of repository paths
+    // and other metadata, especially inside a compact inspector window.
+    for section in detail
+        .sections
+        .iter()
+        .filter(|section| section.title == "Acceptance criteria")
+    {
+        render_section(ui, section);
+    }
+    let mut context: Vec<_> = detail
         .facts
         .iter()
         .filter(|(label, _)| !label.ends_with(" ID"))
         .collect();
+    context.sort_by_key(|(label, _)| match *label {
+        "Owner" | "Accountable role" => 0,
+        "Phase" | "Model" | "HTTP status" => 1,
+        "Duration (ms)" | "Duration (seconds)" | "Updated" => 2,
+        "Repository" | "Path" => 4,
+        _ => 3,
+    });
     let identifiers: Vec<_> = detail
         .facts
         .iter()
         .filter(|(label, _)| label.ends_with(" ID"))
         .collect();
     if !context.is_empty() {
-        ui.add_space(12.0);
+        ui.add_space(18.0);
         crate::theme::section(ui, "At a glance");
+        ui.add_space(4.0);
         render_facts(ui, "record_context", &context);
     }
     for section in detail
         .sections
         .iter()
-        .filter(|section| !is_next_step(section))
+        .filter(|section| !is_next_step(section) && section.title != "Acceptance criteria")
     {
         render_section(ui, section);
     }
     if !identifiers.is_empty() {
         ui.add_space(14.0);
+        ui.separator();
         egui::CollapsingHeader::new("Record identifiers")
             .id_salt("record_identifiers")
             .show(ui, |ui| render_facts(ui, "record_identity", &identifiers));
@@ -588,7 +604,7 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
                 "Credential-shaped values are redacted. Review the content before sharing it.",
             );
             let text = serde_json::to_string_pretty(&sanitized_record(record)).unwrap_or_default();
-            if ui.button("Copy redacted record").clicked() {
+            if crate::theme::quiet_button(ui, "Copy redacted record").clicked() {
                 ui.ctx().copy_text(text.clone());
             }
             let visible = bounded_text(&text, 64_000);
@@ -597,61 +613,88 @@ pub(super) fn render_record(ui: &mut egui::Ui, view: &str, record: &Value) {
 }
 
 fn render_facts(ui: &mut egui::Ui, id: &str, facts: &[&(&str, String)]) {
-    let columns = if ui.available_width() >= 750.0 {
+    let columns = if ui.available_width() >= 840.0 {
         3
-    } else if ui.available_width() >= 440.0 {
+    } else if ui.available_width() >= 460.0 {
         2
     } else {
         1
     };
     ui.push_id(id, |ui| {
-        for row in facts.chunks(columns) {
+        let compact: Vec<_> = facts
+            .iter()
+            .copied()
+            .filter(|(label, _)| !matches!(*label, "Repository" | "Path"))
+            .collect();
+        for row in compact.chunks(columns) {
             ui.columns(columns.min(row.len()), |columns| {
                 for (ui, (label, value)) in columns.iter_mut().zip(row.iter().copied()) {
-                    egui::Frame::new()
-                        .fill(ui.visuals().faint_bg_color)
-                        .corner_radius(8)
-                        .inner_margin(10)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.set_min_height(42.0);
-                            ui.small(*label);
-                            ui.add(egui::Label::new(egui::RichText::new(value).strong()).wrap());
-                        });
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(
+                            egui::RichText::new(*label)
+                                .size(12.0)
+                                .color(crate::theme::muted(ui)),
+                        );
+                        ui.add(egui::Label::new(crate::theme::title(value, 14.0)).wrap());
+                    });
                 }
             });
-            ui.add_space(7.0);
+            ui.add_space(10.0);
+        }
+        for (label, value) in facts
+            .iter()
+            .copied()
+            .filter(|(label, _)| matches!(*label, "Repository" | "Path"))
+        {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.label(
+                    egui::RichText::new(*label)
+                        .size(12.0)
+                        .color(crate::theme::muted(ui)),
+                );
+                ui.add(egui::Label::new(value).wrap());
+            });
+            ui.add_space(8.0);
         }
     });
 }
 
 fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
-    ui.add_space(10.0);
+    ui.add_space(14.0);
     let emphasis = match section.title {
-        "Needs attention" | "Blockers" => ui.visuals().warn_fg_color,
-        "Error" => ui.visuals().error_fg_color,
-        "Next step" => crate::theme::accent(ui),
-        _ => ui.visuals().window_stroke.color,
+        "Needs attention" | "Blockers" => Some(ui.visuals().warn_fg_color),
+        "Error" => Some(ui.visuals().error_fg_color),
+        "Next step" => Some(crate::theme::accent(ui)),
+        _ => None,
     };
-    crate::theme::card(ui).stroke(egui::Stroke::new(1.0, emphasis)).show(ui, |ui| {
+    let body = |ui: &mut egui::Ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.strong(section.title);
+            ui.label(crate::theme::title(section.title, 15.0));
             if section.is_list && section.total > 0 {
-                let color = crate::theme::muted(ui);
-                crate::theme::badge(ui, &section.total.to_string(), color);
+                ui.label(
+                    egui::RichText::new(format!("({})", section.total))
+                        .size(12.0)
+                        .color(crate::theme::muted(ui)),
+                );
             }
         });
+        ui.add_space(3.0);
         if section.items.is_empty() {
             ui.label(egui::RichText::new("None recorded").weak());
         }
         for (index, item) in section.items.iter().enumerate() {
             if section.is_list {
                 ui.horizontal_top(|ui| {
-                    ui.label(egui::RichText::new(format!("{:02}", index + 1)).small().weak());
+                    ui.label(
+                        egui::RichText::new(format!("{}.", index + 1))
+                            .color(crate::theme::muted(ui)),
+                    );
                     ui.add(egui::Label::new(item).wrap());
                 });
-                ui.add_space(3.0);
+                ui.add_space(4.0);
             } else {
                 ui.add(egui::Label::new(item).wrap());
             }
@@ -659,13 +702,63 @@ fn render_section(ui: &mut egui::Ui, section: &DetailSection) {
         if section.total > section.items.len() {
             ui.small(format!("Showing {} of {} entries. See the redacted technical record for the returned collection.", section.items.len(), section.total));
         }
-    });
+    };
+    if let Some(color) = emphasis {
+        let response = egui::Frame::new()
+            .fill(color.gamma_multiply(if ui.visuals().dark_mode { 0.09 } else { 0.05 }))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, body)
+            .response;
+        let accent = egui::Rect::from_min_max(
+            response.rect.min + egui::vec2(0.0, 9.0),
+            egui::pos2(response.rect.left() + 3.0, response.rect.bottom() - 9.0),
+        );
+        ui.painter().rect_filled(accent, 2.0, color);
+    } else {
+        body(ui);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inspector_keeps_next_steps_and_criteria_ahead_of_context_paths() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        crate::theme::install(&context);
+        let output = crate::run_ui_frame(&context, Default::default(), |ui| {
+            ui.set_width(620.0);
+            render_record(
+                ui,
+                "Tasks",
+                &json!({
+                    "title":"Review the current result", "status":"active", "owner":"Reviewer",
+                    "root":format!("/workspace/{}", "long-repository-path/".repeat(30)),
+                    "checkpoint":{"next_action":"Compare the output with the contract"},
+                    "contract":{"acceptance_criteria":["All returned records retain their exact identity"]}
+                }),
+            );
+        });
+        let update = output.platform_output.accesskit_update.unwrap();
+        let top = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    (node.label() == Some(label) || node.value() == Some(label))
+                        .then(|| node.bounds().map(|bounds| bounds.y0))
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing inspector content: {label}"))
+        };
+        assert!(top("Next step") < top("Acceptance criteria"));
+        assert!(top("Acceptance criteria") < top("At a glance"));
+        assert!(top("Owner") < top("Repository"));
+    }
 
     #[test]
     fn record_window_is_centered_and_remains_inside_a_smaller_viewport() {

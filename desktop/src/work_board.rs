@@ -54,7 +54,7 @@ fn state_color(ui: &egui::Ui, state: State) -> egui::Color32 {
         State::InProgress | State::Ready => theme::accent(ui),
         State::Blocked => ui.visuals().warn_fg_color,
         State::Completed => theme::status_color(ui, Some(true)),
-        State::SourceReady => egui::Color32::from_rgb(167, 139, 250),
+        State::SourceReady => theme::accent(ui),
         State::Cancelled | State::Other | State::Planned => theme::muted(ui),
     }
 }
@@ -115,6 +115,40 @@ impl State {
             Self::Completed => "Completed",
             Self::Cancelled => "Cancelled",
             Self::Other => "Other / unreported",
+        }
+    }
+
+    fn empty_message(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Planned => (
+                "Nothing queued",
+                "Tasks planned for later will appear here.",
+            ),
+            Self::Ready => ("Nothing waiting to start", "Ready tasks will appear here."),
+            Self::InProgress => (
+                "No work in progress",
+                "Tasks appear here when their reported state changes.",
+            ),
+            Self::Blocked => (
+                "No blockers reported",
+                "Tasks needing help will stand out here.",
+            ),
+            Self::SourceReady => (
+                "Nothing awaiting verification",
+                "Source-ready tasks will appear here.",
+            ),
+            Self::Completed => (
+                "No completed tasks yet",
+                "Finished work appears here, with verification shown separately.",
+            ),
+            Self::Cancelled => (
+                "No cancelled tasks",
+                "Cancelled work remains available for reference.",
+            ),
+            Self::Other => (
+                "No unreported states",
+                "Tasks with an unrecognized state will appear here.",
+            ),
         }
     }
 }
@@ -205,6 +239,7 @@ struct Board<'a> {
     cards: Vec<Card<'a>>,
 }
 
+#[derive(Clone)]
 struct Column {
     state: State,
     indices: Vec<usize>,
@@ -285,6 +320,267 @@ pub(super) struct BoardResponse {
     pub(super) query_changed: bool,
 }
 
+#[derive(Clone, Default)]
+struct LaneViewport {
+    first: usize,
+    filter: Filter,
+    query: String,
+    states: Vec<State>,
+}
+
+fn visible_lane_count(width: f32, total: usize) -> usize {
+    // Keep a useful reading width. Additional lanes have explicit navigation,
+    // instead of making the entire workspace wider than the window.
+    (((width + 16.0) / 292.0).floor() as usize)
+        .clamp(1, 3)
+        .min(total.max(1))
+}
+
+fn board_lanes(projection: &Projection, filter: Filter, query: &str) -> Vec<Column> {
+    let mut columns = projection.columns.clone();
+    if query.trim().is_empty() {
+        // Populated states come first so the initial viewport always contains
+        // real work. Quiet empty lanes still explain the workflow's next stages.
+        for state in [
+            State::Planned,
+            State::InProgress,
+            State::Blocked,
+            State::Completed,
+        ] {
+            if filter.includes(state) && !columns.iter().any(|column| column.state == state) {
+                columns.push(Column {
+                    state,
+                    indices: Vec::new(),
+                    loaded: 0,
+                });
+            }
+        }
+    }
+    columns
+}
+
+fn bounded_card_text(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: f32,
+    rows: usize,
+    color: egui::Color32,
+    heading: bool,
+) {
+    let mut font = if heading {
+        egui::TextStyle::Heading
+    } else {
+        egui::TextStyle::Body
+    }
+    .resolve(ui.style());
+    font.size = size;
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, ui.available_width());
+    job.wrap.max_rows = rows;
+    ui.add(egui::Label::new(job).wrap().selectable(false))
+        .on_hover_text(text);
+}
+
+fn render_card(
+    ui: &mut egui::Ui,
+    card: &Card<'_>,
+    compact: bool,
+    can_select: bool,
+    short: bool,
+) -> egui::Response {
+    ui.add_enabled_ui(can_select && card.original.is_object(), |ui| {
+        let background = ui.painter().add(egui::Shape::Noop);
+        let card_frame = egui::Frame::new()
+            .inner_margin(if short { 10 } else { 14 })
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = if short { 6.0 } else { 8.0 };
+                bounded_card_text(ui, card.title(), 15.0, 2, ui.visuals().text_color(), true);
+                if let Some(plan) = card.text("plan_title").or_else(|| card.text("plan_id")) {
+                    bounded_card_text(ui, plan, 11.5, 1, theme::muted(ui), false);
+                }
+                if card.state == State::Completed {
+                    let verification = card.original["verified"].as_bool();
+                    let label = match verification {
+                        Some(true) => "Verified complete",
+                        Some(false) => "Marked complete · unverified",
+                        None => "Verification not reported",
+                    };
+                    bounded_card_text(
+                        ui,
+                        label,
+                        12.0,
+                        2,
+                        theme::status_color(ui, verification),
+                        false,
+                    );
+                } else {
+                    let (label, field, missing) = if card.state == State::Blocked {
+                        ("Blocker", "blocker", "No blocker detail recorded")
+                    } else {
+                        ("Next", "next_action", "No next step recorded")
+                    };
+                    let text = card
+                        .text(field)
+                        .map(|text| format!("{label}: {text}"))
+                        .unwrap_or_else(|| missing.to_owned());
+                    let color = if card.state == State::Blocked {
+                        ui.visuals().warn_fg_color
+                    } else {
+                        theme::muted(ui)
+                    };
+                    bounded_card_text(ui, &text, 12.0, if compact { 2 } else { 3 }, color, false);
+                }
+                if let Some(owner) = card.text("accountable_role").filter(|_| !compact) {
+                    bounded_card_text(
+                        ui,
+                        &format!("Owner · {owner}"),
+                        11.5,
+                        1,
+                        theme::muted(ui),
+                        false,
+                    );
+                }
+            });
+        let response = ui.interact(
+            card_frame.response.rect,
+            ui.make_persistent_id("open_task"),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), false, card.title())
+        });
+        let active = response.hovered() || response.has_focus();
+        let fill = if active {
+            ui.visuals().widgets.hovered.bg_fill
+        } else {
+            ui.visuals().window_fill
+        };
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(response.rect, 10, fill),
+        );
+        ui.painter().rect_stroke(
+            response.rect,
+            10,
+            egui::Stroke::new(
+                1.0,
+                if active {
+                    theme::accent(ui)
+                } else {
+                    ui.visuals().window_stroke.color
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(card.tooltip())
+    })
+    .inner
+}
+
+fn render_lane(
+    ui: &mut egui::Ui,
+    column: &Column,
+    board: &Board<'_>,
+    compact: bool,
+    can_select: bool,
+    short: bool,
+) -> Option<Value> {
+    let mut selected = None;
+    ui.spacing_mut().item_spacing.y = if short {
+        5.0
+    } else {
+        board_density(compact).2 + 8.0
+    };
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), 3.5, state_color(ui, column.state));
+        ui.label(theme::title(column.state.label(), 14.0));
+        let shown = column.indices.len().min(MAX_SHOWN_PER_COLUMN);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                egui::RichText::new(if shown == column.loaded {
+                    shown.to_string()
+                } else {
+                    format!("{shown}/{}", column.loaded)
+                })
+                .size(12.0)
+                .color(theme::muted(ui)),
+            )
+            .on_hover_text("Shown / loaded in this state");
+        });
+    });
+    ui.separator();
+    if column.indices.is_empty() {
+        ui.add_space(20.0);
+        let (title, detail) = column.state.empty_message();
+        ui.label(theme::title(title, 13.0).color(theme::muted(ui)));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(detail)
+                    .size(12.0)
+                    .color(theme::muted(ui)),
+            )
+            .wrap(),
+        );
+        ui.add_space(40.0);
+    }
+    for index in column.indices.iter().take(MAX_SHOWN_PER_COLUMN) {
+        let card = &board.cards[*index];
+        if ui
+            .push_id(index, |ui| {
+                render_card(ui, card, compact, can_select, short)
+            })
+            .inner
+            .clicked()
+        {
+            selected = Some(card.original.clone());
+        }
+    }
+    selected
+}
+
+fn render_counts(ui: &mut egui::Ui, snapshot: &Value, projection: &Projection, short: bool) {
+    let label = if short {
+        format!("{}/{} loaded", projection.shown, projection.loaded)
+    } else {
+        projection.count_label()
+    };
+    ui.small(label).on_hover_text(format!(
+        "{}. Counts cover tasks already loaded for the selected plans. Search includes task and plan names, descriptions, blockers and next steps.",
+        projection.count_label(),
+    ));
+    if let Some((_, declared, verified)) = records::progress(snapshot) {
+        ui.small(if short {
+            format!("{declared} complete · {verified} verified")
+        } else {
+            format!("{declared} marked complete · {verified} verified")
+        }).on_hover_text("Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification.");
+    }
+}
+
+fn pager_button(ui: &mut egui::Ui, previous: bool, short: bool) -> egui::Response {
+    let label = if previous {
+        "Previous columns"
+    } else {
+        "Next columns"
+    };
+    if !short {
+        return theme::quiet_button(ui, label);
+    }
+    let response = ui.add(
+        egui::Button::new(if previous { "‹" } else { "›" })
+            .frame(false)
+            .min_size(egui::vec2(26.0, 26.0)),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), false, label)
+    });
+    response.on_hover_text(label)
+}
+
 /// Returns the unmodified observed card; the caller owns selection, repository
 /// scope, revision fences and detail-request dispatch.
 pub(super) fn render(
@@ -294,6 +590,29 @@ pub(super) fn render(
     query: &mut String,
     compact: &mut bool,
     can_select: bool,
+) -> Option<BoardResponse> {
+    let short = ui
+        .ctx()
+        .input(|input| input.content_rect().height() < 650.0);
+    ui.scope(|ui| {
+        if short {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+            ui.spacing_mut().button_padding.y = 3.0;
+            ui.spacing_mut().interact_size.y = 26.0;
+        }
+        render_contents(ui, snapshot, filter, query, compact, can_select, short)
+    })
+    .inner
+}
+
+fn render_contents(
+    ui: &mut egui::Ui,
+    snapshot: &Value,
+    filter: &mut Filter,
+    query: &mut String,
+    compact: &mut bool,
+    can_select: bool,
+    short: bool,
 ) -> Option<BoardResponse> {
     let board = Board::new(snapshot)?;
     let mut response = BoardResponse {
@@ -308,8 +627,12 @@ pub(super) fn render(
                 Filter::Blocked,
                 Filter::Completed,
             ] {
-                ui.selectable_value(filter, choice, choice.label())
-                    .on_hover_text(choice.explanation());
+                if theme::tab(ui, choice.label(), *filter == choice)
+                    .on_hover_text(choice.explanation())
+                    .clicked()
+                {
+                    *filter = choice;
+                }
             }
             ui.checkbox(compact, "Compact cards");
             if (*filter != Filter::All || !query.trim().is_empty())
@@ -322,15 +645,10 @@ pub(super) fn render(
         });
     });
     let projection = board.project(*filter, query);
-    ui.horizontal_wrapped(|ui| {
-        ui.small(projection.count_label()).on_hover_text(
-            "Counts cover tasks already loaded for the selected plans. Search includes task and plan names, descriptions, blockers and next steps.",
-        );
-        if let Some((_, declared, verified)) = records::progress(snapshot) {
-            ui.small(format!("{declared} marked complete · {verified} verified"))
-                .on_hover_text("Completion counts cover the loaded board before local filtering. A completed plan status is separate from reported verification.");
-        }
-    });
+    let counts_rendered = !short || projection.matching == 0;
+    if counts_rendered {
+        ui.horizontal_wrapped(|ui| render_counts(ui, snapshot, &projection, short));
+    }
     if projection.shown < projection.matching {
         ui.small(format!(
             "{} tasks match; showing at most {MAX_SHOWN_PER_COLUMN} per column. Narrow the search to find another task.",
@@ -338,7 +656,7 @@ pub(super) fn render(
         ));
     }
     // A distribution of observed states, not a claim of verified completion.
-    if projection.loaded > 0 {
+    if projection.loaded > 0 && !short {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::hover());
         let mut x = rect.left();
@@ -366,166 +684,102 @@ pub(super) fn render(
         ui.add_space(10.0);
     }
     if projection.matching == 0 {
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         if projection.loaded == 0 {
             theme::empty_state(
                 ui,
                 "No tasks loaded in this board.",
                 "Create a task or adjust the plan filters above.",
             );
-        } else {
+        } else if !query.trim().is_empty() {
             theme::empty_state(
                 ui,
                 "No tasks match these filters.",
                 "Try another task or plan name, or clear these filters.",
             );
             ui.push_id("work_board_empty", |ui| {
-                if ui.button("Clear filters").clicked() {
+                if theme::quiet_button(ui, "Clear filters").clicked() {
                     *filter = Filter::All;
                     response.query_changed = !query.is_empty();
                     query.clear();
                 }
             });
+            return Some(response);
         }
+    }
+    let lanes = board_lanes(&projection, *filter, query);
+    if lanes.is_empty() {
         return Some(response);
     }
-    let (base_width, minimum_title_chars, item_spacing) = board_density(*compact);
-    let visible_columns = projection.columns.len().clamp(1, 3) as f32;
-    let gaps = (visible_columns - 1.0) * ui.spacing().item_spacing.x;
-    let column_width =
-        ((ui.available_width() - gaps) / visible_columns - 22.0).max(base_width + 16.0);
-    let title_chars = ((column_width / 6.0) as usize * if *compact { 1 } else { 2 })
-        .clamp(minimum_title_chars, 220);
-    egui::ScrollArea::both().id_salt("kanban").show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            for column in projection.columns {
-                ui.push_id(column.state, |ui| {
-                    egui::Frame::new()
-                        .fill(ui.visuals().faint_bg_color)
-                        .corner_radius(12)
-                        .inner_margin(10)
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(column_width);
-                                ui.set_min_height(220.0);
-                                ui.spacing_mut().item_spacing.y = item_spacing.max(8.0);
-                                let shown = column.indices.len().min(MAX_SHOWN_PER_COLUMN);
-                                ui.horizontal(|ui| {
-                                    theme::badge(
-                                        ui,
-                                        column.state.label(),
-                                        state_color(ui, column.state),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.small(format!("{shown}/{}", column.loaded))
-                                                .on_hover_text("Shown / loaded in this state");
-                                        },
-                                    );
-                                });
-                                ui.add_space(4.0);
-                                for index in column.indices.into_iter().take(MAX_SHOWN_PER_COLUMN) {
-                                    let card = &board.cards[index];
-                                    ui.push_id(index, |ui| {
-                                        theme::card(ui).inner_margin(12).show(ui, |ui| {
-                                            ui.set_width((column_width - 24.0).max(100.0));
-                                            if ui
-                                                .add_enabled_ui(
-                                                    can_select && card.original.is_object(),
-                                                    |ui| {
-                                                        ui.add_sized(
-                                                            [
-                                                                ui.available_width(),
-                                                                if *compact { 32.0 } else { 44.0 },
-                                                            ],
-                                                            egui::Button::new(
-                                                                egui::RichText::new(shorten(
-                                                                    card.title(),
-                                                                    title_chars,
-                                                                ))
-                                                                .size(14.0)
-                                                                .strong(),
-                                                            )
-                                                            .frame(false)
-                                                            .wrap(),
-                                                        )
-                                                    },
-                                                )
-                                                .inner
-                                                .on_hover_text(card.tooltip())
-                                                .clicked()
-                                            {
-                                                response.selected = Some(card.original.clone());
-                                            }
-                                            if let Some(plan) = card
-                                                .text("plan_title")
-                                                .or_else(|| card.text("plan_id"))
-                                            {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(plan).small().weak(),
-                                                    )
-                                                    .truncate(),
-                                                )
-                                                .on_hover_text(plan);
-                                            }
-                                            if card.state == State::Completed {
-                                                let verification =
-                                                    card.original["verified"].as_bool();
-                                                theme::badge(
-                                                    ui,
-                                                    match verification {
-                                                        Some(true) => "Verified complete",
-                                                        Some(false) => {
-                                                            "Marked complete · unverified"
-                                                        }
-                                                        None => "Verification not reported",
-                                                    },
-                                                    theme::status_color(ui, verification),
-                                                );
-                                            } else {
-                                                let (label, field) = if card.state == State::Blocked
-                                                {
-                                                    ("Blocker", "blocker")
-                                                } else {
-                                                    ("Next", "next_action")
-                                                };
-                                                if let Some(text) = card.text(field) {
-                                                    let label = egui::Label::new(
-                                                        egui::RichText::new(format!(
-                                                            "{label}: {}",
-                                                            if *compact {
-                                                                text.to_owned()
-                                                            } else {
-                                                                shorten(text, 180)
-                                                            }
-                                                        ))
-                                                        .small(),
-                                                    );
-                                                    ui.add(if *compact {
-                                                        label.truncate()
-                                                    } else {
-                                                        label.wrap()
-                                                    })
-                                                    .on_hover_text(text);
-                                                }
-                                            }
-                                            if !*compact {
-                                                if let Some(owner) = card.text("accountable_role") {
-                                                    ui.add_space(4.0);
-                                                    ui.small(format!("Owner · {owner}"));
-                                                }
-                                            }
-                                        });
-                                    });
-                                }
-                            })
-                        });
-                });
+    let visible = visible_lane_count((ui.available_width() - 16.0).max(1.0), lanes.len());
+    let viewport_id = ui.make_persistent_id("work_board_lane_viewport");
+    let mut viewport = ui
+        .data_mut(|data| data.get_temp::<LaneViewport>(viewport_id))
+        .unwrap_or_default();
+    let states: Vec<_> = lanes.iter().map(|column| column.state).collect();
+    if viewport.filter != *filter || viewport.query != *query || viewport.states != states {
+        viewport = LaneViewport {
+            first: 0,
+            filter: *filter,
+            query: query.clone(),
+            states,
+        };
+    }
+    let last = lanes.len().saturating_sub(visible);
+    viewport.first = viewport.first.min(last);
+    if lanes.len() > visible || !counts_rendered {
+        ui.horizontal_wrapped(|ui| {
+            if !counts_rendered {
+                render_counts(ui, snapshot, &projection, short);
+            }
+            if lanes.len() <= visible {
+                return;
+            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "Columns {}–{} of {}",
+                    viewport.first + 1,
+                    (viewport.first + visible).min(lanes.len()),
+                    lanes.len()
+                ))
+                .size(12.0)
+                .color(theme::muted(ui)),
+            );
+            if ui
+                .add_enabled_ui(viewport.first > 0, |ui| pager_button(ui, true, short))
+                .inner
+                .clicked()
+            {
+                viewport.first = viewport.first.saturating_sub(visible);
+            }
+            if ui
+                .add_enabled_ui(viewport.first < last, |ui| pager_button(ui, false, short))
+                .inner
+                .clicked()
+            {
+                viewport.first = (viewport.first + visible).min(last);
             }
         });
-    });
+        ui.add_space(if short { 2.0 } else { 6.0 });
+    }
+    ui.data_mut(|data| data.insert_temp(viewport_id, viewport.clone()));
+    egui::ScrollArea::vertical()
+        .id_salt(("kanban", viewport.first))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            ui.columns(visible, |columns| {
+                for (ui, column) in columns.iter_mut().zip(lanes.iter().skip(viewport.first)) {
+                    ui.push_id(column.state, |ui| {
+                        if let Some(selected) =
+                            render_lane(ui, column, &board, *compact, can_select, short)
+                        {
+                            response.selected = Some(selected);
+                        }
+                    });
+                }
+            });
+        });
     Some(response)
 }
 
@@ -533,6 +787,270 @@ pub(super) fn render(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compact_full_window_shows_the_first_task_next_step_inside_its_actual_clip() {
+        let mut app = crate::Desktop::new();
+        app.auto_probe = false;
+        app.install.root = "/nonexistent-board-layout-test-installation".into();
+        app.repo = "/repo".into();
+        (app.page, app.view) = crate::view_destination("Plan board").unwrap();
+        app.snapshot_view = "Plan board".into();
+        let title = "Review the project workspace and keep the next action easy to find";
+        let next = "Check the rendered UI and verify that the key actions are visible";
+        app.snapshot = Some(json!({"success": true, "columns": {
+            "planned": [{"title": title, "plan_title": "Desktop release", "next_action": next}],
+            "in_progress": [{"title": "Polish the task editor", "next_action": "Review the draft workflow"}],
+            "blocked": [{"title": "Resolve remaining evidence", "blocker": "Verification receipt missing"}]
+        }}));
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut crate::Desktop| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let _ = frame(&mut app);
+        let output = frame(&mut app);
+        let update = output.platform_output.accesskit_update.as_ref().unwrap();
+        for label in [
+            title,
+            "All",
+            "Open",
+            "Blocked",
+            "Completed",
+            "Next columns",
+            "Previous columns",
+        ] {
+            let bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            assert!(
+                bounds.x1 <= 800.0 && bounds.y1 <= 444.0,
+                "The first card and all board controls must fit at 800×500: {label} {bounds:?}"
+            );
+        }
+        let text = format!("Next: {next}");
+        let next_bounds = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.value().or_else(|| node.label()) == Some(text.as_str()))
+            .and_then(|(_, node)| node.bounds())
+            .expect("Next step is accessible in the first viewport");
+        assert!(
+            next_bounds.y1 <= 444.0,
+            "Next step needs useful space below the board chrome: {next_bounds:?}"
+        );
+        let painted = output
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                if let egui::Shape::Text(shape) = &clipped.shape {
+                    if shape.galley.job.text == text {
+                        return Some((
+                            clipped.clip_rect,
+                            shape.galley.rect.translate(shape.pos.to_vec2()),
+                        ));
+                    }
+                }
+                None
+            })
+            .expect("Next step must be painted, not merely present in the accessibility tree");
+        assert!(
+            painted.0.contains_rect(painted.1),
+            "Next step must be fully inside the visible clip: {painted:?}"
+        );
+    }
+
+    #[test]
+    fn responsive_lane_navigation_keeps_cards_in_bounds_and_search_returns_to_its_match() {
+        let titles = [
+            "Task planned",
+            "Task ready",
+            "Task active",
+            "Task blocked",
+            "Task complete",
+        ];
+        let snapshot = json!({"columns": {
+            "planned": [{"title": titles[0]}],
+            "ready": [{"title": titles[1]}],
+            "in_progress": [{"title": titles[2]}],
+            "blocked": [{"title": titles[3]}],
+            "completed": [{"title": titles[4], "verified": false}]
+        }});
+        for (width, expected_visible) in [(420.0, 1), (680.0, 2), (1040.0, 3)] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let mut compact = true;
+            let mut filter = Filter::All;
+            let mut query = String::new();
+            let mut frame = |filter: &mut Filter, query: &mut String, events| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width + 40.0, 700.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(width);
+                        assert!(render(ui, &snapshot, filter, query, &mut compact, true)
+                            .unwrap()
+                            .selected
+                            .is_none());
+                    },
+                )
+            };
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..6 {
+                let _ = frame(&mut filter, &mut query, vec![]);
+                let output = frame(&mut filter, &mut query, vec![]);
+                let update = output.platform_output.accesskit_update.unwrap();
+                let cards: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label().is_some_and(|label| titles.contains(&label))
+                    })
+                    .collect();
+                assert_eq!(
+                    cards.len(),
+                    expected_visible,
+                    "Wrong lane count at width {width}"
+                );
+                for (_, node) in cards {
+                    let bounds = node.bounds().unwrap();
+                    assert!(
+                        bounds.x0 >= 0.0 && bounds.x1 <= f64::from(width) + 0.5,
+                        "Card overflows its viewport at width {width}: {bounds:?}"
+                    );
+                    seen.insert(node.label().unwrap().to_owned());
+                }
+                let next = update
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some("Next columns")
+                    })
+                    .map(|(_, node)| node)
+                    .unwrap();
+                if next.is_disabled() {
+                    break;
+                }
+                let bounds = next.bounds().unwrap();
+                let pos = egui::pos2(
+                    ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                    ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                );
+                for pressed in [true, false] {
+                    let _ = frame(
+                        &mut filter,
+                        &mut query,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            }
+            assert_eq!(
+                seen.len(),
+                titles.len(),
+                "Every state remains reachable at width {width}"
+            );
+            query = titles[0].into();
+            let output = frame(&mut filter, &mut query, vec![]);
+            let update = output.platform_output.accesskit_update.unwrap();
+            assert!(update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some(titles[0])));
+            assert!(!update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Next columns")));
+        }
+    }
+
+    #[test]
+    fn card_titles_wrap_to_two_lines_and_empty_states_explain_the_lane() {
+        let title = "A task title with enough useful words to need two readable lines in a narrow board column";
+        let snapshot = json!({"columns": {"planned": [{"title": title,
+            "next_action": "Review the evidence and confirm the current project state before continuing"}]}});
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut filter = Filter::All;
+        let mut query = String::new();
+        let mut compact = true;
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(1000.0);
+                render(ui, &snapshot, &mut filter, &mut query, &mut compact, true);
+            },
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let title_bounds = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() != egui::accesskit::Role::Button
+                    && node.value().or_else(|| node.label()) == Some(title)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap();
+        assert!(
+            title_bounds.y1 - title_bounds.y0 > 25.0,
+            "Title should use a second line: {title_bounds:?}"
+        );
+        assert!(
+            title_bounds.y1 - title_bounds.y0 < 50.0,
+            "Title should remain bounded to two lines: {title_bounds:?}"
+        );
+        for expected in ["No work in progress", "No blockers reported"] {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.value().or_else(|| node.label()) == Some(expected)),
+                "Missing useful empty lane: {expected}"
+            );
+        }
+    }
 
     #[test]
     fn populated_columns_use_the_workspace_and_compact_cards_keep_next_steps() {
@@ -672,68 +1190,104 @@ mod tests {
 
     #[test]
     fn empty_result_clear_action_restores_the_loaded_board() {
-        let snapshot = json!({"columns":{"planned":[{"title":"Available task"}]}});
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut filter = Filter::Blocked;
-        let mut query = "no matching words".to_owned();
-        let mut compact = true;
-        let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
-            render(ui, &snapshot, &mut filter, &mut query, &mut compact, false);
-        });
-        let tree = output.platform_output.accesskit_update.unwrap();
-        assert!(tree
-            .nodes
-            .iter()
-            .any(|(_, node)| node.value() == Some("No tasks match these filters.")));
-        let bounds = tree
-            .nodes
-            .iter()
-            .find_map(|(_, node)| {
-                (node.role() == egui::accesskit::Role::Button
-                    && node.label() == Some("Clear filters"))
-                .then(|| node.bounds().unwrap())
-            })
-            .unwrap();
-        let pos = egui::pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        );
-        let input = egui::RawInput {
-            events: vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
+        for (height, expected_count) in [
+            (500.0, "1/1 loaded"),
+            (700.0, "Showing 1 of 1 loaded tasks"),
+        ] {
+            let snapshot = json!({"columns":{"planned":[{"title":"Available task"}]}});
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut filter = Filter::Blocked;
+            let mut query = "no matching words".to_owned();
+            let mut compact = true;
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, height),
+                    )),
+                    ..Default::default()
                 },
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
+                |ui| {
+                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, false);
                 },
-            ],
-            ..Default::default()
-        };
-        let mut cleared = false;
-        let output = crate::run_ui_frame(&ctx, input, |ui| {
-            let response =
-                render(ui, &snapshot, &mut filter, &mut query, &mut compact, false).unwrap();
-            cleared = response.query_changed;
-            assert!(response.selected.is_none());
-        });
-        assert!(cleared);
-        assert!(query.is_empty());
-        assert_eq!(filter, Filter::All);
-        assert!(output
-            .platform_output
-            .accesskit_update
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.value() == Some("Showing 1 of 1 loaded tasks")));
+            );
+            let tree = output.platform_output.accesskit_update.unwrap();
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some("No tasks match these filters.")));
+            let bounds = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some("Clear filters")
+                })
+                .map(|(_, node)| node.bounds().unwrap())
+                .max_by(|left, right| left.y0.total_cmp(&right.y0))
+                .unwrap();
+            let pos = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, height),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut cleared = false;
+            let _ = crate::run_ui_frame(&ctx, input, |ui| {
+                let response =
+                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, false).unwrap();
+                cleared = response.query_changed;
+                assert!(response.selected.is_none());
+            });
+            assert!(cleared);
+            assert!(query.is_empty());
+            assert_eq!(filter, Filter::All);
+            // The empty-state action changes the filter after this frame's
+            // projection was drawn. Verify the next rendered result, not an
+            // incidental ordering of the two Clear filters accessibility nodes.
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, height),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    render(ui, &snapshot, &mut filter, &mut query, &mut compact, false);
+                },
+            );
+            assert!(output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some(expected_count)));
+        }
     }
 
     #[test]
@@ -766,10 +1320,7 @@ mod tests {
                     .then(|| node.bounds().unwrap())
                 })
                 .unwrap();
-            let pos = egui::pos2(
-                ((bounds.x0 + bounds.x1) / 2.0) as f32,
-                ((bounds.y0 + bounds.y1) / 2.0) as f32,
-            );
+            let pos = egui::pos2((bounds.x1 - 8.0) as f32, (bounds.y1 - 8.0) as f32);
             let mut selected = None;
             let input = egui::RawInput {
                 events: vec![

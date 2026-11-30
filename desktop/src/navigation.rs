@@ -124,6 +124,9 @@ pub(super) fn board_density(compact: bool) -> (f32, usize, f32) {
 pub(super) fn view_label(view: &str) -> &str {
     match view {
         "Requests" => "Request history",
+        "Trace index" => "Request traces",
+        "Telemetry report" => "Token usage",
+        "Runtime health" => "Health overview",
         "Agent event stream" => "Agent events",
         "Models & search" => "Models overview",
         "Model configuration" => "Routing & configuration",
@@ -198,6 +201,15 @@ pub(super) fn view_description(view: &str) -> &'static str {
         "Settings" => "Make this workspace comfortable and configure the Hub.",
         "Updates" => "Review and install a verified desktop release.",
         "Vision review" => "Choose an image and ask a local model to review it.",
+        "Hardware" => "Your machine's capacity and available accelerator telemetry.",
+        "GPU" => "Accelerator memory, utilization and current reservations.",
+        "Model statistics" => "See which models handle requests and how they perform.",
+        "Telemetry report" => "Compare recorded token usage and local processing savings.",
+        "Active requests" => "Requests being handled by the Hub right now.",
+        "Scheduler queue" => "Work waiting for an available execution slot.",
+        "Scheduler running" => "Work currently assigned to execution slots.",
+        "Async jobs" => "Follow background jobs and open their results.",
+        "Work orders" => "Review delegated work, progress and returned results.",
         "Benchmark" => "Measure model performance with an explicit evaluation run.",
         "Project and diagnostics archives" => {
             "Export a portable archive or review an archive before restoring it."

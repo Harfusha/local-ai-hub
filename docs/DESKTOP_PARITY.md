@@ -5,9 +5,80 @@ requested feature/verification matrix, not a second project plan. The authoritat
 work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
 maintained through the Local AI Hub planner API.
 
+## Product polish follow-up — 2026-11-30
+
+The follow-up replaces the two navigation rails with one 204 px sidebar
+(76 px compact), primary-view tabs and a grouped **More views** menu. Explicit
+expansion works in narrow windows. Embedded Open Sans regular and semibold,
+neutral headings, blue action accents and quieter cards provide a consistent
+hierarchy. Home presents a contextual primary action, project tools beside
+**At a glance**, and detailed summaries through **Performance & health**.
+
+The Plan board uses flat lanes, whole-card selection and explicit paging through
+one, two or three visible columns. Task editing separates outcome, acceptance
+criteria and optional context. Record inspectors prioritize next steps and
+criteria before metadata. Hardware leads with detected capacity and devices in
+one dedicated summary; complete bounded descriptions remain available through
+reported details and technical data. Charts retain unknown, stale, signed and
+missing-sample semantics, and route groups retain their full identities.
+
+### Follow-up verification
+
+| Check | Confirmed result |
+| --- | --- |
+| Complete Rust desktop suite | **347 passed** |
+| Rust format check | Passed |
+| All-target Clippy with `-D warnings` | Passed |
+| Desktop debug and release builds | Both passed |
+| `tests/test_desktop_release.py` | **15 passed** |
+| Working-checkout release check | Passed |
+| Packaged dependency notices | Full Open Sans attribution included |
+
+### Follow-up Linux native review
+
+The native release was exercised with an isolated Hub and sample repository at
+1200 × 760 and 800 × 500; the Home capture also uses 1200 × 800. Exact project selection, Ctrl+K navigation, whole-card
+selection and the centered inspector were observed. New task → Back to results
+→ Resume retained the exact goal text. Explicit sidebar expansion worked at
+800 px, light appearance was applied, and closing with a draft exposed the
+protection dialog before the disposable fixture was closed.
+
+The review caught and corrected the summary-only period selector disappearing,
+the Home period label wrapping in a narrow header, duplicate Models headings,
+and compact board chrome leaving too little room for next steps. The new
+summary-view regression verifies a labelled period selector with and without
+loaded data. The compact board regression renders the whole 800 × 500 window
+with the installed fonts and verifies that the first next step is actually
+painted inside its clip, in addition to accessible controls and bounds.
+
+The final release pass rechecked Home, the compact Models header, all compact
+board columns and the visible Token usage period selector without an inventory
+filter. At 800 × 500, the first two task titles and next steps were fully visible
+without scrolling; paging exposed the blocked card and the empty completed lane.
+
+| Screenshot | Observed evidence |
+| --- | --- |
+| [Home](images/native-ui-polish/home.png) | Contextual project action, four tools and compact health at 1200 × 800 |
+| [Plan board](images/native-ui-polish/plan-board.png) | Three flat lanes with next steps and an explicit blocker |
+| [Compact board](images/native-ui-polish/compact-plan-board.png) | Full first-row cards and next steps at 800 × 500 |
+| [Task detail](images/native-ui-polish/task-detail.png) | Centered detail with next action and acceptance criteria |
+| [Compact task draft](images/native-ui-polish/compact-task-draft.png) | Exact draft retained through Back and Resume at 800 × 500 |
+| [Hardware](images/native-ui-polish/hardware.png) | Detected capacity, devices and distinct unavailable live measurements |
+| [Light hardware](images/native-ui-polish/hardware-light.png) | Same hardware hierarchy in light appearance |
+| [Models](images/native-ui-polish/models.png) | Compact primary action/status and visible navigation groups |
+
+The fixture disables model startup. This review establishes the recorded native
+UI interactions, not model inference, GPU execution or platform performance.
+The earlier UI-overhaul receipts and screenshots below remain historical
+evidence for their stated candidate.
+
+The PR remains a draft. Complete current integration, cross-platform runtime,
+physical screen-reader acceptance, installed-service/GPU/performance evidence
+and signed/notarized release installation retain their existing gates.
+
 ## Modern native UI overhaul — 2026-11-30
 
-The current PR #10 candidate on `feat/native-desktop-hub` uses a shared visual
+This earlier PR #10 candidate on `feat/native-desktop-hub` uses a shared visual
 system with grouped navigation, vector icons, semantic status badges, responsive
 cards and explicit workspace/results areas. Primary analytics, record details
 and Knowledge workflows are visible without opening nested disclosure sections.
@@ -33,7 +104,7 @@ batch/projection actions reachable while preserving inputs. The existing
 operator actions, scoped navigation, draft protection and backend contracts
 remain the basis of these workflows.
 
-### Current candidate verification
+### Earlier overhaul candidate verification
 
 | Check | Confirmed result |
 | --- | --- |
@@ -50,7 +121,7 @@ Windows Start Menu case. The complete Rust result includes the focused route
 grouping, stale aggregates, compact layouts, inspector bounds and protected
 navigation regressions.
 
-### Actual Linux native acceptance
+### Earlier overhaul Linux native acceptance
 
 The final release binary was exercised in the actual native window at both
 sizes. Models → Hardware navigation exposed the hardware view; the project
