@@ -71,22 +71,26 @@ def test_orchestrator_skill_uses_live_mcp_schema_as_capability_authority():
     source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
     if not source.is_file():
         source = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    skill = source.read_text(encoding="utf-8")
+    plugin_skill = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
+    skills = {path.read_text(encoding="utf-8") for path in (source, plugin_skill)}
 
-    assert "The connected MCP server's current `tools/list` schema is authoritative" in skill
-    assert "This bundled action list and `references/tools.md` are snapshots only" in skill
+    for skill in skills:
+        assert "The connected MCP server's current `tools/list` schema is authoritative" in skill
+        assert "This bundled action list and `references/tools.md` are snapshots only" in skill
 
 
 def test_orchestrator_skill_teaches_active_laya_context_source_flow():
     source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
     if not source.is_file():
         source = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    skill = source.read_text(encoding="utf-8")
+    plugin_skill = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
+    skills = {path.read_text(encoding="utf-8") for path in (source, plugin_skill)}
 
-    assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
-    assert "evaluate_context_source" in skill
-    assert "task-scoped `source_record_ids`" in skill
-    assert "Laya does not fetch evidence or grant permissions" in skill
+    for skill in skills:
+        assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
+        assert "evaluate_context_source" in skill
+        assert "task-scoped `source_record_ids`" in skill
+        assert "Laya does not fetch evidence or grant permissions" in skill
 
 
 def test_portable_provider_launchers_stay_identical():
