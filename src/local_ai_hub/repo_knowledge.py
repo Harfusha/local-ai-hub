@@ -38,6 +38,32 @@ _KINDS = {
 }
 
 
+def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
+    if not (root / ".git").exists():
+        return None
+    base = ["git", "-C", str(root)]
+    try:
+        identity = subprocess.run(
+            [*base, "rev-parse", "--show-toplevel", "--git-common-dir"],
+            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
+        )
+        branch = subprocess.run(
+            [*base, "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
+        )
+        head = subprocess.run(
+            [*base, "rev-parse", "--verify", "HEAD"],
+            capture_output=True, text=True, timeout=2.0, env=clean_git_env(), **hidden_run_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RepoPlanValidationError("Cannot verify repository checkout generation") from exc
+    if identity.returncode != 0 or branch.returncode not in {0, 1}:
+        raise RepoPlanValidationError("Cannot verify repository checkout generation")
+    top, common = identity.stdout.splitlines()[:2]
+    revision = head.stdout.strip() if head.returncode == 0 else "unborn"
+    return top, common, revision, branch.stdout.strip()
+
+
 def _invalid() -> RepoPlanValidationError:
     return RepoPlanValidationError("Invalid or unsupported repository knowledge record")
 
@@ -76,6 +102,8 @@ def _path_for(kind: Any, record_id: Any) -> str:
         return f".local-ai-hub/agent-os/memory/{record_id}.json"
     if kind == "incident":
         return f".local-ai-hub/agent-os/incidents/{record_id}.json"
+    if kind == "question":
+        return f".local-ai-hub/agent-os/questions/{record_id}.json"
     if kind not in _KINDS:
         raise _invalid()
     return f"{_DIR}/{_KINDS[kind]}/{record_id}.json"
@@ -119,6 +147,11 @@ def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
         from .repo_project_incidents import validate_project_incident_payload
 
         validate_project_incident_payload(record)
+        return record
+    if record["kind"] == "question":
+        from .repo_project_questions import validate_project_question_payload
+
+        validate_project_question_payload(record)
         return record
     payload = record["payload"]
     provenance = record["provenance"]
@@ -172,9 +205,16 @@ def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
     if not isinstance(provenance, dict) or set(provenance) - {"origin_kind", "review_ref", "generator", "generated_digest"}:
         raise _invalid()
     if "generator" in provenance or "generated_digest" in provenance:
+        generated_observation = (
+            record["kind"] == "observation" and payload["layer"] == "interpretation"
+            and provenance.get("generator") == "preprocess-card-v1"
+        )
+        generated_process = (
+            record["kind"] == "process" and payload["layer"] == "interpretation"
+            and provenance.get("generator") == "preprocess-process-v1"
+        )
         if (
-            record["kind"] != "observation" or payload["layer"] != "interpretation"
-            or provenance.get("generator") != "preprocess-card-v1"
+            not (generated_observation or generated_process)
             or not isinstance(provenance.get("generated_digest"), str)
             or re.fullmatch(r"[0-9a-f]{64}", provenance["generated_digest"]) is None
         ):
@@ -234,6 +274,7 @@ class RepoKnowledgeStore:
         if settings.knowledge_dir != _DIR or settings.intents_dir != ".local-ai-hub/local/intents":
             raise RepoPlanValidationError("Custom knowledge workspace is not yet supported")
         self.storage = RepoPlanStorage(self.root, intents_dir=settings.intents_dir)
+        self._checkout_identity = _git_checkout_generation(self.root)
 
     def _read(self, rel: str) -> tuple[dict[str, Any], str]:
         raw, revision = self._read_raw(rel)
@@ -262,6 +303,8 @@ class RepoKnowledgeStore:
 
     def _require_local_journal_ignored(self) -> None:
         """A tracked or unignored transaction journal must never receive record contents."""
+        if _git_checkout_generation(self.root) != self._checkout_identity:
+            raise RepoPlanConflictError("Git checkout changed since repository knowledge store was opened")
         if not (self.root / ".git").exists():
             return
         try:
@@ -287,11 +330,18 @@ class RepoKnowledgeStore:
     ) -> dict[str, Any]:
         """Explicit initial identity creation; never adopt or overwrite an identity."""
         self._require_local_journal_ignored()
+        from .project_identity import persist_git_project_id, read_git_project_id
+
+        existing_id = read_git_project_id(self.root)
+        if existing_id is not None and existing_id != project_id:
+            raise RepoPlanValidationError("Git project identity conflicts with requested project_id")
         data = _encode({"schema_version": 1, "project_id": project_id, "mode": mode})
-        return self.storage.save_knowledge_file(
+        saved = self.storage.save_knowledge_file(
             _MANIFEST, data, expected_revision="", owner=owner,
             idempotency_key=idempotency_key, lease_check_fn=authorize_write,
         )
+        persist_git_project_id(self.root, project_id)
+        return saved
 
     def read_epoch(self) -> str:
         return self.storage.knowledge_read_epoch()
@@ -442,7 +492,7 @@ def detect_declared_claim_conflicts(catalog: Mapping[str, Any]) -> list[dict[str
                     catalog["project_id"], claim, i_record["kind"], i_record["id"],
                     o_record["kind"], o_record["id"]
                 ])[:24]
-                subject_digest = _digest_value([intended["revision"], observed["revision"]])
+                subject_digest = _digest_value([intended["record"], observed["record"]])
                 review = reviews.get(finding_id)
                 disposition = "unreviewed"
                 review_note = ""

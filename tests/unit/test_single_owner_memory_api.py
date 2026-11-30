@@ -13,6 +13,41 @@ def store(tmp_path):
     return MemoryStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
 
 
+@pytest.mark.parametrize("kind", ["fact", "decision", "convention", "gotcha", "playbook"])
+@pytest.mark.parametrize(
+    "scope,identity",
+    [
+        (AgentScope.REPOSITORY, {"scope_id": "repo-id", "repository_id": "repo-id"}),
+        (AgentScope.TASK, {"scope_id": "task-id", "task_id": "task-id", "repository_id": "repo-id"}),
+        (AgentScope.BRANCH, {"scope_id": "main", "branch": "main", "repository_id": "repo-id"}),
+    ],
+)
+def test_missing_canonical_project_memory_never_falls_back_to_sqlite(store, tmp_path, kind, scope, identity):
+    root = tmp_path / "repository"
+    root.mkdir()
+    record = MemoryRecord.create(
+        kind=MemoryKind(kind),
+        scope=scope,
+        scope_id=identity["scope_id"],
+        key="runtime legacy row",
+        value="must not be returned after canonical cutover",
+        provenance={"root": str(root), "repository_id": "repo-id"},
+    )
+    store._save_record(record)
+
+    lookup = {
+        "scope": scope,
+        "scope_id": identity["scope_id"],
+        "root": str(root),
+        "repository_id": identity["repository_id"],
+        **{key: value for key, value in identity.items() if key not in {"scope_id", "repository_id"}},
+    }
+    assert store.get(record.record_id, **lookup) is None
+    assert all(candidate.record_id != record.record_id for candidate in store.find(
+        **lookup, limit=50, semantic=False,
+    ))
+
+
 @pytest.mark.parametrize("name,args,kwargs", [
     ("get", ("record-one",), {}),
     ("find", (), {}),
@@ -30,10 +65,10 @@ def test_memory_api_rejects_retired_argument_before_state_access(name, args, kwa
         getattr(instance, name)(*args, **kwargs, tenant=value)
 
 
-def test_repository_memory_requires_exact_coordination_id(store, tmp_path):
+def test_repository_candidate_requires_exact_coordination_id(store, tmp_path):
     root = str(tmp_path)
     record = store.record(MemoryRecord.create(
-        MemoryKind.FACT, AgentScope.REPOSITORY, "repo-fact", "keep",
+        MemoryKind.HYPOTHESIS, AgentScope.REPOSITORY, "repo-hypothesis", "keep",
         scope_id="repository-one", source="user",
         provenance={"root": root, "repository_id": "repository-one"},
     ), actor="user")
@@ -50,8 +85,8 @@ def test_same_task_id_does_not_cross_repository_roots(store, tmp_path):
         path.mkdir()
     roots = [str(path) for path in paths]
     records = [store.record(MemoryRecord.create(
-        MemoryKind.FACT, AgentScope.TASK, "task-fact", root,
-        scope_id="task-one", source="user", provenance={"root": root, "task_id": "task-one"},
+        MemoryKind.HYPOTHESIS, AgentScope.TASK, "task-hypothesis", root,
+        scope_id="task-one", source="model", provenance={"root": root, "task_id": "task-one"},
     ), actor="user") for root in roots]
     assert store.find(scope=AgentScope.TASK, task_id="task-one", semantic=False) == []
     assert not store.delete(records[0].record_id, scope=AgentScope.TASK, task_id="task-one")

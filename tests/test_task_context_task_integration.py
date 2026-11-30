@@ -38,7 +38,7 @@ def test_local_ai_task_loads_unified_context_before_model_call(monkeypatch):
     monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     result = mcp_server.local_ai_task(
         action="reason",
-        task="Assess the change",
+        problem="Assess the change",
         context="Caller notes",
         task_id="task-1",
         root="C:\\repo",
@@ -84,7 +84,7 @@ def test_local_ai_task_uses_agent_only_context_without_repository_root(monkeypat
     monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     result = mcp_server.local_ai_task(
         action="reason",
-        task="Summarize task state",
+        problem="Summarize task state",
         task_id="task-agent-only",
     )
 
@@ -109,7 +109,7 @@ def test_local_ai_task_keeps_unrelated_semantic_paths_as_advisory_warning(monkey
     monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     result = mcp_server.local_ai_task(
         action="reason",
-        task="Diagnose src/auth.py",
+        problem="Diagnose src/auth.py",
         task_id="task-2",
         root="C:\\repo",
         changed_paths=["src/auth.py"],

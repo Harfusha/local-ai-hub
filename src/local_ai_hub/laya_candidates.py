@@ -133,11 +133,7 @@ def _candidate_hash_matches(
     session_id: str,
     candidate_json: str,
 ) -> bool:
-    captured_hash = _captured_candidate_hash(candidate_json)
-    return stored_hash in {
-        captured_hash,
-        _candidate_content_hash(repository_scope, task_id, session_id, candidate_json),
-    }
+    return stored_hash == _candidate_content_hash(repository_scope, task_id, session_id, candidate_json)
 
 
 def _strict_object(value: Any, fields: set[str], label: str) -> dict[str, Any]:
@@ -797,7 +793,6 @@ class LayaCandidateStore:
                 coordination_id=coordination_id if type(coordination_id) is str else None,
             )
             candidate_json = _canonical_json(candidate)
-            legacy_content_hash = _captured_candidate_hash(candidate_json)
             content_hash = _candidate_content_hash(scope, task_id, session_id, candidate_json)
             group_id = "grp_" + hashlib.sha256(f"{scope}\0{task_id}\0{session_id}".encode()).hexdigest()[:32]
             now = time.time()
@@ -805,8 +800,8 @@ class LayaCandidateStore:
                 with write_transaction(con, max_duration_seconds=5.0, rollback_label="Laya candidate capture"):
                     existing = con.execute(
                         "SELECT candidate_id,status FROM laya_candidates "
-                        "WHERE repository_scope=? AND task_id=? AND session_id=? AND content_hash IN (?,?)",
-                        (scope, task_id, session_id, content_hash, legacy_content_hash),
+                        "WHERE repository_scope=? AND task_id=? AND session_id=? AND content_hash=?",
+                        (scope, task_id, session_id, content_hash),
                     ).fetchone()
                     candidate_id = str(existing["candidate_id"]) if existing else "laya_" + uuid.uuid4().hex
                     if existing:

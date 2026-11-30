@@ -21,9 +21,7 @@ from local_ai_hub.agent_consistency import (
     ReuseCandidate,
 )
 from local_ai_hub.agent_tasks import GoalContract
-from local_ai_hub.project_config import resolve_project_context
 from local_ai_hub.repo_tools import RepositoryTools
-from local_ai_hub.state_paths import configured_state_dir
 from local_ai_hub.telemetry import TelemetryStore
 
 
@@ -144,6 +142,12 @@ def test_build_contract_handles_phase_only_guarded_context(repository: Path):
 @pytest.fixture
 def repository(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
+    control = repo / ".local-ai-hub"
+    control.mkdir(parents=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     (repo / "backend").mkdir(parents=True)
     (repo / "frontend").mkdir()
     (repo / "tests").mkdir()
@@ -738,22 +742,20 @@ def test_guard_records_verified_finding_after_discovery(repository: Path):
     assert saved.symbol_refs == ("UserService",)
     assert saved.related_task == request.task_id
     assert "tenant" not in saved.provenance
-    expected_repository_id = resolve_project_context(
-        repository,
-        configured_state_dir(repository_tools.config, create=False),
-    ).coordination_id
-    assert expected_repository_id
-    assert saved.provenance["repository_id"] == expected_repository_id
+    assert saved.scope.value == "task"
+    assert saved.scope_id == request.task_id
+    assert saved.provenance["task_id"] == request.task_id
     assert saved.expires_at is not None
     assert "secret source" not in json.dumps(saved.to_dict())
 
     assert [
         record.record_id
         for record in memory.find(
-            scope="repository",
+            scope="task",
+            scope_id=request.task_id,
             key=saved.key,
             root=str(repository),
-            repository_id=saved.provenance["repository_id"],
+            task_id=request.task_id,
             semantic=False,
         )
     ] == [saved.record_id]
@@ -780,6 +782,18 @@ def test_guard_records_reuse_decision_and_rejected_approach(repository: Path):
 
 
 def test_soft_stop_override_records_decision(repository: Path):
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+
+    project = RepoKnowledgeStore(repository)
+    task = build_project_task_record(project, {
+        "task_id": "task-consistency", "status": "active",
+        "contract": {"goal": "Consistency decision", "description": "", "acceptance_criteria": ["record"],
+                     "non_goals": [], "constraints": [], "risk_profile": "normal"},
+        "checkpoint": {"phase": "planning", "next_action": "record", "blockers": [], "affected_paths": []},
+    })
+    project.save(task, expected_revision="", owner="fixture", idempotency_key="task-consistency",
+                 authorize_write=lambda: True)
     state = AgentStateStore(repository.parent / "guard-state.sqlite3")
     memory = MemoryStore(state)
     guard = AgentConsistencyGuard(RepositoryTools(_cfg(repository.parent)), memory_store=memory)
@@ -789,7 +803,7 @@ def test_soft_stop_override_records_decision(repository: Path):
         decision="override",
         reason="boundary approved",
         approved=True,
-        evidence_ids=("synthetic-drift-1",),
+        evidence_ids=("backend/users.py",),
     )
 
     assert saved is not None and saved.kind is MemoryKind.DECISION

@@ -1481,10 +1481,17 @@ class LocalAIHTTPServer(ThreadingHTTPServer):
 
 
 def _task_create_contract(payload: Mapping[str, Any]) -> GoalContract:
-    """Parse the canonical task contract object."""
+    """Parse the canonical nested GoalContract for a new task."""
+    if any(key in payload for key in (
+        "goal", "objective", "task", "title", "description", "scope", "acceptance_criteria",
+        "criteria", "non_goals", "constraints", "risk_profile", "slo_profile", "paths", "criterion",
+    )):
+        raise ValueError("task_create accepts contract fields only inside contract")
     contract_data = payload.get("contract")
     if not isinstance(contract_data, Mapping):
-        raise ValueError("contract must be an object")
+        raise ValueError("task_create requires contract.goal")
+    if not isinstance(contract_data.get("goal"), str) or not contract_data["goal"].strip():
+        raise ValueError("task_create requires contract.goal")
     return GoalContract.from_dict(contract_data)
 
 

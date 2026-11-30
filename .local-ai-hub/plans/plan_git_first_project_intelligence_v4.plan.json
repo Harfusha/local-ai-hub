@@ -9,14 +9,14 @@
     {
       "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
       "revision": {
-        "content_sha256": "73b4c189bf51b0278657833fcecc3fdcf12858b5957079ee0acfb60209959b1e",
+        "content_sha256": "05e8082fe8b2669ba33fbb541d63e5fdb8756c6c595e402b438c190f4e2b7133",
         "kind": "working"
       }
     },
     {
       "path": "docs/superpowers/plans/2026-11-25-git-first-unified-project-intelligence-v4.md",
       "revision": {
-        "content_sha256": "409edda429e2412e92b3dc77d8c828f11d66628384258f085ab872ea1ac558b2",
+        "content_sha256": "efaf4aaa6628866d679523ea876fa14c38fcd80a30ae11c5db86b8cbcea56dfe",
         "kind": "working"
       }
     }
@@ -27,11 +27,28 @@
         "Business knowledge is source-grounded, freshness-aware, and used by ordinary task/solve/review/test flows.",
         "Findings preserve uncertainty, scope, provenance, review rationale, expiry, and verification status.",
         "Dashboard, HTTP, MCP, CLI, and supported provider setup expose consistent safe operations.",
-        "Laya remains advisory; deterministic policy, evidence, permissions, and abstention govern effects."
+        "Laya remains advisory; deterministic policy, evidence, permissions, and abstention govern effects.",
+        "No runtime MCP, HTTP, client, CLI, or repository-plan action reads or imports archived legacy data; automatic update-time migration is the only legacy reader."
       ],
       "accountable_role": "primary",
       "blocker": null,
-      "clarifications": [],
+      "clarifications": [
+        {
+          "adoption": "adopted",
+          "id": "change_v4_no_runtime_legacy_20261128",
+          "spec_refs": [
+            {
+              "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
+              "revision": {
+                "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
+                "kind": "git_commit"
+              }
+            }
+          ],
+          "summary": "Uživatel požaduje nulové runtime legacy/backward compatibility mimo jednorázovou automatickou migraci při updatu. Odstranit runtime adopci archivovaného globálního boardu.",
+          "supersedes": []
+        }
+      ],
       "depends_on": [
         {
           "plan_id": "plan_git_first_project_intelligence_v4",
@@ -40,19 +57,20 @@
       ],
       "description": "Finish process/rule extraction, query and task context, findings lifecycle, review/remediation, UI/API/CLI surfaces, Laya gates, and provider workflow integration.",
       "kind": "code",
-      "next_action": "Completed and verified.",
+      "next_action": "Closed runtime SQLite fallback for durable Git-owned project memory kinds across repository/task/branch scopes; only finding/hypothesis remain as local review workflow types. Fresh targeted checks: memory/clone/lifecycle 176 passed; HTTP/business/sync/migration 23 passed; dashboard/provider bundles 28 passed; focused pyflakes and staged/unstaged diff-check pass. Remaining live provider/Laya parity, full storage/cutover inventory, E01-E18/UPS, then full validation.",
       "order": 2,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
       "title": "Complete business intelligence and human workflow",
-      "work_status": "completed"
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_v4_cutover": {
       "acceptance_criteria": [
@@ -128,20 +146,20 @@
       "depends_on": [],
       "description": "Close P0 storage inventory, ownership, task/memory/finding/receipt migrations, portable evidence, sync, recovery, privacy, and fail-closed authorization requirements from V4.",
       "kind": "code",
-      "next_action": "Completed and verified.",
+      "next_action": "Memory cutover now fails closed for SQLite-only durable project kinds across repository/task/branch scopes while preserving local review findings; 176 focused memory/clone/lifecycle and 23 HTTP/sync/migration tests pass. Remaining: exhaustive durable-store and consumer inventory beyond agent_state.sqlite, transactional authority/cutover rollback across all stores, crash/privacy/churn matrix, and task/attempt full migration proof.",
       "order": 1,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
       "title": "Complete canonical Git-backed durable state",
       "work_phase": "implementation",
-      "work_status": "completed"
+      "work_status": "in_progress"
     },
     "task_v4_e2e": {
       "acceptance_criteria": [
@@ -161,19 +179,20 @@
       ],
       "description": "Run the full acceptance matrix from actual clones and the supported UI/adapters; fix all defects and verify CI, performance, security, docs, and full tests.",
       "kind": "operation",
-      "next_action": "Completed and verified.",
+      "next_action": "Current candidate checks: handoff 62 passed/1 symlink skip; clone/migration 36; updater+HTTP/MCP 162; knowledge 66; preprocessing enrichment 63; cross-worktree 5. New red/green large-catalog publish tests 2 passed. E16 benchmark 1000-record fixture returned bounded partial 128; 25 reads p50 1.23s/p95 1.47s; 20 no-op saves kept record/manifest bytes and mtime, HEAD/index stable. Remaining complete E01-E18/UPS acceptance, inventory, crash/privacy/performance, provider/Laya, full tests/release gates.",
       "order": 3,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
       "title": "Close E2E, security, quality, and release gates",
-      "work_status": "completed"
+      "work_phase": "verification",
+      "work_status": "in_progress"
     },
     "task_v4_master": {
       "acceptance_criteria": [
@@ -192,19 +211,19 @@
       ],
       "description": "Integrate reviewed V4 implementation without losing existing local work; update acceptance records and verify on master.",
       "kind": "operation",
-      "next_action": "Completed and integrated into master.",
+      "next_action": "Current audit after UI fix: candidate codex/pr9-v4-completion HEAD 15f8a0f9 has 7 dirty paths (plan, spec ledger, memory source/tests, dashboard source/test). Shared master C:/Users/Adam/.local-ai-hub is 9c9b36b7, 58 ahead of origin/master, with 10 owner-dirty/untracked entries including migration temp dirs. Candidate is 13 commits ahead / 5 behind master. Do not overwrite, commit, merge, push or restart shared state before acceptance and owner-work preservation are resolved.",
       "order": 4,
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-git-first-unified-project-intelligence-v4.md",
           "revision": {
-            "commit": "723238125f90aed2a9bd535acf07d72b428fed81",
-            "kind": "git_commit"
+            "content_sha256": "a51a6a5301595a45e57ca856cc6f2db672aa872fb58844cbfdd8cc747c0e676a",
+            "kind": "working"
           }
         }
       ],
       "title": "Integrate completed change into master",
-      "work_status": "completed"
+      "work_status": "in_progress"
     }
   },
   "title": "Git-first unified project intelligence V4"

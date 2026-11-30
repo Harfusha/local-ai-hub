@@ -75,6 +75,7 @@ from local_ai_hub.adoption_metrics import AdoptionMetricsStore
 from local_ai_hub.endpoint_stats import BUCKET_INTERVALS, EndpointStatsStore
 from local_ai_hub.state_lifecycle import ensure_state_version
 from local_ai_hub.task_memory_wire import (
+    restore_checkpoint_projection_fields as _restore_checkpoint_projection_fields,
     mcp_wire_tokens as _task_memory_mcp_wire_tokens,  # noqa: F401
     normalize_task_memory_response as _normalize_task_memory_response,  # noqa: F401
     task_memory_essential_response as _task_memory_essential_response,  # noqa: F401
@@ -194,7 +195,6 @@ from local_ai_hub.mcp_response_budget import (
     _reuse_state as _reuse_state,  # noqa: F401
     _search_page_with_prefix as _search_page_with_prefix,  # noqa: F401
     _search_prefix_fitting as _search_prefix_fitting,  # noqa: F401
-    _subminimum_budget_rejection as _subminimum_budget_rejection,  # noqa: F401
     _validate_context_pack_inputs as _validate_context_pack_inputs,  # noqa: F401
 )
 
@@ -548,7 +548,7 @@ _RELIABILITY_PROTECTED_KEYS = (
     "mutation_applied", "operation_not_started",
     "retry_after_seconds",
     "semantic_quality", "review_consistency", "advisory_only", "quality_warning", "bypass_reason",
-    "review_scope_complete", "untracked_inventory_complete", "review_source_sha256",
+    "review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded", "review_source_sha256",
 )
 _COORD_PROTECTED_KEYS = (
     "tasks", "task", "records", "matches", "items", "negative_knowledge",
@@ -927,7 +927,9 @@ def _repo_validation_arguments(action: str, candidates: dict[str, Any]) -> dict[
     }
     selected.update({
         name: value for name, value in candidates.items()
-        if (name in allowed_names or name in scoped_names) and value is not None
+        if (name in allowed_names or name in scoped_names)
+        and value is not None
+        and not (name == "phase" and value == "")
     })
     return selected
 
@@ -1250,6 +1252,7 @@ __all__ = [
     '_relation_page_with_prefix',
     '_relation_prefix_fitting',
     '_release_root_family_on_exit',
+    '_restore_checkpoint_projection_fields',
     '_release_root_family_reservation',
     '_repo_action_type',
     '_repo_pipeline_step_contract',
@@ -1265,7 +1268,6 @@ __all__ = [
     '_semantic_handoff_contract',
     '_semantic_handoff_contract_impl',
     '_specialized_note',
-    '_subminimum_budget_rejection',
     '_task_delivery_contract',
     '_task_delivery_contract_impl',
     '_task_memory_essential_response',

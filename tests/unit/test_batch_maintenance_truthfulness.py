@@ -5,6 +5,15 @@ from types import SimpleNamespace
 from local_ai_hub import async_jobs, services
 
 
+def test_database_maintenance_uses_canonical_cache_and_skips_retired_name(tmp_path):
+    canonical = tmp_path / "cache.sqlite"
+    retired = tmp_path / "cache.sqlite3"
+    canonical.touch()
+    retired.touch()
+
+    assert services._active_sqlite_databases(tmp_path) == [canonical]
+
+
 def test_batch_delegate_rejects_more_than_sixteen_without_delegating(monkeypatch):
     calls = []
     self = SimpleNamespace(

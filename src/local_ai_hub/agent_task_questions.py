@@ -2,17 +2,18 @@ from __future__ import annotations
 
 from contextlib import closing
 from pathlib import Path
+import hashlib
 import sqlite3
 import time
 from typing import Any
 import uuid
 
-from .agent_events import AgentEvent
 from .agent_task_models import (
     MAX_AGENT_QUESTION_BYTES,
     CheckpointResponseBudgetError,
     _canonical_repository_root,
 )
+from .agent_events import AgentEvent
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 from .task_memory_wire import mcp_wire_tokens
 
@@ -79,13 +80,22 @@ class TaskQuestionMixin:
                         document = "CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END"
                         invalid_contracts = ["NOT json_valid(checkpoint)"]
                         for path in ("$.state_data._agent_task_scope", "$.state_data.memory_context"):
+                            expected_version = 4 if path.endswith("_agent_task_scope") else 2
                             checks = [
                                 f"json_type({document}, '{path}') != 'object'",
                                 f"COALESCE(json_type({document}, '{path}.{'version' if path.endswith('_agent_task_scope') else 'schema_version'}'), '') != 'integer'",
-                                f"COALESCE(json_extract({document}, '{path}.{'version' if path.endswith('_agent_task_scope') else 'schema_version'}'), 0) != 2",
+                                f"COALESCE(json_extract({document}, '{path}.{'version' if path.endswith('_agent_task_scope') else 'schema_version'}'), 0) != {expected_version}",
                                 f"json_type({document}, '{path}.tenant') IS NOT NULL",
                                 f"json_type({document}, '{path}.tenant_key') IS NOT NULL",
                             ]
+                            if path.endswith("_agent_task_scope"):
+                                checks.extend([
+                                    f"json_type({document}, '{path}.project_id') != 'text'",
+                                    f"json_type({document}, '{path}.worktree_id') != 'text'",
+                                    f"json_type({document}, '{path}.repo_root') != 'text'",
+                                    f"json_type({document}, '{path}.snapshot_id') != 'text'",
+                                    f"(SELECT COUNT(*) FROM json_each({document}, '{path}')) != 5",
+                                ])
                             if path.endswith("memory_context"):
                                 checks.extend([
                                     f"COALESCE(json_type({document}, '{path}.context'), '') != 'object'",
@@ -119,6 +129,17 @@ class TaskQuestionMixin:
                         """
                     )
                     con.execute(
+                        """CREATE TABLE IF NOT EXISTS agent_project_projection_records (
+                            repo_root TEXT NOT NULL, record_kind TEXT NOT NULL, record_id TEXT NOT NULL,
+                            PRIMARY KEY (repo_root, record_kind, record_id)
+                        )"""
+                    )
+                    con.execute(
+                        """CREATE TABLE IF NOT EXISTS agent_project_projection_snapshots (
+                            repo_root TEXT PRIMARY KEY, generation TEXT NOT NULL
+                        )"""
+                    )
+                    con.execute(
                         """
                         CREATE INDEX IF NOT EXISTS idx_agent_tasks_status
                         ON agent_tasks_projection (status, heartbeat_expires_at);
@@ -128,12 +149,6 @@ class TaskQuestionMixin:
                         """
                         CREATE INDEX IF NOT EXISTS idx_agent_tasks_updated
                         ON agent_tasks_projection (updated_at DESC);
-                        """
-                    )
-                    con.execute(
-                        """
-                        CREATE INDEX IF NOT EXISTS idx_agent_tasks_status_updated
-                        ON agent_tasks_projection (status, updated_at DESC);
                         """
                     )
                     con.execute(
@@ -157,6 +172,12 @@ class TaskQuestionMixin:
                         """
                         CREATE INDEX IF NOT EXISTS idx_agent_questions_session
                         ON agent_questions (root, session_id, created_at DESC);
+                        """
+                    )
+                    con.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_agent_tasks_status_updated
+                        ON agent_tasks_projection (status, updated_at DESC);
                         """
                     )
                     self._backfill_task_search_index(con)
@@ -198,6 +219,18 @@ class TaskQuestionMixin:
         return _canonical_repository_root(root), session_id
 
     @staticmethod
+    def _project_question_store(root: str, task_id: str = "") -> Any:
+        from .repo_knowledge import RepoKnowledgeStore
+
+        store = RepoKnowledgeStore(root)
+        manifest, _ = store.manifest()
+        if manifest["mode"] != "shared":
+            raise ValueError("Project questions require shared Git-backed Agent OS storage")
+        if task_id:
+            store.get("task", task_id, verify_sources=False)
+        return store
+
+    @staticmethod
     def _validate_question_response_budget(response_budget_tokens: int | None) -> None:
         if response_budget_tokens is None:
             return
@@ -224,19 +257,14 @@ class TaskQuestionMixin:
         self,
         *,
         root: str,
-        session_id: str,
+        session_id: str = "",
         question: str = "",
         task_id: str = "",
         actor: str = "agent",
         question_id: str = "",
         response_budget_tokens: int | None = None,
     ) -> dict[str, Any] | None:
-        """Persist a session-bound question or retrieve it within the same scope."""
-        if not self._db_path_available():
-            raise RuntimeError("agent question storage is unavailable")
-        root_value, session_value = self._validate_question_scope(
-            root, session_id
-        )
+        """Persist task questions in Git and private session questions locally."""
         self._validate_question_response_budget(response_budget_tokens)
         if not isinstance(question_id, str) or question_id != question_id.strip() or "\x00" in question_id:
             raise ValueError("question_id must be a canonical string")
@@ -245,6 +273,55 @@ class TaskQuestionMixin:
         question_key, task_value = question_id, task_id
         if len(question_key) > 80:
             raise ValueError("question_id exceeds 80 characters")
+        if task_value:
+            if session_id != "":
+                raise ValueError("task-scoped questions must not include session_id")
+            root_value = _canonical_repository_root(root)
+            store = self._project_question_store(root_value, task_value)
+            if question_key:
+                try:
+                    existing = store.get("question", question_key, verify_sources=False)
+                except FileNotFoundError:
+                    return None
+                payload = existing["record"]["payload"]
+                if payload["task_id"] != task_value:
+                    return None
+                result = dict(payload)
+                self._preflight_question_response(result, response_budget_tokens)
+                return result
+
+            question_value = self._validate_question_text(question, "question")
+            actor_value = str(actor or "agent").strip() or "agent"
+            question_key = f"q_{uuid.uuid4().hex}"
+            created_at = time.time()
+            projected_question = {
+                "question_id": question_key,
+                "task_id": task_value,
+                "question": question_value,
+                "answer": "",
+                "status": "pending",
+                "asked_by": actor_value,
+                "answered_by": "",
+                "created_at": created_at,
+                "answered_at": None,
+            }
+            self._preflight_question_response(projected_question, response_budget_tokens)
+            from .repo_project_questions import build_project_question_record
+
+            candidate = build_project_question_record(store, projected_question)
+            task_revision = store.get("task", task_value, verify_sources=False)["revision"]
+            store.save(
+                candidate,
+                expected_revision="",
+                owner=actor_value,
+                idempotency_key=f"question_ask_{question_key}",
+                authorize_write=lambda: store.get("task", task_value, verify_sources=False)["revision"] == task_revision,
+            )
+            return projected_question
+
+        if not self._db_path_available():
+            raise RuntimeError("agent question storage is unavailable")
+        root_value, session_value = self._validate_question_scope(root, session_id)
         if question_key:
             self._init_projection_table()
             def _read() -> dict[str, Any] | None:
@@ -315,9 +392,7 @@ class TaskQuestionMixin:
         actor: str = "operator",
         response_budget_tokens: int | None = None,
     ) -> dict[str, Any] | None:
-        """Record an answer in the authorized repository; retain the stored session."""
-        if not self._db_path_available():
-            raise RuntimeError("agent question storage is unavailable")
+        """Answer canonical task questions in Git; private session answers stay local."""
         if any(not isinstance(value, str) or value != value.strip() or "\x00" in value for value in (root, question_id, task_id)) or not root or not question_id:
             raise ValueError("canonical question_id and root are required")
         root_value = _canonical_repository_root(root)
@@ -328,6 +403,43 @@ class TaskQuestionMixin:
         answer_value = self._validate_question_text(answer, "answer")
         actor_value = str(actor or "operator").strip() or "operator"
         answered_at = time.time()
+        if task_value:
+            store = self._project_question_store(root_value, task_value)
+            try:
+                existing = store.get("question", question_key, verify_sources=False)
+            except FileNotFoundError:
+                return None
+            candidate_record = existing["record"]
+            current = candidate_record["payload"]
+            if current["task_id"] != task_value:
+                return None
+            if current["status"] == "answered":
+                if current["answer"] == answer_value:
+                    self._preflight_question_response(dict(current), response_budget_tokens)
+                    return dict(current)
+                raise ValueError("question has already been answered")
+            if current["status"] != "pending":
+                raise ValueError("unsupported question status")
+            updated = {
+                **current,
+                "answer": answer_value,
+                "status": "answered",
+                "answered_by": actor_value,
+                "answered_at": answered_at,
+            }
+            self._preflight_question_response(updated, response_budget_tokens)
+            candidate_record = {**candidate_record, "payload": updated}
+            digest = hashlib.sha256(answer_value.encode("utf-8")).hexdigest()[:16]
+            store.save(
+                candidate_record,
+                expected_revision=existing["revision"],
+                owner=actor_value,
+                idempotency_key=f"question_answer_{question_key}_{digest}",
+                authorize_write=lambda: True,
+            )
+            return updated
+        if not self._db_path_available():
+            raise RuntimeError("agent question storage is unavailable")
         self._init_projection_table()
 
         def _write(con: sqlite3.Connection) -> tuple[dict[str, Any] | None, list[AgentEvent]]:

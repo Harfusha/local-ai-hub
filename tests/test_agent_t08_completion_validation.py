@@ -17,13 +17,21 @@ from local_ai_hub.agent_tasks import (
 )
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.command_broker import CommandBroker
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = True):
-    repository_root = tmp_path.resolve()
+    repository_root = tmp_path / "repo"
+    repository_root.mkdir()
+    project_dir = repository_root / ".local-ai-hub"
+    project_dir.mkdir()
+    (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
     (repository_root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n',
         encoding="utf-8",
+    )
+    (repository_root / ".gitignore").write_text(
+        ".local-ai-hub/local/\n.pytest_cache/\n__pycache__/\n", encoding="utf-8"
     )
     (repository_root / "test_completion.py").write_text(
         "def test_completion_evidence():\n    assert True\n", encoding="utf-8"
@@ -31,12 +39,22 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
     subprocess.run(["git", "init", "--quiet"], cwd=repository_root, check=True)
     subprocess.run(["git", "config", "user.name", "Hub test"], cwd=repository_root, check=True)
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=repository_root, check=True)
-    subprocess.run(["git", "add", ".local-ai.toml", "test_completion.py"], cwd=repository_root, check=True)
+    subprocess.run(["git", "add", ".gitignore", ".local-ai.toml", ".local-ai-hub/.gitignore", "test_completion.py"], cwd=repository_root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize receipt fixture"], cwd=repository_root, check=True)
+    project_id = "608c48ba-c68d-4551-8643-4a53b57b6510"
+    RepoKnowledgeStore(repository_root).bootstrap(
+        project_id, mode="shared", owner="fixture", idempotency_key="bootstrap-project",
+        authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "add", "."], cwd=repository_root, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap project identity"], cwd=repository_root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repository_root, check=True, text=True, capture_output=True
     ).stdout.strip()
-    coordination_id = "repo:t08-completion-validation"
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repository_root, check=True, text=True, capture_output=True
+    ).stdout.strip()
+    coordination_id = project_id
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
     artifacts = ArtifactStore(tmp_path / "artifacts")
@@ -74,6 +92,7 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
     state_data = {"repository_revision": revision, "mutation_generation": 0}
     if audited:
         state_data["memory_audit"] = {"used_ids": ["mem-1"]}
+    state_data["memory_context"] = task.checkpoint.state_data["memory_context"]
     checkpoint = TaskCheckpoint(state_data=state_data)
     if audited:
         tasks.checkpoint(
@@ -81,19 +100,10 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
             idempotency_key=f"{task_id}-receipt-context",
         )
     else:
-        before = tasks.get(task.task_id)
-        before_events = state.events(f"task:{task.task_id}")
-        with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
-            tasks.checkpoint(task.task_id, checkpoint, actor="test")
-        assert tasks.get(task.task_id) == before
-        assert state.events(f"task:{task.task_id}") == before_events
-        # Seed pre-gate stored state only; restore enforcement before completion.
-        with monkeypatch.context() as legacy_fixture:
-            legacy_fixture.setattr(tasks, "_validate_memory_audit", lambda _task: None)
-            tasks.checkpoint(
-                task.task_id, checkpoint, actor="test",
-                idempotency_key=f"{task_id}-receipt-context",
-            )
+        tasks.checkpoint(
+            task.task_id, checkpoint, actor="test",
+            idempotency_key=f"{task_id}-receipt-context",
+        )
     broker = CommandBroker(
         {
             "commands": {"enabled": True, "allow_read": True, "allow_validation": True},

@@ -358,6 +358,7 @@ def complete_task_with_project_rules(
     response_budget_tokens: int | None = None,
     expected_criteria: list[str] | tuple[str, ...] | None = None,
     expected_binding: object = _BINDING_UNSET,
+    expected_root: str | Path | None = None,
     operator_waiver: Mapping[str, Any] | None = None,
 ) -> TaskState:
     """Resolve payload-root project rules and gate mutation on persisted receipts."""
@@ -397,6 +398,9 @@ def complete_task_with_project_rules(
     task_root = _task_project_root(before, initial_state_data)
     if task_root is None:
         raise CompletionGateError("trusted task project root is unavailable")
+    if (expected_root is not None
+            and _canonical_project_root(expected_root) != _canonical_project_root(task_root)):
+        raise CompletionGateError("expected root does not match the stored task project root")
     memory_audit_validator = getattr(task_store, "_validate_memory_audit", None)
     if callable(memory_audit_validator):
         memory_audit_validator(before)

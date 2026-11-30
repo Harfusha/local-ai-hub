@@ -156,13 +156,9 @@ def test_status_exposes_profile_capability_reasons_without_model_inference(monke
     assert result["capabilities"]["search_summaries"]["reason"] == "requires_balanced_profile"
     assert result["capabilities"]["bounded_local_work"]["available"] is False
     assert result["gpu_admission_state"] == "external_reservation"
-    assert result["vram_telemetry"] == {
-        "available": False,
-        "error": "sample_pending",
-        "sampling": True,
-        "stale": True,
-        "wait_timed_out": False,
-    }
+    assert result["vram_pressure"] == "unknown"
+    assert "vram_telemetry" not in result
+    assert "context_budget_factor" not in result
     assert {"gpu_admission_state", "vram_telemetry"} <= set(local_ai_mcp._STATUS_PROTECTED_KEYS)
 
 
@@ -183,13 +179,35 @@ def test_status_hides_unrecognized_gpu_diagnostics(monkeypatch) -> None:
 
     assert result["gpu_admission_state"] == "unknown"
     assert result["vram_pressure"] == "unknown"
+    assert "vram_telemetry" not in result
+
+
+def test_status_exposes_sanitized_vram_telemetry_only_with_dashboard_diagnostics(monkeypatch) -> None:
+    monkeypatch.setattr(local_ai_mcp, "agent_diagnostics_enabled", lambda *_args: True)
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "get", lambda path, **kwargs: {
+        "hub_online": True,
+        "scheduler": {"active_model": None, "gpu_admission_state": "outcome_unknown"},
+        "vram_balancer": {
+            "available": False,
+            "pressure_level": "unknown",
+            "context_budget_factor": 0.25,
+            "telemetry_error": "sample_pending",
+            "telemetry_sampling": True,
+            "telemetry_stale": True,
+            "telemetry_wait_timed_out": False,
+        },
+    })
+
+    result = local_ai_mcp.local_ai_status()
+
     assert result["vram_telemetry"] == {
-        "available": None,
-        "error": None,
-        "sampling": None,
-        "stale": None,
-        "wait_timed_out": None,
+        "available": False,
+        "error": "sample_pending",
+        "sampling": True,
+        "stale": True,
+        "wait_timed_out": False,
     }
+    assert result["context_budget_factor"] == 0.25
 
 
 def test_status_can_expose_compact_endpoint_stats_on_request(monkeypatch) -> None:
@@ -687,13 +705,13 @@ def test_public_action_parameters_are_explicit_literals() -> None:
     expected = {
         "local_ai_task": {"delegate", "explore", "reason", "continue", "review", "second_opinion", "compress", "route", "batch", "submit", "status", "wait", "result", "cancel", "vision", "transcribe", "complete_code", "scaffold", "benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "candidate_create", "candidate_promote", "speculative_draft", "eval_suite", "prompt_eval", "eval_drift"},
         "local_ai_rag": {"index", "search", "list", "docset_index", "docset_search", "ingest_document", "ingest_diagram"},
-            "local_ai_coord": {"claim", "renew", "release", "leases", "client_status", "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release", "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_complete", "task_fail", "ask", "answer", "memory_record", "memory_get", "memory_find", "memory_delete", "memory_promote", "context_compile", "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_record", "negative_knowledge_find", "incident_decision", "laya_decision", "blackboard_update", "blackboard_get", "blackboard_list", "blackboard_delete", "blackboard_merge", "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease", "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "task_sync", "wait_for_event", "semaphore_acquire", "semaphore_release", "semaphore_status", "session_briefing"},
+            "local_ai_coord": {"claim", "renew", "release", "leases", "client_status", "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release", "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_complete", "task_fail", "ask", "answer", "memory_record", "memory_get", "memory_find", "memory_delete", "memory_promote", "context_compile", "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_preview", "negative_knowledge_find", "incident_decision", "laya_decision", "blackboard_update", "blackboard_get", "blackboard_list", "blackboard_delete", "blackboard_merge", "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease", "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "task_sync", "wait_for_event", "semaphore_acquire", "semaphore_release", "semaphore_status", "session_briefing"},
     }
     expected["local_ai_task"].update({"browser", "automation"})
     expected["local_ai_coord"].update({
         "plan_init", "plan_list", "plan_get", "plan_create", "plan_update",
         "plan_task_edit", "plan_task_delete", "plan_validate", "plan_archive",
-        "plan_board_view", "plan_adopt_legacy_board", "plan_bind_task",
+        "plan_board_view", "plan_bind_task",
         "plan_reconcile_steering", "task_claim", "record_native_receipt",
         "task_heartbeat", "task_cleanup_worktree", "task_repair_session",
         "task_zombie_reap", "curate_dataset",

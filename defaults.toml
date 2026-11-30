@@ -19,6 +19,8 @@ max_request_body_bytes = 16777216 # 16 MiB for JSON/API requests; bundle upload 
 
 [security]
 # HTTP access is loopback-only and requires no API credential.
+# Business observations publish only to exact operator-approved checkout roots.
+knowledge_auto_publish_roots = []
 
 [telemetry]
 mode = "minimal" # Options: "off" (0 overhead) | "minimal" (in-memory request counts & fatal errors) | "full" (detailed traces & endpoint latencies)
@@ -96,7 +98,7 @@ heavy_code = "qwen2.5-coder:7b"
 reasoning = "qwen3.5:9b"
 general = "qwen2.5-coder:7b"
 compression_fallback = "qwen2.5-coder:1.5b"
-opencode = ""
+opencode = "gemma4:12b-128k"
 vision = "qwen3-vl:4b"
 context_relevance_model = "qwen2.5-coder:3b"
 embedding = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"

@@ -16,7 +16,25 @@ from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.agent_incidents import IncidentStore
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub import http_server
+
+
+def _bootstrap_shared_project(root: Path, project_id: str) -> None:
+    control = root / ".local-ai-hub"
+    control.mkdir(parents=True, exist_ok=True)
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Hub test"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "add", ".local-ai-hub/.gitignore"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "initialize shared project"], cwd=root, check=True, capture_output=True)
+    RepoKnowledgeStore(root).bootstrap(
+        project_id, mode="shared", owner="test", idempotency_key="bootstrap",
+        authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap canonical project"], cwd=root, check=True, capture_output=True)
 
 
 def _init_test_repo(root: Path) -> str:
@@ -24,10 +42,18 @@ def _init_test_repo(root: Path) -> str:
     (root / ".local-ai.toml").write_text(
         '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n', encoding="utf-8"
     )
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "e56f2b8e-4f49-4ddd-bf51-a604f2c5ab01",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "Hub test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "hub-test@example.invalid"], cwd=root, check=True)
-    subprocess.run(["git", "add", ".test-marker", ".local-ai.toml"], cwd=root, check=True)
+    subprocess.run(["git", "add", ".test-marker", ".local-ai.toml", ".local-ai-hub"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "initialize fixture repository"], cwd=root, check=True)
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
@@ -43,13 +69,16 @@ def test_task_store_get_active_task_filtering(tmp_path: Path):
     repo_b = tmp_path / "repo_b"
     repo_a.mkdir()
     repo_b.mkdir()
+    project_a = "58b9aa48-8f5c-4b57-bda1-5ab613cf1e65"
+    _bootstrap_shared_project(repo_a, project_a)
+    _bootstrap_shared_project(repo_b, "b2b5f8b2-a7dc-46bf-bf97-3ef492c7c21e")
 
     # Empty initially
     assert task_store.get_active_task(repo_root=str(repo_a)) is None
 
     # Create task 1 for repo_a (status = PLANNED by default)
     contract1 = GoalContract(goal="Task 1", acceptance_criteria=("pytest test_a.py passes",))
-    context1 = ScopeContext(repository_id="coordination-repo-a")
+    context1 = ScopeContext(repository_id=project_a)
     task1 = task_store.create(contract1, context1, repo_root=str(repo_a))
 
     # Should find task1 for repo_a, but not repo_b
@@ -169,8 +198,14 @@ def test_command_broker_requires_explicit_task_binding_and_captures_incident(tmp
 def test_http_memory_defaults_to_repository_scope_without_implicit_task_context(tmp_path: Path):
     state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
+    root = tmp_path / "repo"
+    root.mkdir()
+    _bootstrap_shared_project(root, "b8075df8-9f84-4a87-95d3-387a074be146")
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(f"""
+[local_ai_hub]
+config_schema_version = 1
+
 [server]
 bind = "127.0.0.1"
 port = 11497
@@ -193,7 +228,7 @@ allowed_roots = ["{tmp_path.as_posix()}"]
     thread.start()
 
     def post_json(endpoint: str, data: dict) -> dict:
-        data = {"root": str(tmp_path), **data}
+        data = {"root": str(root), **data}
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}{endpoint}",
             data=json.dumps(data).encode("utf-8"),
@@ -209,31 +244,27 @@ allowed_roots = ["{tmp_path.as_posix()}"]
             raise AssertionError(exc.read().decode("utf-8", errors="replace")) from exc
 
     try:
-        # 1. Create memory record with kind=fact, NO scope specified
-        mem_res = post_json(
-            "/api/agent-state/memory",
-            {
-                "action": "record",
-                "record": {
-                    "kind": "fact",
-                    "key": "framework_choice",
-                    "value": "FastAPI v2",
+        # Project memory has no runtime SQLite write path.
+        with pytest.raises(AssertionError) as retired_write:
+            post_json(
+                "/api/agent-state/memory",
+                {
+                    "action": "record",
+                    "record": {
+                        "kind": "fact",
+                        "key": "framework_choice",
+                        "value": "FastAPI v2",
+                    },
                 },
-            },
-        )
-        assert mem_res["success"] is True
-        record = mem_res["record"]
-        # Must default to repository scope, not task!
-        assert record["scope"] == "repository"
-        assert record["key"] == "framework_choice"
+            )
+        assert json.loads(str(retired_write.value))["status_code"] == 409
 
-        # 2. Create active task
+        # Create active task in the migrated Git-identified checkout.
         task_res = post_json(
             "/api/agent-state/tasks",
             {
                 "action": "create",
                 "task_id": "auto-pack-task-1",
-                "goal": "Verify context pack auto injection",
                 "contract": {
                     "goal": "Verify context pack auto injection",
                     "acceptance_criteria": ["All tests pass"],

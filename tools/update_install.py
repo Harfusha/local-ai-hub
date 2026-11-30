@@ -31,7 +31,8 @@ from tools.embedding_reset import (  # noqa: E402
     discard_embedding_reset_backup, restore_embedding_reset_backup,
 )
 from tools.state_migrations import (  # noqa: E402
-    StateMigrationError, inspect_state_migration_path, restore_state_backup, run_state_migrations,
+    StateMigrationError, inspect_state_migration_path, prepare_canonical_agent_state_database,
+    restore_state_backup, run_state_migrations,
 )
 from tools.update_transaction import (  # noqa: E402
     PAYLOAD_FILES, _has_link_component, has_unexpected_python_link, installation_update_lock, replace_install_payload,
@@ -163,11 +164,26 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
         nonlocal migration, start_attempted, embedding_reset_backup
         if configured_state(install) != state:
             raise ValueError("release defaults change the configured state path")
+        filename_migrated = prepare_canonical_agent_state_database(state)
         os.replace(venv, previous_venv)
         shutil.copytree(previous_venv, venv, symlinks=True)
         install_runtime(python, install / "requirements-core.txt", wheel, wheelhouse, version)
+        project_migration = None
+        project_manifest = install / ".local-ai-hub" / "project.json"
+        git_marker = install / ".git"
+        if (
+            state.is_dir()
+            and (project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink())
+        ):
+            from local_ai_hub.agent_state_migration import migrate_project_state_on_update
+
+            project_migration = migrate_project_state_on_update(state, install)
         try:
-            migration = run_state_migrations(state, backup_current=True)
+            migration = run_state_migrations(state, backup_current=True, filename_prepared=True)
+            if filename_migrated:
+                migration["database_filename_migration"] = "legacy_filename_copied_to_canonical"
+            if project_migration is not None:
+                migration["project_state_migration"] = project_migration
         except StateMigrationError as exc:
             migration["backups"] = [str(exc.backup_path)]
             raise

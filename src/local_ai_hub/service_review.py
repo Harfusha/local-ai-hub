@@ -147,14 +147,26 @@ class ServiceReviewMixin:
                     det_hint += f"- [{bc.get('type')}] {bc.get('symbol')} in {bc.get('file')}: {bc.get('description')}\n"
 
         regressions: list[dict[str, Any]] = []
-        incident_store = getattr(self, "incident_store", None)
         from .process_utils import is_rooted_path
         regression_root = args.get("root")
-        if incident_store is not None and diff.get("changed_files") and isinstance(regression_root, str) and is_rooted_path(regression_root):
+        if diff.get("changed_files") and isinstance(regression_root, str) and is_rooted_path(regression_root):
             try:
-                found = incident_store.find_regressions(diff["changed_files"], root=regression_root)
-                if isinstance(found, list):
-                    regressions = [r for r in found if isinstance(r, dict)]
+                from .repo_project_incidents import find_project_incidents
+
+                found = find_project_incidents(
+                    regression_root, affected_paths=diff["changed_files"], limit=10,
+                )
+                regressions = [
+                    {
+                        "incident_id": item.get("id"),
+                        "error_class": item.get("payload", {}).get("error_class"),
+                        "affected_paths": item.get("payload", {}).get("affected_paths", []),
+                        "verified_fix": item.get("payload", {}).get("verified_fix"),
+                    }
+                    for item in found
+                    if item.get("payload", {}).get("resolved") is True
+                    and item.get("payload", {}).get("verified_fix")
+                ]
             except Exception:
                 regressions = []
         if regressions:
@@ -198,6 +210,7 @@ class ServiceReviewMixin:
             ))[:64]
         else:
             laya_evidence_ids = []
+        project_context = ""
         review_root = args.get("root")
         if not laya_evidence_ids and isinstance(review_root, str) and review_root.strip():
             pack_context = getattr(self, "_hybrid_context", None)
@@ -213,6 +226,10 @@ class ServiceReviewMixin:
                             if isinstance(path, str)
                         )[:64],
                     )
+                    if isinstance(packed_context, dict) and packed_context.get("success") is True:
+                        context_text = packed_context.get("context")
+                        if isinstance(context_text, str) and context_text.strip():
+                            project_context = fit_text(context_text, 400).text
                     evidence = packed_context.get("evidence", []) if isinstance(packed_context, dict) else []
                     laya_evidence_ids = list(dict.fromkeys(
                         row.get("evidence_id") for row in evidence
@@ -222,6 +239,12 @@ class ServiceReviewMixin:
                     ))[:64] if isinstance(evidence, list) else []
                 except Exception:
                     laya_evidence_ids = []
+        if project_context:
+            det_hint = fit_text(
+                det_hint + "\nPROJECT CONTEXT (advisory; verify against changed code and current sources):\n"
+                + project_context,
+                1100,
+            ).text
         complexity_hint = review_diff_complexity(args, det_diff, diff)
         full_route = self.router.classify(
             instructions + det_hint, diff_text, "review", complexity_hint

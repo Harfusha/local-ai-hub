@@ -12,6 +12,32 @@ from local_ai_hub.agent_memory import MemoryRecord
 from local_ai_hub.agent_tasks import GoalContract, TaskStatus
 
 
+def _init_git_project(root: Path, project_id: str) -> None:
+    import subprocess
+    from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (root / ".gitignore").write_text("state/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    (root / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "README.md", ".gitignore"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initialize"],
+                   check=True, timeout=15)
+    ensure_agent_os_layout(root)
+    RepoKnowledgeStore(root).bootstrap(
+        project_id, mode="shared", owner="transport-test",
+        idempotency_key=f"bootstrap-{project_id}", authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap project"],
+                   check=True, timeout=15)
+
+
 @pytest.fixture
 def running_app_client(tmp_path: Path):
     # Setup app with agent_state enabled and start it
@@ -33,11 +59,12 @@ enabled = true
     client = HubClient(config_path=str(cfg_path), auto_start=False)
 
     # Pre-populate a task
+    _init_git_project(tmp_path, "2a5b3665-75c1-4c2d-b5de-7ee837263b91")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(tmp_path, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Test Task"),
+        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
         ScopeContext(task_id="task-1", repository_id=repository_id),
         task_id="task-1",
         repo_root=str(tmp_path),
@@ -130,7 +157,7 @@ def test_coord_task_checkpoint_and_safe_memory_find_use_agent_state(running_app_
 
 
 def test_sdk_task_checkpoint_omits_unsupplied_response_budget(running_app_client):
-    client, _app = running_app_client
+    client, app = running_app_client
     sent = {}
 
     def capture(path, payload, **kwargs):
@@ -204,7 +231,10 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
     assert not any(call[0] == "STATUS" for call in calls)
 
     # local_ai_coord actions
-    c_res1 = mcp_mod.local_ai_coord(action="task_create", task_id="t1", contract={"goal": "g"})
+    c_res1 = mcp_mod.local_ai_coord(
+        action="task_create", task_id="t1",
+        contract={"goal": "g", "acceptance_criteria": ["task creation is valid"]},
+    )
     assert c_res1["success"] is True
     c_res_contract = mcp_mod.local_ai_coord(
         action="task_create",
@@ -221,7 +251,7 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
 
     c_res2 = mcp_mod.local_ai_coord(
         action="memory_record",
-        root=str(tmp_path), scope="repository",
+        root=str(tmp_path), scope="task", task_id="t1",
         key="k",
         value="v",
         ttl_seconds=3600,
@@ -232,14 +262,31 @@ def test_mcp_actions_dispatch_and_compact(monkeypatch, tmp_path, mcp_diagnostics
         if call[0] == "COORD" and call[1] == "memory_record"
     )
     assert memory_payload["root"] == str(tmp_path)
-    assert memory_payload["scope"] == "repository"
+    assert memory_payload["scope"] == "task"
     assert memory_payload["key"] == "k"
+
+    rejected_project_memory = mcp_mod.local_ai_coord(
+        action="memory_record", root=str(tmp_path), scope="repository",
+        key="project-fact", value="must use Git publication",
+    )
+    assert rejected_project_memory["success"] is False
+    assert rejected_project_memory["error"] == (
+        "repository memory must be published through /api/repo/knowledge/manage"
+    )
+    from local_ai_hub.operation_contracts import operation_parameters_schema
+    memory_record_rule = next(
+        rule for rule in operation_parameters_schema("local_ai_coord", mcp_mod.FEATURES)["allOf"]
+        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "memory_record"
+    )
+    assert "repository" not in memory_record_rule["then"]["properties"]["scope"]["enum"]
     assert memory_payload["value"] == "v"
     assert memory_payload["ttl_seconds"] == 3600
 
+    assert "memory_reap" not in mcp_mod.FEATURES.supported_coord_actions()
+
     c_res2_default = mcp_mod.local_ai_coord(
         action="memory_record",
-        root=str(tmp_path), scope="repository",
+        root=str(tmp_path), scope="task", task_id="t1",
         key="no-expiry-by-default",
         value="v",
     )
@@ -485,9 +532,6 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
     import urllib.error
 
     from local_ai_hub import http_server
-    from local_ai_hub.project_config import resolve_project_context
-    from local_ai_hub.state_paths import configured_state_dir
-
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -499,10 +543,33 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
     repo_two = tmp_path / "repo-two"
     repo_one.mkdir()
     repo_two.mkdir()
+    import subprocess
+
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_memory import build_project_memory_record
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+
+    project_ids = {
+        repo_one: "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        repo_two: "53e9f982-49f9-4a49-98fb-59491a38f140",
+    }
+    for root, project_id in project_ids.items():
+        _init_git_project(root, project_id)
+        canonical = build_project_memory_record(RepoKnowledgeStore(root), {
+            "record_id": f"mem-{project_id[:8]}", "kind": "fact", "scope": "project",
+            "key": "shared", "value": "repo-one" if root == repo_one else "repo-two",
+        })
+        memory_path = root / ".local-ai-hub" / "agent-os" / "memory"
+        memory_path.mkdir(parents=True, exist_ok=True)
+        (memory_path / f"{canonical['id']}.json").write_text(json.dumps(canonical), encoding="utf-8")
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                       check=True, timeout=15)
     app = LocalAIApp(str(cfg_path))
-    state_dir = configured_state_dir(app.config)
-    repo_one_id = resolve_project_context(repo_one, state_dir).coordination_id
-    repo_two_id = resolve_project_context(repo_two, state_dir).coordination_id
+    repo_one_id = project_ids[repo_one]
+    repo_two_id = project_ids[repo_two]
     assert repo_one_id
     assert repo_two_id
     for task_id, root, session_id in (
@@ -511,7 +578,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         ("task-rich", repo_one, "session-rich"),
     ):
         created = app.agent_tasks.create(
-            GoalContract(goal="Memory scope fixture"),
+            GoalContract(goal="Memory scope fixture", acceptance_criteria=["Isolate records by task and project"]),
             ScopeContext(
                 task_id=task_id,
                 repository_id=repo_one_id if root == repo_one else repo_two_id,
@@ -523,6 +590,33 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         assert created.context.repository_id == (repo_one_id if root == repo_one else repo_two_id)
         assert created.context.session_id == session_id
         assert app.agent_tasks.get(task_id) is not None
+    task_memory = build_project_memory_record(RepoKnowledgeStore(repo_one), {
+        "record_id": "mem-task-one-policy", "kind": "fact", "scope": "task",
+        "scope_id": "task-one", "key": "task-policy", "value": "canonical-task-value",
+    })
+    task_memory_path = repo_one / ".local-ai-hub" / "agent-os" / "memory" / f"{task_memory['id']}.json"
+    task_memory_path.write_text(json.dumps(task_memory), encoding="utf-8")
+    store_one = RepoKnowledgeStore(repo_one)
+    unrelated_task = build_project_task_record(store_one, {
+        "task_id": "task-unrelated", "status": "active",
+        "contract": {"goal": "unrelated", "acceptance_criteria": ["done"]}, "checkpoint": {},
+    })
+    store_one.save(
+        unrelated_task, expected_revision="", owner="fixture",
+        idempotency_key="task-unrelated-fixture", authorize_write=lambda: True,
+    )
+    unrelated_memory = build_project_memory_record(store_one, {
+        "record_id": "mem-unrelated-task-policy", "kind": "fact", "scope": "task",
+        "scope_id": "task-unrelated", "key": "shared", "value": "other-task-private",
+    })
+    branch_memory = build_project_memory_record(store_one, {
+        "record_id": "mem-main-branch-policy", "kind": "fact", "scope": "branch",
+        "scope_id": "main", "key": "branch-policy", "value": "canonical-branch-value",
+    })
+    for record in (unrelated_memory, branch_memory):
+        (repo_one / ".local-ai-hub" / "agent-os" / "memory" / f"{record['id']}.json").write_text(
+            json.dumps(record), encoding="utf-8",
+        )
     rich_record = MemoryRecord.create(
         kind="finding",
         scope=AgentScope.TASK,
@@ -559,9 +653,9 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
             },
         ),
         rich_record,
-        MemoryRecord.create(kind="finding", scope=AgentScope.REPOSITORY, key="shared", value="repo-one", provenance={"root": str(repo_one), "repository_id": repo_one_id}),
-        MemoryRecord.create(kind="finding", scope=AgentScope.REPOSITORY, key="shared", value="repo-one-missing-id", provenance={"root": str(repo_one)}),
-        MemoryRecord.create(kind="finding", scope=AgentScope.REPOSITORY, key="shared", value="repo-two", provenance={"root": str(repo_two), "repository_id": repo_two_id}),
+        MemoryRecord.create(kind="finding", scope=AgentScope.REPOSITORY, scope_id=repo_one_id, key="shared", value="sqlite-only-repo-one", provenance={"root": str(repo_one), "repository_id": repo_one_id}),
+        MemoryRecord.create(kind="finding", scope=AgentScope.REPOSITORY, scope_id=repo_one_id, key="shared", value="sqlite-only-repo-one-missing-id", provenance={"root": str(repo_one)}),
+        MemoryRecord.create(kind="finding", scope=AgentScope.REPOSITORY, scope_id=repo_two_id, key="shared", value="sqlite-only-repo-two", provenance={"root": str(repo_two), "repository_id": repo_two_id}),
         MemoryRecord.create(kind="finding", scope=AgentScope.GLOBAL, key="global-owner-scope", value="global-value", provenance={"root": str(repo_one), "repository_id": repo_one_id}),
     )
     for record in records:
@@ -593,8 +687,29 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
             return json.loads(response.read().decode("utf-8"))
 
     try:
+        scoped_task_records = app.agent_memory.find(
+            scope=AgentScope.TASK, scope_id="task-one", task_id="task-one",
+            root=str(repo_one), repository_id=repo_one_id, key="shared", semantic=False,
+        )
+        assert [record.value for record in scoped_task_records] == ["task-one"]
         task_result = get(scope="task", scope_id="task-one", key="shared", root=str(repo_one), )
-        assert [item["value"] for item in task_result["records"]] == ["task-one"]
+        assert [item["value"] for item in task_result["records"]] == ["task-one", "repo-one"]
+        assert all(item["value"] != "other-task-private" for item in task_result["records"])
+        task_direct = get(
+            record_id="mem-task-one-policy", scope="task", scope_id="task-one",
+            task_id="task-one", root=str(repo_one),
+        )
+        assert task_direct["record"]["value"] == "canonical-task-value"
+        task_post_get = post({
+            "action": "get", "record_id": "mem-task-one-policy", "scope": "task",
+            "scope_id": "task-one", "task_id": "task-one", "root": str(repo_one),
+        })
+        assert task_post_get["record"]["value"] == "canonical-task-value"
+        branch_direct = get(
+            record_id="mem-main-branch-policy", scope="branch", scope_id="main",
+            branch="main", root=str(repo_one),
+        )
+        assert branch_direct["record"]["value"] == "canonical-branch-value"
         for scope_arguments in ({}, {"scope": "session"}, {"scope": "session", "root": str(repo_one)}):
             with pytest.raises(urllib.error.HTTPError) as conflicting_session:
                 get(scope_id="session-one", session_id="session-two", **scope_arguments)
@@ -602,13 +717,14 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         session_result = get(scope="session", scope_id="session-one", key="shared", )
         assert [item["value"] for item in session_result["records"]] == ["session-one"]
         task_without_scope = get(task_id="task-one", key="shared", root=str(repo_one), )
-        assert [item["value"] for item in task_without_scope["records"]] == ["task-one"]
+        assert [item["value"] for item in task_without_scope["records"]] == ["task-one", "repo-one"]
         session_without_scope = get(session_id="session-one", key="shared", )
         assert [item["value"] for item in session_without_scope["records"]] == ["session-one"]
         repo_without_scope = get(root=str(repo_one), key="shared")
         assert [item["value"] for item in repo_without_scope["records"]] == ["repo-one"]
         other_repo_without_scope = get(root=str(repo_two), key="shared")
         assert [item["value"] for item in other_repo_without_scope["records"]] == ["repo-two"]
+        assert all(not item["value"].startswith("sqlite-only-") for item in repo_without_scope["records"])
         repository_id_without_scope = get(repository_id=repo_one_id, key="shared", root=str(repo_one))
         assert [item["value"] for item in repository_id_without_scope["records"]] == ["repo-one"]
         other_session = get(session_id="session-two", key="shared")
@@ -689,7 +805,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
             "key": "session-rich",
         })
         assert [item["value"] for item in session_rich["records"]] == ["session-rich-value"]
-        repo_result = get(scope="repository", root=str(repo_one), repository_id="repository-one", key="shared")
+        repo_result = get(scope="repository", root=str(repo_one), repository_id=repo_one_id, key="shared")
         assert [item["value"] for item in repo_result["records"]] == ["repo-one"]
         direct = post({
             "action": "get",
@@ -786,8 +902,8 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         })
         assert deleted["success"] is True
         assert deleted["deleted"] is True
-        repository_record = next(record for record in records if record.value == "repo-one")
-        missing_id_record = next(record for record in records if record.value == "repo-one-missing-id")
+        repository_record = next(record for record in records if record.value == "sqlite-only-repo-one")
+        missing_id_record = next(record for record in records if record.value == "sqlite-only-repo-one-missing-id")
         with pytest.raises(urllib.error.HTTPError) as missing_identity_delete:
             post({"action": "delete", "record_id": missing_id_record.record_id,
                   "scope": "repository", "root": str(repo_one)})
@@ -803,13 +919,14 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
                 "root": str(repo_two),
             })
         assert delete_repository_mismatch.value.code == 404
-        deleted_by_root = post({
-            "action": "delete",
-            "record_id": repository_record.record_id,
-            "scope": "repository",
-            "root": str(repo_one),
-        })
-        assert deleted_by_root["deleted"] is True
+        with pytest.raises(urllib.error.HTTPError) as legacy_repository_delete:
+            post({
+                "action": "delete",
+                "record_id": repository_record.record_id,
+                "scope": "repository",
+                "root": str(repo_one),
+            })
+        assert legacy_repository_delete.value.code == 409
         with pytest.raises(urllib.error.HTTPError) as repository_delete_without_root:
             post({
                 "action": "delete",
@@ -846,13 +963,14 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
     app = LocalAIApp(str(cfg_path))
     repo_root = tmp_path / "verification-repo"
     repo_root.mkdir()
+    _init_git_project(repo_root, "f068af0a-f18b-4a89-8226-92c083378710")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Verification receipt fixture"),
+        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="session-route"),
         task_id="route-task",
         repo_root=str(repo_root),
@@ -986,6 +1104,7 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     import json
     import threading
     import urllib.request
+    import urllib.error
 
     from local_ai_hub import http_server
 
@@ -993,20 +1112,21 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
     cfg_path.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
-        "\n[telemetry]\nmode = \"full\"\n"
+        "\n[telemetry]\nmode = \"off\"\n"
         f'\n[security]\nallowed_roots = ["{tmp_path.as_posix()}"]\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(cfg_path))
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
+    _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Context diagnostics transport"),
+        GoalContract(goal="Context diagnostics transport", acceptance_criteria=["Block caller-controlled diagnostics"]),
         ScopeContext(repository_id=repository_id, task_id="transport-task", session_id="session-context"),
         task_id="transport-task",
         repo_root=str(repo_root),
@@ -1031,10 +1151,10 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
             headers={"Content-Type": "application/json", "Connection": "close"},
             method="POST",
         )
-        with urllib.request.urlopen(request) as response:
-            result = json.loads(response.read().decode("utf-8"))
-        assert result["success"] is True
-        assert any(element["source_kind"] == "memory_diagnostics" for element in result["context"]["elements"])
+        with pytest.raises(urllib.error.HTTPError) as disabled:
+            urllib.request.urlopen(request)
+        assert disabled.value.code == 409
+        assert json.loads(disabled.value.read().decode("utf-8"))["error_code"] == "detailed_diagnostics_disabled"
     finally:
         server.shutdown()
         thread.join(timeout=5)
@@ -1048,6 +1168,7 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     import json
     import threading
     import urllib.request
+    import urllib.error
 
     from local_ai_hub import http_server
     from local_ai_hub.agent_context import CompiledContext
@@ -1062,13 +1183,14 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
     app = LocalAIApp(str(cfg_path))
     repo_root = tmp_path / "context-repo"
     repo_root.mkdir()
+    _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
         repo_root, configured_state_dir(app.config)
     ).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Context scope transport"),
+        GoalContract(goal="Context scope transport", acceptance_criteria=["Preserve verified checkout scope"]),
         ScopeContext(
             repository_id=repository_id, clone_id="clone-http",
             worktree_id="worktree-http", branch="branch-http",
@@ -1114,8 +1236,11 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
             headers={"Content-Type": "application/json", "Connection": "close"},
             method="POST",
         )
-        with urllib.request.urlopen(request) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(request) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            pytest.fail(f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}")
         assert result["success"] is True
         assert seen == {
             "clone_id": "clone-http",
@@ -1277,6 +1402,39 @@ def test_client_convenience_methods(running_app_client):
     assert res11["success"] is True and len(res11["lines"]) == 2
 
 
+def test_remediation_contract_creates_canonical_project_task(running_app_client, tmp_path):
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
+
+    _client, app = running_app_client
+    store = RepoKnowledgeStore(tmp_path)
+    record = {
+        "schema_version": 1, "project_id": "2a5b3665-75c1-4c2d-b5de-7ee837263b91",
+        "kind": "business_rule", "id": "remediation-rule",
+        "payload": {"title": "Order intent", "statement": "Paid orders must remain paid", "layer": "intended"},
+        "provenance": {"origin_kind": "manual"}, "evidence": [], "relations": [],
+    }
+    store.save(record, expected_revision="", owner="fixture", idempotency_key="remediation-rule",
+               authorize_write=lambda: True)
+    report = manage_repository_knowledge({}, {"root": str(tmp_path), "action": "audit"},
+                                         authorize_operator_write=lambda: False)
+    finding = next(item for item in report["findings"] if item["record_id"] == "remediation-rule")
+    preview = manage_repository_knowledge({}, {
+        "root": str(tmp_path), "action": "preview_remediation",
+        "finding_id": finding["id"], "subject_digest": finding["subject_digest"],
+    }, authorize_operator_write=lambda: False)
+
+    created = app.agent_tasks.create(
+        GoalContract.from_dict(preview["contract"]),
+        ScopeContext(task_id="task-remediation", repository_id=record["project_id"]),
+        task_id="task-remediation", repo_root=str(tmp_path),
+    )
+
+    assert created.task_id == "task-remediation"
+    task = store.get("task", "task-remediation")["record"]["payload"]
+    assert finding["id"] in task["contract"]["description"]
+    assert finding["subject_digest"] in task["contract"]["description"]
+
 def test_agent_state_cleanup(running_app_client):
     client, app = running_app_client
     cleanup_res = app.agent_state.cleanup(retention_days=30)
@@ -1399,11 +1557,12 @@ def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
     app = LocalAIApp(str(cfg_path))
     repo = tmp_path / "repo"
     repo.mkdir()
+    _init_git_project(repo, "2c5c9952-4a8f-4a32-9010-8dc321e0df47")
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(repo, configured_state_dir(app.config)).coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="Receipt schema fixture"),
+        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="api-token-default"),
         task_id="route-task",
         repo_root=str(repo),

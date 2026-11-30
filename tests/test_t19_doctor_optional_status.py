@@ -20,6 +20,42 @@ def _doctor_helpers(*names: str) -> dict[str, object]:
     return namespace
 
 
+def test_doctor_state_report_uses_only_the_canonical_cache_database(tmp_path: Path) -> None:
+    helpers = _doctor_helpers("_state_report")
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "cache.sqlite3").touch()
+    (state_dir / "agent_state.sqlite3").touch()
+
+    state = helpers["_state_report"](state_dir)
+    assert state["shared_cache"] is False
+    assert state["agent_state"] is False
+
+    (state_dir / "cache.sqlite").touch()
+    (state_dir / "agent_state.sqlite").touch()
+    state = helpers["_state_report"](state_dir)
+    assert state["shared_cache"] is True
+    assert state["agent_state"] is True
+
+
+def test_doctor_command_version_still_runs_the_installed_tool_probe() -> None:
+    helpers = _doctor_helpers("command_version")
+    calls: list[list[str]] = []
+
+    class FakeSubprocess:
+        @staticmethod
+        def run(args, **_kwargs):
+            calls.append(args)
+            return SimpleNamespace(stdout="tool 1.2\n", stderr="")
+
+    command_version = helpers["command_version"]
+    command_version.__globals__["shutil"] = SimpleNamespace(which=lambda _name: "tool.exe")
+    command_version.__globals__["subprocess"] = FakeSubprocess
+
+    assert command_version("tool") == "tool 1.2"
+    assert calls == [["tool.exe", "--version"]]
+
+
 def test_doctor_checks_optional_module_presence_without_cold_import() -> None:
     helpers = _doctor_helpers("runtime_module_available")
     calls: list[list[str]] = []

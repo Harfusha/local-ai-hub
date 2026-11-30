@@ -389,7 +389,42 @@ class HttpIdentityMixin:
         self._send(200, {"success": True, "task": result.to_dict()}); return
 
     def _request_task(self, task_id: str, root: str) -> Any | None:
-        task = services_module.APP.agent_tasks.get(task_id) if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
+        store = services_module.APP.agent_tasks if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
+        if store is None:
+            return None
+        local_task = store.get(task_id)
+        if local_task is not None:
+            from .project_identity import repository_snapshot_id
+            from .repo_plan.schema_validation import RepoPlanValidationError
+
+            scope = local_task.checkpoint.state_data.get("_agent_task_scope", {})
+            try:
+                canonical_root = str(services_module._strict_root_path(root))
+                if (
+                    scope.get("repo_root") == canonical_root
+                    and scope.get("snapshot_id")
+                    and scope["snapshot_id"] != repository_snapshot_id(canonical_root)
+                ):
+                    self._send(409, {
+                        "success": False,
+                        "error": "repository snapshot changed; reload or create a new task attempt",
+                        "error_code": "task_snapshot_conflict",
+                        "terminal": True,
+                        "retryable": False,
+                    })
+                    return None
+            except (RepoPlanValidationError, OSError, TypeError, ValueError):
+                self._send(503, {
+                    "success": False,
+                    "error": "repository snapshot unavailable; task update was not started",
+                    "error_code": "task_snapshot_unavailable",
+                    "terminal": True,
+                    "retryable": True,
+                    "mutation_applied": False,
+                    "operation_not_started": True,
+                })
+                return None
+        task = store.get(task_id, repo_root=root)
         if task is None or not self._task_matches_request(task, root):
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
             return None

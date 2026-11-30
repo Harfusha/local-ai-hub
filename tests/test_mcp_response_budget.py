@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import pytest
 
 from local_ai_hub import mcp_server
@@ -33,8 +34,10 @@ def test_existing_tools_expose_response_budget_options() -> None:
         mcp_server.local_ai_artifact,
         mcp_server.local_ai_work,
     ):
-        names = set(__import__("inspect").signature(tool).parameters)
+        parameters = __import__("inspect").signature(tool).parameters
+        names = set(parameters)
         assert {"max_response_tokens", "response_profile", "reuse_key"} <= names
+        assert parameters["max_response_tokens"].default is None
 
 
 
@@ -168,7 +171,8 @@ def test_context_projection_budget_rejection_keeps_bounded_identity_and_citation
                         for _ in range(12)
                     ],
                 },
-            }
+            },
+            extra_fields=["response_budget"],
         )
     finally:
         mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
@@ -309,16 +313,31 @@ def test_mcp_compact_delta_profile_returns_changed_payload_only(monkeypatch) -> 
     assert result["result_id"]
 
 
-def test_mcp_compact_rejects_subminimum_budget_without_exceeding_request() -> None:
-    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set(_options(max_response_tokens=64))
+def test_mcp_compact_respects_128_token_budget(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", True)
+    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set(_options(max_response_tokens=128))
     try:
-        result = mcp_server._compact({"success": True, "summary": "too small"}, "search")
+        result = mcp_server._compact({"success": True, "summary": "x" * 2000}, "search")
     finally:
         mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
 
+    assert result["response_budget"]["requested_tokens"] == 128
+    assert result["response_budget"]["returned_tokens"] <= 128
+
+
+@pytest.mark.parametrize("limit", [0, 64])
+def test_public_explicit_subminimum_budget_is_rejected_before_dispatch(monkeypatch, limit) -> None:
+    calls = []
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *args, **kwargs: calls.append((args, kwargs)))
+    _, result = asyncio.run(mcp_server.mcp.call_tool("local_ai_artifact", {
+        "action": "list", "max_response_tokens": limit,
+    }))
+
     assert result["success"] is False
-    assert result["response_budget"]["requested_tokens"] == 64
-    assert json_tokens(result) <= 64
+    assert result["status_code"] == 400
+    assert result["terminal"] is True and result["retryable"] is False
+    assert result["error"] == "max_response_tokens must be at least 128 when provided"
+    assert calls == []
 
 
 def test_task_memory_delta_marks_unchanged_without_dropping_adoption_context(monkeypatch) -> None:

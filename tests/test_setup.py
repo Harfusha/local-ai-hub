@@ -549,6 +549,7 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
     assert plugins[0] == "existing-plugin"
     by_package = {entry["package"]: entry for entry in plugins if isinstance(entry, dict)}
     assert by_package[str(mcp_plugin.resolve())]["options"]["server"]["environment"]["OPENCODE_SESSION"] == "1"
+    assert by_package[str(mcp_plugin.resolve())]["options"]["hubURL"] == "http://127.0.0.1:11435"
     assert by_package[str(goal_plugin.resolve())]["options"] == {
         "hubURL": "http://127.0.0.1:11435", "actor": "opencode-local",
     }
@@ -557,11 +558,18 @@ def test_opencode_plugin_route_installs_goal_lifecycle_plugin_and_preserves_othe
         "package": "@opencode/ai/providers/openai-compatible",
         "settings": {"baseURL": "http://127.0.0.1:11435/api"},
         "headers": {"X-LocalAI-Agent": "opencode"},
-        "models": {"gemma4:12b-128k": {
-            "name": "Local AI Hub / gemma4:12b-128k", "modelID": "gemma4:12b-128k",
-            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-            "limit": {"context": 16384, "output": 2048},
-        }},
+        "models": {
+            "auto": {
+                "name": "Local AI Hub / Auto", "modelID": "auto",
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 16384, "output": 2048},
+            },
+            "gemma4:12b-128k": {
+                "name": "Local AI Hub / gemma4:12b-128k", "modelID": "gemma4:12b-128k",
+                "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                "limit": {"context": 16384, "output": 2048},
+            },
+        },
     }
     assert json.loads(written)["model"] == "local-ai-hub/gemma4:12b-128k"
     configured = json.loads(written)
@@ -635,6 +643,7 @@ def test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config(tmp
         "plugins": ["existing-plugin"],
         "default_agent": "reviewer",
         "agents": {"reviewer": {"mode": "subagent", "system": "preserve me"}},
+        "commands": {"review": {"template": "preserve my command"}},
         "providers": {"existing-provider": {"name": "preserve me"}},
         "mcp": {"servers": {"existing-server": {"type": "local", "command": ["keep"]}}},
     }
@@ -653,6 +662,11 @@ def test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config(tmp
     assert installed["default_agent"] == "reviewer"
     assert installed["providers"]["existing-provider"] == original["providers"]["existing-provider"]
     assert installed["mcp"]["servers"]["existing-server"] == original["mcp"]["servers"]["existing-server"]
+    assert installed["commands"]["review"] == original["commands"]["review"]
+    assert {"local-ai-hub-plan", "local-ai-hub-review", "local-ai-hub-verify"} <= set(installed["commands"])
+    assert all(installed["commands"][name]["agent"] == "local-ai-hub" for name in (
+        "local-ai-hub-plan", "local-ai-hub-review", "local-ai-hub-verify",
+    ))
 
     uninstall_spec = importlib.util.spec_from_file_location("test_opencode_uninstall", ROOT / "tools" / "uninstall.py")
     assert uninstall_spec and uninstall_spec.loader
@@ -672,6 +686,29 @@ def test_opencode_plugin_route_adopts_and_exactly_rolls_back_existing_config(tmp
     ownership = setup._install_ownership_module.read_install_manifest(install)["external_ownership"]
     uninstall.clean_external_configurations(ownership, install)
     assert json.loads(minimal_config.read_text(encoding="utf-8")) == minimal_original
+
+
+def test_opencode_plugin_route_preserves_unowned_hub_command_collision(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    (install / "plugins" / "opencode" / "local-ai-hub").mkdir(parents=True)
+    goal_plugin = install / "tools" / "opencode_goal"
+    goal_plugin.mkdir(parents=True)
+    (goal_plugin / "index.js").write_text("export default {}\n", encoding="utf-8")
+    setup.write_install_manifest(install)
+    config = tmp_path / "opencode.json"
+    original = {"commands": {"local-ai-hub-review": {"template": "preserve user command"}}}
+    config.write_text(json.dumps(original), encoding="utf-8")
+    monkeypatch.setattr(setup, "_ACTIVE_INSTALL_ROOT", install)
+    monkeypatch.setattr(setup, "build_mcp_entries", lambda *_args, **_kwargs: {
+        "local-ai": {"command": "C:/Python/python.exe", "args": ["-m", "local_ai_hub.mcp_server"],
+                     "cwd": str(install), "env": {"LOCAL_AI_AGENT": "opencode"}},
+    })
+
+    assert not setup.sync_opencode_plugin_config(
+        config, install, Path("C:/Python/python.exe"),
+        {"server": {"bind": "127.0.0.1", "port": 11435}, "models": {"general": "gemma4:12b"}}, False,
+    )
+    assert json.loads(config.read_text(encoding="utf-8")) == original
 
 
 def test_opencode_plugin_route_removes_new_config_on_rollback(tmp_path, monkeypatch):
@@ -771,7 +808,7 @@ def test_opencode_provider_prefers_explicit_opencode_model_without_changing_othe
 
     assert written["model"] == "local-ai-hub/gemma4:12b-128k"
     assert set(written["providers"]["local-ai-hub"]["models"]) == {
-        "qwen3.5:9b-nvfp4", "gemma4:12b-128k",
+        "auto", "qwen3.5:9b-nvfp4", "gemma4:12b-128k",
     }
     assert written["providers"]["local-ai-hub"]["models"]["gemma4:12b-128k"]["limit"]["context"] == 131072
     assert written["providers"]["local-ai-hub"]["models"]["qwen3.5:9b-nvfp4"]["limit"]["context"] == 16384
@@ -807,11 +844,20 @@ def test_opencode_setup_uses_canonical_or_explicit_config_root_only(tmp_path, mo
     monkeypatch.setattr(setup.Path, "home", lambda: tmp_path)
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     monkeypatch.delenv("OPENCODE_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     assert setup.opencode_config_dirs() == [tmp_path / ".config" / "opencode"]
 
     explicit = tmp_path / "custom-opencode"
     monkeypatch.setenv("OPENCODE_HOME", str(explicit))
     assert setup.opencode_config_dirs() == [explicit]
+
+
+def test_opencode_setup_uses_xdg_config_home_for_isolated_profile(tmp_path, monkeypatch):
+    xdg_config_home = tmp_path / "isolated-xdg-config"
+    monkeypatch.setenv("OPENCODE_HOME", str(tmp_path / "inherited-opencode-home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config_home))
+
+    assert setup.opencode_config_dirs() == [xdg_config_home / "opencode"]
 
 
 def test_claude_plugin_route_detects_global_mcp_and_hooks(tmp_path):
@@ -2542,6 +2588,40 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
     assert Path(result["embedding_reset_backup"]).is_dir()
     assert setup.run_state_migrations(state)["status"] == "current"
     assert verify_embedding_reset(state)
+
+
+def test_setup_promotes_legacy_agent_state_before_project_migration(tmp_path: Path, monkeypatch):
+    from local_ai_hub import agent_state_migration
+    from tools import setup
+
+    source = tmp_path / "source"
+    state = tmp_path / "state"
+    source.mkdir()
+    (source / ".git").mkdir()
+    (source / "pyproject.toml").write_text('[project]\nversion = "7.9.0"\n', encoding="utf-8")
+    state.mkdir()
+    with closing(sqlite3.connect(state / "agent_state.sqlite3")) as con:
+        con.execute("CREATE TABLE preserved (value TEXT NOT NULL)")
+        con.execute("INSERT INTO preserved VALUES ('keep')")
+        con.commit()
+
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "run_state_migrations", lambda *_a, **_kw: {
+        "status": "current", "version": 14, "backups": [],
+    })
+    monkeypatch.setattr(agent_state_migration, "migrate_project_state_on_update", lambda root, _repo: {
+        "status": "canonical_exists" if (root / "agent_state.sqlite").is_file() else "missing",
+    })
+    monkeypatch.setattr(agent_state_migration, "migrate_project_projection_ownership_on_update", lambda _root: {})
+    monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
+
+    result = setup.migrate_release_state(state, create_backup=False)
+
+    assert result["database_filename_migration"] == "legacy_filename_copied_to_canonical"
+    assert result["project_state_migration"]["status"] == "canonical_exists"
+    assert (state / "agent_state.sqlite3").is_file()
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        assert con.execute("SELECT value FROM preserved").fetchall() == [("keep",)]
 
 
 

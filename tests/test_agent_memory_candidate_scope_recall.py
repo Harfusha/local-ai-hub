@@ -118,7 +118,7 @@ def test_older_record_not_starved_by_150_foreign_fts_matches(memory_store: Memor
 
     # 1. Target record in repo_a matching keyword 'partitioning'
     rec_target = MemoryRecord.create(
-        kind=MemoryKind.FACT,
+        kind=MemoryKind.FINDING,
         scope=AgentScope.REPOSITORY,
         key="postgres.partitioning.strategy",
         value="Range partitioning on timestamp column",
@@ -133,7 +133,7 @@ def test_older_record_not_starved_by_150_foreign_fts_matches(memory_store: Memor
         fts_data = []
         for i in range(150):
             rec = MemoryRecord.create(
-                kind=MemoryKind.FACT,
+                kind=MemoryKind.FINDING,
                 scope=AgentScope.REPOSITORY,
                 key=f"foreign.partitioning.{i}",
                 value=f"Kafka topic partitioning schema {i}",

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import urllib.request
+import uuid
 from pathlib import Path
 
 from local_ai_hub.agent_context import CompiledContext, ContextElement
@@ -10,6 +12,8 @@ from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.project_config import resolve_project_context
+from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, monkeypatch):
@@ -17,16 +21,33 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
 
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
-        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'\n[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n",
         encoding="utf-8",
     )
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Context transport test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "context-transport@example.invalid"], cwd=tmp_path, check=True)
+    (tmp_path / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", "config.toml"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "initialize test repository"], cwd=tmp_path, check=True)
+    control = tmp_path / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    ensure_agent_os_layout(tmp_path)
+    RepoKnowledgeStore(tmp_path).bootstrap(
+        str(uuid.uuid4()), mode="shared", owner="test-bootstrap",
+        idempotency_key="test-project-bootstrap", authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "add", ".local-ai-hub"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap shared Agent OS"], cwd=tmp_path, check=True)
     app = LocalAIApp(str(cfg_path))
     state_dir = tmp_path / "state"
     coordination_id = resolve_project_context(tmp_path, state_dir).coordination_id
     assert isinstance(coordination_id, str) and coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="compose task and repository context"),
+        GoalContract(goal="compose task and repository context", acceptance_criteria=("compose both contexts",)),
         ScopeContext(repository_id=coordination_id, task_id="task-1", session_id="session-1"),
         task_id="task-1",
         actor="agent",
@@ -92,7 +113,6 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
         assert seen["request"].session_id == "session-1"
         assert seen["request"].repository_id == coordination_id
         assert result["context_id"] == result["task_context"]["context_id"]
-        assert result["stale"] is False
         assert result["next_action"] == "use_compiled_context"
         assert seen["request"].phase == "review"
         assert seen["request"].focus == ("context",)

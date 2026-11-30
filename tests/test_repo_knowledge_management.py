@@ -1,9 +1,201 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import subprocess
+import sys
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
+
+
+def test_old_checkout_can_be_explicitly_bootstrapped_once(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("git") is None:
+        pytest.skip("Git unavailable")
+    root = tmp_path / "old-repo"
+    local = root / ".local-ai-hub"
+    local.mkdir(parents=True)
+    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
+                   check=True, timeout=15)
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    request = {
+        "action": "bootstrap", "root": str(root), "project_id": project_id,
+        "mode": "shared", "operation_id": "bootstrap-old-checkout", "apply": True,
+    }
+
+    result = manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)
+
+    assert result["success"] is True, result
+    assert json.loads((local / "project.json").read_text(encoding="utf-8")) == {
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "project identity"],
+                   check=True, timeout=15)
+    from local_ai_hub.project_identity import project_scope_id
+
+    clone = tmp_path / "relocated-clone"
+    linked = tmp_path / "linked-worktree"
+    subprocess.run(["git", "clone", "--quiet", str(root), str(clone)], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "worktree", "add", "--quiet", "-b", "linked-agent",
+                    str(linked)], check=True, timeout=15)
+    assert project_scope_id(clone) == project_id
+    assert project_scope_id(linked) == project_id
+    retry = manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)
+    assert retry["success"] is True
+    assert json.loads((local / "project.json").read_text(encoding="utf-8"))["project_id"] == project_id
+    conflict = manage_repository_knowledge(
+        {}, {**request, "project_id": "874b3b8d-2d4c-40d5-8d28-c6cf23a0f469",
+             "operation_id": "bootstrap-competing-agent"},
+        authorize_operator_write=lambda: True,
+    )
+    assert conflict["status_code"] == 409
+
+
+def test_concurrent_bootstrap_agents_cannot_publish_different_project_ids(tmp_path):
+    import shutil
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    import pytest
+
+    if shutil.which("git") is None:
+        pytest.skip("Git unavailable")
+    root = tmp_path / "old-repo"
+    local = root / ".local-ai-hub"
+    local.mkdir(parents=True)
+    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
+                   check=True, timeout=15)
+    barrier = Barrier(2)
+
+    def bootstrap(project_id: str, operation_id: str) -> dict:
+        barrier.wait(timeout=10)
+        return manage_repository_knowledge(
+            {}, {"action": "bootstrap", "root": str(root), "project_id": project_id,
+                 "mode": "shared", "operation_id": operation_id, "apply": True},
+            authorize_operator_write=lambda: True,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda args: bootstrap(*args), [
+            ("41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "bootstrap-agent-a"),
+            ("874b3b8d-2d4c-40d5-8d28-c6cf23a0f469", "bootstrap-agent-b"),
+        ]))
+
+    assert sum(result.get("success") is True for result in results) == 1
+    assert sorted(result.get("status_code") for result in results if result.get("success") is False) == [409]
+    manifest = json.loads((local / "project.json").read_text(encoding="utf-8"))
+    assert manifest["project_id"] in {
+        "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "874b3b8d-2d4c-40d5-8d28-c6cf23a0f469",
+    }
+
+
+def test_cli_initializes_an_existing_git_checkout(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+
+    import pytest
+
+    if shutil.which("git") is None:
+        pytest.skip("Git unavailable")
+    root = tmp_path / "old-cli-repo"
+    local = root / ".local-ai-hub"
+    local.mkdir(parents=True)
+    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "old checkout"],
+                   check=True, timeout=15)
+    project_id = "8fc42db9-b988-4c52-8b27-0d285b3a2928"
+    cli = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
+
+    result = subprocess.run(
+        [sys.executable, str(cli), "knowledge", "init", "--root", str(root),
+         "--project-id", project_id, "--operation-id", "cli-bootstrap", "--apply"],
+        capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads((local / "project.json").read_text(encoding="utf-8"))["project_id"] == project_id
+
+
+def test_legacy_record_publish_is_not_a_runtime_knowledge_action(tmp_path):
+    response = manage_repository_knowledge(
+        {"server": {"state_dir": str(tmp_path / "state")}},
+        {
+            "action": "publish_legacy_record",
+            "root": str(tmp_path),
+            "kind": "task",
+            "record_id": "old-task",
+            "expected_snapshot": "0" * 64,
+            "operation_id": "migration-op",
+            "apply": True,
+        },
+        authorize_operator_write=lambda: True,
+    )
+    assert response["status_code"] == 400
+    assert response["error"] == "Invalid knowledge management action or fields"
+
+
+def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
+    cli = Path(__file__).resolve().parents[1] / "tools" / "hubctl.py"
+    for command in ("legacy-memory-batch", "legacy-incident-batch"):
+        result = subprocess.run(
+            [sys.executable, str(cli), "knowledge", command, "--root", str(tmp_path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 2
+        assert "knowledge requires catalog" in result.stderr
+
+
+def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanConflictError
+
+    if shutil.which("git") is None:
+        pytest.skip("Git unavailable")
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=15)
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    git("add", ".")
+    git("commit", "-m", "base")
+    store = RepoKnowledgeStore(root)
+    git("switch", "-c", "other-branch")
+    with pytest.raises(RepoPlanConflictError, match="checkout changed"):
+        store._require_local_journal_ignored()
 
 
 def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path):
@@ -31,6 +223,21 @@ def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path
     assert manage_repository_knowledge({}, request, authorize_operator_write=lambda: True)["status_code"] == 409
     report = manage_repository_knowledge({}, {"root": str(root), "action": "audit"}, authorize_operator_write=lambda: False)
     assert report["findings"][0]["type"] == "unverified_knowledge"
+    assert report["resolutions"] == []
+    finding = report["findings"][0]
+    remediation = manage_repository_knowledge({}, {
+        "root": str(root), "action": "preview_remediation",
+        "finding_id": finding["id"], "subject_digest": finding["subject_digest"],
+    }, authorize_operator_write=lambda: False)
+    assert remediation["success"] and remediation["preview"]
+    assert finding["id"] in remediation["contract"]["description"]
+    assert finding["subject_digest"] in remediation["contract"]["description"]
+    assert any("Revalidate" in item for item in remediation["contract"]["acceptance_criteria"])
+    stale = manage_repository_knowledge({}, {
+        "root": str(root), "action": "preview_remediation",
+        "finding_id": finding["id"], "subject_digest": "0" * 64,
+    }, authorize_operator_write=lambda: False)
+    assert stale["success"] is False and stale["status_code"] == 400
     assert manage_repository_knowledge({"security": {"allowed_roots": []}}, request,
                                        authorize_operator_write=lambda: True)["status_code"] == 403
 
@@ -91,50 +298,6 @@ def test_handoff_inventory_includes_only_valid_project_records(tmp_path):
     assert manage_repository_knowledge(
         {"security": {"allowed_roots": []}}, request, authorize_operator_write=lambda: False
     )["status_code"] == 403
-    assert not (root / ".local-ai-hub/local").exists()
-
-
-def test_handoff_preflight_is_scoped_read_only_and_never_imports_runtime_state(tmp_path):
-    from local_ai_hub.repo_task_handoff import build_task_handoff, preflight_task_handoffs
-
-    root = tmp_path / "repo"
-    directory = root / ".local-ai-hub/agent-os/handoffs"
-    directory.mkdir(parents=True)
-    other = tmp_path / "other"
-    other.mkdir()
-    project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
-    (root / ".local-ai-hub/project.json").write_text(json.dumps({
-        "schema_version": 1, "project_id": project, "mode": "shared",
-    }), encoding="utf-8")
-    store = RepoKnowledgeStore(root)
-
-    def task(task_id, **changes):
-        return {
-            "task_id": task_id, "status": "planned", "repo_root": str(root),
-            "contract": {"goal": "Private task details", "description": ""},
-            "checkpoint": {}, "verification_receipts": {"criterion": "local-receipt"},
-            **changes,
-        }
-
-    existing = task("existing")
-    record = build_task_handoff(store, existing)
-    (directory / (record["id"] + ".json")).write_text(json.dumps(record), encoding="utf-8")
-    result = preflight_task_handoffs(store, [
-        existing, task("new"), task("live", status="active", lease_id="local-lease"),
-        task("outside", repo_root=str(other)), task("new"),
-    ], inventory_complete=False)
-    assert [row["state"] for row in result["records"]] == [
-        "already_published", "review_required", "blocked_live_attempt",
-        "blocked_invalid_or_out_of_scope", "blocked_duplicate_task",
-    ]
-    assert not result["complete"]
-    assert not result["canonical_cutover_supported"]
-    assert not result["runtime_state_imported"]
-    assert "Private task details" not in str(result)
-    assert "local-receipt" not in str(result)
-    assert "local-lease" not in str(result)
-    assert "outside" not in str(result)
-    assert len(list(directory.iterdir())) == 1
     assert not (root / ".local-ai-hub/local").exists()
 
 
@@ -218,7 +381,8 @@ def test_handoff_detects_uncommitted_changes_missing_in_second_clone(tmp_path, m
     before = git(origin, "status", "--porcelain")
     store = RepoKnowledgeStore(origin)
     task = {"task_id": "task-1", "repo_root": str(origin), "status": "blocked",
-            "contract": {"goal": "Fix order"}, "checkpoint": {"affected_paths": ["order.py"]}}
+            "contract": {"goal": "Fix order", "acceptance_criteria": ["Correct order state"]},
+            "checkpoint": {"affected_paths": ["order.py"]}}
     legacy = build_task_handoff(store, task)
     assert inspect_handoff_dependencies(store, legacy)["resume_allowed"] is False
     record = attach_source_dependencies(store, legacy)
@@ -280,6 +444,30 @@ def test_handoff_detects_uncommitted_changes_missing_in_second_clone(tmp_path, m
     assert responses[0][1]["operation_not_started"] is True
     assert not created
     assert not (clone / ".local-ai-hub/local").exists()
+
+    (clone / "order.py").write_bytes(b"paid = True\n")
+    reallowed = manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)
+    assert reallowed["resume_allowed"] is True
+    creation["contract"] = reallowed["contract"]
+    creation["handoff_resume"]["preview_digest"] = reallowed["preview_digest"]
+
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_identity import ScopeContext
+    from local_ai_hub.agent_task_models import GoalContract
+    from local_ai_hub.agent_tasks import TaskStore
+
+    resumed = TaskStore(AgentStateStore(tmp_path / "resume-state" / "agent_state.sqlite")).create(
+        GoalContract.from_dict(allowed["contract"]),
+        ScopeContext(repository_id=record["project_id"], task_id="task-new"),
+        task_id="task-new", repo_root=str(clone),
+        _handoff_resume=creation["handoff_resume"],
+    )
+    canonical_attempt = RepoKnowledgeStore(clone).get("task", "task-new", verify_sources=False)["record"]
+    assert canonical_attempt["payload"]["previous_attempt"] == {
+        "attempt_id": record["payload"]["origin_task_id"], "parent_revision": allowed["revision"],
+    }
+    assert "repo_root" not in json.dumps(canonical_attempt)
+    assert resumed.task_id == "task-new"
     assert "paid = True" not in str(record)
     bad = {**record, "payload": {**record["payload"], "source_dependencies": []}}
     with pytest.raises(RepoPlanValidationError):
@@ -392,82 +580,3 @@ def test_batch_http_requires_exact_scope_authorization_and_reviewed_content(tmp_
     assert result["success"] and len(result["file_revisions"]) == 2
     assert not result["canonical_cutover_supported"]
     assert RepoKnowledgeStore(root).get("business_rule", "rule")["record"] == record
-
-
-def test_offline_legacy_task_batch_scopes_rows_and_supports_snapshot_pagination(tmp_path):
-    import sqlite3
-    from contextlib import closing
-
-    import pytest
-
-    from local_ai_hub.agent_state_migration import preview_legacy_task_batch
-    from local_ai_hub.repo_knowledge_batch import apply_knowledge_batch
-    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
-
-    root = tmp_path / "repo"
-    (root / ".local-ai-hub").mkdir(parents=True)
-    (root / ".local-ai-hub/project.json").write_text(json.dumps({
-        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
-    }), encoding="utf-8")
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    db = state_dir / "agent_state.sqlite"
-    with closing(sqlite3.connect(db)) as con:
-        con.execute("""CREATE TABLE agent_tasks_projection (
-            task_id TEXT PRIMARY KEY, status TEXT NOT NULL, owner TEXT NOT NULL,
-            lease_id TEXT NOT NULL, contract TEXT NOT NULL, context TEXT NOT NULL,
-            checkpoint TEXT NOT NULL, receipts TEXT NOT NULL, heartbeat_expires_at REAL NOT NULL,
-            created_at REAL NOT NULL, updated_at REAL NOT NULL)""")
-
-        def add(task_id, goal, scope, status="planned", lease=""):
-            checkpoint = {"phase": "planning", "next_action": "Review",
-                          "affected_paths": [], "blockers": [],
-                          "state_data": {"private": "local-only",
-                                         "_agent_task_scope": scope}}
-            con.execute("INSERT INTO agent_tasks_projection VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (task_id, status, "local-owner", lease, json.dumps({"goal": goal}),
-                         '{"session_id":"local-session"}', json.dumps(checkpoint),
-                         '{"criterion":"local-receipt"}', 0, 0, 0))
-
-        scope = {"version": 2, "repo_root": str(root.resolve())}
-        add("task-a", "First scoped task", scope)
-        add("task-b", "Second scoped task", scope)
-        add("task-live", "Live secret goal", scope, "active", "local-lease")
-        add("task-other", "Other project confidential", {"version": 2, "repo_root": str(tmp_path / "other")})
-        add("task-legacy", "Unscoped confidential", None)
-        con.commit()
-
-    before = db.read_bytes()
-    store = RepoKnowledgeStore(root)
-    first = preview_legacy_task_batch(state_dir, store, limit=1)
-    assert first["success"]
-    assert not first["inventory_complete"]
-    assert first["unscoped_rows_require_separate_review"] == 1
-    assert first["next_after_task_id"] == "task-a"
-    assert first["states"][0]["state"] == "review_required"
-    assert first["batch"]["records"][0]["record"]["payload"]["contract"]["goal"] == "First scoped task"
-    second = preview_legacy_task_batch(state_dir, store, limit=2,
-                                      after_task_id=first["next_after_task_id"],
-                                      expected_snapshot=first["snapshot"])
-    assert second["page_complete"]
-    assert not second["inventory_complete"]
-    assert [row["state"] for row in second["states"]] == ["review_required", "blocked_live_attempt"]
-    for private in ("local-only", "local-owner", "local-session", "local-receipt", "local-lease",
-                    "Other project confidential", "Unscoped confidential", "Live secret goal"):
-        assert private not in str(first) + str(second)
-    assert not (root / ".local-ai-hub/local").exists()
-    assert db.read_bytes() == before
-    published = apply_knowledge_batch(store, first["batch"]["records"],
-                                      preview_digest=first["preview"]["preview_digest"],
-                                      operation_id="reviewed-migration", authorize_write=lambda: True)
-    assert published["success"]
-    assert not published["canonical_cutover_supported"]
-    assert db.read_bytes() == before
-    again = preview_legacy_task_batch(state_dir, store, limit=1)
-    assert again["states"][0]["state"] == "already_published"
-    with closing(sqlite3.connect(db)) as con:
-        con.execute("UPDATE agent_tasks_projection SET updated_at=1 WHERE task_id='task-b'")
-        con.commit()
-    with pytest.raises(RepoPlanValidationError):
-        preview_legacy_task_batch(state_dir, store, limit=2, after_task_id="task-a",
-                                  expected_snapshot=first["snapshot"])

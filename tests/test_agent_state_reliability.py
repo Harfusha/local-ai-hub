@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import queue
 import sqlite3
+import subprocess
 import threading
 import time
+import uuid
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -15,8 +16,8 @@ from local_ai_hub.agent_context import ContextCompiler, ContextRequest
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_identity import AgentScope
 from local_ai_hub.agent_incidents import IncidentStore
-from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, MemoryStore
-from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskCheckpoint, TaskState, TaskStatus, TaskStore
+from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStore
+from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStatus, TaskStore
 from local_ai_hub import trace_context
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub import agent_verification
@@ -87,13 +88,34 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
     db = tmp_path / "state.sqlite3"
     state_store = AgentStateStore(db)
     task_store = TaskStore(state_store, default_heartbeat_ttl=10.0)
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=repo_root, check=True)
+    subprocess.run(["git", "config", "user.name", "Agent state test"], cwd=repo_root, check=True)
+    subprocess.run(["git", "config", "user.email", "agent-state-test@example.invalid"], cwd=repo_root, check=True)
+    (repo_root / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo_root, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "initialize test repository"], cwd=repo_root, check=True)
+    control = repo_root / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
-    contract = GoalContract(goal="test heartbeat")
+    ensure_agent_os_layout(repo_root)
+    RepoKnowledgeStore(repo_root).bootstrap(
+        str(uuid.uuid4()), mode="shared", owner="test-bootstrap",
+        idempotency_key="test-project-bootstrap", authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "add", ".local-ai-hub"], cwd=repo_root, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap shared Agent OS"], cwd=repo_root, check=True)
+
+    contract = GoalContract(goal="test heartbeat", acceptance_criteria=("heartbeat updates and reaping are correct",))
     context = ScopeContext()
     trace_token = trace_context.set_context(
         agent="agent-a", request_id="heartbeat-request", trace_id="heartbeat-trace"
     )
-    t1 = task_store.create(contract, context, task_id="task_hb_1", repo_root=str(tmp_path))
+    t1 = task_store.create(contract, context, task_id="task_hb_1", repo_root=str(repo_root))
     t1 = task_store.transition(t1.task_id, TaskStatus.ACTIVE, reason="activate", actor="agent", idempotency_key="act1")
 
     # Call heartbeat
@@ -103,18 +125,18 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
     assert t1_updated.heartbeat_expires_at > before_hb
 
     # Create tasks in various states with expired heartbeats
-    t_active = task_store.create(contract, context, task_id="task_act", repo_root=str(tmp_path))
+    t_active = task_store.create(contract, context, task_id="task_act", repo_root=str(repo_root))
     task_store.transition(t_active.task_id, TaskStatus.ACTIVE, reason="act", actor="agent", idempotency_key="act_t")
 
-    t_verifying = task_store.create(contract, context, task_id="task_ver", repo_root=str(tmp_path))
+    t_verifying = task_store.create(contract, context, task_id="task_ver", repo_root=str(repo_root))
     task_store.transition(t_verifying.task_id, TaskStatus.ACTIVE, reason="act", actor="agent", idempotency_key="act_v")
     task_store.transition(t_verifying.task_id, TaskStatus.VERIFYING, reason="ver", actor="agent", idempotency_key="ver_v")
 
-    t_waiting = task_store.create(contract, context, task_id="task_wait", repo_root=str(tmp_path))
+    t_waiting = task_store.create(contract, context, task_id="task_wait", repo_root=str(repo_root))
     task_store.transition(t_waiting.task_id, TaskStatus.ACTIVE, reason="act", actor="agent", idempotency_key="act_w")
     task_store.transition(t_waiting.task_id, TaskStatus.WAITING, reason="wait", actor="agent", idempotency_key="wait_w")
 
-    t_blocked = task_store.create(contract, context, task_id="task_block", repo_root=str(tmp_path))
+    t_blocked = task_store.create(contract, context, task_id="task_block", repo_root=str(repo_root))
     task_store.transition(t_blocked.task_id, TaskStatus.ACTIVE, reason="act", actor="agent", idempotency_key="act_b")
     task_store.transition(t_blocked.task_id, TaskStatus.BLOCKED, reason="block", actor="agent", idempotency_key="block_b")
     trace_context.reset_context(trace_token)
@@ -127,7 +149,7 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
         )
         con.commit()
 
-    reaped = task_store.reap_expired_heartbeats(repo_root=tmp_path)
+    reaped = task_store.reap_expired_heartbeats(repo_root=repo_root)
     assert "task_act" in reaped
     assert "task_ver" in reaped
     assert "task_wait" in reaped

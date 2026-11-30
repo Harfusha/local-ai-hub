@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from typing import Any
+from typing import Any, Mapping
 import uuid
 
 from .agent_events import AgentEvent
@@ -26,6 +26,14 @@ from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 
 
 TaskStore = None
+
+
+def _same_task_create_request(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    volatile_fields = {"created_at", "updated_at"}
+    return (
+        {key: value for key, value in left.items() if key not in volatile_fields}
+        == {key: value for key, value in right.items() if key not in volatile_fields}
+    )
 
 
 class TaskPlanSyncMixin:
@@ -510,7 +518,9 @@ class TaskPlanSyncMixin:
                 return "reconciled"
             return "not_bound"
 
-    def _commit_create(self, state: TaskState, event: AgentEvent) -> TaskState:
+    def _commit_create(
+        self, state: TaskState, event: AgentEvent, *, canonical_project_root: str = "",
+    ) -> TaskState:
         """Atomically create initial projection, sequence cursor, and task event."""
         if not self.state_store.enabled:
             return state
@@ -541,7 +551,23 @@ class TaskPlanSyncMixin:
                 ).fetchone()
                 if existing:
                     existing_event = AgentEvent.from_row(existing)
-                    if existing_event.kind != event.kind or dict(existing_event.payload) != dict(event.payload):
+                    if (existing_event.kind != event.kind
+                            or not _same_task_create_request(
+                                dict(existing_event.payload), dict(event.payload)
+                            )):
+                        if canonical_project_root:
+                            current = con.execute(
+                                "SELECT * FROM agent_tasks_projection WHERE task_id = ?",
+                                (state.task_id,),
+                            ).fetchone()
+                            owner = con.execute(
+                                "SELECT 1 FROM agent_project_projection_records "
+                                "WHERE repo_root = ? AND record_kind = 'task' AND record_id = ?",
+                                (canonical_project_root, state.task_id),
+                            ).fetchone()
+                            if (current and owner
+                                    and self._row_to_state(current).contract.to_dict() == state.contract.to_dict()):
+                                return self._row_to_state(current), []
                         raise TaskIdempotencyConflictError(
                             "task create idempotency key conflicts with a different event"
                         )
@@ -550,6 +576,12 @@ class TaskPlanSyncMixin:
                         (state.task_id,),
                     ).fetchone()
                     if current:
+                        if canonical_project_root:
+                            con.execute(
+                                "INSERT OR IGNORE INTO agent_project_projection_records "
+                                "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
+                                (canonical_project_root, state.task_id),
+                            )
                         return self._row_to_state(current), []
                     if str(existing_event.payload.get("task_id", "")) != state.task_id:
                         raise TaskIdempotencyConflictError(
@@ -577,6 +609,12 @@ class TaskPlanSyncMixin:
                         state.updated_at,
                     ),
                 )
+                if canonical_project_root:
+                    con.execute(
+                        "INSERT OR IGNORE INTO agent_project_projection_records "
+                        "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
+                        (canonical_project_root, state.task_id),
+                    )
                 self._refresh_task_search_index(con, state.task_id)
                 if not existing:
                     appended = self.state_store.append_in_transaction(
@@ -610,6 +648,7 @@ class TaskPlanSyncMixin:
         *,
         allow_server_memory_refresh: bool = False,
         allow_server_work_update: bool = False,
+        expected_revision: float | None = None,
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
         checkpoint = _preserve_checkpoint_memory_state(
@@ -697,6 +736,11 @@ class TaskPlanSyncMixin:
                         replayed = self._row_to_state(current_row)
                         return replayed, []
 
+                if expected_revision is not None and current.updated_at != expected_revision:
+                    raise ConcurrentTaskUpdateError(
+                        f"Task {current.task_id} checkpoint revision changed; reload and retry"
+                    )
+
                 con.execute(
                     """
                     UPDATE agent_tasks_projection SET
@@ -709,8 +753,22 @@ class TaskPlanSyncMixin:
                     (*values, *expected_values),
                 )
                 if con.execute("SELECT changes()").fetchone()[0] != 1:
+                    current_row = con.execute(
+                        "SELECT task_id, status, owner, lease_id, contract, context, checkpoint, receipts, "
+                        "heartbeat_expires_at, updated_at FROM agent_tasks_projection WHERE task_id = ?",
+                        (current.task_id,),
+                    ).fetchone()
+                    columns = (
+                        "task_id", "status", "owner", "lease_id", "contract", "context",
+                        "checkpoint", "receipts", "heartbeat_expires_at", "updated_at",
+                    )
+                    changed_fields = [
+                        name for name, actual, expected in zip(columns, current_row or (), expected_values)
+                        if actual != expected
+                    ]
                     raise ConcurrentTaskUpdateError(
-                        f"Task {current.task_id} changed during transition; reload and retry"
+                        f"Task {current.task_id} changed during transition; fields changed: "
+                        f"{', '.join(changed_fields) or 'projection unavailable'}; reload and retry"
                     )
                 if (
                     updated.owner != current.owner
@@ -746,6 +804,16 @@ class TaskPlanSyncMixin:
             latest = self.get(current.task_id)
             if latest is None or self._plan_sync_task_digest(latest) != self._plan_sync_task_digest(current):
                 raise ConcurrentTaskUpdateError(f"Task {current.task_id} changed during transition; reload and retry")
+            replayed_event = (
+                self.state_store.event_by_idempotency_key(event.stream_id, event.idempotency_key)
+                if event.idempotency_key else None
+            )
+            if replayed_event is None:
+                if expected_revision is not None and current.updated_at != expected_revision:
+                    raise ConcurrentTaskUpdateError(
+                        f"Task {current.task_id} checkpoint revision changed; reload and retry"
+                    )
+                self._publish_project_task_update(current, updated, event, root)
             binding = TaskBindingManager(root).get_binding(current.task_id)
             if binding is None and pending.exists():
                 raise ValueError("checkpoint recovery binding is unavailable")
@@ -800,6 +868,106 @@ class TaskPlanSyncMixin:
                 "with the same task and session after resolving the error"
             ) from exc
         return res
+
+    def _publish_project_task_update(
+        self, current: TaskState, updated: TaskState, event: AgentEvent, root: str,
+    ) -> None:
+        """CAS-publish shared task progress before updating its SQLite projection."""
+        from .repo_plan.schema_validation import RepoPlanConflictError
+        from .repo_project_tasks import (
+            build_historical_verification, build_project_task_record, validate_project_task_payload,
+        )
+        from .agent_task_core import _shared_project_task_store
+
+        store = _shared_project_task_store(root)
+        manifest, _ = store.manifest()
+        scope = current.checkpoint.state_data.get("_agent_task_scope", {})
+        if scope.get("project_id") != manifest["project_id"]:
+            raise ValueError("Task project identity no longer matches its repository manifest")
+        from .project_identity import repository_snapshot_id
+
+        source_snapshot_id = repository_snapshot_id(root)
+        if scope.get("snapshot_id") != source_snapshot_id:
+            raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
+
+        try:
+            existing = store.get("task", current.task_id, verify_sources=False)
+        except FileNotFoundError as exc:
+            raise RepoPlanConflictError(
+                "Canonical project task is missing; complete the one-time project migration before updating it"
+            ) from exc
+        existing_record = existing["record"]
+        if existing_record.get("project_id") != manifest["project_id"]:
+            raise RepoPlanConflictError("Canonical task belongs to a different project")
+
+        def durable_projection(state: TaskState) -> dict[str, Any]:
+            task_data: dict[str, Any] = {
+                "task_id": state.task_id,
+                "status": state.status.value,
+                "contract": state.contract.to_dict(),
+                "checkpoint": state.checkpoint.to_dict(),
+            }
+            if (
+                state.status is TaskStatus.COMPLETED
+                and "completion_waiver" not in state.checkpoint.state_data
+            ):
+                export = self.verification_store.export_receipts(state.task_id, format="json")
+                if export.get("success") is not True:
+                    raise RuntimeError("Completed task verification receipts are unavailable for canonical publication")
+                task_data["verification_receipts"] = dict(state.verification_receipts)
+                task_data["historical_verification"] = build_historical_verification(
+                    task_data, export.get("receipts", []), source_snapshot_id=source_snapshot_id,
+                )
+            candidate = build_project_task_record(store, task_data)
+            return candidate["payload"]
+
+        current_payload = durable_projection(current)
+        updated_payload = durable_projection(updated)
+        actual_payload = existing_record.get("payload", {})
+        durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
+
+        def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
+            return all(payload.get(key) == expected.get(key) for key in durable_fields)
+
+        if has_payload(actual_payload, updated_payload):
+            return
+        if not has_payload(actual_payload, current_payload):
+            raise ConcurrentTaskUpdateError(
+                f"Canonical task {current.task_id} changed in Git; reload before retrying"
+            )
+
+        candidate_record = dict(existing_record)
+        candidate_record["payload"] = {**actual_payload, **updated_payload}
+        validate_project_task_payload(candidate_record)
+        try:
+            saved = store.save(
+                candidate_record,
+                expected_revision=existing["revision"],
+                owner=event.actor or "agent-task-update",
+                idempotency_key=event.idempotency_key,
+                authorize_write=lambda: True,
+            )
+        except RepoPlanConflictError as exc:
+            expected_target = f".local-ai-hub/agent-os/tasks/{current.task_id}.json"
+            if str(exc).startswith(f"Content revision conflict on {expected_target}:"):
+                raise ConcurrentTaskUpdateError(
+                    f"Canonical task {current.task_id} changed in Git; reload before retrying"
+                ) from exc
+            raise
+        if saved.get("success") is True:
+            return
+
+        # A same-checkout agent may have published the identical safe state
+        # after our read. Only that exact result counts as an idempotent retry.
+        try:
+            latest_record = store.get("task", current.task_id, verify_sources=False)["record"]
+        except FileNotFoundError:
+            latest_record = None
+        if latest_record is not None and has_payload(latest_record.get("payload", {}), updated_payload):
+            return
+        raise ConcurrentTaskUpdateError(
+            f"Canonical task {current.task_id} changed in Git; reload before retrying"
+        )
 
     def _row_to_state(self, row: tuple[Any, ...]) -> TaskState:
         (

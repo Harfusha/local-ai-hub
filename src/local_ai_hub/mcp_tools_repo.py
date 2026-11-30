@@ -29,7 +29,7 @@ def _local_ai_repo_impl(
     include_tests: bool = False,
     edits: list[dict[str, Any]] | None = None,
     extra_fields: list[str] | None = None,
-    max_response_tokens: int = 0,
+    max_response_tokens: int | None = None,
     response_profile: str = "",
     reuse_key: str = "",
     include_diagnostics: bool = False,
@@ -100,15 +100,20 @@ def _local_ai_repo_impl(
     poll or force-refresh preprocessing. Respect
     in_progress, retryable and degraded states. Use when a non-trivial
     repository task needs indexed evidence or bounded Hub support; skip when
-    the task is not repository-scoped and no independent Hub scope exists."""
+    the task is not repository-scoped and no independent Hub scope exists.
+    Context focus and changed-path values are retrieval hints and need no task
+    identity; only explicit guarded requests require a real task_id."""
     from . import mcp_server as services_module
     secret_scan_query_supplied = query is not None
     secret_scan_task_supplied = task is not None
     secret_scan_path_supplied = path is not None
     if not services_module.FEATURES.repo:
         return {**services_module.contract_error("local_ai_repo is disabled in configuration", status_code=403), "unsupported": True}
-    if not isinstance(phase, str) or phase not in services_module.REPO_PHASES:
-        return services_module.contract_error(f"phase must be one of: {', '.join(services_module.REPO_PHASES[1:])}")
+    from .agent_consistency import normalize_context_phase
+    try:
+        phase = normalize_context_phase(phase)
+    except ValueError as exc:
+        return services_module.contract_error(str(exc))
     scoped_error = services_module.validate_operation_arguments(
         "local_ai_repo", action,
         services_module._repo_validation_arguments(action, locals()),
@@ -504,7 +509,6 @@ def _local_ai_repo_impl(
             or bool(str(worktree_id).strip()) or bool(str(branch).strip())
             or bool(str(repository_id).strip()) or bool(str(repository_revision).strip())
             or bool(include_diagnostics)
-            or bool(changed_paths) or bool(focus)
         )
         configured_tokens = services_module.CFG.get("token_saving", {}).get("default_repo_context_tokens", 8000)
         effective_tokens = token_budget or max_tokens or configured_tokens
@@ -515,7 +519,7 @@ def _local_ai_repo_impl(
         }
         if guarded_requested:
             payload.update({
-                "guarded": True if (changed_paths or focus) else bool(guarded),
+                "guarded": bool(guarded),
                 "task_id": task_id,
                 "phase": phase,
                 "focus": list(focus or []),
@@ -530,6 +534,10 @@ def _local_ai_repo_impl(
             })
             if session_id:
                 payload["session_id"] = session_id
+        if changed_paths is not None:
+            payload["changed_paths"] = list(changed_paths)
+        if focus is not None:
+            payload["focus"] = list(focus)
         for name, value in (
             ("clone_id", clone_id),
             ("worktree_id", worktree_id),
@@ -1140,7 +1148,7 @@ def local_ai_repo(
     include_tests: bool = False,
     edits: list[dict[str, Any]] | None = None,
     extra_fields: list[str] | None = None,
-    max_response_tokens: int = 0,
+    max_response_tokens: int | None = None,
     response_profile: str = "",
     reuse_key: str = "",
     include_diagnostics: bool = False,

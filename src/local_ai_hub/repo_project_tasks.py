@@ -7,7 +7,9 @@ events stay local to the node's SQLite projection.
 from __future__ import annotations
 
 import re
+import hashlib
 from collections.abc import Mapping
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,8 @@ _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
 }
 _CHECKPOINT_FIELDS = {"phase", "next_action", "blockers", "affected_paths"}
-_ALLOWED_STATUSES = set(status.value for status in TaskStatus) | {"in_progress"}
+_ALLOWED_STATUSES = {status.value for status in TaskStatus}
+_MAX_PROJECT_TASKS = 10000
 
 
 def _reject(message: str = "Invalid canonical project task") -> RepoPlanValidationError:
@@ -71,6 +74,26 @@ def validate_project_task_payload(record: Mapping[str, Any]) -> None:
             or not re.fullmatch(r"[0-9a-f]{64}", attempt["parent_revision"])
         ):
             raise _reject("Invalid project task attempt ancestry")
+
+    if "historical_verification" in payload:
+        summaries = payload["historical_verification"]
+        if not isinstance(summaries, list) or len(summaries) > 8 or any(
+            not isinstance(item, dict)
+            or set(item) != {
+                "criterion_digest", "revision_digest", "source_snapshot_digest", "evidence_type", "reported_pass",
+            }
+            or not isinstance(item["criterion_digest"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", item["criterion_digest"]) is None
+            or not isinstance(item["revision_digest"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", item["revision_digest"]) is None
+            or not isinstance(item["source_snapshot_digest"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", item["source_snapshot_digest"]) is None
+            or not isinstance(item["evidence_type"], str)
+            or item["evidence_type"] not in {"test", "benchmark", "source_review"}
+            or item["reported_pass"] is not True
+            for item in summaries
+        ):
+            raise _reject("Invalid historical task verification summary")
 
     contract = payload["contract"]
     checkpoint = payload["checkpoint"]
@@ -149,10 +172,62 @@ def build_project_task_record(
         "payload": payload,
         "provenance": provenance or {"origin_kind": "manual"},
         "evidence": [],
-        "relations": [],
+        "relations": list(task.get("relations") or []),
     }
     validate_project_task_payload(record)
     return record
+
+
+def build_historical_verification(
+    task: Mapping[str, Any], receipts: list[Any], *, source_snapshot_id: str,
+) -> list[dict[str, Any]]:
+    """Return bounded completion summaries without publishing receipt identities or contents."""
+    if task.get("status") != TaskStatus.COMPLETED.value:
+        return []
+    contract = task.get("contract")
+    links = task.get("verification_receipts")
+    criteria = contract.get("acceptance_criteria") if isinstance(contract, Mapping) else None
+    if not isinstance(criteria, list) or not all(isinstance(item, str) for item in criteria):
+        raise _reject("Invalid completed task verification criteria")
+    if len(criteria) > 8:
+        return []
+    if re.fullmatch(r"[0-9a-f]{64}", source_snapshot_id) is None:
+        raise _reject("Completed task source snapshot is unavailable")
+    if not criteria:
+        return []
+    if not isinstance(links, Mapping) or not isinstance(receipts, list):
+        raise _reject("Completed task verification inventory is unavailable")
+    if len(receipts) > 64:
+        return []
+    indexed: dict[str, Mapping[str, Any]] = {}
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            raise _reject("Invalid task verification receipt")
+        receipt_id = receipt.get("receipt_id")
+        if not isinstance(receipt_id, str) or not receipt_id or receipt_id in indexed:
+            raise _reject("Invalid or duplicate task verification receipt")
+        indexed[receipt_id] = receipt
+    summaries = []
+    for criterion in criteria:
+        receipt_id = links.get(criterion)
+        receipt = indexed.get(receipt_id) if isinstance(receipt_id, str) else None
+        revision = receipt.get("repository_revision") if receipt else None
+        if (
+            receipt is None or receipt.get("task_id") != task.get("task_id")
+            or receipt.get("criterion") != criterion or receipt.get("passed") is not True
+            or not isinstance(revision, str) or not revision.strip()
+            or not isinstance(receipt.get("evidence_type"), str)
+            or receipt["evidence_type"] not in {"test", "benchmark", "source_review"}
+        ):
+            raise _reject("Completed task receipt is missing, stale, or mismatched")
+        summaries.append({
+            "criterion_digest": hashlib.sha256(criterion.encode("utf-8")).hexdigest(),
+            "revision_digest": hashlib.sha256(revision.encode("utf-8")).hexdigest(),
+            "source_snapshot_digest": source_snapshot_id,
+            "evidence_type": receipt["evidence_type"],
+            "reported_pass": True,
+        })
+    return summaries
 
 
 def task_file_path(repo_root: Path | str, task_id: str) -> Path:
@@ -174,18 +249,38 @@ def load_project_task(repo_root: Path | str, task_id: str) -> dict[str, Any]:
 
 
 def list_project_tasks(repo_root: Path | str) -> list[dict[str, Any]]:
-    """Enumerate all valid canonical project tasks under repository root."""
+    """Enumerate canonical tasks; reject an incomplete or unsafe inventory."""
     tasks_dir = Path(repo_root) / ".local-ai-hub" / "agent-os" / "tasks"
+    if tasks_dir.is_symlink() or getattr(tasks_dir, "is_junction", lambda: False)():
+        raise _reject("Canonical task directory cannot be a link")
     if not tasks_dir.is_dir():
+        if tasks_dir.exists():
+            raise _reject("Canonical task directory is unavailable")
         return []
+    entries = list(islice(tasks_dir.iterdir(), _MAX_PROJECT_TASKS + 1))
+    if len(entries) > _MAX_PROJECT_TASKS:
+        raise _reject("Canonical task inventory exceeds the record limit")
     tasks = []
-    for file in sorted(tasks_dir.glob("*.json")):
-        if file.name.endswith(".tmp"):
-            continue
+    for file in sorted(entry for entry in entries if entry.suffix == ".json"):
+        if file.is_symlink() or getattr(file, "is_junction", lambda: False)() or not file.is_file():
+            raise _reject("Canonical task record is unavailable")
         task_id = file.stem
-        if _identifier(task_id):
-            try:
-                tasks.append(load_project_task(repo_root, task_id))
-            except Exception:
-                continue
+        if not _identifier(task_id):
+            raise _reject("Canonical task filename has an invalid identifier")
+        tasks.append(load_project_task(repo_root, task_id))
     return tasks
+
+
+def competing_project_task_attempts(tasks: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Find sibling attempts from one portable task lineage; this is not a lock."""
+    groups: dict[str, list[str]] = {}
+    for record in tasks:
+        payload = record.get("payload", {})
+        previous = payload.get("previous_attempt") if isinstance(payload, dict) else None
+        if isinstance(previous, dict):
+            groups.setdefault(previous["attempt_id"], []).append(payload["task_id"])
+    return {
+        task_id: sorted(siblings)
+        for siblings in groups.values() if len(siblings) > 1
+        for task_id in siblings
+    }

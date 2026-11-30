@@ -140,6 +140,8 @@ class PreprocessControlsMixin:
         if not isinstance(data, dict):
             return False
         properties = services_module.CARD_SCHEMA["properties"]
+        if set(data) - set(properties) - {"_input_prompt_budget"}:
+            return False
         required_fields = ("purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords")
         if any(field not in data for field in required_fields):
             return False
@@ -171,10 +173,22 @@ class PreprocessControlsMixin:
             for item in evidence:
                 if (not isinstance(item, dict) or set(item) != {"field", "value", "quote"}
                         or not isinstance(item["field"], str)
-                        or item["field"] not in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords"}
+                        or item["field"] not in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow"}
                         or not all(isinstance(item[key], str) and item[key].strip() for key in ("value", "quote"))
                         or len(item["value"]) > 500 or len(item["quote"]) > 500):
                     return False
+        flow = data.get("process_flow")
+        if flow is not None:
+            from .repo_plan.schema_validation import RepoPlanError
+            from .repo_knowledge_graph import validate_process_flow
+            try:
+                validate_process_flow(flow)
+            except RepoPlanError:
+                return False
+            if not isinstance(evidence, list) or not any(
+                isinstance(item, dict) and item.get("field") == "process_flow" for item in evidence
+            ):
+                return False
         return populated
 
     def _scheduler_background_allowed(self) -> bool:

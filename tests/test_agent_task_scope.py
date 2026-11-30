@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import uuid
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,6 +12,7 @@ import pytest
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_tasks import (
+    ConcurrentTaskUpdateError,
     GoalContract,
     TaskCheckpoint,
     TaskState,
@@ -19,6 +22,8 @@ from local_ai_hub.agent_tasks import (
     _task_scope_root,
 )
 from local_ai_hub.operation_contracts import operation_parameters_schema, validate_operation_arguments
+from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 @pytest.fixture
@@ -27,14 +32,135 @@ def store(tmp_path: Path) -> TaskStore:
 
 
 def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: str = "agent") -> TaskState:
+    if root is not None and not (root / ".local-ai-hub/project.json").is_file():
+        local = root / ".local-ai-hub"
+        local.mkdir(parents=True, exist_ok=True)
+        (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+        subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.name", "Fixture"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.email", "fixture@example.invalid"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/.gitignore"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                       check=True, capture_output=True)
+        project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, str(root.resolve())))
+        RepoKnowledgeStore(root).bootstrap(
+            project_id, mode="shared", owner="fixture", idempotency_key="bootstrap",
+            authorize_write=lambda: True,
+        )
+        subprocess.run(["git", "-C", str(root), "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap project knowledge"],
+                       check=True, capture_output=True)
+    project_id = (
+        str(json.loads((root / ".local-ai-hub/project.json").read_text(encoding="utf-8"))["project_id"])
+        if root is not None else "logical-repository"
+    )
     task = store.create(
         GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
-        ScopeContext(repository_id="logical-repository", task_id=task_id),
+        ScopeContext(repository_id=project_id, task_id=task_id),
         task_id=task_id, repo_root=str(root) if root is not None else "", actor=actor,
     )
     return store.transition(
         task.task_id, TaskStatus.ACTIVE, reason="start", actor=actor,
         idempotency_key=f"start-{task_id}",
+    )
+
+
+def test_project_task_rejects_sqlite_only_fallback(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "uninitialized-repo"
+    root.mkdir()
+
+    with pytest.raises(ValueError, match="project identity must be bootstrapped"):
+        store.create(
+            GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+            ScopeContext(repository_id="logical-repository", task_id="uninitialized-task"),
+            task_id="uninitialized-task", repo_root=str(root),
+        )
+
+    assert store.get("uninitialized-task") is None
+    assert store.state_store.events("task:uninitialized-task") == []
+
+
+def test_project_task_rejects_non_shared_storage_mode(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "read-only-project"
+    root.mkdir()
+    local = root / ".local-ai-hub"
+    local.mkdir()
+    (local / ".gitignore").write_text("local/\n", encoding="utf-8")
+    (local / "project.json").write_text(json.dumps({
+        "schema_version": 1,
+        "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "read_only",
+    }) + "\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, capture_output=True)
+
+    with pytest.raises(ValueError, match="require shared Git-backed Agent OS storage"):
+        store.create(
+            GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+            ScopeContext(repository_id="logical-repository", task_id="read-only-task"),
+            task_id="read-only-task", repo_root=str(root),
+        )
+
+    assert store.get("read-only-task") is None
+    assert store.state_store.events("task:read-only-task") == []
+
+
+def test_project_task_update_rejects_missing_git_owner(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "project-task"
+    root.mkdir()
+    task = _create_task(store, root, "owner-removed")
+    record_path = root / ".local-ai-hub/agent-os/tasks/owner-removed.json"
+    canonical_before = record_path.read_bytes()
+    (root / ".local-ai-hub/project.json").unlink()
+
+    with pytest.raises(ValueError, match="project identity must be bootstrapped"):
+        store.checkpoint(
+            task.task_id, TaskCheckpoint(phase="implementation", next_action="continue"),
+            idempotency_key="owner-removed-checkpoint",
+        )
+
+    current = store.get(task.task_id)
+    assert current is not None
+    assert current.checkpoint.phase == task.checkpoint.phase
+    assert record_path.read_bytes() == canonical_before
+
+
+def test_project_task_read_rejects_checkout_without_migrated_identity(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "old-checkout"
+    root.mkdir()
+    task = _create_task(store, root, "old-checkout-task")
+    (root / ".local-ai-hub/project.json").unlink()
+
+    assert store.get(task.task_id, repo_root=str(root)) is None
+
+
+def test_two_agent_checkouts_reject_stale_project_task_checkpoint(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "shared-project"
+    root.mkdir()
+    task = _create_task(store, root, "shared-task")
+    peer = TaskStore(AgentStateStore(tmp_path / "peer-state" / "agent_state.sqlite"))
+    peer_task = peer.get(task.task_id, repo_root=str(root))
+    assert peer_task is not None
+
+    first = store.checkpoint(
+        task.task_id, TaskCheckpoint(phase="implementation", next_action="run focused tests"),
+        idempotency_key="agent-a-checkpoint",
+    )
+    with pytest.raises(ConcurrentTaskUpdateError, match="changed in Git"):
+        peer.checkpoint(
+            task.task_id, TaskCheckpoint(phase="planning", next_action="refresh before editing"),
+            idempotency_key="agent-b-stale-checkpoint",
+        )
+
+    latest = peer.get(task.task_id, repo_root=str(root))
+    assert latest is not None
+    assert (latest.checkpoint.phase, latest.checkpoint.next_action) == (
+        first.checkpoint.phase, first.checkpoint.next_action,
     )
 
 
@@ -58,6 +184,42 @@ def test_reaper_filters_root_and_recovers_same_repository_agents(store: TaskStor
     assert store.get("matching").status is TaskStatus.WAITING
     assert store.get("wrong-root").status is TaskStatus.ACTIVE
     assert store.get("same-root-peer").status is TaskStatus.WAITING
+
+
+def test_task_get_rebuilds_missing_local_projection_from_git(tmp_path: Path):
+    root = tmp_path / "repo"
+    (root / ".local-ai-hub").mkdir(parents=True)
+    (root / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    ensure_agent_os_layout(root)
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json",
+                    ".local-ai-hub/.gitignore"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
+                   check=True, capture_output=True)
+    creator = TaskStore(AgentStateStore(tmp_path / "creator.sqlite"))
+    active = _create_task(creator, root, "clone-task")
+    subprocess.run(["git", "-C", str(root), "add", "-f", ".local-ai-hub/agent-os/tasks"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "publish task"],
+                   check=True, capture_output=True)
+    checkout = tmp_path / "fresh-checkout"
+    subprocess.run(["git", "clone", "--quiet", str(root), str(checkout)], check=True, capture_output=True)
+
+    fresh_state_dir = tmp_path / "fresh"
+    fresh_checkout_runtime = TaskStore(AgentStateStore(fresh_state_dir / "agent_state.sqlite"))
+    loaded = fresh_checkout_runtime.get("clone-task", repo_root=str(checkout))
+
+    assert loaded is not None, (fresh_checkout_runtime.state_store.enabled,
+                                (checkout / ".local-ai-hub/agent-os").exists(),
+                                list((checkout / ".local-ai-hub/agent-os").rglob("*.json")))
+    assert loaded.task_id == active.task_id
+    assert loaded.status is active.status
+    assert (fresh_state_dir / "agent_state.sqlite").is_file()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths are case-insensitive by default")
@@ -173,10 +335,10 @@ def test_dataset_exports_only_scoped_tasks_and_optional_task_id(store: TaskStore
         for task in (matching, same_scope, wrong_root, same_root_peer)
     ]
     monkeypatch.setattr(store, "list_tasks", lambda **kwargs: completed)
-    output = root / "exports" / "dataset.jsonl"
+    output = root / ".local-ai-hub" / "local" / "exports" / "dataset.jsonl"
 
     result = store.curate_training_dataset(
-        "exports/dataset.jsonl",
+        ".local-ai-hub/local/exports/dataset.jsonl",
         repo_root=root,
 
         task_id="match-2",
@@ -185,8 +347,8 @@ def test_dataset_exports_only_scoped_tasks_and_optional_task_id(store: TaskStore
     rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
     assert result["count"] == 1
     assert [row["task_id"] for row in rows] == ["match-2"]
-    all_root_tasks = store.curate_training_dataset("exports/all.jsonl", repo_root=root)
-    all_rows = [json.loads(line) for line in (root / "exports" / "all.jsonl").read_text(encoding="utf-8").splitlines()]
+    all_root_tasks = store.curate_training_dataset(".local-ai-hub/local/exports/all.jsonl", repo_root=root)
+    all_rows = [json.loads(line) for line in (root / ".local-ai-hub/local/exports/all.jsonl").read_text(encoding="utf-8").splitlines()]
     assert all_root_tasks["count"] == 3
     assert {row["task_id"] for row in all_rows} == {"match-1", "match-2", "same-root-peer"}
 
@@ -303,6 +465,25 @@ def test_laya_candidate_export_rejects_task_from_another_repository(
             "export.jsonl", repo_root=root, include_laya_candidates=True,
             candidate_file_path="candidates.jsonl",
         )
+
+
+def test_runtime_task_scope_is_checkout_local_for_shared_project_identity(
+    store: TaskStore, tmp_path: Path
+):
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    roots = [tmp_path / "worktree-a", tmp_path / "worktree-b"]
+    for root in roots:
+        local = root / ".local-ai-hub"
+        local.mkdir(parents=True)
+        (local / "project.json").write_text(json.dumps({
+            "schema_version": 1, "project_id": project_id, "mode": "shared",
+        }), encoding="utf-8")
+    task = _create_task(store, roots[0], "runtime-attempt-a")
+
+    assert store.list_tasks(repo_root=str(roots[0])).tasks[0].task_id == task.task_id
+    assert store.list_tasks(repo_root=str(roots[1])).tasks == ()
+    assert _task_matches_scope(task, str(roots[0]))
+    assert not _task_matches_scope(task, str(roots[1]))
 
 
 @pytest.mark.parametrize(("category", "label"), [

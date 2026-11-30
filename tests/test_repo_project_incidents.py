@@ -9,7 +9,6 @@ from local_ai_hub.repo_project_incidents import (
     build_project_incident_record,
     list_project_incidents,
     load_project_incident,
-    validate_project_incident_payload,
 )
 from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 
@@ -55,6 +54,29 @@ def test_build_and_validate_canonical_incident(tmp_path: Path):
     assert all_inc[0]["payload"]["root_cause"] == "Unclosed SQLite connection in worker fixture"
 
 
+def test_ignored_state_is_portable_in_canonical_incident(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    record = build_project_incident_record(store, {
+        "incident_id": "inc-ignored",
+        "operation_class": "agent",
+        "error_class": "RuntimeError",
+        "signature_hash": "1122334455667788",
+        "resolved": False,
+        "ignored": True,
+        "expires_at": 4_000_000_000,
+    })
+    assert record["payload"]["ignored"] is True
+    assert record["payload"]["expires_at"] == 4_000_000_000
+
+
+def test_project_incident_inventory_fails_closed_on_invalid_json(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    (store.root / ".local-ai-hub/agent-os/incidents/inc-broken.json").write_text("{broken", encoding="utf-8")
+
+    with pytest.raises(RepoPlanValidationError):
+        list_project_incidents(store.root)
+
+
 def test_incident_rejects_trivial_resolved(tmp_path: Path):
     store = _setup_repo(tmp_path)
     trivial_input = {
@@ -68,6 +90,23 @@ def test_incident_rejects_trivial_resolved(tmp_path: Path):
     }
     with pytest.raises(RepoPlanValidationError, match="verified_fix must describe the actual fix"):
         build_project_incident_record(store, trivial_input)
+
+
+@pytest.mark.parametrize("verified_fix", [
+    "Resolved by operator", "Manual fix applied", "Operator cleared unresolved incidents",
+])
+def test_incident_rejects_vague_verified_fix(tmp_path: Path, verified_fix: str):
+    store = _setup_repo(tmp_path)
+    with pytest.raises(RepoPlanValidationError, match="verified_fix must describe the actual fix"):
+        build_project_incident_record(store, {
+            "incident_id": "inc-vague-fix",
+            "operation_class": "agent",
+            "error_class": "RuntimeError",
+            "signature_hash": "1122334455667788",
+            "resolved": True,
+            "redacted_message": "worker failed",
+            "verified_fix": verified_fix,
+        })
 
 
 def test_incident_does_not_treat_string_false_as_resolved(tmp_path: Path):

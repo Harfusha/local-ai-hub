@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import threading
-from concurrent.futures import Future
 from types import SimpleNamespace
 
 from local_ai_hub.app import LocalAIApp, _redact_laya_training_text
@@ -25,7 +23,7 @@ def test_laya_training_text_redacts_common_credentials():
 
 
 
-def test_evaluate_context_source_keeps_memory_ids_out_of_model_input(tmp_path, monkeypatch):
+def test_evaluate_decision_keeps_memory_ids_out_of_model_input(tmp_path, monkeypatch):
     from local_ai_hub import project_config
 
     app = LocalAIApp.__new__(LocalAIApp)
@@ -54,7 +52,7 @@ def test_evaluate_context_source_keeps_memory_ids_out_of_model_input(tmp_path, m
     )
 
     class Adapter:
-        def evaluate_context_source(self, request, evidence, **_kwargs):
+        def evaluate_decision(self, request, evidence, **_kwargs):
             observed["model_input"] = evidence.model_input()
             return SimpleNamespace(
                 decision=DecisionResult(
@@ -74,7 +72,7 @@ def test_evaluate_context_source_keeps_memory_ids_out_of_model_input(tmp_path, m
 
     result = app.evaluate_laya_context_source(
         {
-            "action": "evaluate_context_source",
+            "action": "evaluate_decision",
             "task_id": "task-1",
             "session_id": "session-1",
             "evidence": {

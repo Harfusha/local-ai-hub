@@ -14,14 +14,25 @@ import threading
 import time
 import uuid
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping
 
 from .agent_events import AgentEvent, AgentStateStore
+from .project_identity import project_scope_id
 from .sqlite_support import connect_sqlite, retry_busy, write_transaction
 
 logger = logging.getLogger(__name__)
+
+_VAGUE_VERIFIED_FIXES = {
+    "resolved", "resolved by operator", "manual fix applied",
+    "operator cleared unresolved incidents", "operator manual resolve",
+}
+
+
+def _has_concrete_verified_fix(value: str | None) -> bool:
+    normalized = " ".join(str(value or "").split()).casefold()
+    return bool(normalized) and normalized not in _VAGUE_VERIFIED_FIXES
 
 
 def _incident_scope_key(kind: str, value: Any) -> str:
@@ -30,9 +41,19 @@ def _incident_scope_key(kind: str, value: Any) -> str:
         return ""
     if kind == "repository":
         try:
-            raw = os.path.normcase(str(Path(raw).expanduser().resolve(strict=False)))
-        except (OSError, RuntimeError, TypeError, ValueError):
-            return ""
+            raw = str(uuid.UUID(raw))
+        except (AttributeError, TypeError, ValueError):
+            try:
+                candidate = Path(raw).expanduser().resolve(strict=True)
+                if candidate.is_dir():
+                    raw = project_scope_id(candidate)
+                else:
+                    raw = os.path.normcase(str(candidate))
+            except (OSError, RuntimeError, TypeError, ValueError):
+                try:
+                    raw = os.path.normcase(str(Path(raw).expanduser().resolve(strict=False)))
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    return ""
     digest = hashlib.sha256(f"agent-incident:{kind}\0{raw}".encode("utf-8")).hexdigest()
     return digest
 
@@ -230,7 +251,7 @@ class IncidentRecord:
         return not self.is_resolved() and not self.ignored
 
     def has_verified_fix(self) -> bool:
-        return self.is_resolved() and bool(self.verified_fix)
+        return self.is_resolved() and _has_concrete_verified_fix(self.verified_fix)
 
     @property
     def suggested_fix(self) -> str | None:
@@ -676,7 +697,9 @@ class IncidentStore:
             with closing(connect_sqlite(self.state_store.db_path, read_only=True)) as con:
                 placeholder = con.execute(
                     "SELECT 1 FROM agent_incidents "
-                    "WHERE lower(trim(coalesce(verified_fix, ''))) = 'resolved' LIMIT 1"
+                    "WHERE lower(trim(coalesce(verified_fix, ''))) IN "
+                    "('resolved', 'resolved by operator', 'manual fix applied', "
+                    "'operator cleared unresolved incidents', 'operator manual resolve') LIMIT 1"
                 ).fetchone()
             if placeholder:
                 raise RuntimeError(
@@ -684,6 +707,78 @@ class IncidentStore:
                     "run the state updater migration"
                 )
             self._initialized = True
+
+    def _publish_project_incident(self, record: IncidentRecord, root: str) -> IncidentRecord:
+        """Write the redacted shared-project incident before its local projection."""
+        root_path = Path(root).expanduser()
+        if root_path.is_symlink() or getattr(root_path, "is_junction", lambda: False)():
+            raise ValueError("incident repository root cannot be a link")
+        if not root_path.is_dir():
+            return record
+        project_file = root_path.resolve(strict=True) / ".local-ai-hub" / "project.json"
+        if not project_file.is_file():
+            return record
+        from .repo_knowledge import RepoKnowledgeStore
+        from .repo_project_incidents import (
+            build_project_incident_record,
+            canonical_project_operation_class,
+            list_project_incidents,
+        )
+
+        repo = RepoKnowledgeStore(project_file.parent.parent)
+        manifest, _ = repo.manifest()
+        if manifest.get("mode") != "shared":
+            raise ValueError("project incidents require shared Git-backed Agent OS storage")
+        operation_class = canonical_project_operation_class(record.operation_class)
+        matches = [item for item in list_project_incidents(project_file.parent.parent)
+                   if item.get("project_id") == manifest["project_id"]
+                   and item.get("payload", {}).get("operation_class") == operation_class
+                   and item.get("payload", {}).get("error_class") == record.error_class
+                   and item.get("payload", {}).get("signature_hash") == record.fingerprint.signature_hash]
+        if len(matches) > 1:
+            raise ValueError("canonical project has conflicting incidents for the same signature")
+        incident_id = matches[0]["id"] if matches else "inc-" + hashlib.sha256(
+            json_dumps([
+                manifest["project_id"], operation_class, record.error_class,
+                record.fingerprint.signature_hash,
+            ], sort_keys=True).encode("utf-8")
+        ).hexdigest()[:24]
+        existing = repo.get("incident", incident_id, verify_sources=False) if matches else None
+        if existing is not None:
+            canonical_created_at = existing["record"].get("payload", {}).get("created_at")
+            if isinstance(canonical_created_at, (int, float)) and not isinstance(canonical_created_at, bool):
+                record = replace(record, created_at=float(canonical_created_at))
+        if incident_id != record.incident_id:
+            record = replace(record, incident_id=incident_id)
+        candidate = build_project_incident_record(repo, {
+            "incident_id": record.incident_id,
+            "operation_class": operation_class,
+            "error_class": record.error_class,
+            "signature_hash": record.fingerprint.signature_hash,
+            "state_revision": record.state_revision,
+            "resolved": record.resolved,
+            "ignored": record.ignored,
+            "created_at": record.created_at,
+            "updated_at": record.updated_at,
+            "expires_at": record.expires_at,
+            "redacted_message": record.redacted_message,
+            "root_cause": record.root_cause or "",
+            "verified_fix": record.verified_fix or "",
+            "confidence": record.confidence,
+            "affected_paths": record.affected_paths,
+        }, provenance={"origin_kind": "runtime_incident"})
+        if existing is not None and existing["record"].get("payload") == candidate.get("payload"):
+            return record
+        result = repo.save(
+            candidate,
+            expected_revision=existing["revision"] if existing else "",
+            owner="agent-incident-capture",
+            idempotency_key=f"incident-{record.incident_id}-{record.updated_at:.6f}",
+            authorize_write=lambda: True,
+        )
+        if result.get("success") is not True:
+            raise RuntimeError("canonical project incident publication failed")
+        return record
 
     def capture(self, outcome: ToolOutcome) -> IncidentRecord | None:
         if outcome.policy_blocked or outcome.cancelled:
@@ -696,7 +791,9 @@ class IncidentStore:
         redacted = _redact_message(outcome.error or f"exit code {outcome.exit_code}")
         sig_hash = _normalize_signature(redacted)
         err_class = _classify_error(redacted, outcome.timed_out)
-        op_class = outcome.tool_name or "command"
+        from .repo_project_incidents import canonical_project_operation_class
+
+        op_class = canonical_project_operation_class(outcome.tool_name)
         fp = IncidentFingerprint(
             error_class=err_class,
             operation_class=op_class,
@@ -706,8 +803,8 @@ class IncidentStore:
         meta = outcome.metadata if isinstance(outcome.metadata, Mapping) else {}
         meta_rc = str(meta.get("root_cause") or "")
         meta_fix = str(meta.get("verified_fix") or "")
-        if meta_fix.strip().casefold() == "resolved":
-            raise ValueError("verified_fix must describe a verified fix")
+        if meta_fix and not _has_concrete_verified_fix(meta_fix):
+            raise ValueError("verified_fix must describe a concrete verified fix")
         try:
             meta_conf_val = float(meta.get("confidence") or 0.0)
             meta_conf = meta_conf_val if math.isfinite(meta_conf_val) else 0.0
@@ -716,6 +813,7 @@ class IncidentStore:
         repository_key = _incident_scope_key(
             "repository", outcome.repository_root or meta.get("repository_root")
         )
+        project_root = str(outcome.repository_root or meta.get("repository_root") or "")
         auto_rc, _auto_fix, auto_conf = _extract_root_cause_and_fix(outcome.error, outcome.tool_name, outcome.timed_out)
         eff_rc = meta_rc or auto_rc or None
         eff_fix = meta_fix or None
@@ -738,7 +836,7 @@ class IncidentStore:
                 return con.execute(
                     """
                     SELECT incident_id, state_revision, attempts, root_cause, verified_fix, confidence,
-                           affected_paths, ignored, resolved
+                           affected_paths, ignored, resolved, created_at
                     FROM agent_incidents
                     WHERE error_class = ? AND operation_class = ? AND signature_hash = ?
                       AND repository_key = ?
@@ -769,11 +867,13 @@ class IncidentStore:
                 confidence=eff_conf if was_resolved else max(eff_conf, float(old_conf or 0.0)),
                 resolved=False,
                 ignored=bool(row[7]),
-                created_at=now,
+                created_at=float(row[9]),
                 updated_at=now,
                 affected_paths=affected or old_aff,
                 repository_key=repository_key,
             )
+            if project_root:
+                updated = self._publish_project_incident(updated, project_root)
             event = AgentEvent.create(
                 stream_id=f"incident:{inc_id}",
                 kind="incident.repeated",
@@ -803,6 +903,8 @@ class IncidentStore:
             affected_paths=affected,
             repository_key=repository_key,
         )
+        if project_root:
+            record = self._publish_project_incident(record, project_root)
 
         event = AgentEvent.create(
             stream_id=f"incident:{new_id}",
@@ -823,9 +925,10 @@ class IncidentStore:
         verified_fix: str,
         confidence: float = 1.0,
         root_cause: str | None = None,
+        root: str = "",
     ) -> IncidentRecord:
-        if str(verified_fix).strip().casefold() == "resolved":
-            raise ValueError("verified_fix must describe a verified fix")
+        if not _has_concrete_verified_fix(verified_fix):
+            raise ValueError("verified_fix must describe a concrete verified fix")
         record = self.get(incident_id)
         if not record:
             raise KeyError(f"Incident {incident_id} not found")
@@ -850,6 +953,8 @@ class IncidentStore:
             affected_paths=record.affected_paths,
             repository_key=record.repository_key,
         )
+        if root:
+            resolved_rec = self._publish_project_incident(resolved_rec, root)
 
         event = AgentEvent.create(
             stream_id=f"incident:{incident_id}",
@@ -877,15 +982,7 @@ class IncidentStore:
                 )
         return self.get(incident_id) or resolved_rec
 
-    def resolve_all(
-        self,
-        *,
-        verified_fix: str = "Resolved by operator",
-        root_cause: str | None = None,
-        timeout_seconds: float = 2.0,
-    ) -> int:
-        if str(verified_fix).strip().casefold() == "resolved":
-            raise ValueError("verified_fix must describe a verified fix")
+    def resolve_all(self, *, timeout_seconds: float = 2.0) -> int:
         if not self.state_store.enabled or not self.state_store.db_path.exists():
             return 0
         timeout_seconds = max(0.01, min(10.0, float(timeout_seconds)))
@@ -906,18 +1003,17 @@ class IncidentStore:
                         cur = con.execute(
                             """
                             UPDATE agent_incidents
-                            SET resolved = 1, ignored = 0, verified_fix = COALESCE(verified_fix, ?),
-                                root_cause = COALESCE(root_cause, ?), updated_at = ?
+                            SET resolved = 1, ignored = 0, verified_fix = NULL, updated_at = ?
                             WHERE resolved = 0
                             """,
-                            (verified_fix, root_cause or "Operator cleared unresolved incidents", now),
+                            (now,),
                         )
                         count = cur.rowcount
                         if count > 0:
                             event = AgentEvent.create(
                                 stream_id="incident:all",
                                 kind="incident.all_resolved",
-                                payload={"verified_fix": verified_fix, "resolved_count": count},
+                                payload={"resolved_count": count},
                                 idempotency_key=f"inc_res_all_{uuid.uuid4().hex}",
                                 actor="operator",
                             )
@@ -945,13 +1041,14 @@ class IncidentStore:
                 pass
         return count
 
-    def set_ignored(self, incident_id: str, ignored: bool = True) -> IncidentRecord:
+    def set_ignored(self, incident_id: str, ignored: bool = True, *, root: str) -> IncidentRecord:
         record = self.get(incident_id)
         if not record:
             raise KeyError(f"Incident {incident_id} not found")
 
         ignored = bool(ignored)
         now = time.time()
+        self._publish_project_incident(replace(record, ignored=ignored, updated_at=now), root)
         action = "ignored" if ignored else "unignored"
         event = AgentEvent.create(
             stream_id=f"incident:{incident_id}",
@@ -984,37 +1081,41 @@ class IncidentStore:
     ) -> RetryDecision:
         if not isinstance(root, str) or not root or root != root.strip() or "\x00" in root:
             raise ValueError("root must be a canonical non-empty string")
-        if not self.state_store.enabled or not self.state_store.db_path.exists():
-            return RetryDecision(action="proceed", reason="incident store disabled")
-        self._init_table()
-        repository_key = _incident_scope_key("repository", root)
-        if not repository_key:
-            return RetryDecision(action="stop", reason="incident scope unavailable")
-        scope_clause = " AND repository_key = ?"
-        scope_params = (repository_key,)
+        try:
+            from .repo_project_incidents import list_project_incidents
+            from .repo_project_incidents import canonical_project_operation_class
+            from .repo_plan.schema_validation import RepoPlanValidationError
 
-        def _fetch_decision() -> Any:
-            with closing(connect_sqlite(self.state_store.db_path)) as con:
-                cur = con.execute(
-                    f"""
-                    SELECT state_revision, verified_fix, confidence, resolved, ignored
-                    FROM agent_incidents
-                    WHERE operation_class = ? AND error_class = ? AND signature_hash = ?
-                      {scope_clause}
-                    ORDER BY updated_at DESC, incident_id DESC LIMIT 1
-                    """,
-                    (fingerprint.operation_class, fingerprint.error_class, fingerprint.signature_hash, *scope_params),
+            operation_class = canonical_project_operation_class(fingerprint.operation_class)
+            project_id = project_scope_id(Path(root))
+            matches = [
+                item.get("payload", {})
+                for item in list_project_incidents(root)
+                if item.get("project_id") == project_id
+                and item.get("payload", {}).get("ignored") is not True
+                and (
+                    item.get("payload", {}).get("expires_at") is None
+                    or item["payload"]["expires_at"] > time.time()
                 )
-                return cur.fetchone()
+                and item.get("payload", {}).get("operation_class") == operation_class
+                and item.get("payload", {}).get("error_class") == fingerprint.error_class
+                and item.get("payload", {}).get("signature_hash") == fingerprint.signature_hash
+            ]
+        except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
+            return RetryDecision(action="stop", reason="canonical incident inventory unavailable")
 
-        rows = retry_busy(_fetch_decision, retries=5, base_delay_seconds=0.02)
-
-        if not rows:
+        if not matches:
             return RetryDecision(action="proceed", reason="no prior incidents found")
-
-        rev, fix, confidence, resolved, ignored = rows
-        if ignored:
-            return RetryDecision(action="proceed", reason="matching incident is ignored")
+        if len({(
+            item.get("resolved"), item.get("verified_fix"), item.get("confidence", 1.0),
+            item.get("state_revision"),
+        ) for item in matches}) > 1:
+            return RetryDecision(action="stop", reason="conflicting canonical incidents require review")
+        incident = matches[-1]
+        rev = incident.get("state_revision")
+        fix = incident.get("verified_fix")
+        confidence = incident.get("confidence", 1.0)
+        resolved = incident.get("resolved") is True
         if resolved and fix and confidence >= 0.8:
             return RetryDecision(
                 action="apply_verified_fix",
@@ -1023,11 +1124,13 @@ class IncidentStore:
                 confidence=confidence,
             )
         if not resolved:
-            if rev == state_revision:
+            if rev and rev == state_revision:
                 return RetryDecision(
                     action="stop",
                     reason=f"negative knowledge: identical error failed on unchanged revision {state_revision}",
                 )
+            if not rev:
+                return RetryDecision(action="proceed", reason="canonical incident has no source revision")
             return RetryDecision(
                 action="retry",
                 reason=f"state revision changed from {rev} to {state_revision}",
@@ -1086,6 +1189,19 @@ class IncidentStore:
             else:
                 resolved = None
         self._init_table()
+        if root is not None:
+            project_root = Path(root).expanduser().resolve(strict=True)
+            project_file = project_root / ".local-ai-hub" / "project.json"
+            if project_file.is_file():
+                from .repo_knowledge import RepoKnowledgeStore
+                from .repo_agent_state import rebuild_agent_state_projection
+
+                manifest, _ = RepoKnowledgeStore(project_root).manifest()
+                if manifest.get("mode") != "shared":
+                    raise ValueError("project incidents require shared Git-backed Agent OS storage")
+                rebuilt = rebuild_agent_state_projection(project_root, self.state_store.db_path.parent)
+                if rebuilt.get("success") is not True:
+                    raise ValueError("canonical project incident inventory is unavailable")
         def _fetch_list() -> list[Any]:
             with closing(connect_sqlite(self.state_store.db_path)) as con:
                 query = """

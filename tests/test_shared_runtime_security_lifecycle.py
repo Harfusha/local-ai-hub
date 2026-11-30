@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -26,12 +27,74 @@ def _handler(headers: dict[str, str], *, method: str = "GET", path: str = "/api/
     return handler
 
 
+def _task_scope(root):
+    from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
+
+    canonical_root = str(Path(root).resolve())
+    return {
+        "version": 4,
+        "project_id": project_scope_id(canonical_root),
+        "worktree_id": worktree_scope_id(canonical_root),
+        "repo_root": canonical_root,
+        "snapshot_id": repository_snapshot_id(canonical_root),
+    }
+
+
 def _project_state(root: Path, state_dir: Path):
     from local_ai_hub.project_config import resolve_project_context
 
     state_dir.mkdir(parents=True, exist_ok=True)
     state = SimpleNamespace(db_path=str(state_dir / "agent_state.sqlite3"))
     return state, resolve_project_context(root, state_dir).coordination_id
+
+
+def _bootstrap_shared_project(root: Path) -> str:
+    import uuid
+
+    from local_ai_hub.project_config import resolve_project_context
+    from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "--quiet", "-b", "main", str(root)], check=True)
+    (root / "README.md").write_text("security lifecycle fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "README.md"], check=True)
+    subprocess.run([
+        "git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initialize",
+    ], check=True)
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    ensure_agent_os_layout(root)
+    project_id = str(uuid.uuid4())
+    RepoKnowledgeStore(root).bootstrap(
+        project_id, mode="shared", owner="security-test",
+        idempotency_key=f"security-test-bootstrap-{project_id}",
+        authorize_write=lambda: True,
+    )
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub"], check=True)
+    subprocess.run([
+        "git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+        "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap shared project",
+    ], check=True)
+    return resolve_project_context(root, root.parent).coordination_id
+
+
+@pytest.fixture(scope="module")
+def shared_project_templates(tmp_path_factory):
+    root = tmp_path_factory.mktemp("shared-project-templates")
+    allowed, other = root / "allowed", root / "other"
+    _bootstrap_shared_project(allowed)
+    _bootstrap_shared_project(other)
+    return allowed, other
+
+
+def _copy_shared_project(template: Path, root: Path) -> str:
+    from local_ai_hub.project_config import resolve_project_context
+
+    shutil.copytree(template, root, ignore=shutil.ignore_patterns("local"))
+    return resolve_project_context(root, root.parent).coordination_id
 
 
 def _dispatch_get(
@@ -234,7 +297,6 @@ def test_readiness_is_ready_only_for_initialized_open_app(readiness_server, monk
 
 
 def test_readiness_requires_initialized_core_stores(readiness_server, monkeypatch):
-    token = "readiness-probe-token-long"
     stores = {name: object() for name in http_server.READINESS_COMPONENTS}
     stores["telemetry"] = None
     monkeypatch.setattr(
@@ -822,14 +884,14 @@ def test_task_lookup_is_bound_to_repository_root(tmp_path, monkeypatch):
     task_a = SimpleNamespace(task_id="same-task", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     assert http_server.Handler._task_matches_request(task_a, str(root_a.resolve())) is True
     assert http_server.Handler._task_matches_request(task_a, str(root_b.resolve())) is False
 
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         config=app.config,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task_a if task_id == "same-task" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task_a if task_id == "same-task" else None),
     ))
     allowed = _handler({})
     assert http_server.Handler._request_task(allowed, "same-task", str(root_a.resolve())) is task_a
@@ -853,7 +915,7 @@ def test_task_access_uses_default_root_policy_when_allowed_roots_empty(tmp_path,
     task = SimpleNamespace(
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-a"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+            "_agent_task_scope": _task_scope(root),
         }),
     )
     rootless_task = SimpleNamespace(
@@ -878,13 +940,13 @@ def test_task_completion_rejects_missing_owner(tmp_path, monkeypatch):
         owner="",
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-test"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+            "_agent_task_scope": _task_scope(root),
         }),
     )
     app = SimpleNamespace(
         config={"server": {"state_dir": str(tmp_path)}},
         agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda _task_id: task),
+        agent_tasks=SimpleNamespace(get=lambda _task_id, **_kwargs: task),
         agent_verification=object(),
     )
     app.agent_tasks.state_store = SimpleNamespace(enabled=True)
@@ -895,7 +957,7 @@ def test_task_completion_rejects_missing_owner(tmp_path, monkeypatch):
         app,
     )
 
-    assert responses[0][0] == 403
+    assert responses[0][0] == 403, responses[0]
     assert responses[0][1]["error_code"] == "task_owner_mismatch"
 
 
@@ -1083,14 +1145,14 @@ def test_memory_task_query_requires_existing_task_in_bound_root(tmp_path, monkey
     task = SimpleNamespace(task_id="known-task", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-root-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         config={"security": {
             "allowed_roots": [str(tmp_path)],
         }},
         agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "known-task" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "known-task" else None),
     ))
 
     missing = _handler({})
@@ -1119,12 +1181,12 @@ def test_verification_scope_requires_existing_task_owned_by_root(tmp_path, monke
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-root-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(tmp_path)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None)))
 
     allowed = _handler({})
     assert http_server.Handler._bind_task_payload(allowed, {"root": str(root_a), "task_id": "task-a"}) is True
@@ -1149,7 +1211,7 @@ def test_verification_routes_reject_foreign_task_before_access(tmp_path, monkeyp
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-root-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     calls = []
     app = SimpleNamespace(
@@ -1157,7 +1219,7 @@ def test_verification_routes_reject_foreign_task_before_access(tmp_path, monkeyp
             "allowed_roots": [str(tmp_path)],
         }},
         agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None),
         recovery=SimpleNamespace(
             lookup=lambda *_args, **_kwargs: None,
             begin=lambda *_args, **_kwargs: None,
@@ -1243,7 +1305,7 @@ def test_task_reaper_canonical_action_is_scoped_and_retired_aliases_reject(tmp_p
         task_id="task-1",
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-actual"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": canonical_root},
+            "_agent_task_scope": _task_scope(canonical_root),
         }),
     )
     app = SimpleNamespace(
@@ -1253,7 +1315,7 @@ def test_task_reaper_canonical_action_is_scoped_and_retired_aliases_reject(tmp_p
         agent_state=state,
         agent_tasks=SimpleNamespace(
             state_store=SimpleNamespace(enabled=True),
-            get=lambda task_id: task if task_id == "task-1" else None,
+            get=lambda task_id, **_kwargs: task if task_id == "task-1" else None,
             reap_expired_heartbeats=lambda now=None, *, auto_recover=False, repo_root=None, task_id=None, response_budget_tokens=None: calls.append((
                 "reap", {"auto_recover": auto_recover, "repo_root": repo_root, "task_id": task_id}
             )) or ["task-1"],
@@ -1298,7 +1360,7 @@ def test_task_reaper_uses_authenticated_token_and_explicit_repository_root(tmp_p
         task_id="task-1",
         context=SimpleNamespace(repository_id=coordination_id, session_id="session-real-task"),
         checkpoint=SimpleNamespace(state_data={
-            "_agent_task_scope": {"version": 2, "repo_root": canonical_root},
+            "_agent_task_scope": _task_scope(canonical_root),
         }),
     )
     app = SimpleNamespace(
@@ -1308,7 +1370,7 @@ def test_task_reaper_uses_authenticated_token_and_explicit_repository_root(tmp_p
         agent_state=state,
         agent_tasks=SimpleNamespace(
             state_store=SimpleNamespace(enabled=True),
-            get=lambda task_id: task if task_id == "task-1" else None,
+            get=lambda task_id, **_kwargs: task if task_id == "task-1" else None,
             reap_expired_heartbeats=lambda **kwargs: calls.append(kwargs) or ["task-1"],
         ),
     )
@@ -1325,26 +1387,28 @@ def test_task_reaper_uses_authenticated_token_and_explicit_repository_root(tmp_p
 
 
 @pytest.fixture
-def scoped_reaper_store(tmp_path, monkeypatch):
+def scoped_reaper_store(tmp_path, monkeypatch, shared_project_templates):
     from local_ai_hub import trace_context
     from local_ai_hub.agent_events import AgentStateStore
     from local_ai_hub.agent_identity import ScopeContext
     from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
 
     root, other_root = tmp_path / "allowed", tmp_path / "other"
-    root.mkdir()
-    other_root.mkdir()
+    coordination_ids = {
+        root.resolve(): _copy_shared_project(shared_project_templates[0], root),
+        other_root.resolve(): _copy_shared_project(shared_project_templates[1], other_root),
+    }
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
-    from local_ai_hub.project_config import resolve_project_context
-
-    coordination_id = resolve_project_context(root, tmp_path).coordination_id
     store = TaskStore(state_store)
 
     def create(task_id, task_root, session_id):
         token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
         try:
-            store.create(GoalContract(goal="Recover scoped expired work"), ScopeContext(
-                repository_id=coordination_id, session_id=session_id, task_id=task_id,
+            store.create(GoalContract(
+                goal="Recover scoped expired work",
+                acceptance_criteria=("Expired task recovery preserves its repository scope",),
+            ), ScopeContext(
+                repository_id=coordination_ids[Path(task_root).resolve()], session_id=session_id, task_id=task_id,
             ), task_id=task_id, repo_root=str(task_root), actor="owner")
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key=f"start-{task_id}")
         finally:
@@ -2152,7 +2216,6 @@ def test_cross_project_impact_rejects_origin_outside_explicit_roots(monkeypatch)
 
 
 def test_authenticated_learning_route_dispatches_candidate_mutation(monkeypatch):
-    token = "learning-token-long"
     saved = []
     learning = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
@@ -2188,8 +2251,25 @@ def test_authenticated_learning_route_dispatches_candidate_mutation(monkeypatch)
     assert saved[0].name == "bounded-candidate"
 
 
-def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatch, tmp_path):
-    token = "incident-token-long"
+def test_authenticated_incident_find_reads_canonical_project_scope(monkeypatch, tmp_path, shared_project_templates):
+    root = tmp_path / "project"
+    _copy_shared_project(shared_project_templates[0], root)
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_incidents import build_project_incident_record
+
+    repo = RepoKnowledgeStore(root)
+    record = build_project_incident_record(repo, {
+        "incident_id": "incident-timeout-fixture",
+        "operation_class": "command",
+        "error_class": "TimeoutError",
+        "signature_hash": "a" * 64,
+        "resolved": False,
+        "redacted_message": "TimeoutError while reading payment state",
+    })
+    assert repo.save(
+        record, expected_revision="", owner="fixture",
+        idempotency_key="incident-timeout-fixture", authorize_write=lambda: True,
+    )["success"] is True
     calls = []
     incidents = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
@@ -2200,7 +2280,7 @@ def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatc
     app = SimpleNamespace(
         config={
             "security": {
-                "allowed_roots": [str(tmp_path)],
+                "allowed_roots": [str(root)],
             }
         },
         agent_incidents=incidents,
@@ -2210,14 +2290,14 @@ def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatc
     responses = _dispatch_post(
         monkeypatch,
         "/api/agent-state/incidents",
-        {"action": "find", "query": "TimeoutError", "root": str(tmp_path)},
+        {"action": "find", "query": "TimeoutError", "root": str(root)},
         app,
         authenticate=True,
     )
 
     assert responses[0][0] == 200
-    assert calls and calls[0][0] == "TimeoutError"
-    assert calls[0] == ("TimeoutError", 100, str(tmp_path.resolve()))
+    assert calls == []
+    assert [item["incident_id"] for item in responses[0][1]["incidents"]] == ["incident-timeout-fixture"]
 
 
 def test_debug_trace_keeps_user_facing_error_but_not_internal_exception_text(monkeypatch):
@@ -2251,12 +2331,12 @@ def test_context_compile_binds_existing_task_root_without_changing_task_id_contr
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-context-real",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+        "_agent_task_scope": _task_scope(root),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(root)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None)))
     handler = _handler({})
     payload = {"action": "compile", "task_id": "task-a", "session_id": "session-context-real"}
 
@@ -2277,12 +2357,12 @@ def test_context_compile_rejects_foreign_or_unknown_task_before_compile(tmp_path
     task_a = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-a",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root_a.resolve())},
+        "_agent_task_scope": _task_scope(root_a),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(tmp_path)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task_a if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task_a if task_id == "task-a" else None)))
 
     for payload in ({"task_id": "missing"}, {"task_id": "task-a", "root": str(root_b)}):
         handler = _handler({})
@@ -2299,14 +2379,14 @@ def test_task_event_reads_allow_only_owned_task_stream(tmp_path, monkeypatch):
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-events-real",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+        "_agent_task_scope": _task_scope(root),
     }))
     calls = []
     app = SimpleNamespace(
         config={"security": {
             "allowed_roots": [str(root)],
         }},
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None),
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None),
         agent_state=SimpleNamespace(
             enabled=True,
             db_path=agent_state.db_path,
@@ -2344,12 +2424,12 @@ def test_task_blackboard_access_requires_owned_task_board(tmp_path, monkeypatch)
     task = SimpleNamespace(task_id="task-a", context=SimpleNamespace(
         repository_id=coordination_id, session_id="session-board-real",
     ), checkpoint=SimpleNamespace(state_data={
-        "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())},
+        "_agent_task_scope": _task_scope(root),
     }))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"security": {
         "allowed_roots": [str(root)],
     }}, agent_state=agent_state,
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-a" else None)))
+        agent_tasks=SimpleNamespace(get=lambda task_id, **_kwargs: task if task_id == "task-a" else None)))
 
     allowed = _handler({})
     payload = {"action": "update", "root": str(root), "task_id": "task-a", "board_id": "task:task-a"}

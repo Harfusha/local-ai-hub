@@ -1466,7 +1466,7 @@ class HubClient:
             kwargs.pop("coordination_id", None)
             if kwargs.get("scope") == "repository":
                 kwargs.pop("scope_id", None)
-        if act in {"incident_decision", "negative_knowledge_record", "negative_knowledge_find"}:
+        if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_find"}:
             try:
                 reject_retired_tenancy_fields(kwargs)
                 record = kwargs.get("record")
@@ -1482,15 +1482,22 @@ class HubClient:
                     "error": validation_error,
                 }
         if act in {"ask", "answer"}:
+            validation_error = validate_operation_arguments("local_ai_coord", act, dict(kwargs))
+            if validation_error:
+                return {
+                    "success": False, "status_code": 400, "terminal": True, "retryable": False,
+                    "error": validation_error,
+                }
             payload = {
                 "action": act,
                 "root": kwargs.get("root", "."),
-                "session_id": kwargs.get("session_id", ""),
                 "task_id": kwargs.get("task_id", ""),
                 "question_id": kwargs.get("question_id", ""),
                 "question": kwargs.get("question", ""),
                 "answer": kwargs.get("answer", ""),
             }
+            if act == "ask" and not kwargs.get("task_id"):
+                payload["session_id"] = kwargs["session_id"]
             if response_budget_tokens is not None:
                 payload["response_budget_tokens"] = response_budget_tokens
             return self.post("/api/agent-state/tasks", payload)
@@ -1519,7 +1526,7 @@ class HubClient:
                 payload["record"] = record
             payload["action"] = mem_action
             return self.post("/api/agent-state/memory", payload)
-        if act in {"incident_decision", "negative_knowledge_record", "negative_knowledge_find"}:
+        if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_find"}:
             validation_error = validate_operation_arguments(
                 "local_ai_coord",
                 act,
@@ -1592,14 +1599,23 @@ class HubClient:
                 "laya_operation": kwargs.get("laya_operation"),
             }
             return self.post("/api/laya/decision", payload)
-        if act == "negative_knowledge_record":
+        if act == "negative_knowledge_preview":
             record = kwargs.get("record")
             if not isinstance(record, dict):
                 return {"success": False, "terminal": True, "retryable": False, "error": "record must be an object"}
-            return self.post("/api/agent-state/incidents", {
-                **record,
-                "action": "record",
-                "root": kwargs.get("root"),
+            from .repo_knowledge import RepoKnowledgeStore
+            from .repo_project_incidents import build_project_incident_record
+
+            root = kwargs.get("root")
+            try:
+                canonical = build_project_incident_record(
+                    RepoKnowledgeStore(root), record, provenance={"origin_kind": "agent_preview"},
+                )
+            except Exception as exc:
+                return {"success": False, "terminal": True, "retryable": False, "error": str(exc)}
+            return self.post("/api/repo/knowledge/manage", {
+                "action": "preview_batch", "root": root,
+                "records": [{"record": canonical, "expected_revision": ""}],
             })
         if act == "negative_knowledge_find":
             return self.post("/api/agent-state/incidents", {
@@ -1816,11 +1832,6 @@ class HubClient:
                             worktree_id: str = "") -> dict[str, Any]:
         return self.coord(action="plan_board_view", root=root, plan_id=plan_id,
                           query=query, worktree_id=worktree_id)
-
-    def adopt_legacy_board(self, plan_id: str, *, root: str, title: str = "",
-                           owner: str = "agent", idempotency_key: str = "") -> dict[str, Any]:
-        return self.coord(action="plan_adopt_legacy_board", root=root, plan_id=plan_id,
-                          title=title, owner=owner, idempotency_key=idempotency_key)
 
     def bind_plan_task(self, task_id: str, plan_id: str, plan_task_id: str, *, root: str,
                        expected_revision: str | None = None, session_id: str = "") -> dict[str, Any]:

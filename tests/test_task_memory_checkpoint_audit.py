@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import subprocess
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +13,7 @@ from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, MemoryStore
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskCheckpoint, TaskStore
-from task_memory_support import repository_memory_id
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
 
 @pytest.fixture
@@ -24,25 +26,62 @@ def make_task(tmp_path):
         count += 1
         root = tmp_path / f"repo-{count}"
         root.mkdir()
+        project_id = str(uuid.uuid4())
+        project_dir = root / ".local-ai-hub"
+        project_dir.mkdir()
+        (project_dir / ".gitignore").write_text("local/\n", encoding="utf-8")
+        for args in (
+            ("init", "--quiet"),
+            ("config", "user.name", "Checkpoint audit test"),
+            ("config", "user.email", "checkpoint-audit@example.invalid"),
+        ):
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "add", ".local-ai-hub/.gitignore"], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap test project"], cwd=root, check=True, capture_output=True)
+        project_store = RepoKnowledgeStore(root)
+        project_store.bootstrap(
+            project_id, mode="shared", owner="test", idempotency_key=f"bootstrap-{count}",
+            authorize_write=lambda: True,
+        )
+        subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "--quiet", "-m", "bootstrap canonical knowledge"], cwd=root, check=True, capture_output=True)
         state = AgentStateStore(tmp_path / f"state-{count}.sqlite3")
         tasks = TaskStore(state)
         memory = MemoryStore(state)
-        repository_id = repository_memory_id(root, state)
+        task_id = f"checkpoint-memory-{count}"
         record = None
         if with_memory:
             record = memory.record(MemoryRecord.create(
-                kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, scope_id=repository_id,
+                kind=MemoryKind.FACT, scope=AgentScope.TASK, scope_id=task_id,
                 key="parser identifiers", value="Parser identifier tokenization uses Unicode rules",
-                source="user", status=MemoryStatus.CONFIRMED, confidence=1.0,
-                provenance={"root": str(root), "repository_id": repository_id, "volatile": volatile},
+                source="user", status=MemoryStatus.CANDIDATE, confidence=1.0,
+                provenance={"root": str(root), "repository_id": project_id, "volatile": volatile},
             ), actor="user")
         tasks.set_memory_adoption(memory_store=memory, context_compiler=ContextCompiler(state, task_store=tasks, memory_store=memory))
-        task_id = f"checkpoint-memory-{count}"
+        original_memory_context = tasks._task_memory_context
+        if record is not None:
+            memory_snapshot = {
+                "schema_version": 2,
+                "context": {
+                    "root": str(root), "coordination_id": project_id, "task_id": task_id,
+                    "session_id": "", "clone_id": "", "worktree_id": "", "branch": "",
+                },
+                "instruction": "",
+                "items": [{"id": record.record_id, "volatile": volatile}],
+                "warnings": [],
+                "estimated_tokens": 1,
+            }
+            tasks._task_memory_context = lambda *_args, **_kwargs: memory_snapshot
         task = tasks.create(
-            GoalContract(goal="Fix parser identifier tokenization"),
-            ScopeContext(repository_id=repository_id, task_id=task_id),
+            GoalContract(goal="Fix parser identifier tokenization", acceptance_criteria=("tests",)),
+            ScopeContext(
+                repository_id=project_id, task_id=task_id,
+            ),
             task_id=task_id, repo_root=str(root),
         )
+        tasks._task_memory_context = original_memory_context
+        if record is not None:
+            assert task.checkpoint.state_data["memory_context"]["items"][0]["id"] == record.record_id
         return tasks, memory, root, task, record
 
     try:
@@ -51,16 +90,22 @@ def make_task(tmp_path):
         trace_context.reset_context(token)
 
 
-def test_next_checkpoint_requires_declaration_without_mutating_task_or_events(make_task):
+def test_next_checkpoint_defers_missing_declaration_until_completion(make_task):
     tasks, _, _, task, _ = make_task()
     before = tasks.state_store.events(f"task:{task.task_id}")
+    updated = tasks.checkpoint(task.task_id, TaskCheckpoint(phase="edit"))
+    assert updated.checkpoint.state_data["memory_audit_pending"] is True
+    assert updated.checkpoint.state_data["memory_context"] == task.checkpoint.state_data["memory_context"]
+    assert updated.owner == task.owner
+    assert asdict(updated.context) == asdict(task.context)
+    after_checkpoint = tasks.state_store.events(f"task:{task.task_id}")
     with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
-        tasks.checkpoint(task.task_id, TaskCheckpoint(phase="edit"))
-    after = tasks.get(task.task_id)
-    assert after.checkpoint == task.checkpoint
-    assert after.owner == task.owner
-    assert asdict(after.context) == asdict(task.context)
-    assert tasks.state_store.events(f"task:{task.task_id}") == before
+        tasks.validate_completion(task.task_id)
+    assert tasks.get(task.task_id) == updated
+    assert tasks.state_store.events(f"task:{task.task_id}") == after_checkpoint
+    before_checkpoints = sum(event.kind == "task.checkpointed" for event in before)
+    after_checkpoints = sum(event.kind == "task.checkpointed" for event in after_checkpoint)
+    assert after_checkpoints == before_checkpoints + 1
 
 
 @pytest.mark.parametrize("use_memory", [True, False])
@@ -127,8 +172,13 @@ def test_volatile_usage_requires_same_source_check_policy_as_completion(make_tas
 
 
 def test_healthy_empty_resume_has_no_irrelevant_memory_audit_friction(make_task):
-    tasks, memory, root, task, record = make_task()
-    assert memory.delete(record.record_id, scope=AgentScope.REPOSITORY, scope_id=repository_memory_id(root, memory.state_store), repository_id=repository_memory_id(root, memory.state_store), root=str(root))
+    tasks, memory, _, task, _ = make_task(with_memory=False)
+
+    class Compiler:
+        def compile(self, request):
+            return SimpleNamespace(elements=(), warnings=())
+
+    tasks.set_memory_adoption(memory_store=memory, context_compiler=Compiler())
     resumed = tasks.resume(task.task_id, actor="user", idempotency_key="empty-memory-attempt")
     bundle = resumed.checkpoint.state_data.get("memory_context")
     assert bundle is None or (bundle["items"] == [] and bundle["warnings"] == [] and not bundle["instruction"])
