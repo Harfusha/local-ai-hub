@@ -53,6 +53,8 @@ def test_local_mcp_server_completes_stdio_initialize_and_tools_list(
     config_path.write_text(
         "\n".join(
             (
+                "[local_ai_hub]",
+                "config_schema_version = 1",
                 "[server]",
                 'bind = "127.0.0.1"',
                 "port = 59992",

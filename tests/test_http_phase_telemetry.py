@@ -91,7 +91,13 @@ def test_html_response_records_live_http_completion(monkeypatch):
     handler.end_headers = lambda: None
     handler._common_headers = lambda **_kwargs: None
 
-    handler._send_html(200, "<html><body>ok</body></html>")
+    handler._close_trace_context = lambda: None
+    handler._send(
+        200,
+        {"success": True},
+        raw_body=b"<html><body>ok</body></html>",
+        content_type="text/html; charset=utf-8",
+    )
 
     assert len(events) == 1
     assert events[0]["event_type"] == "http"

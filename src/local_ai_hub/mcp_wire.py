@@ -264,7 +264,7 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
                                         "hub_online", "degraded",
                                         "mutation_applied", "operation_not_started", "outcome_unknown",
                                         "request_not_sent", "in_progress", "output_artifact_id",
-                                        "review_scope_complete", "untracked_inventory_complete",
+                                        "review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded",
                                         "total_matches", "has_more", "offset", "limit",
                                         "task_context_artifact_id", "next_action",
                                         "plan_id", "file_revision", "rel_path", "task_id", "plan_task_id")
@@ -1401,7 +1401,9 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             items = structured.get(field)
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
                 safe[field] = items
-    if safe == structured:
+    if safe == structured and not (
+        arguments.get("action") == "context" and isinstance(safe.get("response_budget"), dict)
+    ):
         return contents, structured
     try:
         mirror = len(contents) == 1 and services_module.json.loads(contents[0].text) == structured

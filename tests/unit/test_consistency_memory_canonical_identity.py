@@ -22,7 +22,7 @@ def make_guard(monkeypatch, tmp_path, namespace):
     return guard, writes
 
 
-def test_missing_coordination_identity_cannot_write_repository_memory(monkeypatch, tmp_path):
+def test_finding_without_task_identity_is_not_persisted(monkeypatch, tmp_path):
     guard, writes = make_guard(monkeypatch, tmp_path, None)
     assert guard.record_finding(ConsistencyRequest(root=str(tmp_path)), finding="claim") is None
     assert writes == []
@@ -35,22 +35,29 @@ def test_retired_tenant_fields_are_rejected_at_request_boundary(tmp_path, retire
         ConsistencyRequest(root=str(tmp_path), **{retired: value})
 
 
-def test_invalid_project_identity_cannot_write_repository_memory(monkeypatch, tmp_path):
+def test_finding_with_task_identity_is_project_independent_task_memory(monkeypatch, tmp_path):
     guard, writes = make_guard(monkeypatch, tmp_path, None)
     request = ConsistencyRequest(root=str(tmp_path), task_id="task-current", session_id="session-current")
-    assert guard.record_finding(request, finding="claim") is None
-    assert writes == []
+    record = guard.record_finding(request, finding="claim")
+    assert record is not None
+    assert len(writes) == 1
+    assert record.scope.value == "task"
+    assert record.scope_id == "task-current"
+    assert record.provenance["task_id"] == "task-current"
+    assert "repository_id" not in record.provenance
 
 
-def test_writer_uses_resolved_repository_identity_and_preserves_task_context(monkeypatch, tmp_path):
+def test_writer_preserves_task_projection_and_context(monkeypatch, tmp_path):
     guard, writes = make_guard(monkeypatch, tmp_path, "repository-current")
     request = ConsistencyRequest(
         root=str(tmp_path), task_id="task-current", session_id="session-current"
     )
     record = guard.record_finding(request, finding="claim")
     assert len(writes) == 1
-    assert record.scope_id == "repository-current"
-    assert record.provenance["repository_id"] == "repository-current"
+    assert record.scope.value == "task"
+    assert record.scope_id == "task-current"
+    assert record.provenance["task_id"] == "task-current"
+    assert "repository_id" not in record.provenance
     assert request.to_dict()["task_id"] == "task-current"
     assert request.to_dict()["session_id"] == "session-current"
     assert "tenant" not in record.provenance

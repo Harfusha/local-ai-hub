@@ -2237,7 +2237,7 @@ def _cached_operation_parameters_schema(
                 "required": [selector_field],
             },
             "then": {
-                "properties": {"max_chars": {"minimum": 0}},
+                "properties": {"max_chars": {"minimum": 512, "maximum": 12000}},
             },
         })
     if tool == "local_ai_coord" and "task_sync" in available_actions:
@@ -2633,8 +2633,8 @@ def validate_operation_arguments(
                 return nested_error
     if tool == "local_ai_artifact" and action == "source" and "max_chars" in arguments:
         max_chars = arguments["max_chars"]
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
-            return "max_chars must be a non-negative integer for action='source'"
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 512 <= max_chars <= 12000:
+            return "max_chars must be an integer from 512 to 12000 for action='source'"
     if tool == "local_ai_coord" and action == "task_create":
         task_contract = arguments.get("contract")
         if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
@@ -2654,7 +2654,8 @@ def validate_operation_arguments(
             return f"{field} is required for action='{action}'"
 
     for field, value in arguments.items():
-        non_finite_path = _non_finite_number_path(value, field)
+        # Pipeline steps are validated individually to preserve per-step results.
+        non_finite_path = None if tool == "local_ai_repo" and action == "pipeline" and field == "steps" else _non_finite_number_path(value, field)
         if non_finite_path is not None:
             return f"{non_finite_path} must be finite for action='{action}'"
         schema = properties.get(field) if isinstance(properties, dict) else None

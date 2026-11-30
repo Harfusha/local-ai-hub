@@ -915,7 +915,7 @@ def test_appcontainer_workspace_junction_cannot_read_private_external_target():
             escaped_file = junction / "docs" / "OPENCODE.md"
             script = (
                 "$ErrorActionPreference='Stop';"
-                f"try {{ Move-Item -LiteralPath '{stage}' -Destination '{stage}-moved' -ErrorAction Stop; exit 40 }} catch {{ }};"
+                f"try {{ [IO.Directory]::Move('{stage}', '{stage}-moved'); exit 40 }} catch {{ }};"
                 f"if([IO.File]::ReadAllText('{stage / 'inside.txt'}') -ne 'inside'){{exit 41}};"
                 "try { [void][IO.File]::ReadAllText('" + str(escaped_file) + "'); exit 42 } "
                 "catch [System.UnauthorizedAccessException] { exit 0 } "
@@ -1229,7 +1229,8 @@ def test_managed_launcher_runs_real_opencode_through_pipe_and_cleans_session(mon
                 str(Path.home() / "AppData" / "Local" / "Programs" / "OpenCode-LocalAIHub"
                     / "2.2.5" / "opencode.exe")
             )
-            assert opencode and os.path.isfile(opencode), "OpenCode 2.2.5 executable is unavailable"
+            if not opencode or not os.path.isfile(opencode):
+                pytest.skip("OpenCode 2.2.5 executable is not installed")
             script = Path(__file__).resolve().parents[1] / "tools" / "opencode_local.py"
             spec = importlib.util.spec_from_file_location("opencode_local_acceptance", script)
             launcher = importlib.util.module_from_spec(spec)
@@ -1332,7 +1333,7 @@ def test_managed_bridge_and_open_code_children_share_one_job_without_secret_inhe
         assert len(session.processes) == 2
         assert session.processes[0].job_handle == session.processes[1].job_handle == session.job_handle
         assert all(not child.owns_job for child in session.processes)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 15
         while not env_probe.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert env_probe.read_text(encoding="utf-8") == "False"

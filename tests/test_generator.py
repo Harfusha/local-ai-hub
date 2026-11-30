@@ -261,15 +261,15 @@ class TestGlobalPolicyGeneration:
         balanced = generate_skill_markdown({"features": {"search_summaries": True, "local_semantic_analysis": True}, "hardware": {"profile": "balanced"}})
         high = generate_skill_markdown({"features": {"local_semantic_analysis": True, "local_vision": True, "local_code_generation": True, "bounded_local_work": True}, "hardware": {"profile": "high"}})
 
-        assert 'local_ai_task(action="compress")' in low
-        assert 'local_ai_task(action="reason")' not in low
+        assert 'local_ai_task(action="compress", text="...")' in low
+        assert 'local_ai_task(action="reason", problem="...")' not in low
         assert 'summarize_results=true' not in low
-        assert 'local_ai_task(action="reason")' in balanced
+        assert 'local_ai_task(action="reason", problem="...")' in balanced
         assert 'summarize_results=true' in balanced
         assert 'local_ai_work(action="submit"' not in balanced
         assert 'local_ai_work(action="submit"' in high
         gated_high = generate_skill_markdown({"hardware": {"profile": "high"}})
-        assert 'local_ai_task(action="reason")' not in gated_high
+        assert 'local_ai_task(action="reason", problem="...")' not in gated_high
         assert 'local_ai_work(action="submit"' not in gated_high
 
     def test_policy_reuses_fresh_evidence_and_keeps_exact_lookups_bounded(self):

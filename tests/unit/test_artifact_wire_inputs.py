@@ -151,9 +151,9 @@ def test_mcp_rejects_slice_mixed_with_single_page_arguments(monkeypatch) -> None
 
 
 @pytest.mark.parametrize("size, valid", [(511, False), (512, True), (12_000, True), (12_001, False)])
-def test_source_action_keeps_its_existing_exact_size_bounds(size, valid) -> None:
+def test_source_action_keeps_its_existing_exact_size_bounds(tmp_path, size, valid) -> None:
     error = validate_operation_arguments(
-        "local_ai_artifact", "source", {"path": "src/file.py", "max_chars": size},
+        "local_ai_artifact", "source", {"root": str(tmp_path), "path": "src/file.py", "max_chars": size},
     )
     assert (error is None) is valid
 

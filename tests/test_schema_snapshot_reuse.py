@@ -61,6 +61,9 @@ def test_existing_schema_initializers_share_unchanged_preflight(state, monkeypat
             con.execute("INSERT INTO agent_events VALUES ('stream', 1, 'event', 'kind', '{}', 'once', '', 'agent', 1.0)")
             con.execute("INSERT INTO agent_event_cursors VALUES ('stream', 1, 1)")
             con.commit()
+    wal = Path(f"{state.db_path}-wal")
+    if wal.exists() and wal.stat().st_size == 0:
+        wal.unlink()
     copies = count_source_copies(monkeypatch, state)
     state._ensure_schema()
     IncidentStore(state)

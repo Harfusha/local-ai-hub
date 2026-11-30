@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import http_server
+from local_ai_hub import http_api_get
 from local_ai_hub.http_route_registry import select_get_handler
 
 
@@ -46,9 +47,9 @@ def test_live_handler_propagates_parse_and_service_errors_to_shared_boundary(mon
 
 
 def test_live_named_dispatch_follows_shared_gates_and_keeps_read_policy() -> None:
-    source = Path(http_server.__file__).read_text(encoding="utf-8")
+    source = Path(http_api_get.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source)
-    handler = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Handler")
+    handler = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "HttpGetMixin")
     do_get = next(node for node in handler.body if isinstance(node, ast.FunctionDef) and node.name == "do_GET")
     calls = [
         (node.lineno, node.func.id if isinstance(node.func, ast.Name) else node.func.attr)

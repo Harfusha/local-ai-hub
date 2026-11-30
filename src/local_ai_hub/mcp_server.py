@@ -532,7 +532,7 @@ _RELIABILITY_PROTECTED_KEYS = (
     "mutation_applied", "operation_not_started",
     "retry_after_seconds",
     "semantic_quality", "review_consistency", "advisory_only", "quality_warning", "bypass_reason",
-    "review_scope_complete", "untracked_inventory_complete", "review_source_sha256",
+    "review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded", "review_source_sha256",
 )
 _COORD_PROTECTED_KEYS = (
     "tasks", "task", "records", "matches", "items", "negative_knowledge",

@@ -310,8 +310,7 @@ def local_ai_coord(
                 rel_path = result.get("rel_path")
                 resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
                 partial = {
-                    "success": False, "status_code": 502, "terminal": True, "retryable": False,
-                    "error": "plan_get projection is incomplete; use plan_board_view or bounded artifact slices",
+                    "success": True,
                     "partial": True, "truncated": True, "complete": False,
                     "plan": plan, "plan_id": resolved_plan_id,
                     "next_action": "Use plan_board_view for the exact task; read omitted plan details with bounded artifact slices.",
@@ -372,11 +371,7 @@ def local_ai_coord(
                     return bounded_summary
 
                 minimal_partial = {
-                    "success": False,
-                    "status_code": 502,
-                    "terminal": True,
-                    "retryable": False,
-                    "error": "plan_get projection is incomplete; use plan_board_view or bounded artifact slices",
+                    "success": True,
                     "partial": True,
                     "truncated": True,
                     "complete": False,
@@ -984,7 +979,7 @@ def local_ai_coord(
         if value is None:
             value = ""
         mem_root = root if (requested_root and requested_root != ".") else services_module._workspace
-        if not repository_id and mem_root:
+        if not repository_id and mem_root and scope != "global":
             from .project_config import resolve_project_context
             from .state_paths import configured_state_dir
             try:

@@ -11,6 +11,7 @@ from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
+from local_ai_hub.agent_state_migration import migrate_project_state_on_update
 from local_ai_hub.project_config import resolve_project_context
 
 
@@ -43,8 +44,10 @@ def _repo(tmp_path: Path) -> Path:
     _git(repo, "init", "-q")
     _git(repo, "config", "user.name", "T06")
     _git(repo, "config", "user.email", "t06@example.invalid")
+    _git(repo, "remote", "add", "origin", "https://example.invalid/t06/repo.git")
+    (repo / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
     (repo / "test_smoke.py").write_text("def test_smoke():\n    assert 1 + 1 == 2\n", encoding="utf-8")
-    _git(repo, "add", "test_smoke.py")
+    _git(repo, "add", ".gitignore", "test_smoke.py")
     _git(repo, "commit", "-qm", "seed")
     return repo
 
@@ -52,10 +55,15 @@ def _repo(tmp_path: Path) -> Path:
 def _task_store(state_dir: Path, repo: Path, *, create: bool = False) -> TaskStore:
     store = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite"))
     if create:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        migrate_project_state_on_update(state_dir, repo)
         coordination_id = resolve_project_context(repo, state_dir).coordination_id
         assert isinstance(coordination_id, str) and coordination_id
         store.create(
-            GoalContract(goal="record actual command execution"),
+            GoalContract(
+                goal="record actual command execution",
+                acceptance_criteria=["record an authentic command execution"],
+            ),
             ScopeContext(
                 task_id="task-1",
                 repository_id=coordination_id,

@@ -221,6 +221,7 @@ def test_browser_capability_capture_and_review_routes_are_explicit_and_origin_sc
         assert review == {
             "success": True,
             "bundle_artifact_id": captured["bundle_artifact_id"],
+            "request_id": "t17-vision-review-route",
         }
     finally:
         server.shutdown()
@@ -433,7 +434,7 @@ def test_tokenless_bridge_and_review_require_configured_origin(tmp_path: Path) -
             )
         finally:
             app.services.vision = original_vision
-        assert review == {"success": True}
+        assert review == {"success": True, "request_id": "t17-token-vision-review-route"}
         denied = _post(
             f"{base}/api/vision/review",
             {"bundle_artifact_id": "frontend-review-bundle:artifact", "prompt": "Review"},

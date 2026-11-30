@@ -351,7 +351,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             self.assertIn("error", result)
             request.assert_not_called()
 
-    def test_mixed_preparation_requires_vram_admission(self):
+    def test_legacy_load_contract_maps_to_prepare_model_admission(self):
         from local_ai_hub.ollama import ModelPreparationAdmissionRejected, OllamaRuntime
 
         with tempfile.TemporaryDirectory() as temp:
@@ -365,8 +365,9 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             })
             with (patch.object(runtime, "loaded_model_inventory") as inventory,
                   patch.object(runtime.llama_cpp, "ensure_model") as load):
-                with self.assertRaises(ModelPreparationAdmissionRejected):
+                with self.assertRaises(ModelPreparationAdmissionRejected) as rejected:
                     runtime.prepare_model("candidate")
+            self.assertEqual(rejected.exception.admission["reason"], "mixed_vram_admission_required")
             inventory.assert_not_called()
             load.assert_not_called()
 
@@ -387,21 +388,6 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 with self.assertRaises(ModelPreparationAdmissionRejected) as rejected:
                     runtime.prepare_model("candidate", post_unload_admission=lambda: {"state": "admitted"})
             self.assertEqual(rejected.exception.admission["reason"], "mixed_cuda_context_insufficient")
-            load.assert_not_called()
-
-    def test_legacy_load_rejects_mixed_model_without_scheduler_admission(self):
-        from local_ai_hub.ollama import OllamaRuntime
-
-        with tempfile.TemporaryDirectory() as temp:
-            runtime = OllamaRuntime({
-                "server": {"state_dir": temp, "ollama_url": "http://127.0.0.1:11434"},
-                "ollama": {"enabled": True},
-                "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
-                              "managed_model_sha256": "a" * 64, "managed_model_logical": "candidate",
-                              "models": {"candidate": {"url": "http://127.0.0.1:12438"}}},
-            })
-            with patch.object(runtime.llama_cpp, "ensure_model", return_value=True) as load:
-                self.assertFalse(runtime.load_model("candidate"))
             load.assert_not_called()
 
     def test_uncertain_fallback_preparation_keeps_cuda_guard(self):

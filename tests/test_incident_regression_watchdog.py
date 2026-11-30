@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import pytest
 
@@ -119,26 +120,39 @@ def test_regression_lookup_requires_root_and_excludes_foreign_or_unverified_inci
 def test_review_diff_uses_only_explicit_repository_incidents(tmp_path):
     from types import SimpleNamespace
     from local_ai_hub.services import LocalAIServices
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_incidents import build_project_incident_record
 
     root_a, root_b = str((tmp_path / "a").resolve()), str((tmp_path / "b").resolve())
-    store = IncidentStore(AgentStateStore(tmp_path / "review-scope.sqlite3"))
-    local = store.capture(ToolOutcome(
-        tool_name="command", error="local failure", exit_code=1,
-        affected_paths=("src/common.py",), repository_root=root_a,
-    ))
-    foreign = store.capture(ToolOutcome(
-        tool_name="command", error="foreign failure", exit_code=1,
-        affected_paths=("src/common.py",), repository_root=root_b,
-    ))
-    assert local and foreign
-    store.resolve(local.incident_id, verified_fix="local repair")
-    store.resolve(foreign.incident_id, verified_fix="foreign private repair")
+    records = []
+    for root, project_id, incident_id, error, fix in (
+        (root_a, "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "inc-local", "local failure", "local repair"),
+        (root_b, "cdf8f79b-0580-4c13-83d6-b85edbf4f9a1", "inc-foreign", "foreign failure", "foreign private repair"),
+    ):
+        repo = Path(root)
+        (repo / ".local-ai-hub/agent-os/incidents").mkdir(parents=True)
+        (repo / ".local-ai-hub/project.json").write_text(json.dumps({
+            "schema_version": 1, "project_id": project_id, "mode": "shared",
+        }), encoding="utf-8")
+        store = RepoKnowledgeStore(repo)
+        record = build_project_incident_record(store, {
+            "incident_id": incident_id, "operation_class": "command",
+            "error_class": "RuntimeError", "signature_hash": "a" * 20,
+            "resolved": True, "redacted_message": error, "verified_fix": fix,
+            "affected_paths": ["src/common.py"],
+        }, provenance={"origin_kind": "manual"})
+        (repo / ".local-ai-hub/agent-os/incidents" / f"{incident_id}.json").write_text(
+            json.dumps(record), encoding="utf-8",
+        )
+        records.append(record)
+    local = records[0]
     service = SimpleNamespace(
-        config={}, incident_store=store,
+        config={}, incident_store=None,
         repo_diff=lambda *_args, **_kwargs: {"success": True, "diff": "+change", "changed_files": ["src/common.py"]},
         deterministic=SimpleNamespace(diff_facts=lambda _text: {"additions": 1, "deletions": 0, "hunks": 1}),
     )
     scoped = LocalAIServices.review_diff(service, {"root": root_a, "mode": "ast"})
-    assert [row["incident_id"] for row in scoped["regressions"]] == [local.incident_id]
+    assert [row["incident_id"] for row in scoped["regressions"]] == [local["id"]]
+    assert scoped["regressions"][0]["verified_fix"] == "local repair"
     unscoped = LocalAIServices.review_diff(service, {"mode": "ast"})
     assert unscoped["regressions"] == []

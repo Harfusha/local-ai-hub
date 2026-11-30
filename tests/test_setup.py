@@ -1432,7 +1432,7 @@ def test_copilot_home_respects_environment_override(tmp_path, monkeypatch):
     assert setup.copilot_hook_path() == tmp_path / "copilot-config" / "hooks" / "local-ai-hub.json"
 
 
-def test_devin_setup_uses_native_windows_config_and_pre_tool_hook(tmp_path, monkeypatch):
+def test_devin_setup_uses_native_config_and_pre_tool_hook(tmp_path, monkeypatch):
     install = tmp_path / "install"
     hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
     hook_source.parent.mkdir(parents=True)
@@ -1441,7 +1441,11 @@ def test_devin_setup_uses_native_windows_config_and_pre_tool_hook(tmp_path, monk
     python.write_text("", encoding="utf-8")
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
 
-    assert setup.devin_config_dir() == tmp_path / "AppData" / "Roaming" / "devin"
+    expected_config_dir = (
+        tmp_path / "AppData" / "Roaming" / "devin"
+        if os.name == "nt" else Path.home() / ".config" / "devin"
+    )
+    assert setup.devin_config_dir() == expected_config_dir
     target = setup.devin_config_dir() / "config.json"
     target.parent.mkdir(parents=True)
     target.write_text(json.dumps({"theme": "dark", "hooks": {"SessionStart": []}}), encoding="utf-8")

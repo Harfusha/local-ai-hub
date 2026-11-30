@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import http_server, process_utils
+from local_ai_hub import http_post_agent_state, http_server, process_utils
 
 
 def _handler(headers: dict[str, str], *, method: str = "GET", path: str = "/api/status"):
@@ -1473,13 +1473,13 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
     list_calls = []
     count_calls = []
 
-    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None):
+    def list_tasks(*, status, limit, offset, include_stale, query, repo_root=None, include_counts=False):
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
-            "repo_root": repo_root,
+            "repo_root": repo_root, "include_counts": include_counts,
         })
-        return http_server.TaskPage()
+        return http_server.TaskPage(total_count=0, active_count=0)
 
     def count_tasks(status=None, **kwargs):
         count_calls.append(status)
@@ -1511,9 +1511,9 @@ def test_task_list_accepts_authenticated_token_and_explicit_root(tmp_path, monke
     assert list_calls == [{
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
-        "repo_root": canonical_root,
+        "repo_root": canonical_root, "include_counts": True,
     }]
-    assert count_calls == [None, http_server.TaskStatus.ACTIVE, None, http_server.TaskStatus.ACTIVE]
+    assert count_calls == [None, http_server.TaskStatus.ACTIVE]
     assert responses[0][1]["total_count"] == 0
     assert responses[0][1]["active_count"] == 0
     assert responses[0][1]["offset"] == 3
@@ -2283,13 +2283,9 @@ def test_authenticated_learning_route_dispatches_candidate_mutation(monkeypatch)
 
 
 def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatch, tmp_path):
-    token = "incident-token-long"
     calls = []
     incidents = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
-        find_negative_knowledge=lambda query, limit, *, root: calls.append(
-            (query, limit, root)
-        ) or [],
     )
     app = SimpleNamespace(
         config={
@@ -2299,6 +2295,11 @@ def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatc
         },
         agent_incidents=incidents,
         recovery=None,
+    )
+    monkeypatch.setattr(
+        http_post_agent_state,
+        "_canonical_project_incidents",
+        lambda root, query="", limit=100: calls.append((query, limit, root)) or [],
     )
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     responses = _dispatch_post(
@@ -2310,8 +2311,7 @@ def test_authenticated_incident_find_requires_and_forwards_root_scope(monkeypatc
     )
 
     assert responses[0][0] == 200
-    assert calls and calls[0][0] == "TimeoutError"
-    assert calls[0] == ("TimeoutError", 100, str(tmp_path.resolve()))
+    assert calls == [("TimeoutError", 100, str(tmp_path.resolve()))]
 
 
 def test_debug_trace_keeps_user_facing_error_but_not_internal_exception_text(monkeypatch):

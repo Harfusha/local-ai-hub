@@ -287,7 +287,9 @@ def test_repository_write_binds_server_identity_and_rejects_retired_provenance(t
 def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monkeypatch):
     import json
     import threading
+    import urllib.error
     import urllib.request
+    import subprocess
 
     from local_ai_hub import http_server
     from local_ai_hub.app import LocalAIApp
@@ -296,6 +298,26 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
 
     root_b = tmp_path / "worktree-b"
     root_b.mkdir()
+    control = root_b / ".local-ai-hub"
+    memory_dir = control / "agent-os" / "memory"
+    memory_dir.mkdir(parents=True)
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
+    subprocess.run(["git", "init", str(root_b)], check=True, capture_output=True)
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+    from local_ai_hub.repo_project_memory import build_project_memory_record
+
+    canonical = build_project_memory_record(RepoKnowledgeStore(root_b), {
+        "record_id": "mem-trusted-shared", "kind": "fact", "scope": "project",
+        "key": "trusted-shared-memory", "value": "trusted-shared-memory",
+    })
+    (memory_dir / f"{canonical['id']}.json").write_text(json.dumps(canonical), encoding="utf-8")
+    git = ["git", "-C", str(root_b), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+    subprocess.run([*git, "add", ".local-ai-hub"], check=True, timeout=15)
+    subprocess.run([*git, "commit", "--quiet", "-m", "bootstrap"], check=True, timeout=15)
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
@@ -308,7 +330,10 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
     app = LocalAIApp(str(config_path))
     session_id = "session-coordination-http-test"
     app.agent_tasks.create(
-        GoalContract(goal="Compile trusted repository context"),
+        GoalContract(
+            goal="Compile trusted repository context",
+            acceptance_criteria=("Use current trusted project context",),
+        ),
         ScopeContext(
             repository_id=str(root_b.resolve()), task_id="coordination-http-task",
             session_id=session_id,
@@ -377,14 +402,18 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/memory",
             data=json.dumps({
                 "action": "find",
+                "scope": "repository",
                 "root": str(root_b),
                 "query": "memory",
             }).encode("utf-8"),
             headers={"Content-Type": "application/json", "Connection": "close"},
             method="POST",
         )
-        with urllib.request.urlopen(forged_find) as response:
-            find_result = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(forged_find) as response:
+                find_result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            pytest.fail(f"memory find rejected: {exc.code} {exc.read().decode('utf-8', errors='replace')}")
         forged_delete = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/memory",
             data=json.dumps({
@@ -416,9 +445,11 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
 
     elements = result["context"]["elements"]
     visible_ids = {item["element_id"] for item in elements}
-    assert trusted.record_id in visible_ids
+    assert canonical["id"] in visible_ids
+    assert trusted.record_id not in visible_ids
     assert attacker.record_id not in visible_ids
     assert not any("attacker-chosen-memory" in item.get("content", "") for item in elements)
     assert attacker.record_id not in {item["record_id"] for item in find_result["records"]}
+    assert canonical["id"] in {item["record_id"] for item in find_result["records"]}
     assert delete_status in {400, 404}
     assert delete_survived

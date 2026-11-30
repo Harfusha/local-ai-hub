@@ -53,7 +53,7 @@ _DETAIL_FIELDS = frozenset({
     "analysis_coverage", "scanned_paths", "scanned_bytes", "scanned_git_history",
     "eligible_files", "eligible_files_total", "eligible_trigrams", "orphan_trigrams_available",
     "metadata_scanned_files", "modules_scanned", "packages_scanned", "roots_scanned", "commits_scanned",
-    "unscanned_file_count", "untracked_inventory_complete", "untracked_files_excluded",
+    "unscanned_file_count", "untracked_inventory_complete",
     "paths_complete", "parse_complete", "advisory_complete", "database_search_complete",
     "selection_complete", "stats_complete", "stat_summary", "triage_complete",
     "test_findings_count", "untriaged_high_severity_count", "coverage_scope",

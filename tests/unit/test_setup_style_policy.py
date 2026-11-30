@@ -38,7 +38,7 @@ def test_antigravity_style_policy_choice_is_saved_to_setup_config() -> None:
     assert config["setup"]["install_antigravity_style_policy"] is True
 
 
-def test_global_policy_records_owned_block_and_refuses_unowned_collision(tmp_path: Path, monkeypatch) -> None:
+def test_global_policy_records_owned_block_and_adopts_existing_block_with_rollback(tmp_path: Path, monkeypatch) -> None:
     install = tmp_path / "install"
     install.mkdir()
     write_install_manifest(install)
@@ -61,10 +61,13 @@ def test_global_policy_records_owned_block_and_refuses_unowned_collision(tmp_pat
         f"{setup.GLOBAL_POLICY_BEGIN}\nUser-authored block\n{setup.GLOBAL_POLICY_END}\n",
         encoding="utf-8",
     )
-    original = collision.read_text(encoding="utf-8")
-    with pytest.raises(ValueError, match="no ownership record"):
-        setup.merge_global_policy(collision, backup_enabled=False, cfg={})
-    assert collision.read_text(encoding="utf-8") == original
+    original_block = collision.read_text(encoding="utf-8").strip()
+    setup.merge_global_policy(collision, backup_enabled=False, cfg={})
+    adopted = read_install_manifest(install)["external_ownership"]
+    entry = next(item for item in adopted if item["path"] == str(collision))
+    assert entry["created_by_hub"] is False
+    assert (install / entry["rollback_reference"]).read_text(encoding="utf-8") == original_block
+    assert setup.GLOBAL_POLICY_BEGIN in collision.read_text(encoding="utf-8")
 
 
 def test_json_mcp_merge_does_not_overwrite_unowned_same_name_entry(tmp_path: Path, monkeypatch) -> None:

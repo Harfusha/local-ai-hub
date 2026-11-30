@@ -91,7 +91,7 @@ def test_only_explicitly_approved_guard_decision_is_confirmed(tmp_path: Path):
     assert "token=secretvalue" not in context
 
 
-def test_manual_active_memory_stays_eligible_for_context(tmp_path: Path):
+def test_manual_repository_memory_is_not_read_from_generic_store(tmp_path: Path):
     root, memory, _, compiler, _, context_request = _safety_fixture(tmp_path)
     record = MemoryRecord.create(
         kind=MemoryKind.FACT,
@@ -105,4 +105,4 @@ def test_manual_active_memory_stays_eligible_for_context(tmp_path: Path):
     saved = memory.record(record)
 
     assert saved.status is MemoryStatus.ACTIVE
-    assert "Keep the established API contract" in compiler.compile(context_request).text()
+    assert "Keep the established API contract" not in compiler.compile(context_request).text()

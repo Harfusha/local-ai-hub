@@ -180,8 +180,8 @@ def test_indexed_paths_marks_vectorless_files_as_missing_after_embedding_reset(t
 
 
 def test_v8_embedding_migration_is_release_gated() -> None:
-    from tools.update_install import _release_requires_embedding_reset
+    from tools.update_install import _release_crosses_embedding_reset_boundary
 
-    assert _release_requires_embedding_reset("7.9.9") is False
-    assert _release_requires_embedding_reset("8.0.0") is True
-    assert _release_requires_embedding_reset("8.0.1") is True
+    assert _release_crosses_embedding_reset_boundary("7.9.9", "7.9.9") is False
+    assert _release_crosses_embedding_reset_boundary("7.9.9", "8.0.0") is True
+    assert _release_crosses_embedding_reset_boundary("8.0.0", "8.0.1") is False

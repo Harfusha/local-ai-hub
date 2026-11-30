@@ -30,7 +30,7 @@ def test_repo_state_ignores_venv_and_tool_envs():
 def test_plan_create_auto_prefix(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / ".local-ai.toml").write_text("[project]\nentry_points = []\n", encoding="utf-8")
+    (repo / ".local-ai.toml").write_text("entry_points = []\n", encoding="utf-8")
     
     services = make_services(tmp_path / "state")
     
@@ -48,7 +48,7 @@ def test_plan_create_auto_prefix(tmp_path: Path):
 def test_plan_task_edit_rejects_status_alias_and_unprefixed_task_id(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / ".local-ai.toml").write_text("[project]\nentry_points = []\n", encoding="utf-8")
+    (repo / ".local-ai.toml").write_text("entry_points = []\n", encoding="utf-8")
     
     services = make_services(tmp_path / "state")
     p = services.plan_create(
@@ -81,7 +81,7 @@ def test_plan_task_edit_rejects_status_alias_and_unprefixed_task_id(tmp_path: Pa
 def test_plan_task_edit_rejects_verification_alias(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / ".local-ai.toml").write_text("[project]\nentry_points = []\n", encoding="utf-8")
+    (repo / ".local-ai.toml").write_text("entry_points = []\n", encoding="utf-8")
     services = make_services(tmp_path / "state")
     p = services.plan_create(
         root=str(repo),

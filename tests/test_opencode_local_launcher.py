@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -42,7 +43,7 @@ def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(
     for key in ("configured", "installed", "trusted", "connected", "user_visible_tools"):
         assert report[key] == "NOT_VERIFIED"
     assert report["launcher"] == {
-        "status": "blocked_pending_runtime_acceptance",
+        "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
         "mode": "Windows AppContainer + named-pipe bridge",
         "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
         "blockers": [
@@ -50,7 +51,7 @@ def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(
             "User-visible live Hub MCP invocation is not verified",
             "128K context and Q4 KV capacity are not verified",
             "Real-model GPU and task-receipt end-to-end acceptance is not verified",
-        ],
+        ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
     }
     assert list(tmp_path.iterdir()) == []
 
@@ -114,6 +115,7 @@ def test_managed_launcher_fails_closed_before_creating_appcontainer_session(tmp_
 
 def test_managed_launcher_rejects_context_above_managed_launcher_ceiling(tmp_path, monkeypatch, capsys):
     launcher = _load_launcher_module()
+    monkeypatch.setattr(launcher, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
     executable = tmp_path / "opencode.exe"
     executable.write_bytes(b"placeholder")
     node = tmp_path / "node.exe"
@@ -147,6 +149,7 @@ def test_managed_launcher_rejects_context_above_managed_launcher_ceiling(tmp_pat
 ])
 def test_managed_launcher_starts_hub_bridge_and_cleans_session(tmp_path, monkeypatch, opencode_args, expected_command):
     launcher = _load_launcher_module()
+    monkeypatch.setattr(launcher, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
     expected_pipe_name = r"\\.\pipe\lah-opencode-0123456789abcdef0123456789abcdef"
     stage = tmp_path / "session-stage"
     stage.mkdir()

@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "At c9f4b79, native run46336491660 and main critical coverage passed. Main run46336491865 full integration: Ubuntu3.14 19035 passed/143 failed/264 skipped/4 errors; Windows3.14 19151 passed/139 failed/152 skipped/5 errors; Windows3.11 19146 passed/144 failed/152 skipped/5 errors. Other integration cells skip the full-suite step. Current bounded fixes cover at least12 locally reproduced failures and4 teardown errors, not all remaining full-suite failures. Fresh full CI, historical parity, physical/screen-reader/GPU/installed-service/performance and signed/notarized release acceptance remain open; PR stays draft.",
+      "blocker": "Fresh PR head 80f60728 full integration CI failed in three matrix cells with 126-130 failures each; current findings include both stale fixtures and actual contract regressions. Targeted fixes are in progress; full-suite gate remains deferred until implementation is complete.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -101,7 +101,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Assess fresh native/main CI for the verified task-workspace, navigation, activity and scoped-fixture follow-up. Local final gates: 293 Rust passed; 518 Python passed, 6 expected skips; formatter, Clippy, release build, full Ruff/Pyflakes, compilation and working-checkout release check passed. Continue remaining historical parity and platform/release acceptance; keep PR draft until the current full integration and acceptance gates pass.",
+      "next_action": "Review and integrate focused fixes for the confirmed failing modules, continue auditing PR acceptance gaps, run targeted checks, then run full suite and fresh CI only after implementation is complete.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -119,7 +119,7 @@
         }
       ],
       "title": "Complete PR #10 native desktop cutover",
-      "work_phase": "verification",
+      "work_phase": "implementation",
       "work_status": "in_progress"
     },
     "task_pr10_sync_master": {

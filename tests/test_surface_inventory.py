@@ -2223,7 +2223,7 @@ def test_hubclient_target_links_match_the_client_method_handler():
         and finding["handler"] == "coord"
     ]
 
-    assert len(incident_coord_targets) == 3
+    assert len(incident_coord_targets) == 2
     assert all(
         incident_selector not in finding.get("behavioral_test_ids", [])
         for finding in incident_coord_targets

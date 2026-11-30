@@ -61,7 +61,7 @@ def test_hubctl_mode_rejects_invalid_mode_before_request(monkeypatch, capsys):
         _run_hubctl(monkeypatch, ["mode", "turbo"])
 
     assert exit_info.value.code == 2
-    assert "invalid choice" in capsys.readouterr().err
+    assert "MODE must be one of: active, gaming, maintenance, preprocessing" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("argv", "expected_mode"), [

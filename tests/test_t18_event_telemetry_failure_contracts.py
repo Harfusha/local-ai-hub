@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 import pytest
 
 from local_ai_hub import http_server
+from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 
 
 def _http_get_handler(monkeypatch, *, app, path: str):
@@ -36,7 +37,13 @@ def _scoped_app(tmp_path, **components):
         context=SimpleNamespace(repository_id=str(root.resolve()), session_id=session_id),
         checkpoint=SimpleNamespace(
             state_data={
-                "_agent_task_scope": {"version": 2, "repo_root": str(root.resolve())}
+                "_agent_task_scope": {
+                    "version": 4,
+                    "repo_root": str(root.resolve()),
+                    "project_id": project_scope_id(root),
+                    "worktree_id": worktree_scope_id(root),
+                    "snapshot_id": repository_snapshot_id(root),
+                }
             }
         ),
     )
@@ -48,7 +55,10 @@ def _scoped_app(tmp_path, **components):
     app = SimpleNamespace(
         config=config,
         logger=logging.getLogger("test.t18.http"),
-        agent_tasks=SimpleNamespace(get=lambda task_id: task if task_id == "task-1" else None),
+        agent_tasks=SimpleNamespace(
+            get=lambda task_id, *, repo_root: task
+            if task_id == "task-1" and repo_root == str(root.resolve()) else None
+        ),
         **components,
     )
     return app, root

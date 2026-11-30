@@ -203,6 +203,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | HTTP POST | /api/models/manage | confirmed | src/local_ai_hub/http_route_registry.py | op-5b6baefe1fcd |
 | HTTP POST | /api/patch/validate | confirmed | src/local_ai_hub/http_route_registry.py | op-032c78505fe5 |
 | HTTP POST | /api/preprocess | confirmed | src/local_ai_hub/http_route_registry.py | op-4318c2dfdc9c |
+| HTTP POST | /api/project/config | confirmed | src/local_ai_hub/http_route_registry.py | op-741a342ce634 |
 | HTTP POST | /api/query/expand | confirmed | src/local_ai_hub/http_route_registry.py | op-f2e4b1cd8a58 |
 | HTTP POST | /api/rag/docset/index | confirmed | src/local_ai_hub/http_route_registry.py | op-8b5c15226eaf |
 | HTTP POST | /api/rag/docset/search | confirmed | src/local_ai_hub/http_route_registry.py | op-ec2aed3d6a86 |
@@ -211,6 +212,7 @@ Reproduce with `python tools/surface_inventory.py --check --task-id task_pr10_co
 | HTTP POST | /api/rag/ingest_document | confirmed | src/local_ai_hub/http_route_registry.py | op-4a5d02312e02 |
 | HTTP POST | /api/rag/search | confirmed | src/local_ai_hub/http_route_registry.py | op-0d17f1f3c8b3 |
 | HTTP POST | /api/reason | confirmed | src/local_ai_hub/http_route_registry.py | op-751b82cfcb27 |
+| HTTP POST | /api/recovery-journal | confirmed | src/local_ai_hub/http_route_registry.py | op-8bdc8e5ed8be |
 | HTTP POST | /api/refactor_impact | confirmed | src/local_ai_hub/http_route_registry.py | op-32240eb7fe8c |
 | HTTP POST | /api/repo/ | confirmed | src/local_ai_hub/http_routes_post.py | op-2c2f653e5c18 |
 | HTTP POST | /api/repo/affected_tests | confirmed | src/local_ai_hub/http_route_registry.py | op-4d9d7656cce3 |

@@ -741,6 +741,27 @@ class CommandRunMixin:
                     pass
 
             if not expected_no_match:
+                if not result.get("success") and self.incident_store is not None:
+                    try:
+                        find_negative_knowledge = getattr(self.incident_store, "find_negative_knowledge", None)
+                        if callable(find_negative_knowledge):
+                            known = find_negative_knowledge(
+                                query=f"{command} {result.get('error_distillation', '')}".strip(),
+                                limit=3,
+                                root=str(state.get("root") or cwd),
+                            )
+                            if known:
+                                result["known_negative_knowledge"] = [
+                                    {
+                                        "incident_id": item.get("incident_id"),
+                                        "root_cause": item.get("root_cause"),
+                                        "verified_fix": item.get("verified_fix"),
+                                    }
+                                    for item in known
+                                    if item.get("root_cause") or item.get("verified_fix")
+                                ]
+                    except Exception:
+                        pass
                 try:
                     from .repo_project_incidents import find_project_incidents
                     target_paths = set(diag_paths)

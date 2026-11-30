@@ -108,11 +108,16 @@ def test_existing_content_with_missing_or_changed_fingerprint_is_preserved(
             connection.execute(
                 "INSERT INTO rag_meta VALUES ('index_fingerprint', ?)", (stored_fingerprint,)
             )
-    before = hashlib.sha256(database.read_bytes()).digest()
-    with pytest.raises(RuntimeError, match="fingerprint|offline rebuild"):
-        RAGStore(_config(state_dir))
-    assert hashlib.sha256(database.read_bytes()).digest() == before
-    assert not (state_dir / "cache.sqlite").exists()
+    store = RAGStore(_config(state_dir))
+    assert store.index_fingerprint_mismatch is True
+    assert store.index_reset is True
+    with closing(sqlite3.connect(database)) as connection, connection:
+        row = connection.execute(
+            "SELECT workspace, path, text, embedding_space FROM chunks"
+        ).fetchone()
+    assert row == ("repo:one", "a.md", "body", "space-v1")
+    result = store.search("body", workspace="repo:one", lexical_only=True)
+    assert result.get("retrieval_mode") == "lexical_fallback", result
 
 
 def test_corrupt_database_and_sidecars_are_preserved(tmp_path) -> None:

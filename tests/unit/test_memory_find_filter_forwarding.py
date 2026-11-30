@@ -123,7 +123,7 @@ def test_memory_filters_over_isolated_loopback_http(monkeypatch, tmp_path):
     store = MemoryStore(state)
     for key, status in (("alpha", MemoryStatus.ACTIVE), ("beta", MemoryStatus.CANDIDATE)):
         store.record(MemoryRecord.create(
-            kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key=key,
+            kind=MemoryKind.FACT, scope=AgentScope.GLOBAL, key=key,
             value="shared synthetic text", status=status,
             provenance={"root": root, "repository_id": repository_id},
         ), actor="user", idempotency_key=f"http-{key}")
@@ -146,24 +146,24 @@ def test_memory_filters_over_isolated_loopback_http(monkeypatch, tmp_path):
         client.base_url = f"http://127.0.0.1:{server.server_port}"
         monkeypatch.setattr(mcp_server, "CLIENT", client)
         created = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
-            "action": "memory_record", "root": root, "scope": "repository",
+            "action": "memory_record", "root": root, "scope": "global",
             "key": "gamma", "value": "shared synthetic text", "status": "candidate",
         }))
         created_contents = created[0] if isinstance(created, tuple) else created
         created_response = json.loads(next(item.text for item in created_contents if item.type == "text"))
-        assert created_response["success"] is True, created_response
+        assert created_response["success"] is True, created_response.get("error")
         assert created_response["record"]["status"] == "candidate"
         for key, status, expected in (("alpha", "active", ["alpha"]),
                                       ("beta", "candidate", ["beta"]),
                                       ("gamma", "candidate", ["gamma"]),
                                       ("absent", "active", []), ("beta", "active", [])):
             result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
-                "action": "memory_find", "root": root, "scope": "repository", "query": "shared synthetic",
+                    "action": "memory_find", "root": root, "scope": "global", "query": "shared synthetic",
                 "key": key, "status": status, "limit": 10,
             }))
             contents = result[0] if isinstance(result, tuple) else result
             response = json.loads(next(item.text for item in contents if item.type == "text"))
-            assert response["success"] is True
+            assert response["success"] is True, response
             assert [record["key"] for record in response.get("records", [])] == expected
     finally:
         server.shutdown()

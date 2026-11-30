@@ -608,7 +608,7 @@ class TaskMemoryMixin:
                 except Exception:
                     warnings.append({"code": "negative_knowledge_unavailable"})
             self._check_memory_deadline(deadline, cancelled)
-            if not items and not warnings:
+            if not items and not warnings and previous is None:
                 return None
             return {
                 "schema_version": 2,

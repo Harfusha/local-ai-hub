@@ -530,7 +530,7 @@ class LocalAIApp(AppRuntimeMixin, AppStatusMixin, AppBundleMixin, AppLayaRuntime
         try:
             super().__init__(config_path)
         except BaseException as startup_error:
-            if getattr(self, "_close_lock", None) is not None:
+            if getattr(self, "_close_lock", None) is not None and not getattr(self, "_closed", False):
                 try:
                     if not self.close():
                         startup_error.add_note("LocalAIApp startup cleanup could not be confirmed")

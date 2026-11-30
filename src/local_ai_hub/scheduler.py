@@ -2792,7 +2792,11 @@ class AffinityScheduler:
                 "lease_id": lease_id, "generation": generation,
             }
             if not released:
-                result["error"] = "lease is missing, changed, created during this Hub run, or reservation-bound"
+                result.update(
+                    error="lease is missing, changed, created during this Hub run, or reservation-bound",
+                    error_code="gpu_lease_conflict", status_code=409,
+                    terminal=True, retryable=False,
+                )
             return result
         if action != "release":
             return {"success": False, "operation_not_started": True,

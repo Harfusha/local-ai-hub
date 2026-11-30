@@ -10,6 +10,7 @@ from urllib.parse import quote
 import pytest
 
 from local_ai_hub import http_server
+from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 
 
 def _handler(path: str, peer: str = "127.0.0.1") -> http_server.Handler:
@@ -145,18 +146,21 @@ def test_gaming_mode_keeps_agent_event_export_available(monkeypatch, tmp_path) -
     _install_mode_api(monkeypatch, "gaming")
     session_id = "session:mode-event-export"
     agent_tasks = SimpleNamespace(
-        get=lambda task_id: SimpleNamespace(
+        get=lambda task_id, *, repo_root: SimpleNamespace(
             task_id=task_id,
             context=SimpleNamespace(repository_id=str(tmp_path.resolve()), session_id=session_id),
             checkpoint=SimpleNamespace(
                 state_data={
                     "_agent_task_scope": {
-                        "version": 2,
+                        "version": 4,
                         "repo_root": str(tmp_path.resolve()),
+                        "project_id": project_scope_id(tmp_path),
+                        "worktree_id": worktree_scope_id(tmp_path),
+                        "snapshot_id": repository_snapshot_id(tmp_path),
                     }
                 }
             ),
-        )
+        ) if repo_root == str(tmp_path.resolve()) else None
     )
     state_store = SimpleNamespace(export_delta=lambda stream, after, limit: {
         "success": True, "events": [], "stream_id": stream, "after_seq": after, "limit": limit,
