@@ -55,8 +55,12 @@ export function openCodeSessionMeta(context) {
   return { _meta: { "ai.opencode/sessionID": sessionID } }
 }
 
-export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
-  if (event?.model?.providerID !== "local-ai-hub" || event.model.id !== "auto") return false
+export async function routeHubModelRequest(event, root, configuredHubURL) {
+  if (event?.model?.providerID !== "local-ai-hub") return false
+  const modelID = event.model.id
+  if (typeof modelID !== "string" || !modelID || modelID.length > 256) {
+    throw new Error("Local AI Hub request model is invalid")
+  }
   let hub
   try { hub = new URL(configuredHubURL) } catch { throw new Error("invalid Local AI Hub route URL") }
   if (hub.protocol !== "http:" || hub.hostname !== "127.0.0.1" || !hub.port ||
@@ -64,18 +68,18 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
     throw new Error("Local AI Hub route URL must be an IPv4 loopback origin with an explicit port")
   }
   if (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096) {
-    throw new Error("OpenCode project root is unavailable for Hub auto routing")
+    throw new Error("OpenCode project root is unavailable for Hub routing")
   }
   const request = event.request
   const url = new URL(request?.url ?? "")
   const expectedURL = new URL("/api/chat/completions", hub.origin)
   if (request?.method !== "POST" || url.href !== expectedURL.href) {
-    throw new Error("Local AI Hub auto route endpoint did not match the configured provider")
+    throw new Error("Local AI Hub route endpoint did not match the configured provider")
   }
   const contentType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase()
-  if (contentType !== "application/json") throw new Error("Local AI Hub auto route requires a JSON request")
+  if (contentType !== "application/json") throw new Error("Local AI Hub route requires a JSON request")
   const reader = request.clone().body?.getReader()
-  if (!reader) throw new Error("Local AI Hub auto route request body is unavailable")
+  if (!reader) throw new Error("Local AI Hub route request body is unavailable")
   const chunks = []
   let size = 0
   try {
@@ -85,7 +89,7 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
       size += value.byteLength
       if (size > MAX_HUB_ROUTE_BODY) {
         await reader.cancel()
-        throw new Error("Local AI Hub auto route request exceeds the size limit")
+        throw new Error("Local AI Hub route request exceeds the size limit")
       }
       chunks.push(value)
     }
@@ -97,12 +101,12 @@ export async function routeHubAutoModelRequest(event, root, configuredHubURL) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
   let payload
   try { payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) }
-  catch { throw new Error("Local AI Hub auto route request is not valid JSON") }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== "auto") {
-    throw new Error("Local AI Hub auto route model did not match the selected OpenCode model")
+  catch { throw new Error("Local AI Hub route request is not valid JSON") }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || payload.model !== modelID) {
+    throw new Error("Local AI Hub route model did not match the selected OpenCode model")
   }
   if (payload.root !== undefined && payload.root !== root) {
-    throw new Error("Local AI Hub auto route request contains a different repository root")
+    throw new Error("Local AI Hub route request contains a different repository root")
   }
   if (payload.root === root) return false
   payload.root = root
@@ -767,7 +771,7 @@ export default {
       if (ctx.options?.hubURL !== undefined) {
         if (typeof ctx.session?.hook !== "function") throw new Error("OpenCode HTTP request hooks are unavailable")
         routeRegistration = await ctx.session.hook("http.request", async event => {
-          await routeHubAutoModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
+          await routeHubModelRequest(event, ctx.location?.project?.canonical, ctx.options.hubURL)
         }, { providerID: "local-ai-hub" })
       }
       if (!usesManagedMcpPipe(serverConfig) && typeof ctx.tool?.hook === "function") {

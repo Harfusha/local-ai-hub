@@ -882,6 +882,27 @@ def test_mcp_artifact_page_returns_truthful_prefix_when_wire_budget_is_small(mon
     assert parsed == {"text": structured["text"], "next_offset": structured["next_offset"]}
 
 
+def test_mcp_artifact_final_page_keeps_none_next_offset(monkeypatch, tmp_path) -> None:
+    text = "final artifact page " * 8
+    store = ArtifactStore(tmp_path / "artifacts")
+    artifact_id = store.put(text, kind="text")
+    client = local_ai_mcp.HubClient(auto_start=False)
+    monkeypatch.setattr(local_ai_mcp, "CLIENT", client)
+    monkeypatch.setattr(client, "post", lambda _path, payload, timeout=None: store.get(
+        payload["artifact_id"], offset=payload["offset"], max_chars=payload["max_chars"],
+    ))
+
+    result = asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_artifact", {
+        "action": "get", "artifact_id": artifact_id, "offset": 0,
+        "max_chars": 500, "max_response_tokens": 3200, "response_profile": "compact",
+    }))
+
+    structured = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+    assert structured["success"] is True
+    assert structured["text"] == text
+    assert structured["next_offset"] is None
+
+
 def test_in_memory_stdio_handles_eight_concurrent_status_calls(monkeypatch) -> None:
     from mcp.shared.memory import create_connected_server_and_client_session
 

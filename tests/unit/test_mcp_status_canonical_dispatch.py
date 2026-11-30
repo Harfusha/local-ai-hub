@@ -43,7 +43,9 @@ def test_minimal_status_profile_preserves_declared_readiness_identity(monkeypatc
         "version": "7.0.0",
         "ollama_online": True,
         "hardware_profile": "integrated",
-        "scheduler": {"active_model": None, "gpu_admission_state": "available"},
+        "gpu_admission_state": "available",
+        "vram_pressure": "high",
+        "scheduler": {"active_model": None},
         "capabilities": {
             "search_summaries": {"available": False, "state": "profile_blocked", "minimum_profile": "balanced",
                                   "reason": "requires_balanced_profile"},
@@ -56,6 +58,8 @@ def test_minimal_status_profile_preserves_declared_readiness_identity(monkeypatc
     assert result["version"] == "7.0.0"
     assert result["ollama_online"] is True
     assert result["active_model"] is None
+    assert result["gpu_admission_state"] == "available"
+    assert result["vram_pressure"] == "high"
     assert result["degraded"] is False
     assert result["hardware_profile"] == "integrated"
     assert "capabilities" in result

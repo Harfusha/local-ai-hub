@@ -81,11 +81,16 @@ class ExternalGpuReservationStore:
         with self._locked():
             return self._read_unlocked()
 
-    def status_snapshot(self) -> tuple[dict[str, Any] | None, bool, str | None]:
-        """Observe metadata and fence presence under the same reservation lock."""
+    def status_snapshot(
+        self,
+    ) -> tuple[dict[str, Any] | None, bool, str | None, list[dict[str, Any]] | None, str | None]:
+        """Observe reservation identity and capacity leases under one lock."""
         with self._locked():
             record = self._read_unlocked()
             present = record is not None or self.path.exists() or self.path.is_symlink()
+            internal_digest = self._read_internal_digest_unlocked() if record is None else None
+            capacity = self._read_capacity_leases_unlocked()
+            leases = [dict(lease) for lease in capacity["leases"]] if capacity is not None else None
             reason_code = None
             if record is None and present:
                 if self.path.is_symlink():
@@ -100,7 +105,7 @@ class ExternalGpuReservationStore:
                     reason_code = "reservation_fence_without_owner_metadata"
                 else:
                     reason_code = "reservation_fence_unreadable"
-            return record, present, reason_code
+            return record, present, reason_code, leases, internal_digest
 
     def scheduler_snapshot(self) -> tuple[bool, dict[str, Any] | None, str | None]:
         """Reap expired owned state and read scheduler metadata under one file lock."""
@@ -515,10 +520,16 @@ class ExternalGpuReservationStore:
                 return False
             lease = matched[0]
             created_at = lease.get("created_at")
+            reservation_stale = reservation is not None and (
+                reservation["expires_at"] <= self._clock()
+                or self._owner_process_is_gone(reservation.get("owner"))
+                or self._external_owner_process_is_gone(reservation.get("owner"))
+            )
             if (isinstance(created_at, bool) or not isinstance(created_at, (int, float))
                     or not math.isfinite(created_at) or created_at >= created_before
                     or (lease["reservation_generation"] is not None
-                        and lease["reservation_generation"] == active_generation)):
+                        and lease["reservation_generation"] == active_generation
+                        and not reservation_stale)):
                 return False
             remaining = [item for item in capacity["leases"] if item is not lease]
             if not self._write_capacity_leases({"schema_version": 1, "leases": remaining}):
@@ -534,6 +545,7 @@ class ExternalGpuReservationStore:
                     "requested_bytes": lease["requested_bytes"],
                     "created_at": created_at,
                     "created_before": created_before,
+                    "reservation_stale": reservation_stale,
                     "reason": audit_reason.strip(),
                     "released_at": self._clock(),
                 })

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import socket
+import threading
 import tomllib
 from pathlib import Path
 
@@ -254,6 +256,158 @@ def test_opencode_gateway_fails_closed_when_local_model_inventory_is_unavailable
         {"success": False, "error": "local model inventory unavailable", "terminal": True, "retryable": False},
     )
     assert dispatched == []
+
+
+def test_opencode_gateway_cancels_request_after_client_disconnect(monkeypatch):
+    from types import SimpleNamespace
+
+    from local_ai_hub.http_routes_post import HTTPPostRoutesMixin
+    from local_ai_hub.http_server_proxy import services_module
+
+    captured = {}
+    entered = threading.Event()
+
+    def proxy_request(*_args, cancel_event=None, **_kwargs):
+        captured["cancel_event"] = cancel_event
+        entered.set()
+        if cancel_event is not None and cancel_event.wait(1):
+            return {"error": "caller cancelled", "preempted": True}
+        return {
+            "model": "gemma4:12b-128k", "done": True,
+            "message": {"role": "assistant", "content": "finished"},
+        }
+
+    model = "gemma4:12b-128k"
+    app = SimpleNamespace(
+        config={"models": {"opencode": model}},
+        runtime=SimpleNamespace(installed_models=lambda: [model]),
+        services=SimpleNamespace(proxy_request=proxy_request),
+    )
+    monkeypatch.setattr(services_module, "APP", app)
+
+    class Handler(HTTPPostRoutesMixin):
+        headers = {"X-LocalAI-Cancel-On-Disconnect": "1"}
+        response = None
+
+        def _send(self, status, body, **_kwargs):
+            self.response = (status, body)
+
+    server, client = socket.socketpair()
+    handler = Handler()
+    handler.connection = server
+    thread = threading.Thread(target=handler._handle_post_opencode_gateway, args=({
+        "model": model,
+        "messages": [{"role": "user", "content": "Check this repository."}],
+    },))
+    try:
+        thread.start()
+        assert entered.wait(1)
+        client.close()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+        assert captured["cancel_event"].is_set()
+        assert handler.response[0] == 503
+    finally:
+        client.close()
+        server.close()
+        thread.join(timeout=2)
+
+
+def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runtime():
+    from types import SimpleNamespace
+
+    from local_ai_hub.services import LocalAIServices
+
+    model = "gemma4:12b-128k"
+    cancel_event = threading.Event()
+    cancel_event.set()
+    observed = {}
+
+    class Cache:
+        def get_or_compute(self, *_args):
+            raise AssertionError("cancelled requests must not enter shared generation cache")
+
+    def interruptible(endpoint, payload, should_stop, *, timeout):
+        observed["runtime_cancelled"] = should_stop()
+        return {"error": "cancelled", "preempted": True}
+
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.config = {"models": {"general": model}, "ollama": {"request_timeout_seconds": 60}}
+    service.model_policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None))
+    service.semantic_cache = SimpleNamespace(enabled=False)
+    service.generation_cache = Cache()
+    service.runtime = SimpleNamespace(request_interruptible=interruptible)
+
+    def submit(_model, *, source, execute, cancel_event, **_kwargs):
+        observed["scheduler_cancel_event"] = cancel_event
+        observed["source"] = source
+        return execute()
+
+    service.scheduler = SimpleNamespace(submit=submit)
+    result = service.proxy_request(
+        "/api/chat",
+        {"model": model, "messages": [{"role": "user", "content": "Check this repository."}]},
+        source="proxy:opencode",
+        cancel_event=cancel_event,
+    )
+
+    assert observed == {
+        "scheduler_cancel_event": cancel_event,
+        "source": "proxy:opencode",
+        "runtime_cancelled": True,
+    }
+    assert result["preempted"] is True
+
+
+def test_opencode_proxy_bypasses_semantic_and_generation_caches_for_live_tool_requests():
+    from types import SimpleNamespace
+
+    from local_ai_hub.services import LocalAIServices
+
+    model = "gemma4:12b-128k"
+    observed = {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 0}
+
+    class SemanticCache:
+        enabled = True
+
+        def get(self, *_args):
+            observed["semantic_get"] += 1
+            return {"message": {"content": "stale semantic result"}}, 0.99
+
+        def set(self, *_args):
+            observed["semantic_set"] += 1
+
+    class GenerationCache:
+        def get_or_compute(self, _key, _compute):
+            observed["generation"] += 1
+            return {"message": {"content": "stale exact result"}}, True, False
+
+    def request(endpoint, payload, *, timeout):
+        observed["runtime"] += 1
+        assert endpoint == "/api/chat"
+        assert payload["model"] == model
+        return {"model": model, "message": {"content": "fresh model response"}}
+
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.config = {"models": {"general": model}, "ollama": {"request_timeout_seconds": 60}}
+    service.model_policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None))
+    service.semantic_cache = SemanticCache()
+    service.generation_cache = GenerationCache()
+    service.runtime = SimpleNamespace(request=request)
+    service.scheduler = SimpleNamespace(submit=lambda _model, *, execute, **_kwargs: execute())
+
+    result = service.proxy_request(
+        "/api/chat",
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": "Run the OpenCode tool once."}],
+            "tools": [{"type": "function", "function": {"name": "local_ai_status"}}],
+        },
+        source="proxy:opencode",
+    )
+
+    assert result["message"]["content"] == "fresh model response"
+    assert observed == {"semantic_get": 0, "semantic_set": 0, "generation": 0, "runtime": 1}
 
 
 def test_http_server_proxy_forwards_attribute_assignment(monkeypatch):

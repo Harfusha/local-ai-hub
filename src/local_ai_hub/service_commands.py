@@ -10,6 +10,7 @@ from .services import (
     _LinkedCancelEvent as _LinkedCancelEvent,
     __version__ as __version__,
     _active_sqlite_databases as _active_sqlite_databases,
+    _generation_cache_dispatch as _generation_cache_dispatch,
     capture_job_cancellation as capture_job_cancellation,
     closing as closing,
     connect_sqlite as connect_sqlite,
@@ -388,6 +389,7 @@ class ServiceCommandMixin:
         diagnostic_timeout_seconds: float | None = None,
         repository_root: str | None = None,
         model_route_requested: bool = False,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(payload)
         if payload.get("stream") is True:
@@ -490,7 +492,8 @@ class ServiceCommandMixin:
                             sm["content"] = sm["content"].replace("\r\n", "\n").strip()
                     clean["messages"] = system_msgs + other_msgs
 
-        if self.semantic_cache.enabled and len(semantic_query) >= 8:
+        cache_allowed = source != "proxy:opencode" or not clean.get("tools")
+        if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8:
             sem_scope = stable_hash({"proxy": endpoint, "model": model, "system": clean.get("system", "")})
             sem_val, sem_score = self.semantic_cache.get(sem_scope, semantic_query)
             if isinstance(sem_val, dict):
@@ -506,18 +509,30 @@ class ServiceCommandMixin:
             submit_kwargs: dict[str, Any] = {"priority": int(payload.get("priority", 5))}
             if has_diagnostic_cap:
                 submit_kwargs["wait_timeout"] = request_timeout
+            if cancel_event is not None:
+                submit_kwargs["cancel_event"] = cancel_event
+
+            def execute() -> dict[str, Any]:
+                interruptible = getattr(self.runtime, "request_interruptible", None)
+                if cancel_event is not None and callable(interruptible):
+                    return interruptible(endpoint, clean, cancel_event.is_set, timeout=request_timeout)
+                return self.runtime.request(endpoint, clean, timeout=request_timeout)
+
             return self.scheduler.submit(
-                model, source=source, execute=lambda: self.runtime.request(endpoint, clean, timeout=request_timeout),
+                model, source=source, execute=execute,
                 **submit_kwargs,
             )
 
-        raw, hit, coalesced = self.generation_cache.get_or_compute(key, compute)
+        raw, hit, coalesced = _generation_cache_dispatch(
+            self.generation_cache, key, compute, compute,
+            use_cache=cache_allowed, request_cancel_event=cancel_event,
+        )
         result = copy.deepcopy(raw)
         result["_local_ai_cache"] = {"hit": hit, "coalesced": coalesced, "layer": "exact" if hit else "single-flight" if coalesced else "ollama"}
         if proxy_profile is not None:
             result["_local_ai_execution"] = proxy_profile.cache_scope()
 
-        if self.semantic_cache.enabled and len(semantic_query) >= 8 and isinstance(result, dict) and result.get("success", "error" not in result):
+        if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8 and isinstance(result, dict) and result.get("success", "error" not in result):
             try:
                 sem_scope = stable_hash({"proxy": endpoint, "model": model, "system": clean.get("system", "")})
                 self.semantic_cache.set(sem_scope, semantic_query, result)

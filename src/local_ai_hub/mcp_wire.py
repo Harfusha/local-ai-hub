@@ -231,6 +231,8 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
         for include_optional in (True, False):
             for dropped in ((), ("status_code",), ("status_code", "terminal", "retryable")):
                 for error_chars in (512, 256, 128, 64, 48, 40, 32, 24, 16, 8, 4, 1):
+                    if include_optional and error_chars < min(64, len(error)):
+                        continue
                     candidate = {
                         "success": False,
                         "error": error[:error_chars],
@@ -253,11 +255,15 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
                                 candidate[key] = value[key]
                     for text_mode in ("full", "compact", "minimal"):
                         for metadata in (
-                            {"requested_tokens": requested, "returned_tokens": 0, "unit": "estimated_tokens"},
-                            {"requested_tokens": requested, "returned_tokens": 0},
+                            (
+                                {"requested_tokens": requested, "returned_tokens": 0, "unit": "estimated_tokens"},
+                                {"requested_tokens": requested, "returned_tokens": 0},
+                            )
+                            if include_budget else ({},)
                         ):
                             trial = dict(candidate)
-                            trial["response_budget"] = dict(metadata)
+                            if metadata:
+                                trial["response_budget"] = dict(metadata)
 
                             def wire_payload() -> dict[str, Any]:
                                 wire = services_module._mcp_wire_view(trial, structured=True)
@@ -276,7 +282,7 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
                                             )
                                             if key in trial
                                         },
-                                        "response_budget": trial["response_budget"],
+                                        **({"response_budget": trial["response_budget"]} if "response_budget" in trial else {}),
                                     })
                                 elif text_mode == "compact":
                                     wire["content"][0]["text"] = services_module.json_dumps({
@@ -295,15 +301,16 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int, *, include_budget:
                                             )
                                             if key in trial
                                         },
-                                        "response_budget": trial["response_budget"],
+                                        **({"response_budget": trial["response_budget"]} if "response_budget" in trial else {}),
                                     })
                                 return wire
 
-                            for _ in range(16):
-                                returned = services_module.json_tokens(wire_payload())
-                                trial["response_budget"]["returned_tokens"] = returned
-                                if services_module.json_tokens(wire_payload()) == returned:
-                                    break
+                            if "response_budget" in trial:
+                                for _ in range(16):
+                                    returned = services_module.json_tokens(wire_payload())
+                                    trial["response_budget"]["returned_tokens"] = returned
+                                    if services_module.json_tokens(wire_payload()) == returned:
+                                        break
                             wire = wire_payload()
                             if services_module.json_tokens(wire) <= requested:
                                 return [services_module.mcp_types.TextContent(type="text", text=wire["content"][0]["text"])], trial
@@ -394,10 +401,8 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
             and (value.get("projection_incomplete") is True
                  or services_module.json_tokens(services_module._mcp_wire_view(value, structured=True)) > requested)):
         acknowledgement = {
-            "success": False,
-            "error": "Plan edit response shortened; inspect file_revision before continuing.",
-            "terminal": True,
-            "retryable": False,
+            "success": True,
+            "partial": True,
             "mutation_applied": value["mutation_applied"],
             "plan_id": value["plan_id"],
             "task_id": value["task_id"],
@@ -408,13 +413,19 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
                 "truncated": True,
             },
         }
+        def acknowledgement_wire() -> dict[str, Any]:
+            wire = services_module._mcp_wire_view(acknowledgement, structured=True)
+            wire["content"] = [services_module.mcp_types.TextContent(
+                type="text", text="Plan edit applied; see structuredContent.",
+            )]
+            return wire
+
         for _ in range(16):
-            returned = services_module.json_tokens(services_module._mcp_wire_view(acknowledgement, structured=True))
+            returned = services_module.json_tokens(acknowledgement_wire())
             acknowledgement["response_budget"]["returned_tokens"] = returned
-            finalized = services_module.json_tokens(services_module._mcp_wire_view(acknowledgement, structured=True))
+            finalized = services_module.json_tokens(acknowledgement_wire())
             if finalized == returned and finalized <= requested:
-                content = [services_module.mcp_types.TextContent(type="text", text=services_module.json_dumps(acknowledgement))]
-                return content, acknowledgement
+                return acknowledgement_wire()["content"], acknowledgement
         # The action-specific preflight guarantees sufficient room for this
         # acknowledgement before the underlying plan mutation starts.
         return services_module._build_mcp_budget_payload(name, arguments, {

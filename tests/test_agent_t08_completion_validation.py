@@ -88,19 +88,11 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
             idempotency_key=f"{task_id}-receipt-context",
         )
     else:
-        before = tasks.get(task.task_id)
-        before_events = state.events(f"task:{task.task_id}")
-        with pytest.raises(CompletionGateError, match="requires checkpoint memory_audit"):
-            tasks.checkpoint(task.task_id, checkpoint, actor="test")
-        assert tasks.get(task.task_id) == before
-        assert state.events(f"task:{task.task_id}") == before_events
-        # Seed pre-gate stored state only; restore enforcement before completion.
-        with monkeypatch.context() as legacy_fixture:
-            legacy_fixture.setattr(tasks, "_validate_memory_audit", lambda _task: None)
-            tasks.checkpoint(
-                task.task_id, checkpoint, actor="test",
-                idempotency_key=f"{task_id}-receipt-context",
-            )
+        tasks.checkpoint(
+            task.task_id, checkpoint, actor="test",
+            idempotency_key=f"{task_id}-receipt-context",
+        )
+        assert tasks.get(task.task_id).checkpoint.state_data["memory_audit_pending"] is True
     broker = CommandBroker(
         {
             "commands": {"enabled": True, "allow_read": True, "allow_validation": True},

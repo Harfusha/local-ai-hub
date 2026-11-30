@@ -413,6 +413,8 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
         # operational health, even though their names are also used by internal
         # diagnostic payloads elsewhere.
         gpu_state = value.get("gpu_admission_state")
+        if "gpu_admission_state" not in value and isinstance(value.get("scheduler"), dict):
+            gpu_state = value["scheduler"].get("gpu_admission_state")
         if isinstance(gpu_state, str) and gpu_state in {
             "available", "external_reservation", "background_lease",
             "preparing_model", "inference_active", "outcome_unknown", "unknown",

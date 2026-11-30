@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import uuid
@@ -104,6 +105,22 @@ def worktree_scope_id(repo_root: str | Path) -> str:
     """Return a local-only scope for runtime work tied to one checkout path."""
     root = Path(repo_root).expanduser().resolve(strict=True)
     return hashlib.sha256(str(root).casefold().encode("utf-8")).hexdigest()
+
+
+def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
+    """Build a non-addressable scope for preserving tasks whose checkout is gone."""
+    root = Path(repo_root).expanduser()
+    if not root.is_absolute():
+        raise ValueError("unavailable task root must be absolute")
+    canonical = os.path.normcase(os.path.abspath(os.path.normpath(str(root))))
+    unavailable_id = f"unavailable:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+    return {
+        "version": 4,
+        "project_id": unavailable_id,
+        "worktree_id": unavailable_id,
+        "repo_root": str(root),
+        "snapshot_id": unavailable_id,
+    }
 
 
 def repository_snapshot_id(repo_root: str | Path) -> str:

@@ -295,6 +295,42 @@ def test_scheduler_capacity_release_rejects_current_or_reservation_bound_lease(t
     assert store.capacity_snapshot()["leases"] == [lease]
 
 
+def test_scheduler_releases_expired_reservation_bound_lease_only_without_job_or_runner(tmp_path):
+    import threading
+
+    from local_ai_hub.scheduler import AffinityScheduler
+
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    created_at = time.time()
+    store._clock = lambda: created_at
+    reservation = store.reserve(
+        _digest("owner"), owner="embedding:12345:67890", owner_vram_budget_bytes=8 * 1024**3,
+    )
+    lease = store.acquire_capacity_lease(
+        owner="scheduler-job:7", requested_bytes=2 * 1024**3,
+        total_bytes=16 * 1024**3, available_bytes=8 * 1024**3,
+    )
+    assert reservation is not None and lease is not None
+    store._clock = lambda: reservation["expires_at"] + 1
+
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler._external_gpu_store = store
+    scheduler._cond = threading.Condition()
+    scheduler._pending = []
+    scheduler._inflight_jobs = {}
+    scheduler._started_at = created_at + 1
+
+    result = scheduler.gpu_reservation_operation(
+        action="release_scheduler_capacity_lease", lease_id=lease["lease_id"],
+        owner=lease["owner"], generation=lease["generation"], consent=True,
+        audit_reason="operator approved expired reservation-bound scheduler lease",
+        ollama_runner_probe=lambda: False,
+    )
+
+    assert result["success"] and result["mutation_applied"]
+    assert store.capacity_snapshot()["leases"] == []
+
+
 def test_scheduler_releases_old_job_lease_only_without_live_job_or_ollama_runner(tmp_path):
     import threading
     from types import SimpleNamespace

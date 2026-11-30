@@ -103,6 +103,7 @@ def rebuild_agent_state_projection(
     ownership_db_path = db_path.parent / "agent_project_projection.sqlite"
 
     counts = {"tasks": 0, "memory": 0, "incidents": 0}
+    skipped_tasks: list[str] = []
     now = time.time()
 
     with closing(sqlite3.connect(str(db_path))) as con:
@@ -177,16 +178,16 @@ def rebuild_agent_state_projection(
                     existing_scope = {}
                 existing_root = existing_scope.get("repo_root")
                 existing_project_id = existing_scope.get("project_id")
-                if existing_root and existing_root != str(root) and existing_project_id != project_id:
-                    con.rollback()
-                    return {"success": False, "error": f"Task ID is already projected from another repository: {task_id}"}
                 owned = con.execute(
                     "SELECT 1 FROM project_projection_meta.records WHERE repo_root=? AND record_kind='task' AND record_id=?",
                     (str(root), task_id),
                 ).fetchone()
                 if not owned and existing[1] != "canonical-git":
+                    skipped_tasks.append(task_id)
+                    continue
+                if existing_root and existing_root != str(root) and existing_project_id != project_id:
                     con.rollback()
-                    return {"success": False, "error": f"Task ID belongs to live runtime state and cannot be overwritten: {task_id}"}
+                    return {"success": False, "error": f"Task ID is already projected from another repository: {task_id}"}
                 if existing_root and existing_root != str(root):
                     existing_checkpoint["state_data"]["_agent_task_scope"]["repo_root"] = str(root)
                     existing_checkpoint["state_data"]["_agent_task_scope"]["worktree_id"] = worktree_id
@@ -408,7 +409,7 @@ def rebuild_agent_state_projection(
 
         # Remove stale projections only after the final local checkout owner
         # releases them; another checkout of this project may still need the row.
-        task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks}
+        task_ids = {str(row.get("payload", {}).get("task_id")) for row in tasks if str(row.get("payload", {}).get("task_id")) not in skipped_tasks}
         memory_ids = {str(row.get("payload", {}).get("record_id")) for row in memory_records}
         incident_ids = {str(row.get("payload", {}).get("incident_id")) for row in incidents}
         current_ids = {"task": task_ids, "memory": memory_ids, "incident": incident_ids}
@@ -468,12 +469,15 @@ def rebuild_agent_state_projection(
 
         con.commit()
 
-    return {
+    result = {
         "success": True,
         "rebuilt": counts,
         "repo_root": str(root),
         "state_dir": str(state_dir),
     }
+    if skipped_tasks:
+        result.update(partial=True, complete=False, skipped_task_ids=skipped_tasks)
+    return result
 
 
 def ensure_agent_state_projection_current(

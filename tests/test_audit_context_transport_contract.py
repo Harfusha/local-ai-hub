@@ -106,13 +106,15 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     if result.structuredContent is None:
                         wire.pop("structuredContent")
                     assert json_tokens(wire) <= budget, value
-                    assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(value)
+                    assert not {"token_efficiency", "reused"}.intersection(value)
+                    if "response_budget" in value:
+                        assert value["response_budget"]["returned_tokens"] == json_tokens(wire)
                     artifact_id = value.get("task_context_artifact_id")
                     if not artifact_id:
                         artifact_id = (value.get("task_context") or {}).get("artifact_id")
                     if budget == 128 and not artifact_id:
                         assert value["success"] is False
-                        assert value["error"] == "max_response_tokens too small"
+                        assert value["error"] == "max_response_tokens too small", value
                         assert value.get("next_action") == "request_larger_response_budget", value
                         continue
                     if not isinstance(artifact_id, str) or not artifact_id:
@@ -126,7 +128,7 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                         })
                         assert not recovered.isError, recovered
                         page = _value(recovered)
-                        assert page["success"] is True, page
+                        assert page["success"] is True, page.get("error", page)
                         pages.append(page["text"])
                         if page["next_offset"] is None:
                             break

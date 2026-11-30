@@ -21,7 +21,7 @@ from .repo_knowledge_batch import preview_knowledge_batch
 from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
 from .project_identity import (
     persist_git_project_id, project_scope_id, read_git_project_id,
-    repository_snapshot_id, worktree_scope_id,
+    repository_snapshot_id, unavailable_task_scope, worktree_scope_id,
 )
 
 _MAX_BATCH = 16
@@ -852,7 +852,25 @@ def migrate_runtime_task_scopes_on_update(state_dir: Path | str) -> dict[str, An
             try:
                 if not isinstance(old_root, str) or not Path(old_root).is_absolute():
                     raise ValueError
-                root = Path(old_root).resolve(strict=True)
+                root_path = Path(old_root).expanduser()
+                try:
+                    root = root_path.resolve(strict=True)
+                except FileNotFoundError:
+                    state_data["_agent_task_scope"] = unavailable_task_scope(root_path)
+                    blockers = checkpoint.setdefault("blockers", [])
+                    if not isinstance(blockers, list) or any(not isinstance(item, str) for item in blockers):
+                        raise ValueError
+                    in_flight = status in {"planned", "active", "waiting", "verifying"}
+                    reason = "Historical checkout unavailable; task quarantined and cannot resume."
+                    if in_flight and reason not in blockers:
+                        blockers.append(reason)
+                    status = "blocked" if in_flight else status
+                    con.execute(
+                        "UPDATE agent_tasks_projection SET status=?,lease_id='',heartbeat_expires_at=0,checkpoint=?,updated_at=? WHERE task_id=?",
+                        (status, json.dumps(checkpoint, ensure_ascii=False), time.time(), task_id),
+                    )
+                    retired += 1
+                    continue
                 if not root.is_dir():
                     raise ValueError
                 scope = {

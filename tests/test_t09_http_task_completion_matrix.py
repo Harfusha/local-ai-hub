@@ -89,6 +89,7 @@ _CASES = (
     ),
     pytest.param("owner-mismatch", {"task_owner": "other-agent"}, False, id="owner-mismatch"),
     pytest.param("repository-mismatch", {"test_record_root": "other-repository"}, False, id="repository-mismatch"),
+    pytest.param("expected-root-mismatch", {"expected_root": "other-root"}, False, id="stale-expected-root-is-rejected"),
     pytest.param("task-mismatch", {"test_receipt_task_id": "other-task", "test_proof_task_id": "other-task"}, False, id="task-mismatch"),
     pytest.param("revision-mismatch", {"task_revision": "stale-revision"}, False, id="revision-mismatch"),
     pytest.param("criterion-mismatch", {"test_criterion": "lint"}, False, id="criterion-mismatch"),
@@ -444,7 +445,9 @@ def test_task_completion_http_receipt_and_memory_matrix(
         "unused-memory-without-reason",
         "skipped-memory-without-reason",
     }
-    assert preflight.complete is (expected_success or case in memory_gate_only_failures), (
+    assert preflight.complete is (
+        expected_success or case in memory_gate_only_failures or case == "expected-root-mismatch"
+    ), (
         case, preflight.unsatisfied_criteria, preflight.stale_criteria,
     )
 
@@ -466,6 +469,13 @@ def test_task_completion_http_receipt_and_memory_matrix(
                     "action": "complete",
                     "task_id": task_id,
                     "root": str(project_root),
+                    "expected_binding": {
+                        "goal": "exercise project completion receipt gates over HTTP",
+                        "session_id": session_id,
+                    },
+                    "expected_root": str(changes.get("expected_root", project_root.resolve())),
+                    "expected_criteria": ["test", "lint"],
+                    "idempotency_key": f"{task_id}-complete",
                     "reason": "receipt matrix case verified",
                 }
             ).encode("utf-8"),

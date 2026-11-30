@@ -22,7 +22,7 @@ from local_ai_hub.state_lifecycle import (
     read_state_version,
     write_state_version,
 )
-from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
+from local_ai_hub.project_identity import project_scope_id, unavailable_task_scope, worktree_scope_id
 from local_ai_hub.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
 from local_ai_hub.endpoint_stats import ENDPOINT_CALL_IDS_TABLE_SIGNATURE, ENDPOINT_STATS_TABLE_SIGNATURE
 from local_ai_hub.telemetry_contracts import (
@@ -471,9 +471,11 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
         tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "agent_tasks_projection" not in tables:
             return True
-        rows = con.execute("SELECT task_id, checkpoint FROM agent_tasks_projection").fetchall()
-        converted: list[tuple[str, str]] = []
-        for task_id, raw in rows:
+        rows = con.execute(
+            "SELECT task_id, status, lease_id, heartbeat_expires_at, checkpoint FROM agent_tasks_projection"
+        ).fetchall()
+        converted: list[tuple[str, str, float, str, str]] = []
+        for task_id, status, lease_id, heartbeat, raw in rows:
             try:
                 checkpoint = json.loads(raw or "{}")
             except (TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -486,37 +488,64 @@ def _task_scopes_v12(state: Path, *, migrate: bool) -> bool:
             scope = state_data["_agent_task_scope"]
             if not isinstance(scope, dict):
                 raise RuntimeError(f"task scope is invalid during 11->12 migration: {task_id}")
-            if scope.get("version") == 2 and set(scope) == {"version", "repo_root"}:
-                root = Path(scope["repo_root"]).expanduser().resolve(strict=True)
-                if not root.is_dir():
-                    raise RuntimeError(f"task checkout is unavailable during 11->12 migration: {task_id}")
-                next_scope = {
-                    "version": 3,
-                    "project_id": project_scope_id(root),
-                    "worktree_id": worktree_scope_id(root),
-                    "repo_root": str(root),
-                }
-                state_data["_agent_task_scope"] = next_scope
-                converted.append((json.dumps(checkpoint, ensure_ascii=False), str(task_id)))
-            elif (
+            next_status, next_lease, next_heartbeat = str(status), str(lease_id), float(heartbeat)
+            if (
+                scope.get("version") == 2 and set(scope) == {"version", "repo_root"}
+            ) or (
                 scope.get("version") == 3
                 and set(scope) == {"version", "project_id", "worktree_id", "repo_root"}
             ):
-                root = Path(scope["repo_root"]).expanduser().resolve(strict=True)
-                if (
+                root = Path(scope["repo_root"]).expanduser()
+                try:
+                    root = root.resolve(strict=True)
+                except FileNotFoundError:
+                    state_data["_agent_task_scope"] = unavailable_task_scope(root)
+                    if next_status in {"planned", "active", "waiting", "verifying"}:
+                        blockers = checkpoint.setdefault("blockers", [])
+                        if not isinstance(blockers, list) or any(not isinstance(item, str) for item in blockers):
+                            raise RuntimeError(f"task blockers are invalid during 11->12 migration: {task_id}")
+                        reason = "Historical checkout unavailable; task quarantined and cannot resume."
+                        if reason not in blockers:
+                            blockers.append(reason)
+                        next_status, next_lease, next_heartbeat = "blocked", "", 0.0
+                    converted.append((next_status, next_lease, next_heartbeat,
+                                      json.dumps(checkpoint, ensure_ascii=False), str(task_id)))
+                    continue
+                if not root.is_dir():
+                    raise RuntimeError(f"task checkout is unavailable during 11->12 migration: {task_id}")
+                if scope["version"] == 2:
+                    state_data["_agent_task_scope"] = {
+                        "version": 3,
+                        "project_id": project_scope_id(root),
+                        "worktree_id": worktree_scope_id(root),
+                        "repo_root": str(root),
+                    }
+                    converted.append((next_status, next_lease, next_heartbeat,
+                                      json.dumps(checkpoint, ensure_ascii=False), str(task_id)))
+                elif (
                     scope["project_id"] != project_scope_id(root)
                     or scope["worktree_id"] != worktree_scope_id(root)
                 ):
                     raise RuntimeError(f"task scope identity mismatch during 11->12 migration: {task_id}")
+            elif (
+                scope.get("version") == 4
+                and set(scope) == {"version", "project_id", "worktree_id", "repo_root", "snapshot_id"}
+                and all(isinstance(scope.get(key), str) and scope[key]
+                        for key in ("project_id", "worktree_id", "repo_root", "snapshot_id"))
+            ):
+                if scope != unavailable_task_scope(Path(scope["repo_root"])):
+                    raise RuntimeError(f"unavailable task scope identity mismatch during 11->12 migration: {task_id}")
+                continue
             else:
                 raise RuntimeError(f"unsupported task scope during 11->12 migration: {task_id}")
         if migrate:
             con.execute("BEGIN IMMEDIATE")
             try:
-                for checkpoint_json, task_id in converted:
+                for status, lease_id, heartbeat, checkpoint_json, task_id in converted:
                     changed = con.execute(
-                        "UPDATE agent_tasks_projection SET checkpoint=? WHERE task_id=?",
-                        (checkpoint_json, task_id),
+                        "UPDATE agent_tasks_projection SET status=?, lease_id=?, heartbeat_expires_at=?, checkpoint=? "
+                        "WHERE task_id=?",
+                        (status, lease_id, heartbeat, checkpoint_json, task_id),
                     ).rowcount
                     if changed != 1:
                         raise RuntimeError(f"task changed during 11->12 migration: {task_id}")

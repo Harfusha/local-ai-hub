@@ -46,11 +46,25 @@ class HTTPPostRoutesMixin:
             self._send(503, {"success": False, "error": "local model inventory unavailable", "terminal": True, "retryable": False})
             return
         try:
-            result = app.services.proxy_request(
-                "/api/chat", request, source="proxy:opencode",
-                repository_root=repository_root,
-                model_route_requested=auto_model_route,
+            def run_proxy(_payload: dict[str, Any], *, cancel_event: Any = None) -> dict[str, Any]:
+                return app.services.proxy_request(
+                    "/api/chat", request, source="proxy:opencode",
+                    repository_root=repository_root,
+                    model_route_requested=auto_model_route,
+                    cancel_event=cancel_event,
+                )
+
+            connection = (
+                getattr(self, "connection", None)
+                if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1"
+                else None
             )
+            if connection is not None:
+                result = services_module._invoke_cancellable_request(
+                    services_module._ACTIVE_DELEGATES, run_proxy, {}, connection=connection,
+                )
+            else:
+                result = run_proxy({})
             if isinstance(result, dict) and result.get("error") and result.get("done") is not True:
                 error = result.get("error")
                 response = {

@@ -182,6 +182,7 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
     project_e = make_project(
         "shop-e", "72a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "task-shop-e", incident_id="inc-shop-a"
     )
+    project_f = make_project("shop-f", "52a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "runtime-task-shop-a")
     state_dir = tmp_path / "server_state"
 
     assert rebuild_agent_state_projection(project_a, state_dir)["success"]
@@ -210,6 +211,11 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
     collision = rebuild_agent_state_projection(project_c, state_dir)
     assert collision["success"] is False
     assert "another repository" in collision["error"]
+    runtime_collision = rebuild_agent_state_projection(project_f, state_dir)
+    assert runtime_collision["success"] is True, runtime_collision
+    assert runtime_collision["partial"] is True
+    assert runtime_collision["complete"] is False
+    assert runtime_collision["skipped_task_ids"] == ["runtime-task-shop-a"]
     assert rebuild_agent_state_projection(project_d, state_dir)["success"] is False
     assert rebuild_agent_state_projection(project_e, state_dir)["success"] is False
 
@@ -217,6 +223,10 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
         assert con.execute(
             "SELECT contract FROM agent_tasks_projection WHERE task_id='task-shop-a'"
         ).fetchone()[0].find("shop-a") >= 0
+        runtime = con.execute(
+            "SELECT status, owner, contract FROM agent_tasks_projection WHERE task_id='runtime-task-shop-a'"
+        ).fetchone()
+        assert runtime == ("active", "codex", '{"goal": "runtime task"}')
 
     for path in (project_a / ".local-ai-hub/agent-os").rglob("*.json"):
         path.unlink()
@@ -228,8 +238,8 @@ def test_rebuild_removes_deleted_canonical_records_without_touching_other_projec
         assert con.execute("SELECT task_id FROM agent_tasks_projection ORDER BY task_id").fetchall() == [
             ("runtime-task-shop-a",), ("task-shop-b",)
         ]
-        assert con.execute("SELECT record_id FROM agent_memory_records ORDER BY record_id").fetchall() == [("mem-shop-b",)]
-        assert con.execute("SELECT incident_id FROM agent_incidents ORDER BY incident_id").fetchall() == [("inc-shop-b",)]
+        assert con.execute("SELECT record_id FROM agent_memory_records ORDER BY record_id").fetchall() == [("mem-shop-b",), ("mem-shop-f",)]
+        assert con.execute("SELECT incident_id FROM agent_incidents ORDER BY incident_id").fetchall() == [("inc-shop-b",), ("inc-shop-f",)]
 
 
 def test_projection_rebuild_fails_closed_on_unmarked_memory_and_incident_collisions(tmp_path: Path):

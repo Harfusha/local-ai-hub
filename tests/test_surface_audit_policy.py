@@ -263,6 +263,22 @@ def test_status_keeps_operational_health_but_moves_component_internals_to_detail
     assert project_status_response(original, enabled=True) == original
 
 
+def test_status_projection_preserves_nested_gpu_admission_state():
+    from local_ai_hub.agent_diagnostics import project_status_response
+
+    projected = project_status_response(
+        {"success": True, "scheduler": {"gpu_admission_state": "available"}},
+        enabled=False,
+    )
+    explicit_unknown = project_status_response(
+        {"success": True, "gpu_admission_state": "unknown", "scheduler": {"gpu_admission_state": "available"}},
+        enabled=False,
+    )
+
+    assert projected["gpu_admission_state"] == "available"
+    assert explicit_unknown["gpu_admission_state"] == "unknown"
+
+
 def test_status_default_uses_light_producer_without_inspecting_full_runtime(monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import http_server

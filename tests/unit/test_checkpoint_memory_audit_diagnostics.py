@@ -34,6 +34,9 @@ def test_checkpoint_error_names_required_nested_field_without_false_transition()
     with pytest.raises(CompletionGateError) as caught:
         TaskStore._validate_memory_audit(_task())
     assert "state_data.memory_audit" in str(caught.value)
+    assert "task_checkpoint" in str(caught.value)
+    assert "used_ids" in str(caught.value)
+    assert "not_used_reason" in str(caught.value)
     assert "COMPLETED" not in str(caught.value)
 
 

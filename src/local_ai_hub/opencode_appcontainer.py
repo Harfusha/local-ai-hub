@@ -429,9 +429,9 @@ class ManagedAppContainerProcessSession:
             stage.mkdir()
             stage_path, stage_handle = grant_staged_workspace_access(stage, sid_text.value, retain_handle=True)
             if project_root is not None:
-                workspace_snapshot = create_workspace_snapshot(
-                    project_root, stage_path, staging_handle=stage_handle
-                )
+                workspace_stage = stage_path / "workspace"
+                workspace_stage.mkdir()
+                workspace_snapshot = create_workspace_snapshot(project_root, workspace_stage)
             job_handle = create_job_object_kill_on_close()
             if not job_handle:
                 raise OSError("could not create the session kill-on-close Job Object")
@@ -518,8 +518,18 @@ class ManagedAppContainerProcessSession:
         finally:
             import win32api
             win32api.CloseHandle(path_handle)
+        working_directory = self.stage
+        if not bridge_client and self.workspace_snapshot is not None:
+            working_directory = self.workspace_snapshot.staging_root
+            workspace_info = working_directory.lstat()
+            if (working_directory.parent != self.stage
+                    or not stat.S_ISDIR(workspace_info.st_mode)
+                    or getattr(workspace_info, "st_file_attributes", 0) & 0x400
+                    or (int(workspace_info.st_dev), int(workspace_info.st_ino))
+                    != self.workspace_snapshot.staging_identity):
+                raise RuntimeError("staged project workspace changed before launch")
         child = launch_suspended_appcontainer(
-            application, arguments, self.profile.sid, environment, cwd=str(self.stage),
+            application, arguments, self.profile.sid, environment, cwd=str(working_directory),
             bridge_client=bridge_client, job_handle=self.job_handle,
         )
         try:
@@ -620,6 +630,21 @@ class ManagedAppContainerProcessSession:
             self.process_exit_codes[pid] = exit_code
             self.process = self.processes[-1] if self.processes else None
             self.state = "running" if self.processes else "exited"
+            if pid == self.workspace_owner_pid and self.processes:
+                if (self.bridge_pid is None or len(self.processes) != 1
+                        or self.processes[0].pid != self.bridge_pid):
+                    self.state = "cleanup_failed"
+                    raise AppContainerCleanupError("unexpected child remains before workspace copyback")
+                self._stop_pipe_listener()
+                if (not terminate_job_object(self.job_handle)
+                        or not wait_job_object_empty(self.job_handle, timeout_ms=5000)):
+                    self.state = "cleanup_failed"
+                    raise AppContainerCleanupError("session relay did not stop before workspace copyback")
+                for remaining in self.processes:
+                    remaining.close()
+                self.processes.clear()
+                self.process = None
+                self.state = "exited"
         except TimeoutError:
             try:
                 self.cancel()
@@ -649,11 +674,16 @@ class ManagedAppContainerProcessSession:
             self.state = "cleanup_failed"
             raise AppContainerCleanupError("workspace copyback blocked because session Job is not empty")
         try:
-            result = apply_workspace_changes(snapshot, staging_handle=self.stage_handle)
+            result = apply_workspace_changes(
+                snapshot,
+                staging_handle=self.stage_handle if snapshot.staging_root == self.stage else None,
+            )
         except Exception:
             self.state = "cleanup_failed"
             raise
         self.workspace_transfer_result = result
+        if result.conflicts:
+            self.state = "workspace_conflict"
         return result
 
     def wait(self, timeout_ms: int = 20_000) -> int:
@@ -729,10 +759,13 @@ class ManagedAppContainerProcessSession:
     def close(self) -> None:
         if self.state == "closed":
             return
+        if self.state == "recovery_required":
+            return
         if self.state == "running":
             self.cancel()
         if self.state == "cleanup_failed":
             raise AppContainerCleanupError("session cleanup state is unknown; profile retained")
+        preserve_recovery = self.state == "workspace_conflict"
         self._stop_pipe_listener()
         self.secret = b""
         if self.job_handle:
@@ -748,7 +781,13 @@ class ManagedAppContainerProcessSession:
         self.stage_cleanup_confirmed = self._remove_session_stage(remove=False)
         if self.stage_cleanup_confirmed:
             self._remove_session_descriptors()
-            if remove_stage:
+            if remove_stage and not preserve_recovery:
                 self.stage_cleanup_confirmed = self._remove_session_stage(remove=True)
+        if preserve_recovery:
+            if not self.stage_cleanup_confirmed:
+                self.state = "cleanup_failed"
+                raise AppContainerCleanupError("conflicted workspace recovery stage could not be confirmed")
+            self.state = "recovery_required"
+            return
         self.profile.close()
         self.state = "closed"

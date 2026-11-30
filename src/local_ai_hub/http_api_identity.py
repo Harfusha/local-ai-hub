@@ -389,7 +389,19 @@ class HttpIdentityMixin:
         self._send(200, {"success": True, "task": result.to_dict()}); return
 
     def _request_task(self, task_id: str, root: str) -> Any | None:
-        task = services_module.APP.agent_tasks.get(task_id, repo_root=root) if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
+        try:
+            task = services_module.APP.agent_tasks.get(task_id, repo_root=root) if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
+        except RuntimeError as exc:
+            self._send(503, {
+                "success": False,
+                "error": f"Agent OS task projection is unavailable: {str(exc)[:512]}",
+                "error_code": "agent_state_projection_unavailable",
+                "terminal": True,
+                "retryable": False,
+                "operation_not_started": True,
+                "mutation_applied": False,
+            })
+            return None
         if task is None or not self._task_matches_request(task, root):
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
             return None

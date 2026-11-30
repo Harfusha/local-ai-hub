@@ -103,7 +103,7 @@ def build_project_memory_record(
         "id": record_id,
         "payload": payload,
         "provenance": provenance or {"origin_kind": "manual"},
-        "evidence": [],
+        "evidence": list(memory_data.get("evidence", []) or []),
         "relations": [],
     }
     validate_project_memory_payload(record)

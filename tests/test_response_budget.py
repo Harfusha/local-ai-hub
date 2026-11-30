@@ -443,7 +443,7 @@ def test_context_budget_inputs_keep_integer_annotations() -> None:
     )
     for callable_, name in typed_inputs:
         annotation = inspect.signature(callable_).parameters[name].annotation
-        assert annotation is int or annotation == "int", (callable_.__name__, name, annotation)
+        assert annotation in (int, "int", "int | None"), (callable_.__name__, name, annotation)
 
 
 def test_task_list_envelope_preserves_tasks_across_budget_matrix() -> None:

@@ -1,10 +1,36 @@
 # OpenCode integration (in progress)
 
+## Latest managed-runtime checkpoint (2026-11-30)
+
+- Isolated OpenCode 2.2.5 ran in the managed AppContainer with the configured
+  `gemma4:12b-128k` route (Q4_K_M weights). It called live `local_ai_status`
+  and `local_ai_repo(git_status)` through the named-pipe MCP transport. Ollama
+  reported 100% GPU placement; the monitored peak was 12,445 MiB used and
+  3,551 MiB free. This does not prove coding quality or 128K capacity.
+- The active model policy caps OpenCode at 65,536 context tokens. The model's
+  advertised context and `OLLAMA_KV_CACHE_TYPE=q4_0` environment do not prove
+  runtime 128K or Q4 KV use; Hub status still reports KV runtime verification
+  false.
+- Task-scoped completion fencing is covered by the focused receipt tests
+  (**24 passed**) and six focused `FencingLeaseStore` tests. These are source
+  tests; no real OpenCode task receipt/completion run occurred.
+- Releasing the observed GPU reservation generation returned terminal HTTP
+  409 (`lease is missing, active, unexpired, or changed`). The release was not
+  retried; no model request followed it. Managed launcher remains fail-closed.
+- Targeted launcher tests passed (**12 passed**). No full test suite ran.
+  The user OpenCode profile was not changed.
+
 ## Latest continuation status (2026-11-29)
 
-- `opencode --version` reports `v2.2.5`. `python tools/hubctl.py status` reports
-  `Local AI Hub: Offline (stopped)`; no Hub restart, live model request, GPU
-  admission change, or OpenCode profile write was performed.
+- `opencode --version` reports `v2.2.5`. The Hub was restarted with
+  `python tools/service.py restart` (**exit 0**, `restarted`). A fresh
+  `python tools/hubctl.py status` reports Hub v8.2.1 online, Ollama online,
+  three Gemma tags installed, and no active model. No inference or GPU
+  reservation change was performed.
+- `local_ai_status` reports `gpu_admission_state=unknown`,
+  `vram_pressure=unknown`, and `active_model=null`; the independent
+  `gpu_reservation_status` reports `free`. Free reservation does not prove
+  capacity for Gemma 128k, so no model request was run.
 - Targeted task-context coverage passed:
   `python -m pytest tests/test_t08_http_memory_context_immutable.py -q --tb=short --show-capture=no`
   (**5 passed**). Fixtures now use canonical `.local-ai-hub/agent-os/memory`
@@ -43,21 +69,30 @@
   RTX 5070 Ti, `16303 MiB` total and `13663 MiB` free. These figures do not
   establish scheduler admission, effective 128k context, Q4 KV cache, or safe
   inference capacity.
-- Hub remains stopped. The read-only `inspect_state_migration_path` reports
-  state version 11 and a structurally available two-step path to source
-  version 13; it does not validate task rows. The 11→12 migration resolves
-  repository roots from task checkpoints with `strict=True` and aborts if a
-  bound checkout is unavailable. No task storage or migration was touched.
-- Current `service-status --json` reports a stale supervisor owner (`pid=60016`,
-  absent process), `hub_pid=0`, 324 restarts, and `hub failed health check`.
-  The child stderr identifies the cause: startup refuses state 11 against
-  target 13 because the live state directory contains data outside the simple
-  startup allowlist; it explicitly requires offline conversion. The supervisor
-  then hit `OSError [Errno 22] Invalid argument` writing `supervisor.pid`.
-- State occupies `33.69 GiB`; C: has `17.49 GiB` free, D: `102.75 GiB`. The
-  supported migration creates a verified backup and a staged full copy beside
-  the state root. C: lacks space; staging three state-sized copies on D: would
-  leave about `1.65 GiB` free. No migration/start attempted.
+- Missing historical checkouts no longer block migration of the whole Hub.
+  The installed state reached version 13; `agent_task_scope_v4_migration.json`
+  reports `converted=699`, `retired=0`. A read-only SQLite check reported
+  `quick_check=ok`, 830 task projections, 25,448 events, and 1,990 event
+  cursors. All 830 task scopes were version 4. The source process's exit code
+  was not captured, so these state markers and database checks are the evidence.
+- Migration quarantines task records whose exact historical checkout is gone;
+  it does not invent or remap roots. Snapshot showed 131 tasks across 68 missing
+  roots, including `C:\Ostatní\WoodTycoon.worktrees\p23-on-demand-world`.
+  In-flight tasks were fenced for re-review: snapshot showed 776 blocked tasks
+  in total. The missing-checkout records are individually non-addressable.
+- Targeted migration tests passed before live migration:
+  `python -m pytest tests/test_state_migration_registry.py tests/test_agent_state_migration_records.py -q --tb=short --show-capture=no`
+  (**50 passed**); the focused migration subset passed (**4 passed**).
+  `AgentStateStore` and `TaskStore` initialized against an isolated v13 copy;
+  its SQLite `quick_check` passed. No full test suite was run.
+- After Hub restart, live `opencode mcp list --log-level error` exited 0:
+  `browser-mcp` and `local-ai-hub` connected; `scan2cad` failed with `NotFound`
+  because its command points into a removed pytest temp directory. This proves
+  live MCP connection, not model-visible tools or a model-issued Hub action.
+- Separate temporary standalone probes returned `No MCP servers configured`
+  while `opencode debug config` showed `mcp.servers.local-ai-hub` and
+  `scan2cad`. The standalone config/runtime discrepancy remains; the live
+  profile was not changed. No OpenCode model request ran.
 - OpenCode documents a client/server architecture: local clients connect to a
   server, while `opencode run --standalone` uses a private server. The isolated
   AppContainer evidence records `EACCES` for OpenCode's own local client/server
@@ -1524,3 +1559,14 @@ Investigation of the OpenCode 2.2.5 binary and runtime identified the root cause
 - Migration on the candidate stopped in `_task_scopes_v12` because task scope roots must resolve strictly. Read-only inventory of 830 task rows found 101 scoped roots; **68 roots covering 131 tasks are missing**. First failure: `C:\Ostatní\WoodTycoon.worktrees\p23-on-demand-world`; that exact worktree is absent and the parent repository lists only its main checkout. No root was fabricated or remapped; original C: state remains untouched.
 - HTTP now rejects session-bound checkpoint, cancel, resume, and completion mutations unless the caller provides the task/session binding, repository root, acceptance criteria, and idempotency key; checkpoints also require the expected task revision. Completion still traverses the persisted-receipt gate. Focused validation passed: the three route regressions (**3 passed**) and MCP forwarding/schema checks (**8 passed**). These are source-level receipts only.
 - Live completion remains blocked on restoring or explicitly resolving those missing checkouts through a safe supported migration design. GPU admission is still unknown, and AppContainer runtime acceptance remains unverified; public launcher stays fail-closed. No full suite run.
+
+### Continuation checkpoint — 2026-11-30, managed workspace copyback
+
+- Fixed the managed session boundary: project snapshots now live in `stage/workspace`, separate from the generated OpenCode config, executable, plugin, and bridge. OpenCode starts in the snapshot directory; only that directory is eligible for workspace copyback.
+- When the OpenCode child exits, the host stops the session pipe, terminates the sole expected relay child, confirms the owned Job Object is empty, then applies workspace changes. Unexpected remaining children or an unconfirmed Job stay fail-closed.
+- A Windows AppContainer regression test first failed because `created.txt` never reached the project while the relay remained alive. After the fix, the sandbox wrote a relative file from its working directory; copyback applied only that file and did not copy the runtime `opencode.json` secret marker.
+- Focused checks: managed workspace/launcher/lifecycle 6 passed; live AppContainer `local_ai_status` GET with `HubClient(auto_start=False)` passed in isolation. A combined 11-test run had 10 passed and that live GET failed; isolated diagnostic rerun passed, so intermittent live-status behavior remains unexplained. AppContainer workspace-junction, explicit-environment/job, and stage-junction checks 3 passed; host-loopback/public-network denial plus internal loopback test 1 passed; `git diff --check` passed.
+- No full suite, model inference, service restart, profile edit, or reservation release was run. Current Hub status reports admission `available` and VRAM `nominal`, but reservation `c7014a2866db49308897e6da8fd736c9` remains expired and unreaped; do not infer until the supported reservation state is resolved.
+- The managed launcher remains fail-closed. Live coding quality, effective 128K context, Q4 KV use, task-bound receipts/completion, installed user profile, and full runtime acceptance remain open.
+- Workspace transfer conflicts now force launcher exit code 2. Copyback leaves user-edited source untouched, removes generated config and pipe credentials, terminates/closes owned processes, and retains the staged workspace plus disposable AppContainer profile for manual recovery. The launcher prints the exact stage path and conflicting relative paths; operator must recover or delete retained artifacts manually.
+- Conflict and normal-copyback Windows regressions passed (**3 passed**): `test_managed_launcher_reports_and_retains_workspace_conflicts`, `test_managed_workspace_conflict_preserves_recovery_and_fails_closed`, and `test_managed_workspace_copyback_waits_for_bridge_and_excludes_runtime_files`. No full suite ran.

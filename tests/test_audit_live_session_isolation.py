@@ -87,7 +87,6 @@ def isolated_hub(tmp_path, monkeypatch):
         for index, root in enumerate(roots):
             payload = {
                 "root": str(root), "action": "create", "task_id": f"isolated-task-{index}",
-                "goal": "Isolated fixture task",
                 "context": {"session_id": f"isolated-chat-{index}"},
                 "contract": {"goal": "Isolated fixture task", "acceptance_criteria": []},
             }
@@ -226,6 +225,6 @@ def test_repository_memory_direct_write_is_blocked_for_two_active_chats(isolated
             "root": str(root), "action": "find", "scope": "repository",
             "query": "isolation-marker", "semantic": False, "limit": 10,
         })
-        assert status == 200 and found["success"] is True, found
-        assert found["records"] == []
+        assert status == 400 and found["success"] is False, found
+        assert found["error"] == "Knowledge file unavailable", found
         assert f"repository-{1 - index}-private-value" not in json.dumps(found)

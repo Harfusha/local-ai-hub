@@ -69,6 +69,35 @@ def test_admission_diagnostics_survive_minimal_mcp_wire(monkeypatch):
     assert parsed["last_admission_model"] == "qwen2.5-coder:7b"
 
 
+def test_gpu_reservation_blocking_lease_identity_survives_minimal_mcp_wire(monkeypatch):
+    lease = {
+        "lease_id": "lease_0123456789abcdef0123",
+        "owner": "scheduler-job:42",
+        "generation": "lease-generation",
+        "requested_bytes": 1024**3,
+        "created_at": 1796032650.0,
+    }
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
+        "success": True, "reservation_present": True, "generation": "reservation-generation",
+        "state": "idle", "expired": True, "reaped": False,
+        "blocking_capacity_leases": [lease], "blocking_capacity_leases_count": 1,
+        "blocking_capacity_leases_truncated": False,
+    })
+    monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_a, **_kw: None)
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
+
+    result = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+        "action": "gpu_reservation_status", "response_profile": "minimal", "max_response_tokens": 512,
+    }))
+    tokens, parsed, structured = _wire_measure(result)
+
+    assert tokens <= 512 and parsed == structured
+    assert parsed["blocking_capacity_leases"] == [lease]
+    assert parsed["blocking_capacity_leases_count"] == 1
+    assert parsed["blocking_capacity_leases_truncated"] is False
+
+
 def test_truncated_model_output_stays_failure_on_minimal_mcp_wire(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
@@ -141,6 +170,40 @@ def test_wire_budget_preserves_error_and_evidence(monkeypatch) -> None:
     assert parsed["success"] is False
     assert parsed["error"].startswith("specific route failure")
     assert parsed["evidence_ids"] == ["E123"]
+
+
+def test_plan_edit_budget_fallback_reports_applied_partial_success(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
+    monkeypatch.setattr(mcp_server, "_REUSE_VALUES", mcp_server.OrderedDict())
+    result = mcp_server._mcp_budget_payload(
+        "local_ai_coord",
+        {"action": "plan_task_edit", "max_response_tokens": 128},
+        {
+            "success": True,
+            "mutation_applied": True,
+            "projection_incomplete": True,
+            "plan_id": "plan_example",
+            "task_id": "task_example",
+            "file_revision": "a" * 64,
+        },
+    )
+
+    contents, parsed = result
+    wire_tokens = json_tokens({
+        "content": [{"type": "text", "text": contents[0].text}],
+        "structuredContent": parsed,
+        "isError": False,
+    })
+    assert wire_tokens <= 128
+    assert parsed["success"] is True, parsed
+    assert parsed["partial"] is True
+    assert contents[0].text == "Plan edit applied; see structuredContent."
+    assert parsed["mutation_applied"] is True
+    assert parsed["plan_id"] == "plan_example"
+    assert parsed["task_id"] == "task_example"
+    assert parsed["file_revision"] == "a" * 64
+    assert parsed["response_budget"]["truncated"] is True
+    assert parsed["response_budget"]["returned_tokens"] == wire_tokens
 
 
 def test_wire_budget_preserves_context_file_line_evidence(monkeypatch) -> None:

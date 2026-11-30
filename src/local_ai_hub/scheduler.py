@@ -2710,19 +2710,41 @@ class AffinityScheduler:
         if action == "status":
             with self._cond:
                 reaped = store.reap_expired()
-                record, present, reason_code = store.status_snapshot()
                 digest = self._internal_gpu_digest
+                record, present, reason_code, capacity_leases, internal_digest = store.status_snapshot()
+                target_generation = (
+                    record["generation"] if record is not None
+                    else f"internal:{digest}" if (present and digest and not self._internal_gpu_uncertain
+                                                    and internal_digest == digest)
+                    else None
+                )
+                blocking_leases = (
+                    None if capacity_leases is None or (present and target_generation is None)
+                    else [item for item in capacity_leases
+                          if target_generation is not None
+                          and item["reservation_generation"] == target_generation]
+                )
+                ordered_leases = sorted(blocking_leases or (), key=lambda item: (item["created_at"], item["lease_id"]))
+                lease_identity_fields = ("lease_id", "owner", "generation", "requested_bytes", "created_at")
+                lease_status = {
+                    "blocking_capacity_leases": [
+                        {key: item[key] for key in lease_identity_fields} for item in ordered_leases[:8]
+                    ] if blocking_leases is not None else None,
+                    "blocking_capacity_leases_count": len(blocking_leases) if blocking_leases is not None else None,
+                    "blocking_capacity_leases_truncated": len(ordered_leases) > 8,
+                }
                 if (record is None and present and digest and not self._internal_gpu_uncertain
-                        and store.owns_internal_fence(digest)):
+                        and internal_digest == digest):
                     return {"success": True, "reservation_present": True,
                             "state": "internal", "manual_intervention_required": False,
-                            "reaped": reaped}
+                            "reaped": reaped, **lease_status}
             if record is None:
                 result = {
                     "success": True, "reservation_present": present,
                     "state": "unknown" if present else "free",
                     "manual_intervention_required": present,
                     "reaped": reaped,
+                    **lease_status,
                 }
                 if reason_code:
                     result["reason_code"] = reason_code
@@ -2734,6 +2756,7 @@ class AffinityScheduler:
                 "expires_at": record["expires_at"],
                 "expired": record["expires_at"] <= time.time(),
                 "reaped": reaped,
+                **lease_status,
             }
         if action == "release_authorized":
             if (type(consent) is not bool or not consent
@@ -2807,7 +2830,11 @@ class AffinityScheduler:
                 "lease_id": lease_id, "generation": generation,
             }
             if not released:
-                result["error"] = "lease is missing, changed, created during this Hub run, or reservation-bound"
+                result.update(
+                    error="lease is missing, changed, created during this Hub run, or reservation-bound",
+                    error_code="gpu_lease_conflict", status_code=409,
+                    terminal=True, retryable=False,
+                )
             return result
         if action != "release":
             return {"success": False, "operation_not_started": True,

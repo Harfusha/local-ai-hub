@@ -406,7 +406,7 @@ def test_update_migrates_old_runtime_task_scope_once_and_fences_active_attempt(t
     }
 
 
-def test_update_blocks_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
+def test_update_quarantines_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
     root, _, state_dir = _setup_migration_env(tmp_path)
     old_root = tmp_path / "removed-checkout"
     db = state_dir / "agent_state.sqlite"
@@ -422,23 +422,24 @@ def test_update_blocks_runtime_scope_when_old_checkout_is_gone(tmp_path: Path):
         con.commit()
 
     result = migrate_runtime_task_scopes_on_update(state_dir)
-    assert result == {
-        "status": "blocked", "converted": 0, "retired": 0,
-        "blocked_task_ids": ["task-mig-1"],
-        "blocked_task_count": 1, "truncated": False,
-        "reason": "repository root cannot be verified; task records were left unchanged",
-    }
+    assert result == {"status": "migrated", "converted": 0, "retired": 1}
     with closing(sqlite3.connect(db)) as con:
         status, lease_id, heartbeat, checkpoint_raw = con.execute(
             "SELECT status,lease_id,heartbeat_expires_at,checkpoint FROM agent_tasks_projection WHERE task_id='task-mig-1'"
         ).fetchone()
     preserved = json.loads(checkpoint_raw)["state_data"]
-    assert status == "active"
-    assert lease_id == "old-lease" and heartbeat == 9999999999
-    assert preserved["_agent_task_scope"]["version"] == 3
+    assert status == "blocked"
+    assert not lease_id and heartbeat == 0
+    assert preserved["_agent_task_scope"]["version"] == 4
     assert preserved["_agent_task_scope"]["repo_root"] == str(old_root)
+    assert preserved["_agent_task_scope"]["project_id"].startswith("unavailable:")
+    assert preserved["_agent_task_scope"]["worktree_id"].startswith("unavailable:")
+    assert preserved["_agent_task_scope"]["snapshot_id"].startswith("unavailable:")
+    assert json.loads(checkpoint_raw)["blockers"][-1] == (
+        "Historical checkout unavailable; task quarantined and cannot resume."
+    )
     assert "_retired_repository_scope" not in preserved
-    assert not (state_dir / "agent_task_scope_v4_migration.json").exists()
+    assert (state_dir / "agent_task_scope_v4_migration.json").exists()
 
 
 def test_update_migration_recognizes_registered_linked_worktree_roots(tmp_path: Path):

@@ -659,7 +659,7 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert "graph" not in repo["action"]["enum"]
     assert "dry_run" not in repo and "edits" not in repo
     assert "" in repo["phase"]["enum"]
-    assert {"plan", "edit", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
+    assert {"plan", "discover", "edit", "implementation", "review", "test", "handoff"}.issubset(repo["phase"]["enum"])
     assert "vision" not in task["action"]["enum"]
     assert "local_ai_command" not in schemas
     assert "task_create" not in coord["action"]["enum"]
@@ -676,6 +676,34 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     assert work_action_rules["submit"] == {"root", "task", "mode"}
     assert work_action_rules["status"] == {"work_id"}
     assert work_action_rules["continue"] == {"work_id", "answer"}
+
+
+def test_task_checkpoint_schema_exposes_fencing_contract():
+    from local_ai_hub.operation_contracts import operation_argument_hint
+
+    config = _config()
+    config["features"].update({"coord": True, "agent_os": True})
+    config["coord"] = {"enabled": True}
+    feature_set = FeatureSet.from_config(config)
+    schemas = generate_mcp_tool_schemas(config)
+    coord = schemas["local_ai_coord"]["parameters"]["properties"]
+    lifecycle_actions = ("task_checkpoint", "task_transition", "task_complete", "task_resume")
+    action_arguments = {
+        action: set(operation_argument_hint("local_ai_coord", action, feature_set)["allowed_arguments"])
+        for action in lifecycle_actions
+    }
+
+    for action in lifecycle_actions:
+        assert {"expected_binding", "expected_root", "expected_criteria", "idempotency_key"} <= action_arguments[action]
+    assert "expected_task_revision" in action_arguments["task_checkpoint"]
+    assert all("expected_task_revision" not in action_arguments[action] for action in lifecycle_actions[1:])
+    assert coord["expected_binding"]["type"] == "object"
+    assert coord["expected_root"]["type"] == "string"
+    assert coord["expected_criteria"]["type"] == "array"
+    assert coord["expected_task_revision"]["type"] == "number"
+    assert not ({"expected_binding", "expected_root", "expected_criteria", "expected_task_revision"} & set(
+        operation_argument_hint("local_ai_coord", "task_list", feature_set)["allowed_arguments"]
+    ))
 
 
 def test_status_uses_only_canonical_detail_schema():

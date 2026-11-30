@@ -54,6 +54,26 @@ def test_response_budget_contract_accepts_soft_limits_and_rejects_invalid_values
         ) is not None
 
 
+@pytest.mark.parametrize("budget", [0, 64])
+def test_registered_tool_rejects_explicit_small_response_budget_before_http(monkeypatch, budget):
+    _use_active_operational_mode(monkeypatch)
+    called = False
+
+    class DummyClient:
+        def get(self, *_args, **_kwargs):
+            nonlocal called
+            called = True
+            return {"success": True}
+
+    monkeypatch.setattr(mcp_server, "CLIENT", DummyClient())
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+    result = _call_tool("local_ai_status", {"max_response_tokens": budget})
+
+    assert result[1]["success"] is False
+    assert "must be at least 128" in result[1]["error"]
+    assert called is False
+
+
 def test_context_accepts_common_phase_aliases():
     for phase in ("", "plan", "planning", "discover", "discovery", "edit",
                   "implementation", "review", "test", "testing", "handoff"):
@@ -121,6 +141,9 @@ def test_task_create_requires_canonical_contract():
         assert validate_operation_arguments(
             "local_ai_coord", "task_create", {"root": "C:/repo", field: "Fix agent responses"},
         ) is not None
+    assert validate_operation_arguments(
+        "local_ai_coord", "task_create", {"root": "C:/repo", "objective": "Fix agent responses"},
+    ) == "task_create does not accept objective; use contract.goal"
 
 
 def test_registered_task_create_contract_passes_public_mcp_dispatch(monkeypatch, tmp_path):
@@ -166,7 +189,7 @@ def test_registered_task_create_rejects_flat_objective_before_dispatch(monkeypat
     })
 
     assert result[1]["success"] is False
-    assert "unexpected argument" in result[1]["error"]
+    assert result[1]["error"] == "task_create does not accept objective; use contract.goal"
     assert called is False
 
 

@@ -594,7 +594,9 @@ def _budget_rejection(
     preserved = source if isinstance(source, dict) else {}
     original_error = preserved.get("error")
     error = str(original_error) if original_error else "max_response_tokens too small"
-    base_keys = {"success", "error", "status", "status_code", "terminal", "retryable", "response_budget"}
+    if not original_error:
+        preserved = {**preserved, "next_action": "request_larger_response_budget"}
+    base_keys = {"success", "error", "status", "status_code", "terminal", "retryable", "response_budget", "next_action"}
 
     # Shrink values and optional metadata in stages. Protected means the field
     # remains present; pathological values still must fit the hard cap.
@@ -609,7 +611,7 @@ def _budget_rejection(
     protocol_keys = (
         "status", "status_code", "terminal", "retryable", "request_id", "execution_id",
         "exit_code", "outcome_unknown", "request_not_sent", "in_progress", "timed_out",
-        "mutation_applied", "operation_not_started", "reused", "reuse_key",
+        "mutation_applied", "operation_not_started", "reused", "reuse_key", "next_action",
     )
     fast_path_keys = {*protocol_keys, "summary", "error"}
     has_unhandled_protected = any(
@@ -702,7 +704,7 @@ def _budget_rejection(
                     # and the diagnostic precedence when the requested cap is tiny.
                     for key in (
                         "status", "status_code", "terminal", "retryable",
-                        "mutation_applied", "operation_not_started",
+                        "mutation_applied", "operation_not_started", "next_action",
                         "request_id", "execution_id", "reused", "reuse_key",
                     ):
                         if key in preserved and key not in value:
@@ -726,7 +728,7 @@ def _budget_rejection(
     minimal: dict[str, Any] = {"success": False, "error": _bounded_string(error, 512)}
     for key in (
         "status", "status_code", "terminal", "retryable",
-        "mutation_applied", "operation_not_started",
+        "mutation_applied", "operation_not_started", "next_action",
         "request_id", "execution_id", "reused", "reuse_key",
     ):
         if key in preserved:
@@ -768,7 +770,7 @@ def _budget_rejection(
     for key in (
         "status", "status_code", "terminal", "retryable", "outcome_unknown",
         "request_not_sent", "in_progress", "timed_out", "exit_code",
-        "mutation_applied", "operation_not_started",
+        "mutation_applied", "operation_not_started", "next_action",
         "request_id", "execution_id", "reused", "reuse_key",
     ):
         if key not in preserved:

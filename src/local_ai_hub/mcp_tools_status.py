@@ -56,7 +56,7 @@ def local_ai_status(
             for name, item in raw_capabilities.items()
             if isinstance(name, str) and isinstance(item, dict)
         } if isinstance(raw_capabilities, dict) else {}
-    gpu_admission_state = scheduler.get("gpu_admission_state")
+    gpu_admission_state = status.get("gpu_admission_state")
     if not isinstance(gpu_admission_state, str) or gpu_admission_state not in {
         "available", "external_reservation", "background_lease",
         "preparing_model", "inference_active", "outcome_unknown",
@@ -80,9 +80,14 @@ def local_ai_status(
     for stale_key in ("snapshot_cached", "snapshot_stale", "status_age_ms"):
         if stale_key in status:
             result[stale_key] = status[stale_key]
+    vram_pressure = status.get("vram_pressure")
+    if not isinstance(vram_pressure, str) or vram_pressure not in {
+        "nominal", "moderate", "high", "critical", "unknown",
+    }:
+        vram_pressure = "unknown"
+    result["vram_pressure"] = vram_pressure
     vram = status.get("vram_balancer")
     if isinstance(vram, dict):
-        result["vram_pressure"] = vram.get("pressure_level", "unknown")
         result["context_budget_factor"] = vram.get("context_budget_factor", 1.0)
         telemetry_error = vram.get("telemetry_error")
         safe_telemetry_error = (

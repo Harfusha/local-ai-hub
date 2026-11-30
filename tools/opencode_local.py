@@ -120,6 +120,8 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
     session = None
     result = 2
     cleanup_error = None
+    workspace_conflicts = ()
+    recovery_root = None
     try:
         session = session_factory(project)
         stage = session.stage
@@ -128,6 +130,16 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             hub_api_token=os.environ.get("LOCAL_AI_HUB_API_TOKEN"),
             repository_root=str(project),
         )
+        status_results = []
+        if getattr(args, "acceptance_smoke", False):
+            status_handler = session.pipe_listener.mcp_status_handler
+
+            def capture_status(arguments):
+                response = status_handler(arguments)
+                status_results.append(response)
+                return response
+
+            session.pipe_listener.mcp_status_handler = capture_status
         bridge_source = Path(__file__).resolve().parents[1] / "tools" / "opencode_pipe_client.cjs"
         bridge_copy = stage / "opencode_pipe_client.cjs"
         shutil.copy2(bridge_source, bridge_copy)
@@ -168,7 +180,10 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                     "name": "Local AI Hub",
                     "package": "@opencode/ai/providers/openai-compatible",
                     "settings": {"baseURL": f"http://127.0.0.1:{bridge_port}/api"},
-                    "headers": {"X-LocalAI-Agent": "opencode"},
+                    "headers": {
+                        "X-LocalAI-Agent": "opencode",
+                        "X-LocalAI-Cancel-On-Disconnect": "1",
+                    },
                     "models": {
                         "managed": {
                             "name": f"Local AI Hub ({args.model})",
@@ -191,6 +206,8 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
                 }},
             }],
         }
+        if getattr(args, "acceptance_smoke", False):
+            config["compaction"] = {"buffer": 1024}
         config_path.write_text(json.dumps(config), encoding="utf-8")
         for name in ("xdg-config", "xdg-data", "xdg-cache", "xdg-state", "tmpdir"):
             (stage / name).mkdir(exist_ok=True)
@@ -221,6 +238,20 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
             command.insert(0, "--standalone")
         child_pid = session.launch(str(staged_executable), command, opencode_environment)
         result = session.wait_child(child_pid, int(float(args.timeout_seconds) * 1000))
+        transfer = getattr(session, "workspace_transfer_result", None)
+        workspace_conflicts = tuple(getattr(transfer, "conflicts", ()))
+        if workspace_conflicts:
+            recovery_root = session.workspace_snapshot.staging_root
+            result = 2
+        if getattr(args, "acceptance_smoke", False):
+            if (len(status_results) != 1 or not isinstance(status_results[0], dict)
+                    or status_results[0].get("success") is not True
+                    or status_results[0].get("gpu_admission_state") != "available"
+                    or not status_results[0].get("request_id")):
+                print("Acceptance smoke did not verify exactly one live Hub status response.", file=sys.stderr)
+                result = 2
+            elif result == 0:
+                print(f"Acceptance smoke verified Hub status request {status_results[0]['request_id']}.")
     except TimeoutError:
         print("Managed OpenCode reached its timeout and the owned Job was cancelled.", file=sys.stderr)
         result = 124
@@ -231,13 +262,28 @@ def _run_managed_after_acceptance(args: argparse.Namespace, *, session_factory=N
         if session is not None:
             try:
                 session.close()
-                if (session.state != "closed" or session.secret or session.pipe_listener is not None
-                        or session.pipe_thread is not None or session.processes or session.job_handle
-                        or session.stage_handle is not None
-                        or not getattr(session, "stage_cleanup_confirmed", not session.stage.exists())
-                        or (session.stage / "opencode.json").exists()
-                        or (getattr(session, "bridge_port_path", None) is not None
-                            and session.bridge_port_path.exists())):
+                descriptors_live = (
+                    (session.stage / "opencode.json").exists()
+                    or (getattr(session, "bridge_port_path", None) is not None
+                        and session.bridge_port_path.exists())
+                )
+                session_released = (
+                    not session.secret and session.pipe_listener is None and session.pipe_thread is None
+                    and not session.processes and not session.job_handle and session.stage_handle is None
+                    and not descriptors_live
+                )
+                if session.state == "recovery_required":
+                    if (not workspace_conflicts or not session_released or not session.stage.exists()
+                            or not getattr(session, "stage_cleanup_confirmed", False)):
+                        raise RuntimeError("workspace recovery state was not safely retained")
+                    print(
+                        "Managed OpenCode workspace conflict; generated config and pipe secret removed. "
+                        f"Changes retained at {recovery_root}; conflicts="
+                        f"{json.dumps(workspace_conflicts, ensure_ascii=True)}",
+                        file=sys.stderr,
+                    )
+                elif (session.state != "closed" or not session_released
+                        or not getattr(session, "stage_cleanup_confirmed", not session.stage.exists())):
                     raise RuntimeError("managed session cleanup was not fully confirmed")
             except Exception as exc:
                 cleanup_error = exc
@@ -256,6 +302,11 @@ def main(argv: list[str] | None = None) -> int:
         "--diagnostics",
         action="store_true",
         help="Print read-only integration evidence without launching OpenCode",
+    )
+    parser.add_argument(
+        "--acceptance-smoke",
+        action="store_true",
+        help="Run the fixed AppContainer and live MCP smoke at exactly 8192 context tokens",
     )
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--config", help="Hub configuration path")
@@ -283,12 +334,11 @@ def main(argv: list[str] | None = None) -> int:
             "launcher": {
                 "status": "blocked_pending_runtime_acceptance" if os.name == "nt" else "unsupported_platform",
                 "mode": "Windows AppContainer + named-pipe bridge",
-                "reason": "real AppContainer and MCP runtime acceptance has not been recorded",
+                "reason": "Managed runtime acceptance remains incomplete: task receipts, 128K/Q4 KV, and full security acceptance are unverified",
                 "blockers": [
-                    "AppContainer named-pipe tool round-trip was tested with fake model and repo callbacks; live Hub backend is unverified",
-                    "User-visible live Hub MCP invocation is not verified",
-                    "128K context and Q4 KV capacity are not verified",
-                    "Real-model GPU and task-receipt end-to-end acceptance is not verified",
+                    "Gemma 4 12B Q4_K_M completed AppContainer MCP status and repository-status calls on GPU; coding quality and user-profile installation are not verified",
+                    "Effective OpenCode context is capped at 65,536; 128K runtime capacity and Q4 KV cache use are not verified",
+                    "Agent OS task/session lifecycle, authentic receipts, and completion are not verified",
                 ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
             },
         }
@@ -296,6 +346,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.model is None:
         parser.error("--model is required unless --diagnostics is used")
+    if args.acceptance_smoke:
+        if args.context_tokens != 8192 or not 0 < args.timeout_seconds <= 180:
+            parser.error("--acceptance-smoke requires --context-tokens 8192 and --timeout-seconds at most 180")
+        if args.opencode_args:
+            parser.error("--acceptance-smoke uses a fixed prompt; do not pass OpenCode arguments")
+        args.opencode_args = [
+            "run", "--format", "json",
+            "Call local_ai_status exactly once. Return only its request_id.",
+        ]
+        return _run_managed_after_acceptance(args)
     return _run_managed(args)
 
 

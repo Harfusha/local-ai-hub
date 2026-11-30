@@ -704,3 +704,51 @@ def test_runtime_fts_initialization_rejects_legacy_layout(tmp_path: Path):
             initialize_fts_rows(con)
         assert fts_layout(con) == LEGACY_FTS
         assert con.execute("SELECT name FROM sqlite_master WHERE name='source_fts_migration'").fetchone() is None
+
+
+@pytest.mark.parametrize("scope_version", [2, 3])
+def test_missing_task_checkout_is_quarantined_and_does_not_block_scope_migration(
+    tmp_path: Path, scope_version: int,
+):
+    from tools.state_migrations import _task_scopes_v12
+
+    state = tmp_path / "state"
+    state.mkdir()
+    missing_root = tmp_path / "deleted-worktree"
+    scope = {"version": scope_version, "repo_root": str(missing_root)}
+    if scope_version == 3:
+        scope.update(project_id="stale-project", worktree_id="stale-worktree")
+    checkpoint = {"blockers": [], "state_data": {"_agent_task_scope": scope}}
+    database = state / "agent_state.sqlite"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute(
+            "CREATE TABLE agent_tasks_projection (task_id TEXT PRIMARY KEY, status TEXT NOT NULL, "
+            "lease_id TEXT NOT NULL, heartbeat_expires_at REAL NOT NULL, checkpoint TEXT NOT NULL, "
+            "updated_at REAL NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO agent_tasks_projection VALUES (?, ?, ?, ?, ?, ?)",
+            ("task-unavailable-root", "active", "attempt-1", 123.0, json.dumps(checkpoint), 10.0),
+        )
+        con.commit()
+
+    assert _task_scopes_v12(state, migrate=True) is True
+
+    with closing(sqlite3.connect(database)) as con:
+        status, lease_id, heartbeat, raw = con.execute(
+            "SELECT status, lease_id, heartbeat_expires_at, checkpoint "
+            "FROM agent_tasks_projection WHERE task_id=?",
+            ("task-unavailable-root",),
+        ).fetchone()
+    migrated = json.loads(raw)
+    scope = migrated["state_data"]["_agent_task_scope"]
+    assert status == "blocked"
+    assert lease_id == ""
+    assert heartbeat == 0
+    assert scope["version"] == 4
+    assert scope["repo_root"] == str(missing_root)
+    assert scope["project_id"].startswith("unavailable:")
+    assert scope["worktree_id"].startswith("unavailable:")
+    assert scope["snapshot_id"].startswith("unavailable:")
+    assert migrated["blockers"] == ["Historical checkout unavailable; task quarantined and cannot resume."]
+    assert _task_scopes_v12(state, migrate=False) is True

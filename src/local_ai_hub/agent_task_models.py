@@ -121,7 +121,7 @@ class GoalContract:
             raise ValueError("goal must be a string without null bytes")
         goal = self.goal.strip()
         if not goal:
-            raise ValueError("task contract requires goal")
+            raise ValueError("task contract requires a non-empty contract.goal")
         object.__setattr__(self, "goal", goal)
         if type(self.description) is not str or "\x00" in self.description:
             raise ValueError("description must be a string without null bytes")

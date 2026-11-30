@@ -127,6 +127,28 @@ def test_status_reports_when_it_reaps_an_expired_reservation(tmp_path):
     assert not store.path.exists()
 
 
+def test_status_exposes_bounded_identities_of_blocking_capacity_leases(tmp_path):
+    store = ExternalGpuReservationStore(tmp_path / 'gpu')
+    reservation = store.reserve(
+        'e' * 64, owner_vram_budget_bytes=16 * 1024**3, owner='embedding:123:456'
+    )
+    leases = [store.acquire_capacity_lease(
+        owner=f'laya:task-{index}', requested_bytes=1024**3,
+        total_bytes=16 * 1024**3, available_bytes=16 * 1024**3,
+        expected_reservation_generation=reservation['generation'],
+    ) for index in range(9)]
+
+    result = _scheduler(store).gpu_reservation_operation(action='status')
+
+    assert result['blocking_capacity_leases_count'] == 9
+    assert result['blocking_capacity_leases_truncated'] is True
+    assert len(result['blocking_capacity_leases']) == 8
+    assert all(set(item) == {'lease_id', 'owner', 'generation', 'requested_bytes', 'created_at'}
+               for item in result['blocking_capacity_leases'])
+    assert result['blocking_capacity_leases'][0]['lease_id'] == leases[0]['lease_id']
+    assert all('token_digest' not in item for item in result['blocking_capacity_leases'])
+
+
 def test_status_snapshot_and_competing_reservation_are_serialized(tmp_path, monkeypatch):
     store = ExternalGpuReservationStore(tmp_path / 'gpu')
     scheduler = _scheduler(store)

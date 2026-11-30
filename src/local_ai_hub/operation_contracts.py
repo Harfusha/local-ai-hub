@@ -431,6 +431,10 @@ _ACTION_SCOPED_FIELDS = {
         "changed_paths": frozenset({"context"}),
     },
     "local_ai_coord": {
+        "expected_binding": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
+        "expected_root": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
+        "expected_criteria": frozenset({"task_checkpoint", "task_transition", "task_complete", "task_resume"}),
+        "expected_task_revision": frozenset({"task_checkpoint"}),
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -944,7 +948,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "task_create": ("root", "task_id", "contract"),
-            "task_checkpoint": ("root", "task_id", "checkpoint"),
+            "task_checkpoint": (
+                "root", "task_id", "checkpoint", "expected_binding", "expected_root",
+                "expected_criteria", "expected_task_revision", "idempotency_key",
+            ),
             "task_update": ("root", "task_id", "checkpoint", "contract", "goal", "acceptance_criteria", "criteria"),
             "memory_list": ("root", "scope", "query", "limit", "kind"),
             "memory_find": ("root", "scope", "query", "limit", "kind", "key", "status", "session_id"),
@@ -1090,6 +1097,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             )},
             "consent": {"type": "boolean", "default": False},
             "expected_revision": {"type": "string", "minLength": 1},
+            "expected_binding": {"type": "object"},
+            "expected_root": {"type": "string", "minLength": 1},
+            "expected_criteria": {"type": "array", "items": {"type": "string"}},
+            "expected_task_revision": {"type": "number", "minimum": 0},
             "lifecycle": {"type": "string", "enum": ["draft", "active", "paused", "completed", "cancelled", "archived"]},
             "default_target_ref": {"type": ["string", "null"]},
             "spec_refs": {"type": "array", "items": {"type": "object"}},
@@ -2475,6 +2486,8 @@ def validate_operation_arguments(
             if not is_empty_noncanonical_scoped_default(field)
         )
         if unknown:
+            if tool == "local_ai_coord" and action == "task_create" and "objective" in unknown:
+                return "task_create does not accept objective; use contract.goal"
             if tool == "local_ai_task" and action == "compress" and unknown[0] == "input":
                 return "unexpected argument for local_ai_task: input; use text for source and task for instructions"
             return f"unexpected argument for {tool}: {unknown[0]}"

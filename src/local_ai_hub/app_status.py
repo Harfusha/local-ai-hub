@@ -332,6 +332,10 @@ class AppStatusMixin:
                     "kv_cache_type_runtime_verified": False,
                 },
                 "ollama_online": ollama, "ollama_status": ollama_status, "scheduler": scheduler,
+                "gpu_admission_state": scheduler.get("gpu_admission_state", "unknown")
+                if isinstance(scheduler, dict) else "unknown",
+                "vram_pressure": vram_balancer.get("pressure_level", "unknown")
+                if isinstance(vram_balancer, dict) else "unknown",
                 "headless": headless,
                 "background_gpu": background_gpu,
                 "ollama_profile": ollama_profile,

@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -20,6 +22,7 @@ from local_ai_hub.agent_verification import (
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.sqlite_support import connect_sqlite
+from local_ai_hub.work_fencing import FencingLeaseStore, LeaseLostError, LeaseUnavailableError
 
 
 @pytest.fixture
@@ -528,6 +531,122 @@ def test_valid_durable_receipt_completes_task(stores):
     )
     assert persisted.complete is True
     assert persisted.receipts[0].receipt_id == receipt.receipt_id
+
+
+def test_completion_fence_is_task_scoped_across_independent_stores(stores, monkeypatch):
+    tasks, verifier, artifacts = stores
+    first = task_ready_for_completion(tasks, "task-completion-fence-first")
+    other = task_ready_for_completion(tasks, "task-completion-fence-other")
+    for task in (first, other):
+        verifier.record(passing_receipt(tasks, verifier, artifacts, task.task_id))
+
+    second_store = TaskStore(AgentStateStore(tasks.state_store.db_path, enabled=True))
+    second_store.verification_store = VerificationStore(
+        second_store.state_store, task_store=second_store, artifact_store=artifacts
+    )
+    entered = Event()
+    release = Event()
+    commit_guard = FencingLeaseStore.commit_guard
+
+    @contextmanager
+    def hold_first_commit_guard(store, lease, paths):
+        if not entered.is_set():
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("first completion did not release its test barrier")
+        with commit_guard(store, lease, paths):
+            yield
+
+    monkeypatch.setattr(FencingLeaseStore, "commit_guard", hold_first_commit_guard)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first_completion = pool.submit(
+            tasks.complete, first.task_id, actor=first.owner, idempotency_key="first-complete"
+        )
+        try:
+            assert entered.wait(5)
+            with pytest.raises(LeaseUnavailableError):
+                second_store.complete(
+                    first.task_id, actor=first.owner, idempotency_key="same-task-contender"
+                )
+            other_completed = second_store.complete(
+                other.task_id, actor=other.owner, idempotency_key="other-task-complete"
+            )
+        finally:
+            release.set()
+        first_completed = first_completion.result(timeout=15)
+
+    assert first_completed.status is TaskStatus.COMPLETED
+    assert other_completed.status is TaskStatus.COMPLETED
+    with closing(connect_sqlite(Path(tasks.state_store.db_path).parent / "work_fencing.sqlite3")) as con:
+        rows = con.execute(
+            "SELECT work_id, owner_id, fencing_token FROM writer_fence_attempts "
+            "WHERE work_id IN (?, ?) ORDER BY work_id",
+            (first.task_id, other.task_id),
+        ).fetchall()
+    assert [row[0] for row in rows] == sorted((first.task_id, other.task_id))
+    assert all(row[1].startswith("task-completion-") and row[2] > 0 for row in rows)
+    assert rows[0][1] != rows[1][1]
+
+
+def test_expired_completion_fence_cannot_mutate_task(stores, monkeypatch):
+    tasks, verifier, artifacts = stores
+    task = task_ready_for_completion(tasks, "task-completion-expired-fence")
+    verifier.record(passing_receipt(tasks, verifier, artifacts, task.task_id))
+    events_before = tasks.state_store.events(f"task:{task.task_id}")
+    commit_guard = FencingLeaseStore.commit_guard
+
+    @contextmanager
+    def expire_before_commit(store, lease, paths):
+        store._clock = lambda: lease.expires_at + 1
+        with commit_guard(store, lease, paths):
+            yield
+
+    monkeypatch.setattr(FencingLeaseStore, "commit_guard", expire_before_commit)
+    with pytest.raises(LeaseLostError):
+        tasks.complete(task.task_id, actor=task.owner, idempotency_key="expired-completion")
+
+    assert tasks.get(task.task_id).status is TaskStatus.VERIFYING
+    assert len(tasks.state_store.events(f"task:{task.task_id}")) == len(events_before)
+
+
+def test_committed_completion_is_idempotent_after_unknown_response(stores, monkeypatch):
+    tasks, verifier, artifacts = stores
+    task = task_ready_for_completion(tasks, "task-completion-unknown-response")
+    receipt = passing_receipt(tasks, verifier, artifacts, task.task_id)
+    verifier.record(receipt)
+    original_complete = TaskStore.complete
+    response_lost = False
+
+    def commit_then_lose_response(store, *args, **kwargs):
+        nonlocal response_lost
+        result = original_complete(store, *args, **kwargs)
+        if not response_lost:
+            response_lost = True
+            raise TimeoutError("simulated unknown completion response")
+        return result
+
+    monkeypatch.setattr(TaskStore, "complete", commit_then_lose_response)
+    with pytest.raises(TimeoutError, match="simulated unknown completion response"):
+        tasks.complete(task.task_id, actor=task.owner, idempotency_key="unknown-completion")
+
+    committed = tasks.get(task.task_id)
+    committed_events = tasks.state_store.events(f"task:{task.task_id}")
+    assert committed.status is TaskStatus.COMPLETED
+    retried = tasks.complete(task.task_id, actor=task.owner, idempotency_key="unknown-completion")
+
+    assert retried.status is TaskStatus.COMPLETED
+    assert retried.updated_at == committed.updated_at
+    assert retried.verification_receipts == committed.verification_receipts
+    assert len(tasks.state_store.events(f"task:{task.task_id}")) == len(committed_events)
+    with closing(connect_sqlite(Path(tasks.state_store.db_path).parent / "work_fencing.sqlite3")) as con:
+        attempts = con.execute(
+            "SELECT owner_id, fencing_token FROM writer_fence_attempts "
+            "WHERE work_id=? ORDER BY fencing_token",
+            (task.task_id,),
+        ).fetchall()
+    assert len(attempts) == 2
+    assert attempts[0][0] != attempts[1][0]
+    assert attempts[0][1] < attempts[1][1]
 
 
 def test_cancelled_task_with_valid_receipt_cannot_complete(stores):

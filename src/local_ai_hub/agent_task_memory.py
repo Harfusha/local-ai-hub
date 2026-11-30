@@ -664,7 +664,8 @@ class TaskMemoryMixin:
             if not require_audit:
                 return
             raise CompletionGateError(
-                "Invalid checkpoint memory audit: memory context requires checkpoint memory_audit at state_data.memory_audit"
+                "Invalid checkpoint memory audit: memory context requires checkpoint memory_audit at state_data.memory_audit; "
+                "call task_checkpoint with used_ids for memory actually used, or a nonempty not_used_reason"
             )
         available_ids = {
             str(item.get("id", ""))

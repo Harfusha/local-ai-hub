@@ -511,6 +511,8 @@ class HttpPostHelpersMixin:
                 wire_data = services_module.project_pubsub_poll_response(wire_data, enabled=detail_enabled)
             elif response_path == "/api/coord/wait_for_event":
                 wire_data = services_module.project_wait_event_response(wire_data, enabled=detail_enabled)
+            elif response_path in {"/api/status", "/api/live/status"}:
+                wire_data = services_module.project_status_response(wire_data, enabled=detail_enabled)
             else:
                 wire_data = services_module.project_agent_response(wire_data, enabled=detail_enabled)
         if isinstance(wire_data, dict) and isinstance(data, dict) and isinstance(data.get("request_id"), str):

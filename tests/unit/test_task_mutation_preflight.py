@@ -530,7 +530,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
         1.0,
     )
 
-    with pytest.raises(ValueError, match="task contract requires goal"):
+    with pytest.raises(ValueError, match="task contract requires a non-empty contract.goal"):
         store._row_to_state(row)
 
     assert "goal" not in contract_data
@@ -1170,6 +1170,7 @@ def test_http_mutations_map_preflight_errors(monkeypatch, action, failure, expec
 
     task_store = SimpleNamespace(
         state_store=SimpleNamespace(enabled=True),
+        get=lambda _task_id: SimpleNamespace(context=SimpleNamespace(session_id="")),
         rollback=reject_budget,
         resume=reject_budget,
         heartbeat=reject_budget,

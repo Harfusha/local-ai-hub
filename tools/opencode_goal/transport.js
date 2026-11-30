@@ -247,7 +247,8 @@ export async function cancelTask(state, sessionId, options) {
   const result = await request("/api/agent-state/tasks", {
     action: "transition", root: state.root, task_id: state.taskId, status: "cancelled",
     reason: "cancelled by OpenCode goal command", idempotency_key: idempotencyKey,
-    expected_binding: { goal: state.goal, session_id: sessionId }, expected_criteria: state.criteria,
+    expected_binding: { goal: state.goal, session_id: sessionId }, expected_root: state.root,
+    expected_criteria: state.criteria,
   }, true, requestId)
   const task = result?.task
   const actual = task?.contract?.acceptance_criteria
@@ -283,7 +284,13 @@ export async function completeTask(state, options) {
   if (await onMutationStart() !== true || signal?.aborted) {
     return { success: false, outcome_unknown: false, verification_unavailable: true, error: "Goal completion intent was not recorded" }
   }
-  const completed = await request("/api/agent-state/tasks", { action: "complete", root: state.root, task_id: state.taskId, expected_criteria: state.criteria, expected_binding: {goal: state.goal, session_id: sessionId} }, true)
+  const requestId = createHash("sha256").update(`${state.taskId}\0${sessionId}`, "utf8").digest("hex").slice(0, 32)
+  const completed = await request("/api/agent-state/tasks", {
+    action: "complete", root: state.root, task_id: state.taskId,
+    expected_criteria: state.criteria, expected_root: state.root,
+    expected_binding: { goal: state.goal, session_id: sessionId },
+    idempotency_key: `opencode-goal-complete-${requestId}`,
+  }, true, requestId)
   const task = completed?.task
   const actual = task?.contract?.acceptance_criteria
   if (completed?.success !== true || task?.task_id !== state.taskId || task?.status !== "completed" || task?.owner !== actor ||

@@ -56,19 +56,19 @@
         "When no live Hub action matches an operation, use the authorized native tool directly; after an advertised action fails, fallback only on terminal=true and retryable=false.",
         "For model token/context limits, reduce optional context/output scope or fetch a smaller artifact and continue from deterministic evidence; never replay unchanged requests or accept partial output.",
         "Restart Hub only after audit; report source, runtime and verification evidence separately.",
-        "Align MCP and HTTP task, context, checkpoint, and plan contracts: accept common goal/objective forms and supported phase aliases, and require task identity only for task-guarded operations.",
+        "Align MCP and HTTP task, context, checkpoint, and plan contracts: require canonical nested contract.goal and nested supported contract fields, reject flat objective/goal/acceptance_criteria with an actionable schema hint, normalize supported phase aliases, and require task identity only for explicitly guarded operations.",
         "Return useful partial and paginated output for oversized source, search, plan, and artifact results with honest continuation offsets and preserved request/context/evidence identity.",
         "Treat response and page caps as generous soft limits with bounded truncation; reserve hard failures for invalid inputs, integrity/security boundaries, and genuine runaway protection.",
-        "Cover the reported agent-facing errors and adjacent contract mismatches with focused regression validation.",
+        "Cover reported agent-facing errors, adjacent contracts, live-runtime identity collisions, and applied-but-truncated plan edits with focused regression validation; preserve conflicting live task rows and report partial mutation success with the new file revision.",
         "Allow context focus and changed-path hints without task identity; preserve the real task_id requirement for explicit guarded operations.",
         "Large plan reads preserve the current file revision and return transparent useful partial data instead of an output-budget failure."
       ],
-      "blocker": "Runtime MCP handshake remains unverified: Codex registry lists local-ai enabled, but this agent session exposes no local_ai_* tools. Hub HTTP health/status and plan reads succeed while service-status reports state=starting and hub_ready=false. Stored state is v11; checkout source target is v13. No state migration or restart performed.",
+      "blocker": "GPU admission remains unknown; no model-assisted review or inference was run. Hub is online at state version 13; current MCP tools are live; task_get succeeded after the projection fix.",
       "clarifications": [],
       "depends_on": [],
       "description": "Operational continuation for task_endpoint_reliability_audit. This plan is the source of truth; retain its 29 results and six acceptance criteria.\n\nHistorical audit context: an earlier working baseline had 19 modified paths; a later snapshot had 20 modified paths and one untracked test. Baselines changed during the audit, so never restore, stash, reset, clean, or overwrite user/agent changes. Earlier conflict-marker scans found no actionable conflict; current git index has n\n[... compact MCP projection ...]\n\nCheckpoint 2026-11-25: current Hub status is healthy with warnings=0 and 2 preprocessing projects still active. Recent Laya decision telemetry is recording; one ValueError at 12:26 was followed by successful records at 12:47 and 15:36. Product endpoint 5xx events stop at 13:15 in the last 24h; later 500 admin.action.result rows lack route/error details and remain unexplained. Live source fixes still need activation and endpoint probes after a safe drain.\n\nCheckpoint 2026-11-25: drained preprocessing safely (0 workers), restarted Hub to PID 38876, then resumed all 32 projects. Live /api/status is 200, v8.1.0, warnings=0. Live MCP find_files on the previously slow broad home root now returns terminal 422 repository_inventory_incomplete/time_limit in 3.8s. No product route 5xx appeared in last-hour events; one admin.action.result 500 at startup lacks route/trace detail and is not attributable.\n\nCheckpoint 2026-11-25 21:42 CET: source/runtime release parity is 8.2.1; Hub restarted and both /health and doctor report 8.2.1, warnings=0. In scope=process telemetry after restart, active session has 0 failures; 24 HTTP events all success. One-day/window telemetry still contains historical 16 HTTP errors and long tails on /api/async-jobs and /api/review (p95 about 29 s), mostly from pre-8.2.1 sessions; no exact live cause is proven. Preserve the eight unattributed admin.action.result 500s. Next: retrieve route-level trace attribution and continue only evidence-backed fixes. Codex plugin cache remains at 8.2.0 because inventory timed out and plugin add returned Access denied while the app process is active.",
       "kind": "analysis",
-      "next_action": "Resolve the runtime/MCP registration and state-version mismatch without mutating persisted task data; capture a fresh tools/list handshake, then verify bounded taskless-context and checkpoint contracts and attach authentic receipts before closing.",
+      "next_action": "Continue remaining project-wide audit criteria separately. Agent-usability milestone verified: focused tests pass, active plan validates, Hub/MCP are live, task_get succeeds, and 128-token plan edits return truthful partial success.",
       "results": [
         {
           "evidence_id": "req_5e1b1e16884d",
@@ -285,14 +285,14 @@
         {
           "path": "docs/superpowers/specs/2026-11-28-agent-usable-mcp-responses-design.md",
           "revision": {
-            "content_sha256": "e6607690b05826d986427c5eb65c2055ea8872bfb3fe9e46d233634a845535db",
+            "content_sha256": "5eb490fea98653d76a47f6f84b0f891c84fc94c381d369c1b02c5755a32d5fc7",
             "kind": "working"
           }
         },
         {
           "path": "docs/superpowers/plans/2026-11-28-agent-usable-mcp-responses.md",
           "revision": {
-            "content_sha256": "d4daab4263a3f881d656a8ce0cb2bdcbbb35396b494ce358c20f08cfcfb12da5",
+            "content_sha256": "40a3b117b17a1f513033f549f6dfe553b524991f5bbe105530f081058dfbfe77",
             "kind": "working"
           }
         }

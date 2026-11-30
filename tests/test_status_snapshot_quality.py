@@ -948,6 +948,24 @@ def make_live_app(monkeypatch, runtime=None):
     return app
 
 
+def test_live_status_exposes_gpu_admission_as_operational_status(monkeypatch):
+    app = make_live_app(monkeypatch)
+    monkeypatch.setattr(app.scheduler, "status", lambda: {"gpu_admission_state": "available"})
+
+    result = app.realtime_status(light=True)
+
+    assert result["gpu_admission_state"] == "available"
+
+
+def test_live_status_exposes_vram_pressure_as_operational_status(monkeypatch):
+    app = make_live_app(monkeypatch)
+    monkeypatch.setattr(app.vram_balancer, "status", lambda **_kwargs: {"pressure_level": "high"})
+
+    result = app.realtime_status(light=True)
+
+    assert result["vram_pressure"] == "high"
+
+
 def test_live_status_cache_does_not_requery_agent_state(monkeypatch):
     app = make_live_app(monkeypatch)
 
