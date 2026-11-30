@@ -1702,7 +1702,18 @@ def test_provider_report_distinguishes_configured_host_install_and_enabled_state
     assert report["claude"]["trust"] == "host_controlled_not_observed"
     assert report["claude"]["connection"] == "not_probed_by_setup"
     assert report["claude"]["runtime_verification"] == "not_run"
+    assert report["claude"]["lifecycle"] == {
+        "proposed": "selected_for_setup",
+        "generated": "not_observed_by_setup",
+        "configured": "configured_by_setup",
+        "installed": "not_observed_by_setup",
+        "trusted": "host_controlled_not_observed",
+        "connected": "not_probed_by_setup",
+        "visible": "not_probed_by_setup",
+        "runtime_verified": "not_run",
+    }
     assert report["windsurf"]["configured"] == "not_selected"
+    assert report["windsurf"]["lifecycle"]["proposed"] == "not_selected"
     assert json.loads(json.dumps(report)) == report
 
 
@@ -2857,3 +2868,142 @@ def test_install_agent_skills_accepts_generated_install_target(tmp_path: Path):
     setup.install_agent_skills(install, target, include_companion=False)
 
     assert (target / "local-ai-orchestrator" / "SKILL.md").exists()
+
+
+def test_devin_setup_uses_native_windows_config_and_pre_tool_hook(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    hook_source = install / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py"
+    hook_source.parent.mkdir(parents=True)
+    hook_source.write_text("# managed source\n", encoding="utf-8")
+    python = tmp_path / "python.exe"
+    python.write_text("", encoding="utf-8")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+
+    assert setup.devin_config_dir() == tmp_path / "AppData" / "Roaming" / "devin"
+    target = setup.devin_config_dir() / "config.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"theme": "dark", "hooks": {"SessionStart": []}}), encoding="utf-8")
+
+    assert setup.sync_devin_pre_tool_hook(target, install, python, False)
+    configured = json.loads(target.read_text(encoding="utf-8"))
+    assert configured["theme"] == "dark"
+    group = configured["hooks"]["PreToolUse"][0]
+    assert group["matcher"] == "exec"
+    hook = group["hooks"][0]
+    assert hook["command"].endswith("--host devin --event PreToolUse")
+    assert hook["timeout"] == 5
+    assert setup.sync_devin_pre_tool_hook(target, install, python, False)
+    assert len(json.loads(target.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]) == 1
+
+
+def test_setup_skip_service_does_not_restart_hub_without_service_registration_on_legacy_config(tmp_path, monkeypatch):
+    config_source = tmp_path / "config.toml"
+    config_source.write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
+    install_dir = tmp_path / "install"
+    config = {
+        "setup": {
+            "install_agent_configs": False,
+            "install_optional_tools": False,
+            "install_service": True,
+        },
+        "hardware": {"profile": "cpu"},
+        "_hardware": {"gpus": [], "npus": [], "profile": "cpu", "os": "Windows", "arch": "AMD64"},
+        "features": {
+            "rag": False,
+            "reranker": False,
+            "install_local_nlp_dependencies": False,
+            "install_openvino_dependencies": False,
+            "pull_models_during_setup": False,
+        },
+        "models": {"embedding_backend": "none", "reranker_backend": "none"},
+        "code_intelligence": {"serena_enabled": False},
+        "headless": {"enabled": True},
+        "ollama": {"enabled": False},
+        "llama_cpp": {"mode": "off"},
+        "tools": {},
+    }
+    commands = []
+    restart_timeouts = []
+
+    monkeypatch.setattr(setup, "select_config_source", lambda _path: (config_source, config, install_dir))
+
+    def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None):
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "config.toml").write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
+        if after_swap is not None:
+            assert after_swap()[0] is True
+        return True
+
+    monkeypatch.setattr(setup, "copy_install_tree", copy_install_tree)
+    monkeypatch.setattr(setup, "load_hub_config", lambda _path: config)
+    monkeypatch.setattr(setup, "ensure_venv", lambda _path: tmp_path / "python.exe")
+    monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "pull_ollama_models", lambda *_args, **_kwargs: {"unavailable": []})
+    monkeypatch.setattr(setup, "ensure_llama_cpp_for_setup", lambda *_args, **_kwargs: None)
+    def capture_run(command, **kwargs):
+        commands.append([str(part) for part in command])
+        if command[-1:] == ["restart"] and any(Path(part).name == "hubctl.py" for part in command):
+            restart_timeouts.append(kwargs.get("timeout"))
+
+    monkeypatch.setattr(setup, "run", capture_run)
+    monkeypatch.setattr(sys, "argv", [
+        "setup.py", "--config", str(config_source), "--profile", "cpu", "--skip-service",
+        "--skip-tools", "--skip-agent-config", "--skip-token-economy", "--skip-model-pull",
+        "--skip-local-nlp-preload", "--skip-ollama-install", "--skip-companion-skills",
+    ])
+
+    assert setup.main() == 0
+    assert restart_timeouts == []
+    assert sum(
+        command[-1:] == ["restart"] and any(part.endswith("tools/hubctl.py") or part.endswith("tools\\hubctl.py") for part in command)
+        for command in commands
+    ) == 0
+    assert not any(command[-1:] == ["install"] and any(part.endswith("tools/service.py") or part.endswith("tools\\service.py") for part in command) for command in commands)
+
+
+def test_skip_service_does_not_restart_hubctl_without_managed_service(tmp_path: Path, monkeypatch):
+    source = tmp_path / "source"
+    install = tmp_path / "installed"
+    source.mkdir()
+    install.mkdir()
+    config_text = (
+        f'[setup]\ninstall_dir="{install.as_posix()}"\n'
+        "install_agent_configs=false\ninstall_optional_tools=false\n"
+        "[server]\nauto_start_ollama=false\n"
+        "[features]\ninstall_local_nlp_dependencies=false\n"
+        "install_openvino_dependencies=false\npull_models_during_setup=false\n"
+    )
+    source_config = source / "config.toml"
+    source_config.write_text(config_text, encoding="utf-8")
+    (install / "config.toml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr(setup, "SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "copy_install_tree", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "ensure_venv", lambda _venv: tmp_path / "python.exe")
+    monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "pull_ollama_models", lambda *_args, **_kwargs: {"unavailable": []})
+    monkeypatch.setattr(setup, "ensure_llama_cpp_for_setup", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)
+    commands = []
+    monkeypatch.setattr(setup, "run", lambda command, **_kwargs: commands.append(command))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "setup.py", "--profile", "cpu", "--skip-service", "--skip-model-pull",
+            "--skip-tools", "--skip-agent-config", "--skip-ollama-install",
+            "--skip-local-nlp-preload", "--skip-token-economy", "--skip-companion-skills",
+        ],
+    )
+
+    assert setup.main() == 0
+    assert sum(
+        len(command) >= 2 and Path(command[-2]).name == "hubctl.py" and command[-1] == "restart"
+        for command in commands
+    ) == 0
+    assert not any(
+        len(command) >= 2 and Path(command[-2]).name == "service.py" and command[-1] == "install"
+        for command in commands
+    )

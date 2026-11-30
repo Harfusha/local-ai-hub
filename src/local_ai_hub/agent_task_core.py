@@ -237,6 +237,10 @@ class TaskCoreMixin:
         )
         if memory_context is not None:
             initial_sd["memory_context"] = memory_context
+            initial_sd["memory_audit"] = {
+                "used_ids": [],
+                "not_used_reason": "Initial task memory context has not yet been reviewed or used.",
+            }
 
         initial_state = TaskState(
             task_id=t_id,

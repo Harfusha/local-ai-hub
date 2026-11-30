@@ -985,6 +985,13 @@ _transport_contract("Verification receipt fixture", *("Receipt without proof is 
         task_id="route-task",
         repo_root=str(repo_root),
     )
+    from local_ai_hub.http_post_tasks import _attempt_fence_payload
+    attempt = app.agent_tasks.fencing_store.claim_attempt(
+        app.agent_state.db_path, "route-task", "agent:receipt-test", ttl_seconds=300,
+        coordination_id="session-route",
+    )
+    app.agent_tasks.claim("route-task", "agent", actor="agent")
+    attempt_fence = _attempt_fence_payload(attempt)
     previous = http_server.APP
     http_server.APP = app
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
@@ -995,6 +1002,7 @@ _transport_contract("Verification receipt fixture", *("Receipt without proof is 
             "action": "receipt",
             "task_id": "route-task",
             "root": str(repo_root),
+            "attempt_fence": attempt_fence,
             "receipt": {
                 "receipt_id": "route-receipt-no-evidence",
                 "task_id": "route-task",
@@ -1005,7 +1013,10 @@ _transport_contract("Verification receipt fixture", *("Receipt without proof is 
         request = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/verification",
             data=payload,
-            headers={"Content-Type": "application/json", "Connection": "close"},
+            headers={
+                "Content-Type": "application/json", "Connection": "close",
+                "X-LocalAI-Agent": "agent",
+            },
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as error:
@@ -1641,6 +1652,13 @@ _transport_contract("Receipt schema fixture", *("Receipt booleans are strict",))
         task_id="route-task",
         repo_root=str(repo),
     )
+    from local_ai_hub.http_post_tasks import _attempt_fence_payload
+    attempt = app.agent_tasks.fencing_store.claim_attempt(
+        app.agent_state.db_path, "route-task", "agent:receipt-test", ttl_seconds=300,
+        coordination_id="api-token-default",
+    )
+    app.agent_tasks.claim("route-task", "agent", actor="agent")
+    attempt_fence = _attempt_fence_payload(attempt)
     previous = http_server.APP
     http_server.APP = app
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
@@ -1648,11 +1666,17 @@ _transport_contract("Receipt schema fixture", *("Receipt booleans are strict",))
     thread.start()
 
     def post(receipt):
-        payload = json.dumps({"action": "receipt", "root": str(repo), "receipt": receipt}).encode("utf-8")
+        payload = json.dumps({
+            "action": "receipt", "root": str(repo), "receipt": receipt,
+            "attempt_fence": attempt_fence,
+        }).encode("utf-8")
         request = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/verification",
             data=payload,
-            headers={"Content-Type": "application/json", "Connection": "close"},
+            headers={
+                "Content-Type": "application/json", "Connection": "close",
+                "X-LocalAI-Agent": "agent",
+            },
             method="POST",
         )
         try:
@@ -1678,6 +1702,129 @@ _transport_contract("Receipt schema fixture", *("Receipt booleans are strict",))
         status, result = post({"task_id": "route-task", "criterion": "focused test", "passed": False})
         assert status == 200
         assert result["receipt"]["passed"] is False
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+        gc.collect()
+        http_server.APP = previous
+        app.close()
+
+
+def test_http_project_command_requires_current_task_attempt_fence(tmp_path: Path, monkeypatch):
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from local_ai_hub import http_server
+    from local_ai_hub.http_post_tasks import _attempt_fence_payload
+    from local_ai_hub.project_config import resolve_project_context
+    from local_ai_hub.state_paths import configured_state_dir
+
+    root = tmp_path / "project"
+    root.mkdir()
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11503\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        f'\n[agent_state]\nenabled = true\n\n[security]\nallowed_roots = ["{root.as_posix()}"]\n',
+        encoding="utf-8",
+    )
+    app = LocalAIApp(str(cfg_path))
+    session_id = "session-project-command"
+    actor = "opencode-local"
+    repository_id = resolve_project_context(root, configured_state_dir(app.config)).coordination_id
+    app.agent_tasks.create(
+        GoalContract(goal="Run configured validation", acceptance_criteria=("test",)),
+        ScopeContext(task_id="project-command-task", repository_id=repository_id, session_id=session_id),
+        task_id="project-command-task",
+        repo_root=str(root),
+        actor=actor,
+    )
+    attempt = app.agent_tasks.fencing_store.claim_attempt(
+        app.agent_state.db_path,
+        "project-command-task",
+        f"{actor}:test-client",
+        ttl_seconds=300,
+        coordination_id=session_id,
+    )
+    app.agent_tasks.claim("project-command-task", actor, actor=actor)
+    fence = _attempt_fence_payload(attempt)
+    calls = []
+
+    def fake_project_command(alias, cwd, **kwargs):
+        calls.append((alias, cwd, kwargs))
+        return {
+            "success": True,
+            "verification_receipt": {"task_id": "project-command-task", "criterion": "test", "passed": True},
+        }
+
+    monkeypatch.setattr(app.commands, "run_project_command", fake_project_command)
+    previous = http_server.APP
+    http_server.APP = app
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def post(request_id, attempt_fence, action="project_command", alias="test"):
+        values = {
+            "action": action,
+            "root": str(root),
+            "task_id": "project-command-task",
+        }
+        if action == "project_command":
+            values.update(session_id=session_id, alias=alias)
+        else:
+            values["receipt"] = {
+                "task_id": "project-command-task", "criterion": "test", "passed": False,
+            }
+        if attempt_fence is not None:
+            values["attempt_fence"] = attempt_fence
+        payload = json.dumps(values).encode("utf-8")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/verification",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Connection": "close",
+                "X-LocalAI-Agent": actor,
+                "X-LocalAI-Request-ID": request_id,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    try:
+        status, missing = post("a" * 32, None)
+        assert status == 409
+        assert missing["error_code"] == "task_fence_required"
+        assert calls == []
+
+        status, missing_receipt = post("d" * 32, None, action="receipt")
+        assert status == 409
+        assert missing_receipt["error_code"] == "task_fence_required"
+        assert app.agent_verification.completion("project-command-task").receipts == ()
+
+        status, wrong_alias = post("e" * 32, fence, alias="unlisted")
+        assert status == 403
+        assert wrong_alias["error_code"] == "project_command_not_in_task_contract"
+        assert calls == []
+
+        status, accepted = post("b" * 32, fence)
+        assert status == 200
+        assert accepted["success"] is True
+        assert accepted["verification_receipt"]["task_id"] == "project-command-task"
+        assert calls == [("test", str(root), {"task_id": "project-command-task", "criterion": "test", "timeout": 55, "bypass_cache": True})]
+
+        stale = dict(fence, fencing_token=fence["fencing_token"] + 1)
+        status, rejected = post("c" * 32, stale)
+        assert status == 409
+        assert rejected["error_code"] == "task_fence_lost"
+        assert len(calls) == 1
     finally:
         server.shutdown()
         thread.join(timeout=5)

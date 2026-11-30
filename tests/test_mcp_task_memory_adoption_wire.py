@@ -202,7 +202,11 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
                         task = tasks.resume(TASK_ID, actor="wire-owner", idempotency_key="wire-resume")
                     else:
                         task = tasks.get(TASK_ID)
-                    encoded = json.dumps({"success": True, "task": task.to_dict(),
+                    task_data = task.to_dict()
+                    if action == "get":
+                        from local_ai_hub.agent_task_mutation import _checkpoint_revision
+                        task_data["checkpoint_revision"] = _checkpoint_revision(task.checkpoint)
+                    encoded = json.dumps({"success": True, "task": task_data,
                                           "request_id": request_id}).encode()
                 finally:
                     trace_context.reset_context(token)
@@ -351,6 +355,8 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
             "payload": payload,
             "diagnostics": _request_diagnostics(calls, index, request),
         })
+        if request["action"] == "task_get":
+            assert len(payload["task"]["checkpoint_revision"]) == 64
         context = payload["task"]["checkpoint"]["state_data"]["memory_context"]
         assert [item["id"] for item in context["items"]] == ["mem_store_wire"]
         assert "Cite used memory IDs" in context["instruction"]
@@ -673,3 +679,30 @@ def test_task_memory_wire_keeps_unchanged_when_optional_metadata_is_trimmed(tmp_
     wire = {"content": [{"type": "text", "text": contents[0].text}],
             "structuredContent": structured, "isError": False}
     assert json_tokens(wire) <= 2000
+
+
+def test_task_get_keeps_checkpoint_revision_without_memory_context(tmp_path):
+    from local_ai_hub import mcp_server
+
+    checkpoint_revision = "a" * 64
+    contents, structured = mcp_server._mcp_budget_payload("local_ai_coord", {
+        "action": "task_get", "max_response_tokens": 2000,
+    }, {
+        "success": True,
+        "task": {"task_id": TASK_ID, "status": "running", "checkpoint_revision": checkpoint_revision,
+                 "checkpoint": {"state_data": {}}},
+    })
+
+    assert structured["success"] is True
+    assert structured["task"]["checkpoint_revision"] == checkpoint_revision
+
+
+def test_stdio_task_get_delivers_checkpoint_revision_from_hub(tmp_path, monkeypatch):
+    _, _, results = _round_trip(tmp_path, [
+        {"action": "task_create", "contract": {"goal": "revision delivery"}},
+        {"action": "task_get"},
+    ], monkeypatch, real_store=True)
+
+    payload = results[1].structuredContent
+    assert payload["success"] is True, payload
+    assert len(payload["task"]["checkpoint_revision"]) == 64

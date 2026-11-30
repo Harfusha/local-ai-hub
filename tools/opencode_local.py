@@ -345,6 +345,8 @@ def main(argv: list[str] | None = None) -> int:
                     "User-visible live Hub MCP invocation is not verified",
                     "128K context and Q4 KV capacity are not verified",
                     "Real-model GPU quality and task-receipt lifecycle acceptance are not verified",
+                    "Production outbound denial and bridge transport reliability are not verified",
+                    "Production launcher process-tree cleanup and task/session receipts are not verified",
                 ] if os.name == "nt" else ["Managed OpenCode launcher supports Windows only"],
             },
         }
@@ -361,7 +363,8 @@ def main(argv: list[str] | None = None) -> int:
             "run", "--format", "json",
             "Call local_ai_status exactly once. Return only its request_id.",
         ]
-        return _run_managed_after_acceptance(args)
+        print("Acceptance smoke is disabled until real AppContainer and MCP runtime acceptance is recorded.", file=sys.stderr)
+        return 2
     return _run_managed(args)
 
 

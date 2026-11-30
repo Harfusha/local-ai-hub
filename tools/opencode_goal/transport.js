@@ -1,11 +1,91 @@
 import { validateBinding } from "./core.js"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 const GOAL_STATE_KEY = "_opencode_goal"
+const defaultClientInstanceID = randomUUID().replaceAll("-", "")
+const taskAttemptFences = new Map()
 
-function transport(options) {
+function attemptFenceKey(origin, actor, state, sessionId) {
+  return JSON.stringify([origin, actor, state.taskId, sessionId])
+}
+
+function validAttemptFence(fence, state, sessionId, actor, clientInstanceID) {
+  return fence && typeof fence === "object" && !Array.isArray(fence) &&
+    typeof fence.resource === "string" && fence.resource.length > 0 &&
+    fence.work_id === state.taskId && /^[a-f0-9]{32}$/.test(fence.attempt_id) &&
+    typeof fence.owner_id === "string" && fence.owner_id === `${actor}:${clientInstanceID}` &&
+    Number.isInteger(fence.fencing_token) && fence.fencing_token > 0 &&
+    Number.isFinite(fence.expires_at) && fence.scope_id === `project:${sessionId}`
+}
+
+function adoptRenewedAttemptFence(client, payload, result) {
+  const previous = payload.attempt_fence
+  const sessionId = payload.session_id || payload.expected_binding?.session_id
+  const state = { taskId: payload.task_id }
+  if (previous && validAttemptFence(result?.attempt_fence, state, sessionId, client.actor, client.clientInstanceID) &&
+      ["resource", "work_id", "attempt_id", "owner_id", "fencing_token", "scope_id"]
+        .every((key) => result.attempt_fence[key] === previous[key]) &&
+      result.attempt_fence.expires_at > previous.expires_at) {
+    const key = attemptFenceKey(client.origin, client.actor, state, sessionId)
+    const cached = taskAttemptFences.get(key)
+    const sameAttempt = cached && ["resource", "work_id", "attempt_id", "owner_id", "fencing_token", "scope_id"]
+      .every((field) => cached[field] === previous[field])
+    if (!cached || (sameAttempt && cached.expires_at <= result.attempt_fence.expires_at)) {
+      taskAttemptFences.set(key, result.attempt_fence)
+    }
+  }
+  if (previous && result && typeof result === "object") delete result.attempt_fence
+  return result
+}
+
+async function claimTaskAttemptFence(client, state, sessionId) {
+  const key = attemptFenceKey(client.origin, client.actor, state, sessionId)
+  const cached = taskAttemptFences.get(key)
+  if (cached && cached.expires_at > Date.now() / 1000) return { success: true, attempt_fence: cached }
+  if (cached) taskAttemptFences.delete(key)
+  const result = await client.request("/api/agent-state/tasks", {
+    action: "claim", root: state.root, task_id: state.taskId, owner: client.actor,
+    session_id: sessionId, client_instance_id: client.clientInstanceID,
+  }, true)
+  if (result?.success !== true || !validAttemptFence(result.attempt_fence, state, sessionId, client.actor, client.clientInstanceID)) return result
+  if (taskAttemptFences.size >= 256) taskAttemptFences.delete(taskAttemptFences.keys().next().value)
+  taskAttemptFences.set(key, result.attempt_fence)
+  return result
+}
+
+function transport(options, sessionId = options?.sessionId) {
   if (!options || typeof options !== "object" || Object.hasOwn(options, "token")) throw new Error("Hub token option was removed")
-  const { baseURL, actor = "opencode-local", fetchImpl = fetch, timeoutMs = 15000, signal } = options
+  const { baseURL, actor = "opencode-local", fetchImpl = fetch, timeoutMs = 15000, signal,
+    clientInstanceID = defaultClientInstanceID } = options
+  if (typeof clientInstanceID !== "string" || !/^[a-f0-9]{32}$/.test(clientInstanceID)) throw new Error("invalid OpenCode client instance ID")
+  if (typeof options.goalMcpCall === "function") {
+    if (typeof actor !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(actor)) throw new Error("invalid Hub agent identity")
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw new Error("invalid timeout")
+    async function request(route, payload, mutating) {
+      if (!["/api/agent-state/tasks", "/api/agent-state/verification"].includes(route) ||
+          typeof payload?.action !== "string" || !sessionId) {
+        return { success: false, outcome_unknown: false, error: "managed goal operation is not bound" }
+      }
+      const goalArgs = { ...payload }
+      delete goalArgs.context
+      if (goalArgs.action === "claim") {
+        delete goalArgs.session_id
+        delete goalArgs.owner
+        delete goalArgs.client_instance_id
+      }
+      try {
+        const result = await options.goalMcpCall(goalArgs, sessionId, { signal })
+        if (!result || typeof result !== "object" || result.isError === true ||
+            !result.structuredContent || typeof result.structuredContent !== "object") {
+          return { success: false, outcome_unknown: mutating, error: "managed goal operation was not confirmed" }
+        }
+        return result.structuredContent
+      } catch {
+        return { success: false, outcome_unknown: mutating, error: "managed goal operation was not confirmed" }
+      }
+    }
+    return { request, actor, origin: "managed-pipe", sessionId, clientInstanceID }
+  }
   let endpoint
   try { endpoint = new URL(baseURL) } catch { throw new Error("Agent OS URL must be a loopback HTTP origin with an explicit port") }
   if (endpoint.protocol !== "http:" || endpoint.hostname !== "127.0.0.1" || !endpoint.port ||
@@ -23,7 +103,8 @@ function transport(options) {
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         body: JSON.stringify(payload),
       })
-      if (!response.ok) return { success: false, status_code: response.status, outcome_unknown: mutating && response.status >= 500, error: "HTTP error" }
+      if (!response.ok) return { success: false, status_code: response.status,
+        outcome_unknown: mutating && response.status >= 500, error: "HTTP error" }
       reader = response.body?.getReader()
       if (!reader) throw new Error("missing body")
       const chunks = []
@@ -40,34 +121,42 @@ function transport(options) {
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
       const result = JSON.parse(new TextDecoder().decode(bytes))
       if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("invalid result")
-      return result
+      return adoptRenewedAttemptFence({ actor, origin: endpoint.origin, clientInstanceID }, payload, result)
     } catch {
       return { success: false, outcome_unknown: mutating, error: "Agent OS request was not confirmed" }
     } finally {
       reader?.releaseLock()
     }
   }
-  return { request, actor }
+  return { request, actor, origin: endpoint.origin, sessionId, clientInstanceID }
 }
 
 export async function runProjectCommand(state, sessionId, alias, requestId, options) {
   validateBinding(state)
   if (!/^[a-f0-9]{32}$/.test(requestId)) throw new Error("invalid request ID")
-  const client = transport({ ...options, timeoutMs: 60000 })
+  const client = transport({ ...options, timeoutMs: 60000 }, sessionId)
+  const claimed = await claimTaskAttemptFence(client, state, sessionId)
+  if (claimed?.success !== true) return { success: false, outcome_unknown: claimed?.outcome_unknown === true, verification_unavailable: true, error: "task session fence is unavailable" }
   return client.request("/api/agent-state/verification", {
     action: "project_command", root: state.root, task_id: state.taskId, session_id: sessionId, alias,
+    request_id: requestId, attempt_fence: claimed.attempt_fence,
   }, true, requestId)
 }
 
 export function validateTransportOptions(options) {
+  if (typeof options?.goalMcpCall === "function") {
+    transport(options, "validate-only")
+    return
+  }
   transport(options)
 }
 
 async function readBoundTask(state, sessionId, options, statuses) {
   validateBinding(state)
   if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
-  const { request, actor } = transport(options)
-  const result = await request("/api/agent-state/tasks", {action: "get", root: state.root, task_id: state.taskId}, false)
+  const client = transport(options, sessionId)
+  const { request, actor } = client
+  const result = await request("/api/agent-state/tasks", {action: "get", root: state.root, task_id: state.taskId, session_id: sessionId}, false)
   const task = result?.task
   const actual = task?.contract?.acceptance_criteria
   if (result?.success !== true || task?.task_id !== state.taskId || !statuses.includes(task?.status) ||
@@ -76,6 +165,10 @@ async function readBoundTask(state, sessionId, options, statuses) {
       task?.checkpoint?.state_data?._agent_task_scope?.repo_root !== state.root ||
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return {success: false, error: "existing task binding could not be verified"}
+  }
+  if (!statuses.includes("completed")) {
+    const claimed = await claimTaskAttemptFence(client, state, sessionId)
+    if (claimed?.success !== true) return { success: false, outcome_unknown: claimed?.outcome_unknown === true, error: "task session fence is unavailable" }
   }
   return result
 }
@@ -133,8 +226,9 @@ export async function getGoalStateForSession(sessionId, root, options) {
   if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
   if (typeof root !== "string" || !root || root !== root.trim() || root.includes("\0")) throw new Error("repository root is required")
   const taskId = `goal-${createHash("sha256").update(sessionId, "utf8").digest("hex")}`
-  const { request, actor } = transport(options)
-  const result = await request("/api/agent-state/tasks", { action: "get", root, task_id: taskId }, false)
+  const client = transport(options, sessionId)
+  const { request, actor } = client
+  const result = await request("/api/agent-state/tasks", { action: "get", root, task_id: taskId, session_id: sessionId }, false)
   if (result?.status_code === 404) return { success: false, not_found: true }
   const task = result?.task
   if (result?.success !== true || !hasGoalTaskBinding(task, taskId, root, sessionId, actor)) {
@@ -170,8 +264,9 @@ export async function getGoalStateForSession(sessionId, root, options) {
 export async function saveGoalState(state, sessionId, options) {
   validateBinding(state)
   if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
-  const { request, actor } = transport(options)
-  const loaded = await request("/api/agent-state/tasks", { action: "get", root: state.root, task_id: state.taskId }, false)
+  const client = transport(options, sessionId)
+  const { request, actor } = client
+  const loaded = await request("/api/agent-state/tasks", { action: "get", root: state.root, task_id: state.taskId, session_id: sessionId }, false)
   if (loaded?.status_code === 404) return { success: false, not_found: true }
   const task = loaded?.task
   if (loaded?.success !== true || !hasGoalTaskBinding(task, state.taskId, state.root, sessionId, actor) ||
@@ -199,8 +294,11 @@ export async function saveGoalState(state, sessionId, options) {
     state_data: { ...stateData, [GOAL_STATE_KEY]: { version: 1, revision: nextRevision, state: nextState } },
   }
   const requestId = createHash("sha256").update(JSON.stringify([state.taskId, sessionId, revision, nextState]), "utf8").digest("hex").slice(0, 32)
+  const claimed = await claimTaskAttemptFence(client, state, sessionId)
+  if (claimed?.success !== true) return { success: false, outcome_unknown: claimed?.outcome_unknown === true, error: "task session fence is unavailable" }
   const saved = await request("/api/agent-state/tasks", {
-    action: "checkpoint", root: state.root, task_id: state.taskId, checkpoint,
+    action: "checkpoint", root: state.root, task_id: state.taskId, session_id: sessionId, checkpoint,
+    attempt_fence: claimed.attempt_fence,
     expected_binding: { goal: state.goal, session_id: sessionId }, expected_root: state.root,
     expected_criteria: state.criteria, expected_revision: task.updated_at,
     idempotency_key: `opencode-goal-${requestId}`,
@@ -217,9 +315,10 @@ export async function saveGoalState(state, sessionId, options) {
 export async function createTask(state, sessionId, options) {
   validateBinding(state)
   if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
-  const { request, actor } = transport(options)
+  const client = transport(options, sessionId)
+  const { request, actor } = client
   const result = await request("/api/agent-state/tasks", {
-    action: "create", root: state.root, task_id: state.taskId,
+    action: "create", root: state.root, task_id: state.taskId, session_id: sessionId,
     idempotency_key: `create-${state.taskId}`, context: { session_id: sessionId },
     contract: { goal: state.goal, acceptance_criteria: state.criteria },
   }, true)
@@ -232,6 +331,8 @@ export async function createTask(state, sessionId, options) {
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return { success: false, outcome_unknown: true, error: "Agent OS creation outcome is not confirmed" }
   }
+  const claimed = await claimTaskAttemptFence(client, state, sessionId)
+  if (claimed?.success !== true) return { success: false, outcome_unknown: true, error: "task created but session fence could not be confirmed" }
   return result
 }
 
@@ -241,11 +342,15 @@ export async function cancelTask(state, sessionId, options) {
   if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) {
     throw new Error("session ID is required")
   }
-  const { request, actor } = transport(options)
+  const client = transport(options, sessionId)
+  const { request, actor } = client
   const requestId = createHash("sha256").update(`${state.taskId}\0${sessionId}`, "utf8").digest("hex").slice(0, 32)
   const idempotencyKey = `goal-cancel-${requestId}`
+  const claimed = await claimTaskAttemptFence(client, state, sessionId)
+  if (claimed?.success !== true) return { success: false, outcome_unknown: claimed?.outcome_unknown === true, error: "task session fence is unavailable" }
   const result = await request("/api/agent-state/tasks", {
-    action: "transition", root: state.root, task_id: state.taskId, status: "cancelled",
+    action: "transition", root: state.root, task_id: state.taskId, session_id: sessionId, status: "cancelled",
+    attempt_fence: claimed.attempt_fence,
     reason: "cancelled by OpenCode goal command", idempotency_key: idempotencyKey,
     expected_binding: { goal: state.goal, session_id: sessionId }, expected_root: state.root,
     expected_criteria: state.criteria,
@@ -267,8 +372,9 @@ export async function completeTask(state, options) {
   validateBinding(state)
   const { signal, sessionId, canCommit = async () => true, onMutationStart = async () => true } = options
   if (typeof sessionId !== "string" || !sessionId || sessionId !== sessionId.trim() || sessionId.includes("\0")) throw new Error("session ID is required")
-  const { request, actor } = transport(options)
-  const check = await request("/api/agent-state/verification", { action: "completion", root: state.root, task_id: state.taskId }, false)
+  const client = transport(options, sessionId)
+  const { request, actor } = client
+  const check = await request("/api/agent-state/verification", { action: "completion", root: state.root, task_id: state.taskId, session_id: sessionId }, false)
   const verification = check?.completion
   if (check?.success !== true || verification?.task_id !== state.taskId || typeof verification.complete !== "boolean" ||
       !Array.isArray(verification.satisfied_criteria) || !Array.isArray(verification.unsatisfied_criteria) || !Array.isArray(verification.stale_criteria)) {
@@ -284,11 +390,13 @@ export async function completeTask(state, options) {
   if (await onMutationStart() !== true || signal?.aborted) {
     return { success: false, outcome_unknown: false, verification_unavailable: true, error: "Goal completion intent was not recorded" }
   }
+  const claimed = await claimTaskAttemptFence(client, state, sessionId)
+  if (claimed?.success !== true) return { success: false, outcome_unknown: claimed?.outcome_unknown === true, verification_unavailable: true, error: "task session fence is unavailable" }
   const requestId = createHash("sha256").update(`${state.taskId}\0${sessionId}`, "utf8").digest("hex").slice(0, 32)
   const completed = await request("/api/agent-state/tasks", {
     action: "complete", root: state.root, task_id: state.taskId,
     expected_criteria: state.criteria, expected_root: state.root,
-    expected_binding: { goal: state.goal, session_id: sessionId },
+    expected_binding: { goal: state.goal, session_id: sessionId }, attempt_fence: claimed.attempt_fence,
     idempotency_key: `opencode-goal-complete-${requestId}`,
   }, true, requestId)
   const task = completed?.task
@@ -299,5 +407,6 @@ export async function completeTask(state, options) {
       !Array.isArray(actual) || actual.length !== state.criteria.length || !actual.every((item, i) => item === state.criteria[i])) {
     return { success: false, outcome_unknown: true, error: "Agent OS completion outcome is not confirmed" }
   }
+  taskAttemptFences.delete(attemptFenceKey(client.origin, actor, state, sessionId))
   return completed
 }

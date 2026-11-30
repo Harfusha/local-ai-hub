@@ -1,9 +1,4 @@
-"""Fail-closed Windows AppContainer primitives for managed OpenCode sessions.
-
-These primitives intentionally do not create a workspace snapshot or expose a
-Hub endpoint. Callers must provide a disposable staged directory and an owned
-kill-on-close Job Object before launching a child.
-"""
+"""Fail-closed AppContainer sessions and isolated managed OpenCode workspaces."""
 from __future__ import annotations
 
 import ctypes
@@ -28,10 +23,13 @@ from .process_utils import (
     wait_job_object_empty,
 )
 from .opencode_workspace import (
+    GitWorkspaceSnapshot,
     WorkspaceSnapshot,
     WorkspaceTransferResult,
     apply_workspace_changes,
     create_workspace_snapshot,
+    create_git_workspace_snapshot,
+    export_workspace_patch,
 )
 
 
@@ -41,6 +39,7 @@ _ENVIRONMENT_KEYS = frozenset({
     "OPENCODE_CONFIG", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_TELEMETRY",
     "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_DISABLE_MODELS_FETCH",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR",
+    "LOCAL_AI_PIPE_PORT",
 })
 _BRIDGE_ENVIRONMENT_KEYS = frozenset({
     "LOCAL_AI_PIPE_NAME", "LOCAL_AI_PIPE_SECRET", "LOCAL_AI_PIPE_PORT_FILE",
@@ -380,15 +379,16 @@ class ManagedAppContainerProcessSession:
     """Own one AppContainer profile and its Job-fenced child lifecycle.
 
     The session creates its stage inside its private AppContainer profile path.
-    Optional workspace snapshots copy files into that stage and transfer changes
-    back only after successful process exit and a confirmed empty Job Object. It
-    grants only that directory and never changes checkout ACLs. Pipe/listener and
-    GPU ownership remain separate gates before this can launch OpenCode.
+    The legacy copyback mode uses conflict-aware Windows-handle operations only
+    after all children exit successfully. The explicit Git workspace mode exports
+    a baseline-guarded patch and never applies it to the source checkout. Both
+    modes grant access only to the private stage, not the checkout.
+    Pipe/listener and GPU ownership remain separate launch gates.
     """
 
     def __init__(self, profile: AppContainerProfile, stage: Path, package_sid: str,
                  stage_handle: Any, job_handle: int, windows_session_id: int,
-                 workspace_snapshot: WorkspaceSnapshot | None = None) -> None:
+                 workspace_snapshot: WorkspaceSnapshot | GitWorkspaceSnapshot | None = None) -> None:
         self.profile = profile
         self.stage = Path(stage)
         self.package_sid = package_sid
@@ -452,7 +452,14 @@ class ManagedAppContainerProcessSession:
                 ctypes.windll.kernel32.LocalFree(ctypes.cast(sid_text, wintypes.HLOCAL))
 
     def launch(self, application: str, arguments: Sequence[str], environment: Mapping[str, str]) -> int:
-        pid = self._launch(application, arguments, environment, bridge_client=False)
+        if any(key.upper() == "LOCAL_AI_PIPE_PORT_FILE" for key in environment):
+            raise ValueError("managed pipe identity is supplied by the session")
+        if any(key.upper() == "LOCAL_AI_PIPE_PORT" for key in environment):
+            raise ValueError("managed pipe port is supplied by the session")
+        process_environment = dict(environment)
+        if self.bridge_pid is not None:
+            process_environment["LOCAL_AI_PIPE_PORT"] = str(self.wait_bridge_port())
+        pid = self._launch(application, arguments, process_environment, bridge_client=False)
         self.workspace_owner_pid = pid
         return pid
 
@@ -470,6 +477,23 @@ class ManagedAppContainerProcessSession:
         bridge_environment["LOCAL_AI_PIPE_PORT_FILE"] = str(self.bridge_port_path)
         self.bridge_pid = self._launch(application, arguments, bridge_environment, bridge_client=True)
         return self.bridge_pid
+
+    def prepare_workspace(self, source_root: Path | str) -> Path:
+        """Stage project files privately before any AppContainer child starts."""
+        if self.state != "created" or self.processes or self.workspace_snapshot is not None:
+            raise RuntimeError("project workspace must be prepared exactly once before child launch")
+        self.workspace_snapshot = create_git_workspace_snapshot(source_root, self.stage / "project")
+        return self.workspace_snapshot.workspace_root
+
+    def export_workspace_patch(self) -> bytes:
+        """Return a baseline-guarded patch after every managed child has exited."""
+        if not isinstance(self.workspace_snapshot, GitWorkspaceSnapshot):
+            raise RuntimeError("session has no staged project workspace")
+        if self.processes or self.state in {"running", "cleanup_failed", "launch_failed"}:
+            raise RuntimeError("workspace patch cannot be exported while child state is live or uncertain")
+        patch = export_workspace_patch(self.workspace_snapshot)
+        self.workspace_finalized = True
+        return patch
 
     def wait_bridge_port(self, timeout_seconds: float = 10.0) -> int:
         if self.bridge_pid is None or not hasattr(self, "bridge_port_path"):
@@ -588,7 +612,12 @@ class ManagedAppContainerProcessSession:
             raise RuntimeError("pipe listener exited during startup") from self.pipe_error
 
     def start_pipe_listener(self, *, hub_port: int, hub_api_token: str | None = None,
+                            mcp_status_handler=None,
+                            mcp_repo_search_handler=None,
+                            mcp_goal_handler=None, mcp_goal_root: str | None = None,
                             repository_root: str | None = None,
+                            mcp_repo_status_handler=None,
+                            mcp_goal_task_handler=None,
                             io_timeout: float = 120.0, ready_timeout: float = 5.0) -> None:
         """Create and attach the listener with session-owned identity and secret."""
         from .opencode_pipe_broker import WindowsOpenCodePipeListener
@@ -601,6 +630,12 @@ class ManagedAppContainerProcessSession:
             hub_port=hub_port,
             hub_api_token=hub_api_token,
             repository_root=repository_root,
+            mcp_status_handler=mcp_status_handler,
+            mcp_repo_search_handler=mcp_repo_search_handler,
+            mcp_goal_handler=mcp_goal_handler,
+            mcp_goal_root=mcp_goal_root,
+            mcp_repo_status_handler=mcp_repo_status_handler,
+            mcp_goal_task_handler=mcp_goal_task_handler,
             io_timeout=io_timeout,
         )
         self.attach_pipe_listener(listener, ready_timeout=ready_timeout)
@@ -663,7 +698,8 @@ class ManagedAppContainerProcessSession:
         owner_pid = self.workspace_owner_pid
         if self.workspace_finalized:
             return self.workspace_transfer_result
-        if snapshot is None or owner_pid is None or self.state != "exited" or self.processes:
+        if (not isinstance(snapshot, WorkspaceSnapshot) or owner_pid is None
+                or self.state != "exited" or self.processes):
             return None
         if owner_pid not in self.process_exit_codes:
             return None

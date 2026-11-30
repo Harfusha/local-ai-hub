@@ -150,7 +150,6 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
     assert scheduled == [(model, "proxy:opencode")]
 
 
-@pytest.mark.parametrize("model", ["gemma4:12b-128k", "qwen3.5:9b-nvfp4", "qwen2.5-coder:7b"])
 def test_chat_completions_accepts_explicit_opencode_model_role(live_api, monkeypatch, model):
     app, client = live_api
     app.config.setdefault("models", {})["opencode"] = model
@@ -193,6 +192,34 @@ def test_opencode_context_policy_uses_bounded_fallback_without_vram_evidence():
 
     assert payload["options"]["num_ctx"] == profile.num_ctx
     assert profile.num_ctx <= 16384
+
+
+def test_chat_completions_resolves_auto_to_setup_preferred_model_and_drops_root(live_api, tmp_path, monkeypatch):
+    app, client = live_api
+    app.config.setdefault("models", {}).update({
+        "opencode": "opencode-special:latest",
+        "general": "general:latest",
+    })
+    monkeypatch.setattr(app.runtime, "installed_models", lambda: ["opencode-special:latest"])
+    seen = []
+    monkeypatch.setattr(app.services, "proxy_request", lambda endpoint, payload, *, source, **_kwargs: (
+        seen.append((endpoint, payload, source)) or {
+            "done": True, "model": payload["model"],
+            "message": {"role": "assistant", "content": "ok"},
+            "prompt_eval_count": 1, "eval_count": 1,
+        }
+    ))
+
+    result = client.post("/api/chat/completions", {
+        "model": "auto", "root": str(tmp_path.resolve()),
+        "messages": [{"role": "user", "content": "hello"}],
+    })
+
+    assert result["choices"][0]["message"]["content"] == "ok"
+    assert seen[0][0] == "/api/chat"
+    assert seen[0][1]["model"] == "opencode-special:latest"
+    assert "root" not in seen[0][1]
+    assert seen[0][2] == "proxy:opencode"
 
 
 def test_chat_completions_rejects_remote_or_uninstalled_model_without_dispatch(live_api, monkeypatch):

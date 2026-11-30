@@ -332,6 +332,7 @@ class AppRuntimeMixin:
         self.pipeline = LocalAgentPipeline(self.config, self.services, self.token_router, self.tool_agent)
         self.services.set_pipeline(self.pipeline)
         self.work_orchestrator = WorkOrchestrator(self.config, state_dir, self.services, self.commands, self.leases, self.artifacts, telemetry=self.telemetry, execution_pool=self.execution_pool)
+        self.agent_tasks.fencing_store = self.work_orchestrator.fencing_store
         self.projector = AgentProjector(self.config)
         self.vram_balancer = VRAMBalancer(self.config)
         self.runtime.vram_balancer = self.vram_balancer

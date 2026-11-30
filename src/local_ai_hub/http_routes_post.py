@@ -26,14 +26,22 @@ class HTTPPostRoutesMixin:
             if key in role_keys and isinstance(value, str) and value.strip()
         } if isinstance(configured, dict) else set()
         auto_model_route = isinstance(payload, dict) and payload.get("model") == "auto"
-        if auto_model_route:
-            default_model = configured.get("opencode") or configured.get("general")
-            if not isinstance(default_model, str) or not default_model.strip():
-                self._send(503, {"success": False, "error": "OpenCode auto model route is not configured", "terminal": True, "retryable": False})
-                return
-            payload = {**payload, "model": default_model.strip()}
+        auto_model = next((
+            configured[role].strip() for role in (
+                "opencode", "general", "heavy_code", "reasoning", "fast_code",
+            )
+            if isinstance(configured.get(role), str) and configured[role].strip()
+        ), None) if isinstance(configured, dict) else None
+        if auto_model_route and auto_model is None:
+            self._send(503, {"success": False, "error": "OpenCode auto model route is not configured", "terminal": True, "retryable": False})
+            return
+        chat_payload = payload
+        if auto_model_route and isinstance(payload, dict) and repository_root:
+            chat_payload = {**payload, "root": repository_root}
         try:
-            request, wants_stream = to_ollama_chat(payload, configured_models)
+            request, wants_stream = to_ollama_chat(
+                chat_payload, configured_models, auto_model=auto_model,
+            )
         except (TypeError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
             return

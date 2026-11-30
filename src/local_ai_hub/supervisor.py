@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -87,6 +88,7 @@ class Supervisor:
         self.restarts = 0
         self.spawns = 0
         self.crashes: list[float] = []
+        self._state_version_mismatch: tuple[int, int] | None = None
         self._lock_fd: int | None = None
         self._log_lock = threading.RLock()
 
@@ -211,6 +213,9 @@ class Supervisor:
                 chunk = stream.readline(8192)
                 if not chunk:
                     break
+                mismatch = re.search(rb"State version mismatch \(found=(\d+), target=(\d+), unexpected=", chunk)
+                if mismatch:
+                    self._state_version_mismatch = (int(mismatch.group(1)), int(mismatch.group(2)))
                 if first_chunk:
                     self._append_bounded_log(
                         stderr_path,
@@ -495,7 +500,7 @@ class Supervisor:
             self.hub_pid_path.write_text(str(hub_pid), encoding="utf-8")
         else:
             self._remove_stale_owner(self.hub_pid_path, self.hub_owner_path, "hub")
-        atomic_json(self.status_path, {
+        status = {
             "state": state,
             "pid": os.getpid(),
             "hub_pid": hub_pid,
@@ -507,9 +512,18 @@ class Supervisor:
             "restarts": self.restarts,
             "last_error": str(error)[:240],
             "ollama_online": False if state == "stopping" else ollama_online,
-        })
+        }
+        if state == "degraded" and self._state_version_mismatch is not None:
+            found, target = self._state_version_mismatch
+            status["startup_diagnostic"] = {
+                "code": "state_version_mismatch",
+                "found": found,
+                "target": target,
+            }
+        atomic_json(self.status_path, status)
 
     def spawn_hub(self) -> subprocess.Popen[Any]:
+        self._state_version_mismatch = None
         env = os.environ.copy()
         from .owned_model import _cuda_worker_environment
 

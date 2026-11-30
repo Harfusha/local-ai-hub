@@ -48,6 +48,43 @@ def test_mcp_dispatch_rejects_unknown_arguments_before_http_tool_call(monkeypatc
     assert calls == []
 
 
+def test_opencode_session_metadata_reaches_mcp_tool_context(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from mcp.server.lowlevel.server import request_ctx
+
+    from local_ai_hub import mcp_server
+
+    seen: list[tuple[str | None, str | None]] = []
+
+    async def fake_run(arguments, *, convert_result=False):
+        seen.append((
+            mcp_server._CURRENT_OPENCODE_SESSION_ID.get(),
+            mcp_server._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get(),
+        ))
+        return {"success": True}
+
+    monkeypatch.setattr(
+        mcp_server.mcp._tool_manager,
+        "get_tool",
+        lambda _name: SimpleNamespace(run=fake_run),
+    )
+    token = request_ctx.set(SimpleNamespace(meta={
+        "ai.opencode/sessionID": "ses_123",
+        "ai.opencode/clientInstanceID": "a" * 32,
+    }))
+    try:
+        asyncio.run(
+            mcp_server._compact_mcp_call_tool("local_ai_status", {"detail": "brief"})
+        )
+    finally:
+        request_ctx.reset(token)
+
+    assert seen == [("ses_123", "a" * 32)]
+    assert mcp_server._CURRENT_OPENCODE_SESSION_ID.get() == ""
+    assert mcp_server._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.get() == ""
+
+
 def test_compress_input_error_points_to_canonical_text_without_dispatch(monkeypatch) -> None:
     from local_ai_hub import mcp_server
 

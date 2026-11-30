@@ -452,6 +452,7 @@ _ACTION_SCOPED_FIELDS = {
     },
     "local_ai_coord": {
         "contract": frozenset({"task_create", "task_update"}),
+        "expected_revision": frozenset({"task_checkpoint", "plan_update", "plan_task_edit", "plan_task_delete", "plan_archive", "plan_reconcile_steering"}),
         "scope": frozenset({
             "memory_list", "memory_find", "memory_get", "memory_record", "memory_delete", "memory_promote",
         }),
@@ -920,6 +921,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
         allowed={
             "ask": ("root", "session_id", "question_id", "question", "task_id"),
             "task_budget_increase": ("root", "task_id", "reason", "budget"),
+            "task_resume": (
+                "root", "task_id", "idempotency_key", "expected_binding", "expected_root", "expected_criteria",
+            ),
             "answer": ("root", "question_id", "answer", "task_id"),
             "task_cleanup_worktree": ("root", "task_id"),
             "task_zombie_reap": ("root", "task_id"),
@@ -966,7 +970,10 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "gpu_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "gpu_scheduler_capacity_lease_release": ("lease_id", "owner", "generation", "consent", "audit_reason"),
             "task_create": ("root", "task_id", "contract"),
-            "task_checkpoint": ("root", "task_id", "checkpoint"),
+            "task_checkpoint": (
+                "root", "task_id", "checkpoint", "expected_revision", "idempotency_key",
+                "expected_binding", "expected_root", "expected_criteria",
+            ),
             "task_update": ("root", "task_id", "checkpoint", "contract", "goal", "acceptance_criteria", "criteria"),
             "memory_list": ("root", "scope", "query", "limit", "kind"),
             "memory_find": ("root", "scope", "query", "limit", "kind", "key", "status", "session_id"),
@@ -1115,6 +1122,16 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             )},
             "consent": {"type": "boolean", "default": False},
             "expected_revision": {"type": "string", "minLength": 1},
+            "expected_binding": {"type": "object", "additionalProperties": False,
+                                 "description": "Exact stored goal and session_id from task_get; required for session-bound task mutations.",
+                                 "required": ["goal", "session_id"], "properties": {
+                                     "goal": {"type": "string", "minLength": 1},
+                                     "session_id": {"type": "string", "minLength": 1}}},
+            "expected_root": {"type": "string", "minLength": 1,
+                               "description": "Exact absolute repository root bound to the task, from task_get."},
+            "expected_criteria": {"type": "array", "minItems": 1, "uniqueItems": True,
+                                  "description": "Exact ordered acceptance criteria from the stored task contract.",
+                                  "items": {"type": "string", "minLength": 1}},
             "lifecycle": {"type": "string", "enum": ["draft", "active", "paused", "completed", "cancelled", "archived"]},
             "default_target_ref": {"type": ["string", "null"]},
             "spec_refs": {"type": "array", "items": {"type": "object"}},
@@ -2653,6 +2670,10 @@ def validate_operation_arguments(
             revision = arguments["expected_revision"]
             if not isinstance(revision, str) or not revision or revision != revision.strip():
                 return "expected_revision must be a nonempty content revision string"
+            if action == "task_checkpoint" and (
+                len(revision) != 64 or any(char not in "0123456789abcdef" for char in revision)
+            ):
+                return "expected_revision must be a lowercase 64-character SHA-256 checkpoint digest"
     if tool == "local_ai_coord" and action == "task_sync":
         sync_action = arguments.get("sync_action", "export")
         if not isinstance(sync_action, str) or sync_action not in {"export", "import"}:

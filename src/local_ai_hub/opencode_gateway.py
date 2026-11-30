@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 import uuid
 from datetime import datetime
@@ -97,11 +98,27 @@ def _validate_tools(tools: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in tools]
 
 
-def to_ollama_chat(request: Any, allowed_models: set[str] | frozenset[str]) -> tuple[dict[str, Any], bool]:
+def to_ollama_chat(
+    request: Any,
+    allowed_models: set[str] | frozenset[str],
+    *,
+    auto_model: str | None = None,
+) -> tuple[dict[str, Any], bool]:
     """Validate an OpenAI chat request and translate it to queued Ollama chat."""
-    if not isinstance(request, dict) or set(request) - _REQUEST_KEYS:
+    if not isinstance(request, dict):
         raise ValueError("invalid or unsupported chat request fields")
     model = request.get("model")
+    is_auto = model == "auto"
+    allowed_keys = _REQUEST_KEYS | ({"root"} if is_auto else set())
+    if set(request) - allowed_keys:
+        raise ValueError("invalid or unsupported chat request fields")
+    if is_auto:
+        root = request.get("root")
+        if (not isinstance(root, str) or not root or "\0" in root
+                or len(root.encode("utf-8")) > 4096 or not os.path.isabs(root)):
+            raise ValueError("auto model routing requires an absolute repository root")
+        # The project root is provider-routing metadata and must not reach Ollama.
+        model = auto_model
     if not isinstance(model, str) or model not in allowed_models:
         raise ValueError("model is not an installed, configured local OpenCode model")
     messages = _ollama_messages(_validate_messages(request.get("messages")))

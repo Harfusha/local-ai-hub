@@ -2,7 +2,7 @@
 
 ## Status
 
-Active scope. The user requested maximum Local AI Hub integration with OpenCode and directed continuation of the goal. This document records that scope; it grants no permissions beyond the user's request.
+Active scope. The user requested maximum Local AI Hub integration with OpenCode and directed continuation of the goal. This document records that scope; it grants no permissions beyond the user's request. This specification combines source revisions `cf7ca46096032b5dfeda2281bcd1d86011787c5a` and `61bd8ab471e1300c001ef58a8ae8475ba3839ec7`. Evidence below remains bound to its recorded dates and source conditions; this merge did not refresh runtime state.
 
 ## User intent
 
@@ -34,6 +34,7 @@ Make OpenCode a first-class Local AI Hub client. OpenCode should discover and us
 - Source audit confirms the task-create HTTP route canonicalizes and authorizes `root`, copies it into `repo_root`, then `TaskStore.create` emits `_agent_task_scope` v2. Current source can create the binding expected by the OpenCode plugin; no real OpenCode-to-Hub task creation receipt is recorded.
 - Fake-model probes cover parts of the goal plugin, bridge, installer, and sandbox. The operator-reported profile connection is separate from managed-launcher acceptance. There is no verified managed real-model coding workflow, user-visible Hub tool invocation, cross-process goal recovery, or proven GPU exclusivity.
 
+- Incoming source snapshot `61bd8ab471e1300c001ef58a8ae8475ba3839ec7` records fake-model probes across the goal plugin, bridge, installer, and sandbox, but says the managed launcher is not the live OpenCode path and setup does not activate the provider/plugin. It reports no verified managed real-model workflow, visible live MCP trust, cross-process goal recovery, or GPU exclusivity; retain those as open acceptance items.
 ## Product behavior
 
 - OpenCode connects to the running Hub over its documented MCP transport, using an explicitly configured profile and owned config entries. Setup previews changes, preserves unrelated settings, reports conflicts, and supports exact rollback.

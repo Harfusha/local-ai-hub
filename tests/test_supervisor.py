@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import io
+import json
 import threading
 from types import SimpleNamespace
 
 from local_ai_hub.supervisor import Supervisor
+import local_ai_hub.supervisor as supervisor_module
 
 
 def test_managed_llama_worker_is_single_owned_and_stops_cooperatively():
@@ -136,3 +139,39 @@ def test_managed_llama_delayed_worker_releases_owned_process_after_shutdown():
     release.set()
     original_join(timeout=2)
     assert calls == ["stop"]
+
+
+def test_supervisor_exposes_sanitized_state_migration_failure(tmp_path, monkeypatch):
+    instance = Supervisor.__new__(Supervisor)
+    instance.state_dir = tmp_path
+    instance.status_path = tmp_path / "supervisor.status.json"
+    instance.owner_path = tmp_path / "supervisor.owner.json"
+    instance.pid_path = tmp_path / "supervisor.pid"
+    instance.hub_pid_path = tmp_path / "hub.pid"
+    instance.hub_owner_path = tmp_path / "hub.owner.json"
+    instance._log_lock = threading.Lock()
+    instance.child = None
+    instance.child_owner = None
+    instance.started_at = 1.0
+    instance.restarts = 3
+    instance.hub_ready = lambda: False
+    instance._read_owner = lambda _path: None
+    instance._remove_stale_owner = lambda *_args: None
+    monkeypatch.setattr(supervisor_module, "process_owner_record", lambda *_args: None)
+
+    instance._drain_hub_stderr(
+        io.BytesIO(
+            b"RuntimeError: State version mismatch (found=11, target=13, "
+            b"unexpected=['C:\\\\private\\\\task.json'])\n"
+        ),
+        123,
+    )
+    instance.write_status("degraded", "hub failed health check")
+
+    status = json.loads(instance.status_path.read_text(encoding="utf-8"))
+    assert status["startup_diagnostic"] == {
+        "code": "state_version_mismatch",
+        "found": 11,
+        "target": 13,
+    }
+    assert "private" not in json.dumps(status).lower()

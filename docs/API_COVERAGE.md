@@ -1,12 +1,13 @@
 # API surface coverage
 
 Deterministic source inventory. Status describes static evidence, not runtime health or asserted behavior. Full contracts, fixtures, provenance, and coverage details live in `API_COVERAGE.json`.
-Manually reconciled static snapshots (not regenerated): `task_pr10_completion` at `607f7403a7f0df933952caf67674884e5ac69d11`, `gci-commit-orchestration-2026-11-27` at `566d697cb89eca6a4a2db75de31001232ec92352`, `task_desktop_ci_legacy` at `33196c93f7412c4369812ef9176ed7f558659730`, and `task_ff7542021ce7` at `2ba9fd4f0ee27929bcba8ba52cbf720b3f86b4a2`. Rows and operation IDs preserve their source snapshot status; IDs are not reconciled across snapshots and may repeat for different rows. This union is not a current runtime or API-availability receipt.
+Manually reconciled static snapshots (not regenerated): `task_pr10_completion` at `607f7403a7f0df933952caf67674884e5ac69d11`, `gci-commit-orchestration-2026-11-27` at `566d697cb89eca6a4a2db75de31001232ec92352`, `task_desktop_ci_legacy` at `33196c93f7412c4369812ef9176ed7f558659730`, `task_ff7542021ce7` at `2ba9fd4f0ee27929bcba8ba52cbf720b3f86b4a2`, and `task_opencode_max_integration` at `61bd8ab471e1300c001ef58a8ae8475ba3839ec7`. Rows and operation IDs preserve their source snapshot status; IDs are not reconciled across snapshots and may repeat for different rows. This union is not a current runtime or API-availability receipt.
 
 Reproduce the individual inventories with their original task IDs:
 - `python tools/surface_inventory.py --check --task-id task_pr10_completion`
 - `python tools/surface_inventory.py --check --task-id gci-commit-orchestration-2026-11-27`
 - `python tools/surface_inventory.py --check --task-id task_desktop_ci_legacy`
+- `python tools/surface_inventory.py --check --task-id task_opencode_max_integration`
 - `python tools/surface_inventory.py --check --task-id task_ff7542021ce7`
 
 | Surface | Name | Evidence status | Owner | Operation ID |
@@ -52,6 +53,7 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP GET | /api/git/diff | confirmed | src/local_ai_hub/http_api_get.py | op-17c7e91d83eb |
 | HTTP GET | /api/git/history_search | confirmed | src/local_ai_hub/http_api_get.py | op-7a1ad536c026 |
 | HTTP GET | /api/git/status | confirmed | src/local_ai_hub/http_api_get.py | op-24f2d752c5cc |
+| HTTP GET | /api/git/synthesize_commit | confirmed | src/local_ai_hub/http_api_get.py | op-dd694a634a57 |
 | HTTP GET | /api/hardware/gpu | confirmed | src/local_ai_hub/http_api_get.py | op-de165174a0b1 |
 | HTTP GET | /api/hardware/system | confirmed | src/local_ai_hub/http_api_get.py | op-78ed3cf2876b |
 | HTTP GET | /api/leases | confirmed | src/local_ai_hub/http_api_get.py | op-0d024b687389 |
@@ -95,6 +97,7 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP GET | /ready | confirmed | src/local_ai_hub/http_api_get.py | op-a5f57d02a8dd |
 | HTTP OPTIONS | /api/browser/ | conditional | tools/surface_inventory.py | op-e354e9379c82 |
 | HTTP OPTIONS | /api/task/vision | conditional | tools/surface_inventory.py | op-6470cd237910 |
+| HTTP OPTIONS | /api/vision/review | conditional | tools/surface_inventory.py | op-498bfb3d062d |
 | HTTP POST | /api/admin/mode | confirmed | src/local_ai_hub/http_route_registry.py | op-8bf1bb5e54e6 |
 | HTTP POST | /api/agent-state/ | confirmed | src/local_ai_hub/http_routes_post.py | op-ce9f5c2d1c47 |
 | HTTP POST | /api/agent-state/blackboard | confirmed | src/local_ai_hub/http_route_registry.py | op-cba9a800cd60 |
@@ -111,6 +114,7 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP POST | /api/agent-state/verification | confirmed | src/local_ai_hub/http_route_registry.py | op-c1d17599d3d9 |
 | HTTP POST | /api/artifact/get | confirmed | src/local_ai_hub/http_route_registry.py | op-4208c4f95ada |
 | HTTP POST | /api/artifact/list | confirmed | src/local_ai_hub/http_route_registry.py | op-5f24013f1564 |
+| HTTP POST | /api/ast_rename | confirmed | src/local_ai_hub/http_routes_post.py | op-5e1bd42312ad |
 | HTTP POST | /api/async-jobs | confirmed | src/local_ai_hub/http_route_registry.py | op-9c908d8a47ec |
 | HTTP POST | /api/audit_dependencies | confirmed | src/local_ai_hub/http_route_registry.py | op-b52980d206d4 |
 | HTTP POST | /api/benchmark | confirmed | src/local_ai_hub/http_route_registry.py | op-d2c3b35b0f60 |
@@ -141,12 +145,14 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP POST | /api/code/implementations | confirmed | src/local_ai_hub/http_route_registry.py | op-899e8619ee36 |
 | HTTP POST | /api/code/symbol | confirmed | src/local_ai_hub/http_route_registry.py | op-ebdc3e262b0d |
 | HTTP POST | /api/code/symbols_overview | confirmed | src/local_ai_hub/http_route_registry.py | op-5baa502b7efb |
+| HTTP POST | /api/code_invariants | confirmed | src/local_ai_hub/http_routes_post.py | op-1fcdb085e7a7 |
 | HTTP POST | /api/complete | confirmed | src/local_ai_hub/http_route_registry.py | op-236704d6d750 |
 | HTTP POST | /api/compress | confirmed | src/local_ai_hub/http_route_registry.py | op-26dfb66d8890 |
 | HTTP POST | /api/config/update | confirmed | src/local_ai_hub/http_route_registry.py | op-ff52947bcad7 |
 | HTTP POST | /api/context/pack | conditional | tools/surface_inventory.py | op-bc749f02b288 |
 | HTTP POST | /api/conversations/continue | confirmed | src/local_ai_hub/http_route_registry.py | op-39cb63957f93 |
 | HTTP POST | /api/coord/plan_ | confirmed | src/local_ai_hub/http_routes_post.py | op-0be3b71c9a73 |
+| HTTP POST | /api/coord/plan_adopt_legacy_board | confirmed | src/local_ai_hub/http_route_registry.py | op-45c9226f9570 |
 | HTTP POST | /api/coord/plan_archive | confirmed | src/local_ai_hub/http_route_registry.py | op-bb950955847d |
 | HTTP POST | /api/coord/plan_bind_task | confirmed | src/local_ai_hub/http_route_registry.py | op-592b47089a48 |
 | HTTP POST | /api/coord/plan_board_view | confirmed | src/local_ai_hub/http_route_registry.py | op-cc4751eaaedc |
@@ -175,6 +181,7 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP POST | /api/cross_project_graph | confirmed | src/local_ai_hub/http_route_registry.py | op-a61cf80dee38 |
 | HTTP POST | /api/cross_project_impact | confirmed | src/local_ai_hub/http_route_registry.py | op-d9106a2518d1 |
 | HTTP POST | /api/cross_project_symbols | confirmed | src/local_ai_hub/http_route_registry.py | op-c7dc72b3b4cb |
+| HTTP POST | /api/cross_repo_contract | confirmed | src/local_ai_hub/http_routes_post.py | op-740fe3ca36c6 |
 | HTTP POST | /api/db/query | confirmed | src/local_ai_hub/http_route_registry.py | op-6de9fa7594c4 |
 | HTTP POST | /api/debug-traces/purge | confirmed | src/local_ai_hub/http_route_registry.py | op-53316f7e53ab |
 | HTTP POST | /api/delegate | confirmed | src/local_ai_hub/http_route_registry.py | op-d5d8bbdc9bea |
@@ -191,6 +198,7 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP POST | /api/git/diff | confirmed | src/local_ai_hub/http_route_registry.py | op-3631e7d6a1f4 |
 | HTTP POST | /api/git/history_search | confirmed | src/local_ai_hub/http_route_registry.py | op-f94556281c61 |
 | HTTP POST | /api/git/status | confirmed | src/local_ai_hub/http_route_registry.py | op-32774709009e |
+| HTTP POST | /api/git/synthesize_commit | confirmed | src/local_ai_hub/http_route_registry.py | op-99533a46fb0e |
 | HTTP POST | /api/gpu-reservation | confirmed | src/local_ai_hub/http_route_registry.py | op-ccefa6cfe07a |
 | HTTP POST | /api/laya/decision | confirmed | src/local_ai_hub/http_route_registry.py | op-97c1f90bf95a |
 | HTTP POST | /api/leases/claim_batch | confirmed | src/local_ai_hub/http_route_registry.py | op-cf5ba5179dc2 |
@@ -222,6 +230,7 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP POST | /api/repo/ | confirmed | src/local_ai_hub/http_routes_post.py | op-2c2f653e5c18 |
 | HTTP POST | /api/repo/affected_tests | confirmed | src/local_ai_hub/http_route_registry.py | op-4d9d7656cce3 |
 | HTTP POST | /api/repo/api_spec | confirmed | src/local_ai_hub/http_route_registry.py | op-25f1bcf44587 |
+| HTTP POST | /api/repo/batch_replace | confirmed | src/local_ai_hub/http_routes_post.py | op-751f0b413fb2 |
 | HTTP POST | /api/repo/briefing | confirmed | src/local_ai_hub/http_route_registry.py | op-2901610d221a |
 | HTTP POST | /api/repo/call_graph | confirmed | src/local_ai_hub/http_route_registry.py | op-f1646b64e9ab |
 | HTTP POST | /api/repo/call_graph_diff | confirmed | src/local_ai_hub/http_route_registry.py | op-90212203ef29 |
@@ -290,6 +299,9 @@ Reproduce the individual inventories with their original task IDs:
 | HTTP POST | /api/telemetry/timeline | confirmed | src/local_ai_hub/http_route_registry.py | op-e7c38a4c7425 |
 | HTTP POST | /api/telemetry/tool-accounting | confirmed | src/local_ai_hub/http_route_registry.py | op-04438ec90d60 |
 | HTTP POST | /api/test_matrix | confirmed | src/local_ai_hub/http_route_registry.py | op-1321702d7984 |
+| HTTP POST | /api/updates | confirmed | src/local_ai_hub/http_route_registry.py | op-f05f0b3792b9 |
+| HTTP POST | /api/vision | confirmed | src/local_ai_hub/http_route_registry.py | op-8a27267bb6c5 |
+| HTTP POST | /api/vision/review | confirmed | src/local_ai_hub/http_route_registry.py | op-e81bbd33a8df |
 | HTTP POST | /api/work-orders | confirmed | src/local_ai_hub/http_route_registry.py | op-44a15019a847 |
 | MCP action local_ai_artifact | get | confirmed | src/local_ai_hub/generator.py | op-9d00ab4f0eec |
 | MCP action local_ai_artifact | list | confirmed | src/local_ai_hub/generator.py | op-901c14322762 |
@@ -321,9 +333,10 @@ Reproduce the individual inventories with their original task IDs:
 | MCP action local_ai_coord | memory_promote | confirmed | src/local_ai_hub/generator.py | op-b0904bf92e19 |
 | MCP action local_ai_coord | memory_record | confirmed | src/local_ai_hub/generator.py | op-90b617e52e5c |
 | MCP action local_ai_coord | negative_knowledge_find | confirmed | src/local_ai_hub/generator.py | op-d40ecfa5c1c9 |
-| MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
 | MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-565b1684340b |
+| MCP action local_ai_coord | negative_knowledge_preview | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
 | MCP action local_ai_coord | negative_knowledge_record | confirmed | src/local_ai_hub/generator.py | op-e7f297ebbc4d |
+| MCP action local_ai_coord | plan_adopt_legacy_board | confirmed | src/local_ai_hub/generator.py | op-14bb9ab09b15 |
 | MCP action local_ai_coord | plan_archive | confirmed | src/local_ai_hub/generator.py | op-cab729821b3e |
 | MCP action local_ai_coord | plan_bind_task | confirmed | src/local_ai_hub/generator.py | op-f722d32ece3d |
 | MCP action local_ai_coord | plan_board_view | confirmed | src/local_ai_hub/generator.py | op-89489a592e6d |
@@ -456,6 +469,7 @@ Reproduce the individual inventories with their original task IDs:
 | MCP action local_ai_repo | source | confirmed | src/local_ai_hub/generator.py | op-6e23a8795056 |
 | MCP action local_ai_repo | split_changes | confirmed | src/local_ai_hub/generator.py | op-929bf5e6106e |
 | MCP action local_ai_repo | structural_search | confirmed | src/local_ai_hub/generator.py | op-f98d38248780 |
+| MCP action local_ai_repo | synthesize_commit | confirmed | src/local_ai_hub/generator.py | op-24b5da3a8c9d |
 | MCP action local_ai_repo | synthesize_rules | confirmed | src/local_ai_hub/generator.py | op-adf35c87317d |
 | MCP action local_ai_repo | test_matrix | confirmed | src/local_ai_hub/generator.py | op-57f5c5d88d5a |
 | MCP action local_ai_repo | topology | confirmed | src/local_ai_hub/generator.py | op-fda3cc91631a |
@@ -522,155 +536,157 @@ Reproduce the individual inventories with their original task IDs:
 | MCP action schema gap local_ai_task | vision | confirmed | src/local_ai_hub/mcp_server.py | op-c9f3461fa162 |
 | MCP action schema gap local_ai_work | submit | confirmed | src/local_ai_hub/mcp_server.py | op-3ad3e3e98395 |
 | MCP detail local_ai_status | brief | confirmed | src/local_ai_hub/generator.py | op-54d83bfd1ae2 |
-| HubClient method | __init__ | confirmed | src/local_ai_hub/client.py | op-d7a30147c276 |
-| HubClient method | _drop_connection | confirmed | src/local_ai_hub/client.py | op-cf96fd285a5f |
-| HubClient method | close | confirmed | src/local_ai_hub/client.py | op-13bba1f972b1 |
 | HubClient method | __del__ | confirmed | src/local_ai_hub/client.py | op-708b6216a4ca |
-| HubClient method | _connection | confirmed | src/local_ai_hub/client.py | op-e14d61119f6c |
-| HubClient method | _pooled_open | confirmed | src/local_ai_hub/client.py | op-aadf9af3f822 |
-| HubClient method | _open | confirmed | src/local_ai_hub/client.py | op-d8ab74fd5f6e |
-| HubClient method | _error_response | confirmed | src/local_ai_hub/client.py | op-45a523cd3e5a |
-| HubClient method | _invalid_json_response | confirmed | src/local_ai_hub/client.py | op-fc288fc50665 |
-| HubClient method | _uncertain_response | confirmed | src/local_ai_hub/client.py | op-776dd082b833 |
+| HubClient method | __init__ | confirmed | src/local_ai_hub/client.py | op-d7a30147c276 |
 | HubClient method | _cancelled_response | confirmed | src/local_ai_hub/client.py | op-f06ccfaa0720 |
-| HubClient method | _transport_failure_response | confirmed | src/local_ai_hub/client.py | op-e7c924a89c61 |
-| HubClient method | _singleflight | confirmed | src/local_ai_hub/client.py | op-1c3a9bebb29a |
-| HubClient method | _online | confirmed | src/local_ai_hub/client.py | op-8b5285dff009 |
-| HubClient method | ensure_server | confirmed | src/local_ai_hub/client.py | op-33fa0bd0ca41 |
-| HubClient method | _terminal_preflight | confirmed | src/local_ai_hub/client.py | op-fcd240ef7344 |
-| HubClient method | _valid_request_id | confirmed | src/local_ai_hub/client.py | op-f3d1a0985411 |
+| HubClient method | _connection | confirmed | src/local_ai_hub/client.py | op-e14d61119f6c |
+| HubClient method | _drop_connection | confirmed | src/local_ai_hub/client.py | op-cf96fd285a5f |
+| HubClient method | _error_response | confirmed | src/local_ai_hub/client.py | op-45a523cd3e5a |
 | HubClient method | _identity_preflight | confirmed | src/local_ai_hub/client.py | op-b84ea840caeb |
-| HubClient method | _request_scope | confirmed | src/local_ai_hub/client.py | op-5d866ead2dca |
-| HubClient method | request | confirmed | src/local_ai_hub/client.py | op-571562cfd628 |
-| HubClient method | get | confirmed | src/local_ai_hub/client.py | op-a78443a5a2f8 |
+| HubClient method | _invalid_json_response | confirmed | src/local_ai_hub/client.py | op-fc288fc50665 |
+| HubClient method | _online | confirmed | src/local_ai_hub/client.py | op-8b5285dff009 |
+| HubClient method | _open | confirmed | src/local_ai_hub/client.py | op-d8ab74fd5f6e |
+| HubClient method | _pooled_open | confirmed | src/local_ai_hub/client.py | op-aadf9af3f822 |
 | HubClient method | _post_replay_safe | confirmed | src/local_ai_hub/client.py | op-9730f1f02cc6 |
-| HubClient method | post | confirmed | src/local_ai_hub/client.py | op-099bd97a5501 |
-| HubClient method | status | confirmed | src/local_ai_hub/client.py | op-68f75a1ddc61 |
-| HubClient method | callers | confirmed | src/local_ai_hub/client.py | op-2b384e8007ab |
-| HubClient method | context_pack | confirmed | src/local_ai_hub/client.py | op-aaed12ba09d3 |
-| HubClient method | coord | confirmed | src/local_ai_hub/client.py | op-0306eebe19d1 |
-| HubClient method | plan_init | confirmed | src/local_ai_hub/client.py | op-c135bb6ce807 |
-| HubClient method | list_plans | confirmed | src/local_ai_hub/client.py | op-97f89e302338 |
-| HubClient method | get_plan | confirmed | src/local_ai_hub/client.py | op-99ed4f9715d3 |
-| HubClient method | create_plan | confirmed | src/local_ai_hub/client.py | op-31f5fbac98f9 |
-| HubClient method | update_plan | confirmed | src/local_ai_hub/client.py | op-3ee2df93dba7 |
-| HubClient method | edit_plan_task | confirmed | src/local_ai_hub/client.py | op-f6a37846f091 |
-| HubClient method | delete_plan_task | confirmed | src/local_ai_hub/client.py | op-51948ffd4c00 |
-| HubClient method | validate_plan | confirmed | src/local_ai_hub/client.py | op-c97b42877aa6 |
-| HubClient method | archive_plan | confirmed | src/local_ai_hub/client.py | op-6d04ed7d5f3e |
-| HubClient method | get_plan_board_view | confirmed | src/local_ai_hub/client.py | op-800a3ce9f149 |
-| HubClient method | bind_plan_task | confirmed | src/local_ai_hub/client.py | op-9b3b7aa206a0 |
-| HubClient method | reconcile_plan_steering | confirmed | src/local_ai_hub/client.py | op-92f52f234946 |
-| HubClient method | context_compile | confirmed | src/local_ai_hub/client.py | op-8d57b4edf360 |
-| HubClient method | get_evidence | confirmed | src/local_ai_hub/client.py | op-0acbe06866f5 |
-| HubClient method | verify_receipt | confirmed | src/local_ai_hub/client.py | op-25d7b33175c7 |
-| HubClient method | verify_completion | confirmed | src/local_ai_hub/client.py | op-73ded19fa2e9 |
-| HubClient method | create_task | confirmed | src/local_ai_hub/client.py | op-31bd7c83f4c5 |
-| HubClient method | get_task | confirmed | src/local_ai_hub/client.py | op-ab82ba2b4469 |
-| HubClient method | list_tasks | confirmed | src/local_ai_hub/client.py | op-3cb8642b9083 |
-| HubClient method | complete_task | confirmed | src/local_ai_hub/client.py | op-27fa6f2e74c0 |
-| HubClient method | fail_task | confirmed | src/local_ai_hub/client.py | op-a9db1194c806 |
-| HubClient method | checkpoint_task | confirmed | src/local_ai_hub/client.py | op-6119acf8e2e3 |
-| HubClient method | record_memory | confirmed | src/local_ai_hub/client.py | op-74e8e816778c |
-| HubClient method | find_memory | confirmed | src/local_ai_hub/client.py | op-1b13a208dc34 |
-| HubClient method | submit_async_job | confirmed | src/local_ai_hub/client.py | op-49d2a0be15a0 |
-| HubClient method | async_job_status | confirmed | src/local_ai_hub/client.py | op-8b61e0cace53 |
-| HubClient method | wait_async_job | confirmed | src/local_ai_hub/client.py | op-0496d7607562 |
-| HubClient method | async_job_result | confirmed | src/local_ai_hub/client.py | op-5b6e1e75ca0b |
-| HubClient method | cancel_async_job | confirmed | src/local_ai_hub/client.py | op-1be3de23c177 |
-| HubClient method | continue_conversation | confirmed | src/local_ai_hub/client.py | op-e6bf1eba39a1 |
-| HubClient method | cancel_job | confirmed | src/local_ai_hub/client.py | op-b4bd725b069c |
-| HubClient method | doctor | confirmed | src/local_ai_hub/client.py | op-226933155244 |
-| HubClient method | logs | confirmed | src/local_ai_hub/client.py | op-519d521fd990 |
-| HubClient method | events | confirmed | src/local_ai_hub/client.py | op-fa5298f48b76 |
-| HubClient method | stream_events | confirmed | src/local_ai_hub/client.py | op-d78ac208df77 |
-| HubClient method | circular_dependencies | confirmed | src/local_ai_hub/client.py | op-289db5bf44ce |
-| HubClient method | generate_types | confirmed | src/local_ai_hub/client.py | op-9de0a5065f46 |
-| HubClient method | complexity | confirmed | src/local_ai_hub/client.py | op-9af2fb57be23 |
+| HubClient method | _request_scope | confirmed | src/local_ai_hub/client.py | op-5d866ead2dca |
+| HubClient method | _singleflight | confirmed | src/local_ai_hub/client.py | op-1c3a9bebb29a |
+| HubClient method | _terminal_preflight | confirmed | src/local_ai_hub/client.py | op-fcd240ef7344 |
+| HubClient method | _transport_failure_response | confirmed | src/local_ai_hub/client.py | op-e7c924a89c61 |
+| HubClient method | _uncertain_response | confirmed | src/local_ai_hub/client.py | op-776dd082b833 |
+| HubClient method | _valid_request_id | confirmed | src/local_ai_hub/client.py | op-f3d1a0985411 |
+| HubClient method | adopt_legacy_board | confirmed | src/local_ai_hub/client.py | op-5571ff121b64 |
 | HubClient method | api_spec | confirmed | src/local_ai_hub/client.py | op-9c46914bd0c6 |
+| HubClient method | archive_plan | confirmed | src/local_ai_hub/client.py | op-6d04ed7d5f3e |
+| HubClient method | async_job_result | confirmed | src/local_ai_hub/client.py | op-5b6e1e75ca0b |
+| HubClient method | async_job_status | confirmed | src/local_ai_hub/client.py | op-8b61e0cace53 |
+| HubClient method | bind_plan_task | confirmed | src/local_ai_hub/client.py | op-9b3b7aa206a0 |
+| HubClient method | callers | confirmed | src/local_ai_hub/client.py | op-2b384e8007ab |
+| HubClient method | cancel_async_job | confirmed | src/local_ai_hub/client.py | op-1be3de23c177 |
+| HubClient method | cancel_job | confirmed | src/local_ai_hub/client.py | op-b4bd725b069c |
+| HubClient method | checkpoint_task | confirmed | src/local_ai_hub/client.py | op-6119acf8e2e3 |
+| HubClient method | circular_dependencies | confirmed | src/local_ai_hub/client.py | op-289db5bf44ce |
+| HubClient method | close | confirmed | src/local_ai_hub/client.py | op-13bba1f972b1 |
+| HubClient method | complete_task | confirmed | src/local_ai_hub/client.py | op-27fa6f2e74c0 |
+| HubClient method | complexity | confirmed | src/local_ai_hub/client.py | op-9af2fb57be23 |
+| HubClient method | context_compile | confirmed | src/local_ai_hub/client.py | op-8d57b4edf360 |
+| HubClient method | context_pack | confirmed | src/local_ai_hub/client.py | op-aaed12ba09d3 |
+| HubClient method | continue_conversation | confirmed | src/local_ai_hub/client.py | op-e6bf1eba39a1 |
+| HubClient method | coord | confirmed | src/local_ai_hub/client.py | op-0306eebe19d1 |
+| HubClient method | create_plan | confirmed | src/local_ai_hub/client.py | op-31f5fbac98f9 |
+| HubClient method | create_task | confirmed | src/local_ai_hub/client.py | op-31bd7c83f4c5 |
+| HubClient method | cross_repo_contract | confirmed | src/local_ai_hub/client.py | op-5cb9f371aa16 |
+| HubClient method | curate_training_dataset | confirmed | src/local_ai_hub/client.py | op-a086395ba65f |
+| HubClient method | delete_plan_task | confirmed | src/local_ai_hub/client.py | op-51948ffd4c00 |
 | HubClient method | dependency_slice | confirmed | src/local_ai_hub/client.py | op-4a64733ffc4d |
-| HubClient method | migration_drift | confirmed | src/local_ai_hub/client.py | op-6dc182736029 |
-| HubClient method | package_audit | confirmed | src/local_ai_hub/client.py | op-cbbd3f3ce4a6 |
+| HubClient method | doctor | confirmed | src/local_ai_hub/client.py | op-226933155244 |
+| HubClient method | edit_plan_task | confirmed | src/local_ai_hub/client.py | op-f6a37846f091 |
+| HubClient method | ensure_server | confirmed | src/local_ai_hub/client.py | op-33fa0bd0ca41 |
 | HubClient method | eval_drift | confirmed | src/local_ai_hub/client.py | op-cb7e356ddb67 |
+| HubClient method | events | confirmed | src/local_ai_hub/client.py | op-fa5298f48b76 |
+| HubClient method | fail_task | confirmed | src/local_ai_hub/client.py | op-a9db1194c806 |
+| HubClient method | find_memory | confirmed | src/local_ai_hub/client.py | op-1b13a208dc34 |
+| HubClient method | generate_tests_for_diff | confirmed | src/local_ai_hub/client.py | op-c92a5f8ccb31 |
+| HubClient method | generate_types | confirmed | src/local_ai_hub/client.py | op-9de0a5065f46 |
+| HubClient method | get | confirmed | src/local_ai_hub/client.py | op-a78443a5a2f8 |
+| HubClient method | get_evidence | confirmed | src/local_ai_hub/client.py | op-0acbe06866f5 |
+| HubClient method | get_plan | confirmed | src/local_ai_hub/client.py | op-99ed4f9715d3 |
+| HubClient method | get_plan_board_view | confirmed | src/local_ai_hub/client.py | op-800a3ce9f149 |
+| HubClient method | get_task | confirmed | src/local_ai_hub/client.py | op-ab82ba2b4469 |
 | HubClient method | git_diff | confirmed | src/local_ai_hub/client.py | op-1d6e9c1ddf9f |
 | HubClient method | git_history_search | confirmed | src/local_ai_hub/client.py | op-da9b7de7f941 |
 | HubClient method | hotspots | confirmed | src/local_ai_hub/client.py | op-c1f4cd296365 |
-| HubClient method | generate_tests_for_diff | confirmed | src/local_ai_hub/client.py | op-c92a5f8ccb31 |
-| HubClient method | cross_repo_contract | confirmed | src/local_ai_hub/client.py | op-5cb9f371aa16 |
 | HubClient method | ingest_diagram | confirmed | src/local_ai_hub/client.py | op-b7e195085083 |
-| HubClient method | curate_training_dataset | confirmed | src/local_ai_hub/client.py | op-a086395ba65f |
-| HubClient target | GET /ready | confirmed | src/local_ai_hub/client.py | op-13bc5694d041 |
-| HubClient target | GET /api/live/status?light=1&scope={scope}&detail={detail} | conditional | src/local_ai_hub/client.py | op-67de90c8470e |
+| HubClient method | list_plans | confirmed | src/local_ai_hub/client.py | op-97f89e302338 |
+| HubClient method | list_tasks | confirmed | src/local_ai_hub/client.py | op-3cb8642b9083 |
+| HubClient method | logs | confirmed | src/local_ai_hub/client.py | op-519d521fd990 |
+| HubClient method | migration_drift | confirmed | src/local_ai_hub/client.py | op-6dc182736029 |
+| HubClient method | package_audit | confirmed | src/local_ai_hub/client.py | op-cbbd3f3ce4a6 |
+| HubClient method | plan_init | confirmed | src/local_ai_hub/client.py | op-c135bb6ce807 |
+| HubClient method | post | confirmed | src/local_ai_hub/client.py | op-099bd97a5501 |
+| HubClient method | reconcile_plan_steering | confirmed | src/local_ai_hub/client.py | op-92f52f234946 |
+| HubClient method | record_memory | confirmed | src/local_ai_hub/client.py | op-74e8e816778c |
+| HubClient method | request | confirmed | src/local_ai_hub/client.py | op-571562cfd628 |
+| HubClient method | status | confirmed | src/local_ai_hub/client.py | op-68f75a1ddc61 |
+| HubClient method | stream_events | confirmed | src/local_ai_hub/client.py | op-d78ac208df77 |
+| HubClient method | submit_async_job | confirmed | src/local_ai_hub/client.py | op-49d2a0be15a0 |
+| HubClient method | update_plan | confirmed | src/local_ai_hub/client.py | op-3ee2df93dba7 |
+| HubClient method | validate_plan | confirmed | src/local_ai_hub/client.py | op-c97b42877aa6 |
+| HubClient method | verify_completion | confirmed | src/local_ai_hub/client.py | op-73ded19fa2e9 |
+| HubClient method | verify_receipt | confirmed | src/local_ai_hub/client.py | op-25d7b33175c7 |
+| HubClient method | wait_async_job | confirmed | src/local_ai_hub/client.py | op-0496d7607562 |
+| HubClient target | GET /api/agent-state/events/stream | confirmed | src/local_ai_hub/client.py | op-e1e3c4489406 |
+| HubClient target | GET /api/agent-state/events{qs} | conditional | src/local_ai_hub/client.py | op-3f8b4cc8f30a |
 | HubClient target | GET /api/debug-traces?{query} | conditional | src/local_ai_hub/client.py | op-59aad9d4989c |
-| HubClient target | GET /api/status?detail=agent_state | conditional | src/local_ai_hub/client.py | op-1dbda45ed929 |
-| HubClient target | POST /api/repo/callers | confirmed | src/local_ai_hub/client.py | op-c8881ebaac6f |
-| HubClient target | POST /api/context/pack | confirmed | src/local_ai_hub/client.py | op-957800987d8a |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-8ff639ee98fd |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-05519cb0bda2 |
-| HubClient target | POST /api/agent-state/memory | confirmed | src/local_ai_hub/client.py | op-ceb3bd26dc5d |
-| HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-9d2e8c7c5fff |
-| HubClient target | POST /api/agent-state/context | confirmed | src/local_ai_hub/client.py | op-645668559c9d |
-| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-8739b57533bb |
-| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-12dc510c404b |
-| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-f6c028a3851b |
-| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-466dbe2eb62a |
-| HubClient target | POST /api/laya/decision | confirmed | src/local_ai_hub/client.py | op-8652b51fe3f3 |
-| HubClient target | POST /api/repo/knowledge/manage | confirmed | src/local_ai_hub/client.py | op-1542d2ae8781 |
-| HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-50bb1678de07 |
-| HubClient target | POST /api/leases/claim_batch | confirmed | src/local_ai_hub/client.py | op-c5b2e5d89db3 |
-| HubClient target | POST /api/agent-state/blackboard | confirmed | src/local_ai_hub/client.py | op-25a64fbfedfd |
-| HubClient target | POST /api/leases/release | confirmed | src/local_ai_hub/client.py | op-1967f10cce9e |
-| HubClient target | POST /api/leases/renew | confirmed | src/local_ai_hub/client.py | op-d6d747088517 |
+| HubClient target | GET /api/doctor | confirmed | src/local_ai_hub/client.py | op-47795aa5e7a2 |
 | HubClient target | GET /api/leases?root={value} | conditional | src/local_ai_hub/client.py | op-f18de06ef38b |
-| HubClient target | POST /api/coord/worktree_lease | confirmed | src/local_ai_hub/client.py | op-540f5d4c5fe7 |
-| HubClient target | POST /api/coord/worktree_release | confirmed | src/local_ai_hub/client.py | op-388e499ae7a3 |
-| HubClient target | POST /api/coord/pubsub_publish | confirmed | src/local_ai_hub/client.py | op-91d988792943 |
+| HubClient target | GET /api/live/status?light=1&scope={scope}&detail={detail} | conditional | src/local_ai_hub/client.py | op-67de90c8470e |
+| HubClient target | GET /api/logs/tail?lines={value} | conditional | src/local_ai_hub/client.py | op-01d0a231e719 |
+| HubClient target | GET /api/status?detail=agent_state | conditional | src/local_ai_hub/client.py | op-1dbda45ed929 |
+| HubClient target | GET /ready | confirmed | src/local_ai_hub/client.py | op-13bc5694d041 |
+| HubClient target | POST /api/agent-state/blackboard | confirmed | src/local_ai_hub/client.py | op-25a64fbfedfd |
+| HubClient target | POST /api/agent-state/context | confirmed | src/local_ai_hub/client.py | op-645668559c9d |
+| HubClient target | POST /api/agent-state/context | confirmed | src/local_ai_hub/client.py | op-78996094a2da |
+| HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-50bb1678de07 |
+| HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-90d40a71354f |
+| HubClient target | POST /api/agent-state/incidents | confirmed | src/local_ai_hub/client.py | op-9d2e8c7c5fff |
+| HubClient target | POST /api/agent-state/memory | confirmed | src/local_ai_hub/client.py | op-528ca37ad47e |
+| HubClient target | POST /api/agent-state/memory | confirmed | src/local_ai_hub/client.py | op-ceb3bd26dc5d |
+| HubClient target | POST /api/agent-state/memory | confirmed | src/local_ai_hub/client.py | op-e06ddad73a22 |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-05519cb0bda2 |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-6794262665b6 |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-6aa5d6379c1f |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-8ff639ee98fd |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-a530dc687c5a |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-bcefa565c564 |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-c7342144ec03 |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-cf402e4240a2 |
+| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-f7c0921b879e |
+| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-12dc510c404b |
+| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-466dbe2eb62a |
+| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-601c61cd374a |
+| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-8739b57533bb |
+| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-e609cf679405 |
+| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-f6c028a3851b |
+| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-50434dcfa2b0 |
+| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-626b8fe1c577 |
+| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-6349831d854c |
+| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-7f1ac0af7e2c |
+| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-988236325acc |
+| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-c4ec66225316 |
+| HubClient target | POST /api/context/pack | confirmed | src/local_ai_hub/client.py | op-957800987d8a |
+| HubClient target | POST /api/conversations/continue | confirmed | src/local_ai_hub/client.py | op-6e2ee115c74e |
 | HubClient target | POST /api/coord/pubsub_poll | confirmed | src/local_ai_hub/client.py | op-db3ce93f08f4 |
-| HubClient target | POST /api/coord/simulate_merge | confirmed | src/local_ai_hub/client.py | op-5b8700840a7b |
-| HubClient target | POST /api/coord/wait_for_event | confirmed | src/local_ai_hub/client.py | op-a0ca79095c37 |
+| HubClient target | POST /api/coord/pubsub_publish | confirmed | src/local_ai_hub/client.py | op-91d988792943 |
 | HubClient target | POST /api/coord/semaphore_acquire | confirmed | src/local_ai_hub/client.py | op-843daa1557a1 |
 | HubClient target | POST /api/coord/semaphore_release | confirmed | src/local_ai_hub/client.py | op-0af491f3e4aa |
 | HubClient target | POST /api/coord/semaphore_status | confirmed | src/local_ai_hub/client.py | op-3a9ab21b4823 |
 | HubClient target | POST /api/coord/session_briefing | confirmed | src/local_ai_hub/client.py | op-9d43851f7ed3 |
+| HubClient target | POST /api/coord/simulate_merge | confirmed | src/local_ai_hub/client.py | op-5b8700840a7b |
+| HubClient target | POST /api/coord/wait_for_event | confirmed | src/local_ai_hub/client.py | op-a0ca79095c37 |
+| HubClient target | POST /api/coord/worktree_lease | confirmed | src/local_ai_hub/client.py | op-540f5d4c5fe7 |
+| HubClient target | POST /api/coord/worktree_release | confirmed | src/local_ai_hub/client.py | op-388e499ae7a3 |
 | HubClient target | POST /api/coord/{act} | conditional | src/local_ai_hub/client.py | op-8111a56ae0d5 |
-| HubClient target | POST /api/agent-state/context | confirmed | src/local_ai_hub/client.py | op-78996094a2da |
 | HubClient target | POST /api/evidence/get | confirmed | src/local_ai_hub/client.py | op-e2cfd2b35745 |
-| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-601c61cd374a |
-| HubClient target | POST /api/agent-state/verification | confirmed | src/local_ai_hub/client.py | op-e609cf679405 |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-f7c0921b879e |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-bcefa565c564 |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-6794262665b6 |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-a530dc687c5a |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-cf402e4240a2 |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-6aa5d6379c1f |
-| HubClient target | POST /api/agent-state/memory | confirmed | src/local_ai_hub/client.py | op-528ca37ad47e |
-| HubClient target | POST /api/agent-state/memory | confirmed | src/local_ai_hub/client.py | op-e06ddad73a22 |
-| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-50434dcfa2b0 |
-| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-6349831d854c |
-| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-988236325acc |
-| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-c4ec66225316 |
-| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-7f1ac0af7e2c |
-| HubClient target | POST /api/conversations/continue | confirmed | src/local_ai_hub/client.py | op-6e2ee115c74e |
-| HubClient target | POST /api/async-jobs | confirmed | src/local_ai_hub/client.py | op-626b8fe1c577 |
-| HubClient target | GET /api/doctor | confirmed | src/local_ai_hub/client.py | op-47795aa5e7a2 |
-| HubClient target | GET /api/logs/tail?lines={value} | conditional | src/local_ai_hub/client.py | op-01d0a231e719 |
-| HubClient target | GET /api/agent-state/events{qs} | conditional | src/local_ai_hub/client.py | op-3f8b4cc8f30a |
-| HubClient target | GET /api/agent-state/events/stream | confirmed | src/local_ai_hub/client.py | op-e1e3c4489406 |
-| HubClient target | POST /api/repo/circular_dependencies | confirmed | src/local_ai_hub/client.py | op-ecc07b967ce1 |
-| HubClient target | POST /api/repo/generate_types | confirmed | src/local_ai_hub/client.py | op-097ecd21b4ac |
-| HubClient target | POST /api/repo/complexity | confirmed | src/local_ai_hub/client.py | op-d00635595cd0 |
+| HubClient target | POST /api/git/diff | confirmed | src/local_ai_hub/client.py | op-33f4b529a2f8 |
+| HubClient target | POST /api/git/history_search | confirmed | src/local_ai_hub/client.py | op-358f52686ec2 |
+| HubClient target | POST /api/laya/decision | confirmed | src/local_ai_hub/client.py | op-8652b51fe3f3 |
+| HubClient target | POST /api/leases/claim_batch | confirmed | src/local_ai_hub/client.py | op-c5b2e5d89db3 |
+| HubClient target | POST /api/leases/release | confirmed | src/local_ai_hub/client.py | op-1967f10cce9e |
+| HubClient target | POST /api/leases/renew | confirmed | src/local_ai_hub/client.py | op-d6d747088517 |
+| HubClient target | POST /api/rag/ingest_diagram | confirmed | src/local_ai_hub/client.py | op-69fef0ffcfae |
 | HubClient target | POST /api/repo/api_spec | confirmed | src/local_ai_hub/client.py | op-94a1eecf769f |
+| HubClient target | POST /api/repo/callers | confirmed | src/local_ai_hub/client.py | op-c8881ebaac6f |
+| HubClient target | POST /api/repo/circular_dependencies | confirmed | src/local_ai_hub/client.py | op-ecc07b967ce1 |
+| HubClient target | POST /api/repo/complexity | confirmed | src/local_ai_hub/client.py | op-d00635595cd0 |
+| HubClient target | POST /api/repo/cross_repo_contract | confirmed | src/local_ai_hub/client.py | op-6437c39aca49 |
 | HubClient target | POST /api/repo/dependency_slice | confirmed | src/local_ai_hub/client.py | op-f2b185cb2570 |
+| HubClient target | POST /api/repo/generate_tests_for_diff | confirmed | src/local_ai_hub/client.py | op-9cca4a35924f |
+| HubClient target | POST /api/repo/generate_types | confirmed | src/local_ai_hub/client.py | op-097ecd21b4ac |
+| HubClient target | POST /api/repo/hotspots | confirmed | src/local_ai_hub/client.py | op-ea8e385d3c77 |
+| HubClient target | POST /api/repo/knowledge/manage | confirmed | src/local_ai_hub/client.py | op-1542d2ae8781 |
 | HubClient target | POST /api/repo/migration_drift | confirmed | src/local_ai_hub/client.py | op-2b7635f45557 |
 | HubClient target | POST /api/repo/package_audit | confirmed | src/local_ai_hub/client.py | op-cbd749119dec |
 | HubClient target | POST /api/task/eval_drift | confirmed | src/local_ai_hub/client.py | op-15fac55d5eee |
-| HubClient target | POST /api/git/diff | confirmed | src/local_ai_hub/client.py | op-33f4b529a2f8 |
-| HubClient target | POST /api/git/history_search | confirmed | src/local_ai_hub/client.py | op-358f52686ec2 |
-| HubClient target | POST /api/repo/hotspots | confirmed | src/local_ai_hub/client.py | op-ea8e385d3c77 |
-| HubClient target | POST /api/repo/generate_tests_for_diff | confirmed | src/local_ai_hub/client.py | op-9cca4a35924f |
-| HubClient target | POST /api/repo/cross_repo_contract | confirmed | src/local_ai_hub/client.py | op-6437c39aca49 |
-| HubClient target | POST /api/rag/ingest_diagram | confirmed | src/local_ai_hub/client.py | op-69fef0ffcfae |
-| HubClient target | POST /api/agent-state/tasks | confirmed | src/local_ai_hub/client.py | op-c7342144ec03 |
 | CLI operation | agent-state | confirmed | tools/hubctl.py | op-7e8d2221e554 |
 | CLI operation | caveman-compress | confirmed | tools/hubctl.py | op-0cf2adc425ec |
 | CLI operation | changes | confirmed | tools/hubctl.py | op-a0fea7dd2b24 |
@@ -678,6 +694,7 @@ Reproduce the individual inventories with their original task IDs:
 | CLI operation | cleanup | confirmed | tools/hubctl.py | op-78d6f8c8a97e |
 | CLI operation | client | confirmed | tools/hubctl.py | op-da36ff18484a |
 | CLI operation | compress-instructions | confirmed | tools/hubctl.py | op-6b0bff11e28a |
+| CLI operation | dashboard | confirmed | tools/hubctl.py | op-a7abef5e4884 |
 | CLI operation | desktop | confirmed | tools/hubctl.py | op-d26711f6577b |
 | CLI operation | doctor | confirmed | tools/hubctl.py | op-b33c959eab65 |
 | CLI operation | execution | confirmed | tools/hubctl.py | op-5ea90c4e3d3e |
@@ -696,5 +713,3 @@ Reproduce the individual inventories with their original task IDs:
 | CLI operation | stop | confirmed | tools/hubctl.py | op-ff488b06f3df |
 | CLI operation | tasks | confirmed | tools/hubctl.py | op-f4ed611a09db |
 | CLI operation | watch | confirmed | tools/hubctl.py | op-d099c05ad03c |
-
-Orphan client targets, unhandled generated MCP actions, source-only MCP tools, dynamic route registry entries, and generated schemas without source registrations fail `--check`.

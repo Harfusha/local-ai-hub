@@ -56,7 +56,7 @@ def test_opencode_diagnostics_are_read_only_and_do_not_claim_runtime_acceptance(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_managed_opencode_launcher_fails_closed_with_sandbox_reason(tmp_path):
+def test_managed_opencode_diagnostics_are_read_only_with_sandbox_reason(tmp_path):
     result = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--diagnostics"],
         cwd=tmp_path,
@@ -90,9 +90,37 @@ def test_managed_opencode_launcher_fails_closed_with_sandbox_reason(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+
 def test_managed_opencode_launcher_rejects_missing_model_before_startup():
     result = subprocess.run(
         [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--model", ""],
+        cwd=ROOT, capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 2
+    assert "--model" in result.stderr
+
+def test_managed_opencode_cli_dispatches_to_managed_runner(monkeypatch):
+    spec = importlib.util.spec_from_file_location("opencode_local_test", ROOT / "tools" / "opencode_local.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    received = []
+
+    def runner(args):
+        received.append(args)
+        return 23
+
+    monkeypatch.setattr(module, "_run_managed", runner, raising=False)
+
+    assert module.main(["--model", "gemma4:12b-128k", "--project", str(ROOT)]) == 23
+    assert len(received) == 1
+    assert received[0].model == "gemma4:12b-128k"
+    assert received[0].project == ROOT
+
+
+def test_managed_opencode_launcher_fails_closed_with_sandbox_reason():
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "opencode_local.py"), "--model", "gemma4:12b-128k"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -101,8 +129,19 @@ def test_managed_opencode_launcher_rejects_missing_model_before_startup():
     )
 
     assert result.returncode == 2
-    assert "--model" in result.stderr
-    assert "installed" in result.stderr.lower()
+    assert "sandbox" in result.stderr.lower()
+    assert "disabled" in result.stderr.lower()
+    for blocker in ("filesystem:", "network:", "gpu admission:", "process cleanup:", "live hub:"):
+        assert blocker in result.stderr.lower()
+    assert "opencode 2.2.5 completed mcp initialize/tools/list and called live hub local_ai_repo search" in result.stderr.lower()
+    assert "a preflight-heavy test run timed out after tools/list" in result.stderr.lower()
+    assert "two fresh runs passed after isolating live mcp" in result.stderr.lower()
+    assert "the bridge has no production launcher caller" in result.stderr.lower()
+    assert "production task/session receipts remain unverified" in result.stderr.lower()
+    assert "opencode run --standalone" in result.stderr.lower()
+    assert "transport: eacces" in result.stderr.lower()
+    assert "same-appcontainer serve+client test" in result.stderr.lower()
+    assert "production outbound denial" in result.stderr.lower()
 
 
 def test_managed_opencode_launcher_help_remains_available():

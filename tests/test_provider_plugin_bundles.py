@@ -2,16 +2,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
+import subprocess
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 import pytest
 from local_ai_hub.client_adapters.registry import detect_client, get_adapter
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ("codex", "antigravity", "claude", "copilot", "cursor", "gemini", "devin")
+SKILL_SOURCE = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills"
 
 
 def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
@@ -24,21 +24,17 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
         assert "current `tools/list` schema is authoritative for tool availability" in skill
         assert "Laya does not fetch evidence or grant permissions" in skill
         assert "plan_adopt_legacy_board" not in skill
-
-
-def test_provider_skills_do_not_advertise_retired_legacy_board_import():
-    for provider in PROVIDERS:
-        skill = (
+        workflow = (
             ROOT / "plugins" / provider / "local-ai-hub" / "skills"
-            / "local-ai-orchestrator" / "SKILL.md"
+            / "local-ai-orchestrator" / "references" / "workflows.md"
         ).read_text(encoding="utf-8")
-        assert "plan_adopt_legacy_board" not in skill
+        assert "local inference stays bounded and advisory" in workflow
 
 
 def test_orchestrator_skill_discovery_description_covers_supported_providers():
     source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
     if not source.is_file():
-        source = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
+        source = SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md"
     paths = [source] + [
         ROOT / "plugins" / provider / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
         for provider in PROVIDERS
@@ -58,34 +54,30 @@ def test_orchestrator_skill_discovery_description_covers_supported_providers():
 
 def _assert_shared_skills(plugin: Path) -> None:
     for skill in ("local-ai-orchestrator", "plan-led-work", "token-economizer"):
-        source_root = ROOT / "skills" / skill
-        if not source_root.is_dir() and skill == "local-ai-orchestrator":
-            source_root = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / skill
+        source_root = SKILL_SOURCE / skill
         for source in source_root.rglob("*"):
             if source.is_file():
+                if skill == "local-ai-orchestrator" and source.name == "workflows.md":
+                    continue  # Provider bundles carry different live action snapshots.
                 packaged = plugin / "skills" / skill / source.relative_to(source_root)
                 assert packaged.read_bytes() == source.read_bytes(), packaged
 
 
 def test_orchestrator_skill_uses_live_mcp_schema_as_capability_authority():
-    source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    if not source.is_file():
-        source = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    plugin_skill = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    skills = {path.read_text(encoding="utf-8") for path in (source, plugin_skill)}
-
+    skills = {
+        (ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+        (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+    }
     for skill in skills:
         assert "The connected MCP server's current `tools/list` schema is authoritative" in skill
         assert "This bundled action list and `references/tools.md` are snapshots only" in skill
 
 
 def test_orchestrator_skill_teaches_active_laya_context_source_flow():
-    source = ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    if not source.is_file():
-        source = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    plugin_skill = ROOT / "plugins" / "codex" / "local-ai-hub" / "skills" / "local-ai-orchestrator" / "SKILL.md"
-    skills = {path.read_text(encoding="utf-8") for path in (source, plugin_skill)}
-
+    skills = {
+        (ROOT / "skills" / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+        (SKILL_SOURCE / "local-ai-orchestrator" / "SKILL.md").read_text(encoding="utf-8"),
+    }
     for skill in skills:
         assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
         assert "evaluate_context_source" in skill
@@ -105,41 +97,6 @@ def test_portable_provider_launchers_stay_identical():
     assert all(b'provider = "generic_mcp"' in launcher for launcher in launchers)
 
 
-def test_windows_portable_launcher_preserves_mcp_stdio(tmp_path: Path) -> None:
-    install = tmp_path / "hub-install"
-    package = install / "src" / "local_ai_hub"
-    package.mkdir(parents=True)
-    (install / "config.toml").write_text(
-        "[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8",
-    )
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "mcp_server.py").write_text(
-        "import sys\n"
-        "line = sys.stdin.readline()\n"
-        "print('ACK:' + line.strip(), flush=True)\n",
-        encoding="utf-8",
-    )
-    runner = ROOT / "plugins" / "antigravity" / "local-ai-hub" / "scripts" / "run_hub.py"
-    env = os.environ.copy()
-    env["LOCAL_AI_HUB_DIR"] = str(install)
-    env.pop("LOCAL_AI_CONFIG", None)
-    env.pop("PYTHONPATH", None)
-
-    result = subprocess.run(
-        [sys.executable, str(runner), "mcp_server"],
-        cwd=runner.parent.parent,
-        env=env,
-        input="MCP-STDIO-PROBE\n",
-        text=True,
-        capture_output=True,
-        timeout=15,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ACK:MCP-STDIO-PROBE"
-
-
 @pytest.mark.parametrize("provider", ("codex", "antigravity", "claude", "copilot", "cursor", "gemini", "devin"))
 def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, monkeypatch, provider):
     script = ROOT / "plugins" / provider / "local-ai-hub" / "scripts" / "run_hub.py"
@@ -153,11 +110,7 @@ def test_explicit_host_hook_identity_overrides_inherited_provider_env(tmp_path, 
     monkeypatch.setattr(module, "resolve_hub_install", lambda: install)
     monkeypatch.setenv("LOCAL_AI_AGENT", "antigravity")
     monkeypatch.setenv("LOCAL_AI_AGENT_PROFILE", "antigravity")
-    monkeypatch.setattr(
-        module.subprocess,
-        "call",
-        lambda _argv, *, env: (installed.update(env) or 0),
-    )
+    monkeypatch.setattr(module.os, "execve", lambda _python, _argv, env: installed.update(env))
 
     assert module.main(["host_hooks", "--host", provider]) == 0
     assert installed["LOCAL_AI_AGENT"] == provider
@@ -201,12 +154,8 @@ def test_codex_plugin_bundles_native_mcp_hooks_and_current_skills():
     assert (plugin / "scripts" / "run_hub.py").is_file()
     assert set(hooks["hooks"]) == {
         "SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse",
-        "PermissionRequest", "PostToolUse", "Stop",
+        "PermissionRequest", "PostToolUse",
     }
-    stop = hooks["hooks"]["Stop"][0]["hooks"][0]
-    assert stop["type"] == "command"
-    assert stop["timeout"] == 5
-    assert stop["command"] == "python ${PLUGIN_ROOT}/hooks/codex_hook.py"
     assert hooks["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
     for event in ("UserPromptSubmit", "SubagentStart"):
         handler = hooks["hooks"][event][0]["hooks"][0]
@@ -227,10 +176,6 @@ def test_claude_plugin_bundles_native_mcp_hooks_and_current_skills():
     assert hooks["hooks"]["PreToolUse"][0]["matcher"] == "Bash|PowerShell|Read"
     assert hooks["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|PowerShell|Read"
     assert "SubagentStart" in hooks["hooks"]
-    stop = hooks["hooks"]["Stop"][0]["hooks"][0]
-    assert stop["type"] == "command"
-    assert stop["timeout"] == 5
-    assert stop["command"].endswith(" host_hooks --host claude")
     assert (plugin / "scripts" / "run_hub.py").is_file()
     _assert_shared_skills(plugin)
 
@@ -345,3 +290,47 @@ def test_gemini_extension_requires_host_confirmation_for_sensitive_hub_actions()
         json.dumps({"action": "task_complete", "operator_waiver": {"consent": True}}),
     )
     assert not re.search(rules[1]["argsPattern"], json.dumps({"action": "task_complete"}))
+
+
+def test_provider_skills_do_not_advertise_retired_legacy_board_import():
+    for provider in PROVIDERS:
+        skill = (
+            ROOT / "plugins" / provider / "local-ai-hub" / "skills"
+            / "local-ai-orchestrator" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        assert "plan_adopt_legacy_board" not in skill
+
+
+def test_windows_portable_launcher_preserves_mcp_stdio(tmp_path: Path) -> None:
+    install = tmp_path / "hub-install"
+    package = install / "src" / "local_ai_hub"
+    package.mkdir(parents=True)
+    (install / "config.toml").write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8",
+    )
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "mcp_server.py").write_text(
+        "import sys\n"
+        "line = sys.stdin.readline()\n"
+        "print('ACK:' + line.strip(), flush=True)\n",
+        encoding="utf-8",
+    )
+    runner = ROOT / "plugins" / "antigravity" / "local-ai-hub" / "scripts" / "run_hub.py"
+    env = os.environ.copy()
+    env["LOCAL_AI_HUB_DIR"] = str(install)
+    env.pop("LOCAL_AI_CONFIG", None)
+    env.pop("PYTHONPATH", None)
+
+    result = subprocess.run(
+        [sys.executable, str(runner), "mcp_server"],
+        cwd=runner.parent.parent,
+        env=env,
+        input="MCP-STDIO-PROBE\n",
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ACK:MCP-STDIO-PROBE"

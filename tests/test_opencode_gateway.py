@@ -444,3 +444,21 @@ def test_default_opencode_route_uses_the_selected_gemma_model():
     )
 
     assert defaults["models"]["opencode"] == "gemma4:12b-128k"
+def test_auto_model_route_requires_absolute_root_and_configured_model(tmp_path):
+    with pytest.raises(ValueError, match="absolute repository root"):
+        to_ollama_chat({
+            "model": "auto", "root": "relative/repo",
+            "messages": [{"role": "user", "content": "hello"}],
+        }, {"gemma4:12b-128k"}, auto_model="gemma4:12b-128k")
+
+    with pytest.raises(ValueError, match="configured local OpenCode model"):
+        to_ollama_chat({
+            "model": "auto", "root": str(tmp_path.resolve()),
+            "messages": [{"role": "user", "content": "hello"}],
+        }, {"gemma4:12b-128k"})
+
+    with pytest.raises(ValueError, match="unsupported chat request fields"):
+        to_ollama_chat({
+            "model": "gemma4:12b-128k", "root": str(tmp_path.resolve()),
+            "messages": [{"role": "user", "content": "hello"}],
+        }, {"gemma4:12b-128k"})

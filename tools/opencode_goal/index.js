@@ -1,7 +1,24 @@
 import { createHash, randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import { realpath } from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { createGoal, pauseGoal, resumeGoal, settleGoal } from "./core.js"
 import { cancelTask, completeTask, createTask, getBoundTask, getCancelledTask, getCompletedTask, getGoalStateForSession, runProjectCommand, saveGoalState, validateTransportOptions } from "./transport.js"
+import { openMcp, opencodeClientInstanceID, opencodeMcpCallParams } from "../../plugins/opencode/local-ai-hub/index.js"
+
+export function resolveManagedPipeServer({ environment = process.env, moduleURL = import.meta.url } = {}) {
+  const port = environment.LOCAL_AI_PIPE_PORT
+  if (port === undefined) return null
+  if (typeof port !== "string" || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) {
+    throw new Error("managed pipe port is invalid")
+  }
+  const installRoot = path.resolve(path.dirname(fileURLToPath(moduleURL)), "../..")
+  const node = process.execPath
+  const adapter = path.join(installRoot, "tools", "opencode_pipe_mcp.cjs")
+  if (!path.isAbsolute(node) || !existsSync(adapter)) throw new Error("managed pipe runtime is unavailable")
+  return { command: [node, adapter, port], cwd: installRoot, environment: {} }
+}
 
 // Controllers loaded from this module share admission and state-write locks.
 // Separate module instances or processes still require an external fence.
@@ -623,6 +640,30 @@ export default {
   async setup(ctx) {
     if (ctx.options && Object.hasOwn(ctx.options, "tokenEnv")) throw new Error("Hub tokenEnv option was removed")
     const settings = { baseURL: ctx.options?.hubURL, actor: ctx.options?.actor ?? "opencode-local" }
+    let goalMcp = null
+    const pipeServer = ctx.options?.pipeServer ?? resolveManagedPipeServer()
+    if (pipeServer) {
+      goalMcp = openMcp(pipeServer)
+      try {
+        const initialized = await goalMcp.request("initialize", {
+          protocolVersion: "2025-11-25", capabilities: {},
+          clientInfo: { name: "local-ai-hub-goal", version: "1" },
+        })
+        if (initialized?.protocolVersion !== "2025-11-25") throw new Error("managed goal MCP protocol negotiation failed")
+        goalMcp.notify("notifications/initialized")
+        const catalog = await goalMcp.request("tools/list", {})
+        if (!Array.isArray(catalog?.tools) || !catalog.tools.some((tool) => tool?.name === "local_ai_goal")) {
+          throw new Error("managed goal MCP tool is unavailable")
+        }
+        settings.clientInstanceID = opencodeClientInstanceID
+        settings.goalMcpCall = (goalArgs, sessionID, options) => goalMcp.request(
+          "tools/call", opencodeMcpCallParams("local_ai_goal", goalArgs, { sessionID }), options?.signal,
+        )
+      } catch (error) {
+        goalMcp.stop()
+        throw error
+      }
+    }
     validateTransportOptions(settings)
     const controller = makeGoalController(ctx, { transport: settings })
     await ctx.tool.transform((editor) => editor.add({
@@ -637,21 +678,27 @@ export default {
         return { content: JSON.stringify(await controller.verifyProject(context.sessionID, alias, context.signal)) }
       },
     }))
+    const executeGoalCommand = async ({ sessionID, prompt, delivery }) => {
+      const text = String(prompt.text ?? "").replace(/^\s*\/(?:goal|local-ai-goal)\b/i, "").trim()
+      if (text === "pause") { await controller.pause(sessionID); return }
+      if (text === "cancel") { await controller.cancel(sessionID); return }
+      if (text === "resume") { await controller.resume(sessionID, delivery); return }
+      if (!text || text === "status") {
+        const state = await controller.status(sessionID)
+        const summary = state ? { status: state.status, reason: state.reason, turns: state.turns, maxTurns: state.maxTurns } : { status: "NO_GOAL" }
+        throw new Error(`Goal status: ${JSON.stringify(summary)}`)
+      }
+      await controller.start(sessionID, JSON.parse(text), delivery)
+    }
     await ctx.command.transform((editor) => editor.add({
       name: "goal",
       description: "Receipt-gated goal: /goal {\"goal\":\"...\",\"criteria\":[\"...\"],\"taskId\":\"optional\"}; status, pause, cancel, resume",
-      execute: async ({ sessionID, prompt, delivery }) => {
-        const text = String(prompt.text ?? "").replace(/^\s*\/goal\b/i, "").trim()
-        if (text === "pause") { await controller.pause(sessionID); return }
-        if (text === "cancel") { await controller.cancel(sessionID); return }
-        if (text === "resume") { await controller.resume(sessionID, delivery); return }
-        if (!text || text === "status") {
-          const state = await controller.status(sessionID)
-          const summary = state ? { status: state.status, reason: state.reason, turns: state.turns, maxTurns: state.maxTurns } : { status: "NO_GOAL" }
-          throw new Error(`Goal status: ${JSON.stringify(summary)}`)
-        }
-        await controller.start(sessionID, JSON.parse(text), delivery)
-      },
+      execute: executeGoalCommand,
+    }))
+    await ctx.command.transform((editor) => editor.add({
+      name: "local-ai-goal",
+      description: "Alias for the receipt-gated /goal command",
+      execute: executeGoalCommand,
     }))
     const abort = new AbortController()
     void (async () => {
@@ -665,6 +712,6 @@ export default {
       } catch { /* A failed stream is handled identically to a closed stream. */ }
       finally { await controller.eventStreamLost().catch(() => {}) }
     })()
-    return () => abort.abort()
+    return () => { abort.abort(); goalMcp?.stop() }
   },
 }

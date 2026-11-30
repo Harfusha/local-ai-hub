@@ -18,6 +18,7 @@ from .agent_task_models import (
     GoalContract,
     ScopeContext,
     TaskCheckpoint,
+    TaskPlanCheckpointSyncError,
     TaskIdempotencyConflictError,
     TaskState,
     TaskStatus,
@@ -637,11 +638,7 @@ class TaskPlanSyncMixin:
         try:
             self._sync_project_plan_checkpoint(res)
         except Exception as exc:
-            raise RuntimeError(
-                f"Agent OS task {res.task_id} was persisted, but its project-plan checkpoint sync failed; "
-                "the durable checkpoint is available; if bound, reread the plan and use plan_bind_task "
-                "with the same task and session after resolving the error"
-            ) from exc
+            raise TaskPlanCheckpointSyncError(res.task_id) from exc
         return res
 
     def _commit_update(
@@ -874,11 +871,7 @@ class TaskPlanSyncMixin:
         try:
             self._sync_project_plan_checkpoint(res)
         except Exception as exc:
-            raise RuntimeError(
-                f"Agent OS task {res.task_id} was persisted, but its project-plan checkpoint sync failed; "
-                "the durable checkpoint is available; if bound, reread the plan and use plan_bind_task "
-                "with the same task and session after resolving the error"
-            ) from exc
+            raise TaskPlanCheckpointSyncError(res.task_id) from exc
         return res
 
     def _publish_project_task_update(

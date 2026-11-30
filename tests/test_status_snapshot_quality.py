@@ -252,6 +252,24 @@ def test_runtime_profile_marks_kv_cache_as_configured_but_unverified():
     assert "kv_cache_type" not in profile
 
 
+def test_light_status_allows_bounded_vram_probe_to_finish_before_reporting_unknown():
+    assert app_module._status_dependency_timeout_seconds("vram_balancer") == 9.0
+
+    class SlowVram:
+        def status(self, *, force=False):
+            assert force is True
+            time.sleep(0.4)
+            return {"available": True, "pressure_level": "nominal"}
+
+    app = make_realtime_app()
+    app.vram_balancer = SlowVram()
+
+    result = app.realtime_status(light=True)
+
+    assert result["vram_balancer"]["pressure_level"] == "nominal"
+    assert result["dependency_status"]["vram_balancer"]["degraded"] is False
+
+
 def test_light_live_status_preserves_bounded_preprocessing_progress():
     app = make_realtime_app()
     project = {
@@ -1168,3 +1186,17 @@ def test_concurrent_status_requests_share_one_snapshot_build():
 
     assert len(results) == 2
     assert scheduler.calls["status"] == 1
+
+
+def test_live_status_cache_covers_normal_dashboard_poll_interval(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr(app_module.time, "monotonic", lambda: now[0])
+    app = make_live_app(monkeypatch)
+
+    app.realtime_status(light=True)
+    calls_after_first_snapshot = dict(app.runtime.calls)
+    now[0] += 1.1
+    cached = app.realtime_status(light=True)
+
+    assert cached["snapshot_cached"] is True
+    assert app.runtime.calls == calls_after_first_snapshot

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
 import { StringDecoder } from "node:string_decoder"
 import net from "node:net"
@@ -15,6 +16,8 @@ const MAX_PIPE_FRAME = 65536
 const MAX_MCP_PIPE_RESPONSE = 65536
 const MAX_MCP_PIPE_WIRE = MAX_MCP_PIPE_RESPONSE + 16384
 const MAX_PIPE_CONNECT_ATTEMPTS = 40
+const OPENCODE_CLIENT_INSTANCE_ID = randomUUID().replaceAll("-", "")
+export const opencodeClientInstanceID = OPENCODE_CLIENT_INSTANCE_ID
 const MCP_STATUS_TOOL = "local_ai_status"
 const MCP_REPO_TOOL = "local_ai_repo"
 const MCP_GOAL_TASK_TOOL = "local_ai_goal_task"
@@ -52,7 +55,14 @@ export function openCodeSessionMeta(context) {
   if (typeof sessionID !== "string" || !sessionID || sessionID !== sessionID.trim() || sessionID.includes("\0") || sessionID.length > 128) {
     throw new Error("invalid OpenCode session ID")
   }
-  return { _meta: { "ai.opencode/sessionID": sessionID } }
+  return { _meta: {
+    "ai.opencode/sessionID": sessionID,
+    "ai.opencode/clientInstanceID": OPENCODE_CLIENT_INSTANCE_ID,
+  } }
+}
+
+export function opencodeMcpCallParams(name, args, context) {
+  return { name, arguments: args, ...openCodeSessionMeta(context) }
 }
 
 export async function routeHubModelRequest(event, root, configuredHubURL) {
@@ -88,7 +98,7 @@ export async function routeHubModelRequest(event, root, configuredHubURL) {
       if (done) break
       size += value.byteLength
       if (size > MAX_HUB_ROUTE_BODY) {
-        await reader.cancel()
+        await Promise.allSettled([reader.cancel(), request.body?.cancel()])
         throw new Error("Local AI Hub route request exceeds the size limit")
       }
       chunks.push(value)
@@ -834,9 +844,7 @@ export default {
               input: tool.inputSchema,
               options: { codemode: false },
               execute: async (args, context) => ({
-                content: JSON.stringify(await mcp.request("tools/call", {
-                  name: tool.name, arguments: args, ...openCodeSessionMeta(context),
-                }, context?.signal))
+                content: JSON.stringify(await mcp.request("tools/call", opencodeMcpCallParams(tool.name, args, context), context?.signal))
               }),
             })
           }
@@ -848,9 +856,7 @@ export default {
             description: tool.description,
             parameters: tool.inputSchema,
             execute: async (args, context) => ({
-              content: JSON.stringify(await mcp.request("tools/call", {
-                name: tool.name, arguments: args, ...openCodeSessionMeta(context),
-              }, context?.signal))
+              content: JSON.stringify(await mcp.request("tools/call", opencodeMcpCallParams(tool.name, args, context), context?.signal))
             }),
           })
         }

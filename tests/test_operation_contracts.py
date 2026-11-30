@@ -226,6 +226,24 @@ def test_coord_laya_decision_is_base_action_and_requires_only_repository_root():
     assert validate_operation_arguments(
         "local_ai_coord", "laya_decision", {"action": "laya_decision", "laya_operation": {"action": "evaluate_decision"}},
     ) is not None
+def test_session_bound_task_checkpoint_accepts_complete_cas_fields():
+    allowed = set(OPERATION_CONTRACTS["local_ai_coord"]["actions"]["task_checkpoint"]["allowed"])
+    assert {
+        "expected_revision", "idempotency_key", "expected_binding", "expected_root", "expected_criteria",
+    } <= allowed
+    arguments = {
+        "action": "task_checkpoint",
+        "root": "C:/fixture",
+        "task_id": "task-1",
+        "checkpoint": {"phase": "verify", "next_action": "run focused test"},
+        "expected_revision": "a" * 64,
+        "expected_binding": {"goal": "bounded integration", "session_id": "session-1"},
+        "expected_root": "C:/fixture",
+        "expected_criteria": ["preserve task/session binding"],
+        "idempotency_key": "checkpoint-session-1-1",
+    }
+
+    assert validate_operation_arguments("local_ai_coord", "task_checkpoint", arguments) is None
 
 
 def test_rag_docsets_require_explicit_canonical_workspace_and_query():

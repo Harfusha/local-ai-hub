@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+import hashlib
+import json
 import math
 from pathlib import Path
+import re
 import time
 from typing import Any
 import uuid
@@ -21,6 +24,13 @@ from .agent_task_models import (
 
 
 TaskStore = None
+
+
+def _checkpoint_revision(checkpoint: TaskCheckpoint) -> str:
+    serialized = json.dumps(
+        checkpoint.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest()
 
 
 def _validate_expected_task_binding(
@@ -81,13 +91,13 @@ class TaskMutationMixin:
         checkpoint: TaskCheckpoint,
         *,
         response_budget_tokens: int | None = None,
+        expected_revision: str | int | float | None = None,
         capture_files: bool = False,
         actor: str = "agent",
         idempotency_key: str = "",
         expected_binding: Mapping[str, Any] | None = None,
         expected_root: str | None = None,
         expected_criteria: Sequence[str] | None = None,
-        expected_revision: float | None = None,
         _prepared_updated_at: float | None = None,
         _allow_server_memory_refresh: bool = False,
         _allow_server_mutation_freshness_refresh: bool = False,
@@ -103,20 +113,30 @@ class TaskMutationMixin:
         if not current:
             raise KeyError(f"Task {task_id} not found")
         _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
+        persist_revision = None
         if expected_revision is not None:
-            if (
+            if isinstance(expected_revision, str):
+                if re.fullmatch(r"[0-9a-f]{64}", expected_revision) is None:
+                    raise ValueError("expected_revision must be a lowercase SHA-256 checkpoint digest")
+                if _checkpoint_revision(current.checkpoint) != expected_revision:
+                    raise ConcurrentTaskUpdateError("task checkpoint changed; reload and retry")
+                persist_revision = current.updated_at
+            elif (
                 isinstance(expected_revision, bool)
                 or not isinstance(expected_revision, (int, float))
                 or (isinstance(expected_revision, float) and not math.isfinite(expected_revision))
                 or expected_revision < 0
             ):
-                raise ValueError("expected_revision must be a finite nonnegative timestamp")
-            if current.updated_at != expected_revision:
+                raise ValueError("expected_revision must be a checkpoint digest or finite nonnegative timestamp")
+            elif current.updated_at != expected_revision:
                 replay = self.state_store.event_by_idempotency_key(
                     f"task:{task_id}", idempotency_key
                 ) if idempotency_key else None
                 if replay is None:
                     raise ConcurrentTaskUpdateError(f"Task {task_id} revision changed; reload and retry")
+                persist_revision = expected_revision
+            else:
+                persist_revision = expected_revision
         from .execution_problems import (PROBLEM_DISPOSITION_KEY, PROBLEM_REPORT_KEY, PROBLEM_STATE_KEY,
                                          record_disposition, record_problem, validate_resolution_order)
         from .execution_critic import CRITIC_REVIEW_STATE_KEY, normalize_critic_review
@@ -298,7 +318,7 @@ class TaskMutationMixin:
             current, checkpoint, capture_files=capture_files,
             actor=actor, idempotency_key=idempotency_key,
             response_budget_tokens=response_budget_tokens,
-            expected_revision=expected_revision,
+            expected_revision=persist_revision,
             _prepared_updated_at=_prepared_updated_at,
             _allow_server_memory_refresh=_allow_server_memory_refresh,
             _allow_server_execution_update=(has_problem_report or has_disposition or has_critic_review

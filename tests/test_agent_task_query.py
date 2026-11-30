@@ -300,7 +300,260 @@ def test_http_task_query_skips_stale_matches_before_page_limit(live_api) -> None
     assert [task.task_id for task in matches.tasks] == ["fresh-match"]
 
 
-def test_http_task_query_rejects_non_string_payload(live_api, tmp_path: Path) -> None:
+def test_opencode_task_claim_returns_task_and_session_scoped_attempt_fence(live_api, monkeypatch) -> None:
+    from local_ai_hub.agent_identity import ScopeContext
+
+    app, client = live_api
+    root = str(Path(__file__).resolve().parents[1])
+    session_id = "opencode-fence-session"
+    now = [1_000.0]
+    fencing = app.agent_tasks.fencing_store
+    assert fencing is app.work_orchestrator.fencing_store
+    fencing._clock = lambda: now[0]
+    memory_context = {
+        "schema_version": 2,
+        "context": {
+            "root": root, "coordination_id": "test-coordination", "task_id": "fenced-task",
+            "session_id": session_id, "clone_id": "", "worktree_id": "", "branch": "",
+        },
+        "items": [], "warnings": [{"code": "memory_context_unavailable"}],
+        "estimated_tokens": 0,
+    }
+    monkeypatch.setattr(app.agent_tasks, "_task_memory_context", lambda *_args, **_kwargs: memory_context)
+    client.agent = "opencode-local"
+    app.agent_tasks.create(
+        GoalContract(goal="Fenced OpenCode task"),
+        ScopeContext(repository_id=root, session_id=session_id, task_id="fenced-task"),
+        task_id="fenced-task",
+        actor="opencode-local",
+        repo_root=root,
+    )
+    initial_state_data = app.agent_tasks.get("fenced-task").checkpoint.state_data
+    assert initial_state_data["memory_context"] == memory_context
+    initial_audit = initial_state_data.get("memory_audit")
+    assert initial_audit and initial_audit["used_ids"] == [] and initial_audit["not_used_reason"]
+
+    claimed = client.post("/api/agent-state/tasks", {
+        "action": "claim",
+        "task_id": "fenced-task",
+        "root": root,
+        "owner": "opencode-local",
+        "session_id": session_id,
+        "client_instance_id": "opencode-instance-1",
+    })
+
+    fence = claimed.get("attempt_fence")
+    assert claimed.get("success") is True, claimed
+    assert isinstance(fence, dict)
+    assert fence.get("work_id") == "fenced-task"
+    assert fence.get("scope_id", "").endswith(session_id)
+    assert isinstance(fence.get("attempt_id"), str) and fence["attempt_id"]
+    assert isinstance(fence.get("fencing_token"), int) and fence["fencing_token"] > 0
+    current_task = client.post("/api/agent-state/tasks", {
+        "action": "get", "task_id": "fenced-task", "root": root,
+    })
+    assert current_task.get("success") is True, current_task
+    checkpoint_revision = current_task["task"]["checkpoint_revision"]
+
+    competing = client.post("/api/agent-state/tasks", {
+        "action": "claim", "task_id": "fenced-task", "root": root,
+        "owner": "opencode-local", "session_id": session_id,
+        "client_instance_id": "opencode-instance-2",
+    })
+    assert competing.get("success") is False
+    assert competing.get("error_code") == "task_attempt_already_active"
+
+    app.agent_tasks.create(
+        GoalContract(goal="Second task in same session"),
+        ScopeContext(repository_id=root, session_id=session_id, task_id="fenced-task-2"),
+        task_id="fenced-task-2",
+        actor="opencode-local",
+        repo_root=root,
+    )
+    parallel = client.post("/api/agent-state/tasks", {
+        "action": "claim", "task_id": "fenced-task-2", "root": root,
+        "owner": "opencode-local", "session_id": session_id,
+        "client_instance_id": "opencode-instance-2",
+    })
+    assert parallel.get("success") is True, parallel
+    assert parallel["attempt_fence"]["work_id"] == "fenced-task-2"
+
+    now[0] += 299
+    renewed = client.post("/api/agent-state/tasks", {
+        "action": "checkpoint", "task_id": "fenced-task", "root": root,
+        "session_id": session_id, "attempt_fence": fence,
+        "expected_revision": checkpoint_revision,
+        "checkpoint": {"phase": "renewed", "next_action": "retain the live lease"},
+    })
+    assert renewed.get("success") is True, renewed
+    renewed_fence = renewed.get("attempt_fence")
+    assert isinstance(renewed_fence, dict)
+    assert renewed_fence["expires_at"] > fence["expires_at"]
+    checkpoint_revision = client.post("/api/agent-state/tasks", {
+        "action": "get", "task_id": "fenced-task", "root": root,
+    })["task"]["checkpoint_revision"]
+
+    now[0] += 2
+    resumed = client.post("/api/agent-state/tasks", {
+        "action": "checkpoint", "task_id": "fenced-task", "root": root,
+        "session_id": session_id, "attempt_fence": renewed_fence,
+        "expected_revision": checkpoint_revision,
+        "checkpoint": {"phase": "after-original-expiry", "next_action": "continue safely"},
+    })
+    assert resumed.get("success") is True, resumed
+    checkpoint_revision = client.post("/api/agent-state/tasks", {
+        "action": "get", "task_id": "fenced-task", "root": root,
+    })["task"]["checkpoint_revision"]
+
+    now[0] += 301
+    successor = client.post("/api/agent-state/tasks", {
+        "action": "claim", "task_id": "fenced-task", "root": root,
+        "owner": "opencode-local", "session_id": session_id,
+        "client_instance_id": "opencode-instance-2",
+    })
+    current_fence = successor.get("attempt_fence")
+    assert successor.get("success") is True, successor
+    assert current_fence["fencing_token"] > fence["fencing_token"]
+
+    stale = client.post("/api/agent-state/tasks", {
+        "action": "checkpoint", "task_id": "fenced-task", "root": root,
+        "session_id": session_id, "attempt_fence": fence,
+        "expected_revision": checkpoint_revision,
+        "checkpoint": {"phase": "stale", "next_action": "must be rejected"},
+    })
+    assert stale.get("success") is False
+    assert stale.get("error_code") == "task_fence_lost"
+    assert stale.get("mutation_applied") is False
+    assert app.agent_tasks.get("fenced-task").checkpoint.phase == "after-original-expiry"
+
+    accepted = client.post("/api/agent-state/tasks", {
+        "action": "checkpoint", "task_id": "fenced-task", "root": root,
+        "session_id": session_id, "attempt_fence": current_fence,
+        "expected_revision": checkpoint_revision,
+        "checkpoint": {"phase": "current", "next_action": "accepted"},
+    })
+    assert accepted.get("success") is True, accepted
+    assert app.agent_tasks.get("fenced-task").checkpoint.phase == "current"
+
+
+def test_opencode_mcp_resume_round_trips_through_hub_with_session_fence(
+    live_api, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from mcp.server.lowlevel.server import request_ctx
+
+    app, client = live_api
+    root = str(Path(__file__).resolve().parents[1])
+    session_id = "opencode-mcp-resume-session"
+    task_id = "mcp-resume-fenced-task"
+    criteria = ["resume only the exact session-bound task"]
+    client.agent = "opencode-local"
+    app.agent_tasks.create(
+        GoalContract(goal="MCP fenced OpenCode resume", acceptance_criteria=tuple(criteria)),
+        ScopeContext(repository_id=root, session_id=session_id, task_id=task_id),
+        task_id=task_id,
+        actor="opencode-local",
+        repo_root=root,
+    )
+    current = app.agent_tasks.get(task_id)
+    from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError
+    with pytest.raises(ConcurrentTaskUpdateError, match="owner or session binding"):
+        app.agent_tasks.resume(
+            task_id,
+            actor="different-agent",
+            idempotency_key="resume-mcp-session-wrong-owner",
+            expected_binding={"goal": current.contract.goal, "session_id": session_id},
+            expected_root=root,
+            expected_criteria=criteria,
+        )
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.delitem(mcp_server._OPENCODE_TASK_ATTEMPT_FENCES, (session_id, task_id), raising=False)
+    request_token = request_ctx.set(SimpleNamespace(meta={
+        "ai.opencode/sessionID": session_id,
+    }))
+    try:
+        claimed_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "task_claim", "root": root, "task_id": task_id,
+            "owner": "opencode-local",
+        }))
+        missing_binding_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "task_resume", "root": root, "task_id": task_id,
+        }))
+        stale_root_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "task_resume", "root": root, "task_id": task_id,
+            "expected_binding": {"goal": current.contract.goal, "session_id": session_id},
+            "expected_root": str(Path(root).parent),
+            "expected_criteria": criteria,
+            "idempotency_key": "resume-mcp-session-stale-root",
+        }))
+        resumed_raw = asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
+            "action": "task_resume", "root": root, "task_id": task_id,
+            "expected_binding": {"goal": current.contract.goal, "session_id": session_id},
+            "expected_root": root,
+            "expected_criteria": list(current.contract.acceptance_criteria),
+            "idempotency_key": "resume-mcp-session-1",
+        }))
+    finally:
+        request_ctx.reset(request_token)
+
+    def decode_tool_result(raw):
+        content = raw[0][0] if isinstance(raw, tuple) else raw[0]
+        return json.loads(content.text)
+
+    claimed = decode_tool_result(claimed_raw)
+    missing_binding = decode_tool_result(missing_binding_raw)
+    stale_root = decode_tool_result(stale_root_raw)
+    resumed = decode_tool_result(resumed_raw)
+
+    assert claimed.get("success") is True, claimed
+    assert missing_binding.get("success") is False, missing_binding
+    assert missing_binding.get("status_code") == 409, missing_binding
+    assert missing_binding.get("error_code") == "task_binding_required", missing_binding
+    assert stale_root.get("success") is False, stale_root
+    assert stale_root.get("error") == "task root binding does not match", stale_root.get("error")
+    assert stale_root.get("status_code") == 409, stale_root.get("status_code")
+    assert resumed.get("success") is True, resumed
+    assert resumed["task"]["status"] == "active"
+    assert app.agent_tasks.get(task_id).status.value == "active"
+
+
+def test_http_task_resume_reports_persisted_update_when_plan_sync_fails(live_api, monkeypatch):
+    from local_ai_hub.agent_identity import ScopeContext
+
+    app, client = live_api
+    root = str(Path(__file__).resolve().parents[1])
+    task_id = "resume-plan-sync-failure"
+    app.agent_tasks.create(
+        GoalContract(goal="Resume task with plan sync failure"),
+        ScopeContext(repository_id=root, task_id=task_id),
+        task_id=task_id,
+        repo_root=root,
+    )
+    before = app.agent_tasks.get(task_id)
+
+    def fail_plan_sync(_task):
+        raise RuntimeError("injected plan projection failure")
+
+    monkeypatch.setattr(app.agent_tasks, "_sync_project_plan_checkpoint", fail_plan_sync)
+    result = client.post("/api/agent-state/tasks", {
+        "action": "resume", "root": root, "task_id": task_id,
+    })
+
+    assert result.get("error_code") == "task_plan_checkpoint_sync_failed", result
+    assert result.get("task_id") == task_id, result
+    assert result.get("terminal") is True, result
+    assert result.get("mutation_applied") is True, result
+    assert result.get("retryable") is False, result
+    assert result.get("plan_sync_pending") is True, result
+    assert result.get("reconciliation_required") is True, result
+    assert app.agent_tasks.get(task_id).updated_at > before.updated_at
+
+
+def test_http_task_query_rejects_non_string_payload(live_api) -> None:
     _app, client = live_api
 
     result = client.post("/api/agent-state/tasks", {

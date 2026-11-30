@@ -2,10 +2,14 @@ from __future__ import annotations
 
 # import copy
 from pathlib import Path, PureWindowsPath
+import re
 import sys
 import time
 from typing import Any
-# import uuid
+import uuid
+
+
+_OPENCODE_MCP_PROCESS_INSTANCE_ID = uuid.uuid4().hex
 
 
 def _same_wire_value(original: Any, candidate: Any) -> bool:
@@ -31,6 +35,53 @@ def _get_services_module() -> Any:
             return mod
     from . import mcp_server
     return mcp_server
+
+
+def opencode_session_id_from_meta(meta: Any) -> str:
+    """Read OpenCode's opaque session correlation ID; it is not authorization."""
+    if not isinstance(meta, dict):
+        return ""
+    session_id = meta.get("ai.opencode/sessionID")
+    if not isinstance(session_id, str) or not session_id or len(session_id) > 256 or "\x00" in session_id:
+        return ""
+    return session_id
+
+
+def opencode_client_instance_id_from_meta(meta: Any) -> str:
+    if not isinstance(meta, dict):
+        return ""
+    instance_id = meta.get("ai.opencode/clientInstanceID")
+    if not isinstance(instance_id, str) or not re.fullmatch(r"[a-f0-9]{32}", instance_id):
+        return ""
+    return instance_id
+
+
+def _current_opencode_session_id() -> str:
+    try:
+        from mcp.server.lowlevel.server import request_ctx
+
+        context = request_ctx.get()
+    except (ImportError, LookupError):
+        return ""
+    return opencode_session_id_from_meta(getattr(context, "meta", None))
+
+
+def _current_opencode_client_instance_id() -> str:
+    try:
+        from mcp.server.lowlevel.server import request_ctx
+
+        context = request_ctx.get()
+    except (ImportError, LookupError):
+        return ""
+    meta = getattr(context, "meta", None)
+    instance_id = opencode_client_instance_id_from_meta(meta)
+    if instance_id:
+        return instance_id
+    if (isinstance(meta, dict) and "ai.opencode/clientInstanceID" not in meta
+            and opencode_session_id_from_meta(meta)):
+        # Native OpenCode MCP sends sessionID; this process-scoped ID supplies the missing fence owner.
+        return _OPENCODE_MCP_PROCESS_INSTANCE_ID
+    return ""
 
 
 def _mcp_wire_view(value: Any, *, structured: bool) -> dict[str, Any]:
@@ -1752,6 +1803,8 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
     pending_accounting: list[dict[str, Any]] = []
     pending_token = services_module._PENDING_MCP_ACCOUNTING.set(pending_accounting)
     call_token = services_module._CURRENT_MCP_CALL_ARGUMENTS.set((name, dict(arguments)))
+    session_token = services_module._CURRENT_OPENCODE_SESSION_ID.set(_current_opencode_session_id())
+    instance_token = services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.set(_current_opencode_client_instance_id())
 
     def finalize(result: Any, *, account_unwrapped_error: bool = False) -> Any:
         if not isinstance(result, tuple) or len(result) != 2:
@@ -1958,5 +2011,7 @@ async def _compact_mcp_call_tool(name: str, arguments: dict[str, Any]) -> Any:
             "retryable": False, "error": "MCP tool returned unsupported result type",
         }), account_unwrapped_error=True)
     finally:
+        services_module._CURRENT_OPENCODE_CLIENT_INSTANCE_ID.reset(instance_token)
+        services_module._CURRENT_OPENCODE_SESSION_ID.reset(session_token)
         services_module._CURRENT_MCP_CALL_ARGUMENTS.reset(call_token)
         services_module._PENDING_MCP_ACCOUNTING.reset(pending_token)

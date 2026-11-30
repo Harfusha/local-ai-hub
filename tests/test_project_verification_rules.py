@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 import threading
 from typing import Any
+import urllib.error
 import urllib.request
 
 import pytest
@@ -207,6 +209,7 @@ def test_http_task_completion_uses_persisted_project_receipts(
     config_path = tmp_path / "config.toml"
     config_path.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n'
         "\n[agent_state]\nenabled = true\n"
         '[security]\n',
@@ -296,11 +299,25 @@ def test_http_task_completion_uses_persisted_project_receipts(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
+        claim = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
+            data=json.dumps({
+                "action": "claim", "task_id": task_id, "root": str(project_root),
+                "owner": "agent", "session_id": "session-http-completion",
+                "client_instance_id": "receipt-test",
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-LocalAI-Agent": "agent"},
+            method="POST",
+        )
+        with urllib.request.urlopen(claim, timeout=5) as response:
+            attempt_fence = json.loads(response.read().decode("utf-8"))["attempt_fence"]
         mismatch = urllib.request.Request(
             f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
             data=json.dumps({
                 "action": "complete", "task_id": task_id, "root": str(project_root),
                 "expected_criteria": ["different criterion"],
+                "expected_binding": {"goal": "verify configured project rules", "session_id": "session-http-completion"},
+                "attempt_fence": attempt_fence,
             }).encode("utf-8"),
             headers={"Content-Type": "application/json", "X-LocalAI-Agent": "agent"},
             method="POST",
@@ -317,13 +334,16 @@ def test_http_task_completion_uses_persisted_project_receipts(
             data=json.dumps({
                 "action": "complete", "task_id": task_id, "root": str(project_root),
                 "expected_criteria": ["required_commands"], "allow_adopt": True,
+                "expected_binding": {"goal": "verify configured project rules", "session_id": "session-http-completion"},
+                "attempt_fence": attempt_fence,
             }).encode("utf-8"),
             headers={"Content-Type": "application/json", "X-LocalAI-Agent": "different-agent"},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as adoption_rejected:
             urllib.request.urlopen(adoption, timeout=5)
-        assert adoption_rejected.value.code == 400
+        assert adoption_rejected.value.code == 409
+        assert json.loads(adoption_rejected.value.read().decode("utf-8"))["error_code"] == "task_fence_required"
         adoption_rejected.value.close()
         assert app.agent_tasks.get(task_id).owner == "agent"
         wrong_binding = urllib.request.Request(
@@ -335,7 +355,7 @@ def test_http_task_completion_uses_persisted_project_receipts(
         )
         with pytest.raises(urllib.error.HTTPError) as binding_rejected:
             urllib.request.urlopen(wrong_binding, timeout=5)
-        assert binding_rejected.value.code == 400
+        assert binding_rejected.value.code == 409
         binding_rejected.value.close()
         assert app.agent_tasks.get(task_id).status.value != "completed"
         stale_root = urllib.request.Request(
@@ -393,3 +413,213 @@ def test_http_task_completion_uses_persisted_project_receipts(
         review_receipt["evidence_id"],
         command_receipt["evidence_id"],
     }
+
+
+def test_http_task_mutations_reject_wrong_or_missing_session_binding(
+    tmp_path: Path,
+) -> None:
+    project_root = tmp_path / "repo-session-checkpoint"
+    project_root.mkdir()
+    state_dir = tmp_path / "state-session-checkpoint"
+    state_dir.mkdir()
+    config_path = tmp_path / "session-checkpoint.toml"
+    config_path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'[server]\nbind = "127.0.0.1"\nport = 11497\nstate_dir = "{state_dir.as_posix()}"\n'
+        "\n[agent_state]\nenabled = true\n[security]\n",
+        encoding="utf-8",
+    )
+    app = LocalAIApp(str(config_path))
+    task_id = "task-session-checkpoint"
+    app.agent_tasks.create(
+        GoalContract(goal="session-bound task", acceptance_criteria=("check",)),
+        ScopeContext(task_id=task_id, session_id="session-owner"),
+        task_id=task_id,
+        actor="opencode-local",
+        repo_root=str(project_root),
+    )
+    previous_app = http_server.APP
+    http_server.APP = app
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
+            data=json.dumps({
+                "action": "checkpoint",
+                "task_id": task_id,
+                "root": str(project_root),
+                "session_id": "different-session",
+                "checkpoint": {
+                    "phase": "mutated",
+                    "next_action": "should be rejected",
+                    "affected_paths": [],
+                    "evidence_ids": [],
+                    "blockers": [],
+                    "state_data": {"writer": "wrong-session"},
+                },
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-LocalAI-Agent": "opencode-local"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            urllib.request.urlopen(request, timeout=5)
+        assert rejected.value.code == 409
+        rejected.value.close()
+        assert app.agent_tasks.get(task_id).checkpoint.phase != "mutated"
+        request.data = json.dumps({
+            "action": "checkpoint",
+            "task_id": task_id,
+            "root": str(project_root),
+            "checkpoint": {
+                "phase": "missing-session",
+                "next_action": "must be rejected",
+                "affected_paths": [],
+                "evidence_ids": [],
+                "blockers": [],
+                "state_data": {"writer": "missing-session"},
+            },
+        }).encode("utf-8")
+        with pytest.raises(urllib.error.HTTPError) as missing_session:
+            urllib.request.urlopen(request, timeout=5)
+        assert missing_session.value.code == 409
+        missing_session.value.close()
+        assert app.agent_tasks.get(task_id).checkpoint.phase != "missing-session"
+        request.data = json.dumps({
+            "action": "fail",
+            "task_id": task_id,
+            "root": str(project_root),
+            "reason": "must not fail a different session's task",
+        }).encode("utf-8")
+        with pytest.raises(urllib.error.HTTPError) as missing_fail_session:
+            urllib.request.urlopen(request, timeout=5)
+        assert missing_fail_session.value.code == 409
+        missing_fail_session.value.close()
+        assert app.agent_tasks.get(task_id).status.value == "planned"
+        mutation_payloads = {
+            "transition": {"status": "active", "reason": "session guard"},
+            "claim": {"owner": "another-agent"},
+            "adopt": {"owner": "another-agent"},
+            "complete": {"expected_binding": {"goal": "session-bound task"}},
+            "fail": {"reason": "session guard"},
+            "rollback": {"reason": "session guard"},
+            "resume": {},
+            "heartbeat": {"ttl_seconds": 60},
+            "cleanup_worktree": {"delete_branch": False},
+            "checkpoint": {"checkpoint": {
+                "phase": "must-not-apply",
+                "next_action": "reject wrong session",
+                "affected_paths": [],
+                "evidence_ids": [],
+                "blockers": [],
+                "state_data": {},
+            }},
+        }
+        for action, extra in mutation_payloads.items():
+            for session in (None, "different-session"):
+                payload = {"action": action, "task_id": task_id, "root": str(project_root), **extra}
+                if session is not None:
+                    if action == "complete":
+                        payload["expected_binding"]["session_id"] = session
+                    else:
+                        payload["session_id"] = session
+                request.data = json.dumps(payload).encode("utf-8")
+                with pytest.raises(urllib.error.HTTPError) as rejected_mutation:
+                    urllib.request.urlopen(request, timeout=5)
+                assert rejected_mutation.value.code == 409
+                error = json.loads(rejected_mutation.value.read().decode("utf-8"))
+                rejected_mutation.value.close()
+                assert error["error_code"] == "task_session_binding_mismatch"
+                assert error["mutation_applied"] is False
+        assert app.agent_tasks.get(task_id).status.value == "planned"
+        assert app.agent_tasks.get(task_id).checkpoint.phase != "must-not-apply"
+        claim_request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/agent-state/tasks",
+            data=json.dumps({
+                "action": "claim", "task_id": task_id, "root": str(project_root),
+                "owner": "opencode-local", "session_id": "session-owner",
+                "client_instance_id": "checkpoint-test",
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-LocalAI-Agent": "opencode-local"},
+            method="POST",
+        )
+        with urllib.request.urlopen(claim_request, timeout=5) as response:
+            attempt_fence = json.loads(response.read().decode("utf-8"))["attempt_fence"]
+        request.data = json.dumps({
+            "action": "get", "task_id": task_id, "root": str(project_root),
+        }).encode("utf-8")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            expected_revision = json.loads(response.read().decode("utf-8"))["task"]["checkpoint_revision"]
+        request.data = json.dumps({
+            "action": "checkpoint", "task_id": task_id, "root": str(project_root),
+            "session_id": "session-owner", "attempt_fence": attempt_fence,
+            "checkpoint": {
+                "phase": "missing-revision", "next_action": "must be rejected",
+                "affected_paths": [], "evidence_ids": [], "blockers": [], "state_data": {},
+            },
+        }).encode("utf-8")
+        with pytest.raises(urllib.error.HTTPError) as missing_revision:
+            urllib.request.urlopen(request, timeout=5)
+        assert missing_revision.value.code == 409
+        assert json.loads(missing_revision.value.read().decode("utf-8"))["error_code"] == "task_checkpoint_revision_required"
+        missing_revision.value.close()
+        assert app.agent_tasks.get(task_id).checkpoint.phase != "missing-revision"
+        request.data = json.dumps({
+            "action": "checkpoint",
+            "task_id": task_id,
+            "root": str(project_root),
+            "session_id": "session-owner",
+            "attempt_fence": attempt_fence,
+            "expected_revision": expected_revision,
+            "checkpoint": {
+                "phase": "verified",
+                "next_action": "continue bound session",
+                "affected_paths": [],
+                "evidence_ids": [],
+                "blockers": [],
+                "state_data": {"writer": "bound-session"},
+            },
+        }).encode("utf-8")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.status == 200
+        assert app.agent_tasks.get(task_id).checkpoint.phase == "verified"
+
+        stale_task = app.agent_tasks.get(task_id)
+        stale_checkpoint = stale_task.checkpoint.to_dict()
+        expected_revision = hashlib.sha256(
+            json.dumps(stale_checkpoint, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        request.data = json.dumps({
+            "action": "get", "task_id": task_id, "root": str(project_root),
+        }).encode("utf-8")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert json.loads(response.read().decode("utf-8"))["task"]["checkpoint_revision"] == expected_revision
+        newer_checkpoint = TaskCheckpoint.from_dict({
+            **stale_checkpoint, "phase": "newer", "next_action": "keep newer checkpoint",
+        })
+        other_app = LocalAIApp(str(config_path))
+        other_app.agent_tasks.checkpoint(task_id, newer_checkpoint, actor="opencode-local")
+        request.data = json.dumps({
+            "action": "checkpoint",
+            "task_id": task_id,
+            "root": str(project_root),
+            "session_id": "session-owner",
+            "expected_revision": expected_revision,
+            "attempt_fence": attempt_fence,
+            "checkpoint": {
+                **stale_checkpoint,
+                "phase": "stale",
+                "next_action": "must not overwrite a newer checkpoint",
+            },
+        }).encode("utf-8")
+        with pytest.raises(urllib.error.HTTPError) as stale_write:
+            urllib.request.urlopen(request, timeout=5)
+        assert stale_write.value.code == 409
+        stale_write.value.close()
+        assert app.agent_tasks.get(task_id).checkpoint.phase == "newer"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        http_server.APP = previous_app

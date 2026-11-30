@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import test from "node:test"
-import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
+import plugin, { appendHubContextGuidance, appendPostEditContext, appendProactivePlanContext, makeOpenCodeContextHook, openCodeSessionMeta, openManagedMcpPipe, opencodeEditedPath, opencodeMcpCallParams, opencodePermissionCommand, opencodePreToolTarget, routeHubAutoModelRequest, routeHubModelRequest, selectHubTools, selectManagedHubTools, usesManagedMcpPipe, usesNativeMcp } from "./index.js"
 
 const coreTools = ["local_ai_status", "local_ai_repo", "local_ai_task", "local_ai_coord", "local_ai_artifact", "local_ai_rag"]
 const tool = name => ({ name, description: name, inputSchema: { type: "object" } })
@@ -45,6 +45,15 @@ test("OpenCode rejects conflicting roots, non-JSON requests, and mismatched mode
   const event = body => ({ model: { id: "auto", providerID: "local-ai-hub" }, request: body })
   await assert.rejects(routeHubModelRequest(event(request(JSON.stringify({ model: "auto", root: "C:\\other" }))), "C:\\repo", "http://127.0.0.1:11435"), /different repository root/)
   await assert.rejects(routeHubModelRequest(event(request("{}", "application/jsonp")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
+  await assert.rejects(routeHubAutoModelRequest(event(request("{}", "text/plain")), "C:\\repo", "http://127.0.0.1:11435"), /requires a JSON request/)
+  await assert.rejects(routeHubAutoModelRequest(
+    event(new Request("http://127.0.0.1:11435/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "auto" }) })),
+    "C:\\repo", "http://127.0.0.1:11435",
+  ), /endpoint did not match/)
+  await assert.rejects(routeHubAutoModelRequest(
+    event(request(JSON.stringify({ model: "auto", padding: "x".repeat(8 * 1024 * 1024) }))),
+    "C:\\repo", "http://127.0.0.1:11435",
+  ), /exceeds the size limit/)
   await assert.rejects(routeHubAutoModelRequest(event(request(JSON.stringify({ model: "auto" }))), "C:\\repo", "http://localhost:11435"), /IPv4 loopback origin/)
   await assert.rejects(routeHubModelRequest({ model: { id: "gemma4:12b-128k", providerID: "local-ai-hub" }, request: request(JSON.stringify({ model: "auto" })) }, "C:\\repo", "http://127.0.0.1:11435"), /model did not match/)
 })
@@ -83,12 +92,17 @@ test("managed MCP exposes only status, fixed-scope repository status, and task l
   assert.throws(() => selectManagedHubTools(managed.slice(0, 2)), /unexpected tool catalog/)
 })
 
-test("managed MCP tool calls carry only validated host OpenCode session metadata", () => {
-  assert.deepEqual(openCodeSessionMeta({ sessionID: "ses_opencode_123" }), {
-    _meta: { "ai.opencode/sessionID": "ses_opencode_123" },
-  })
+test("managed MCP tool calls carry validated host session and client identity outside arguments", () => {
+  const metadata = openCodeSessionMeta({ sessionID: "ses_opencode_123" })
+  assert.equal(metadata._meta["ai.opencode/sessionID"], "ses_opencode_123")
+  assert.match(metadata._meta["ai.opencode/clientInstanceID"], /^[a-f0-9]{32}$/)
   assert.deepEqual(openCodeSessionMeta({}), {})
   assert.throws(() => openCodeSessionMeta({ sessionID: "  " }), /invalid OpenCode session ID/)
+  const params = opencodeMcpCallParams("local_ai_coord", { action: "task_checkpoint" }, { sessionID: "ses_123" })
+  assert.equal(params.name, "local_ai_coord")
+  assert.deepEqual(params.arguments, { action: "task_checkpoint" })
+  assert.equal(params._meta["ai.opencode/sessionID"], "ses_123")
+  assert.match(params._meta["ai.opencode/clientInstanceID"], /^[a-f0-9]{32}$/)
 })
 
 test("managed OpenCode context hook gives accurate static guidance without project or network access", async () => {

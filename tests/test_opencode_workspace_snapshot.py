@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from local_ai_hub.opencode_workspace import WorkspaceSnapshotError, create_workspace_snapshot, export_workspace_patch
+from local_ai_hub.opencode_appcontainer import ManagedAppContainerProcessSession
+
+
+def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=check,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_workspace_snapshot_copies_dirty_and_untracked_files_into_independent_repository(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    _git(source, "config", "user.name", "Snapshot test")
+    _git(source, "config", "user.email", "snapshot@example.invalid")
+    tracked = source / "tracked.py"
+    tracked.write_text("base = True\n", encoding="utf-8")
+    clean = source / "clean.py"
+    clean.write_text("unchanged = True\n", encoding="utf-8")
+    _git(source, "add", "tracked.py")
+    _git(source, "add", "clean.py")
+    _git(source, "commit", "--quiet", "-m", "initial")
+
+    tracked.write_text("base = False\n", encoding="utf-8")
+    untracked = source / "new.py"
+    untracked.write_text("new_value = 1\n", encoding="utf-8")
+    destination = tmp_path / "private-stage" / "workspace"
+    snapshot = create_workspace_snapshot(source, destination)
+
+    assert snapshot.workspace_root == destination
+    assert snapshot.baseline_commit
+    assert (destination / "tracked.py").read_text(encoding="utf-8") == "base = False\n"
+    assert (destination / "clean.py").read_text(encoding="utf-8") == "unchanged = True\n"
+    assert (destination / "new.py").read_text(encoding="utf-8") == "new_value = 1\n"
+    assert (destination / ".git").is_dir()
+    git_dir = Path(_git(destination, "rev-parse", "--git-dir").stdout.strip())
+    if not git_dir.is_absolute():
+        git_dir = destination / git_dir
+    assert git_dir.resolve().is_relative_to(destination.resolve())
+    assert not (git_dir / "objects" / "info" / "alternates").exists()
+    assert not os.path.samefile(clean, destination / "clean.py")
+    assert _git(destination, "remote").stdout.strip() == ""
+    assert tracked.read_text(encoding="utf-8") == "base = False\n"
+    assert untracked.read_text(encoding="utf-8") == "new_value = 1\n"
+
+
+def test_workspace_snapshot_refuses_destination_inside_source_without_creating_it(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    (source / "tracked.py").write_text("value = 1\n", encoding="utf-8")
+    _git(source, "add", "tracked.py")
+    _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid", "commit", "--quiet", "-m", "initial")
+    destination = source / "private-stage" / "workspace"
+
+    with pytest.raises(WorkspaceSnapshotError, match="outside the source"):
+        create_workspace_snapshot(source, destination)
+
+    assert not destination.parent.exists()
+
+
+def test_workspace_snapshot_rejects_project_root_symlink(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    link = tmp_path / "source-link"
+    try:
+        link.symlink_to(source, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlink creation unavailable")
+
+    with pytest.raises(WorkspaceSnapshotError, match="symbolic links or reparse points"):
+        create_workspace_snapshot(link, tmp_path / "stage")
+
+
+def test_workspace_patch_export_includes_changes_and_refuses_stale_source(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    tracked = source / "tracked.py"
+    tracked.write_text("base = True\n", encoding="utf-8")
+    _git(source, "add", "tracked.py")
+    _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid", "commit", "--quiet", "-m", "initial")
+    snapshot = create_workspace_snapshot(source, tmp_path / "stage" / "workspace")
+    (snapshot.workspace_root / "tracked.py").write_text("base = False\n", encoding="utf-8")
+    (snapshot.workspace_root / "generated.py").write_text("answer = 42\n", encoding="utf-8")
+
+    patch = export_workspace_patch(snapshot)
+
+    assert b"tracked.py" in patch and b"base = False" in patch
+    assert b"generated.py" in patch and b"answer = 42" in patch
+    assert tracked.read_text(encoding="utf-8") == "base = True\n"
+
+    tracked.write_text("operator edit = True\n", encoding="utf-8")
+    with pytest.raises(WorkspaceSnapshotError, match="source project changed"):
+        export_workspace_patch(snapshot)
+
+
+def test_managed_session_prepares_and_exports_private_workspace(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "--quiet")
+    (source / "tracked.py").write_text("value = 1\n", encoding="utf-8")
+    _git(source, "add", "tracked.py")
+    _git(source, "-c", "user.name=Snapshot", "-c", "user.email=snapshot@example.invalid", "commit", "--quiet", "-m", "initial")
+    stage = tmp_path / "private-stage"
+    stage.mkdir()
+    session = object.__new__(ManagedAppContainerProcessSession)
+    session.stage = stage
+    session.state = "created"
+    session.processes = []
+    session.workspace_snapshot = None
+
+    workspace = session.prepare_workspace(source)
+    (workspace / "tracked.py").write_text("value = 2\n", encoding="utf-8")
+
+    assert workspace == stage / "project"
+    session.state = "running"
+    session.processes = [object()]
+    with pytest.raises(RuntimeError, match="child state is live or uncertain"):
+        session.export_workspace_patch()
+    session.processes = []
+    session.state = "exited"
+    assert b"value = 2" in session.export_workspace_patch()
