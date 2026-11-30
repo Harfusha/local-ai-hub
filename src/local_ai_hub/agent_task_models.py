@@ -61,6 +61,19 @@ class ConcurrentTaskUpdateError(RuntimeError):
     """Raised when a task projection changed after a transition read it."""
 
 
+class TaskPlanCheckpointSyncError(RuntimeError):
+    """Task mutation persisted, but its bound project-plan projection did not sync."""
+
+    mutation_applied = True
+
+    def __init__(self, task_id: str) -> None:
+        self.task_id = task_id
+        super().__init__(
+            f"Agent OS task {task_id} was persisted, but project-plan checkpoint sync failed; "
+            "reconcile its bound plan before attempting another task mutation"
+        )
+
+
 class TaskStatus(str, Enum):
     DRAFT = "draft"
     PLANNED = "planned"

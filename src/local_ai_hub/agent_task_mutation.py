@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 import hashlib
 import json
@@ -30,6 +30,45 @@ def _checkpoint_revision(checkpoint: TaskCheckpoint) -> str:
         checkpoint.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     ).encode("utf-8")
     return hashlib.sha256(serialized).hexdigest()
+
+
+def _validate_expected_task_binding(
+    current: TaskState,
+    actor: str,
+    expected_binding: Mapping[str, Any] | None,
+    expected_root: str | None,
+    expected_criteria: Sequence[str] | None,
+) -> None:
+    if expected_binding is None:
+        if expected_root is not None or expected_criteria is not None:
+            raise ValueError("expected_root and expected_criteria require expected_binding")
+        return
+    if (
+        not isinstance(expected_binding, Mapping)
+        or set(expected_binding) != {"goal", "session_id"}
+        or any(not isinstance(value, str) or not value or value != value.strip() or "\x00" in value
+               for value in expected_binding.values())
+        or not isinstance(expected_root, str)
+        or not expected_root
+        or expected_root != expected_root.strip()
+        or "\x00" in expected_root
+        or not isinstance(expected_criteria, Sequence)
+        or isinstance(expected_criteria, (str, bytes))
+        or not expected_criteria
+        or any(not isinstance(item, str) or not item or item != item.strip() for item in expected_criteria)
+        or len(set(expected_criteria)) != len(expected_criteria)
+    ):
+        raise ValueError("session-bound task mutation requires exact goal, session, root, and criteria")
+    if (
+        current.owner != actor
+        or current.contract.goal != expected_binding["goal"]
+        or current.context.session_id != expected_binding["session_id"]
+        or current.contract.acceptance_criteria != tuple(expected_criteria)
+    ):
+        raise ConcurrentTaskUpdateError("task owner or session binding does not match")
+    expected_canonical_root = _canonical_repository_root(expected_root)
+    if _task_scope_root(current) != expected_canonical_root:
+        raise ConcurrentTaskUpdateError("task root binding does not match")
 
 
 class TaskMutationMixin:
@@ -456,10 +495,14 @@ class TaskMutationMixin:
         actor: str = "agent",
         idempotency_key: str = "",
         response_budget_tokens: int | None = None,
+        expected_binding: Mapping[str, Any] | None = None,
+        expected_root: str | None = None,
+        expected_criteria: Sequence[str] | None = None,
     ) -> TaskState:
         current = self.get(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        _validate_expected_task_binding(current, actor, expected_binding, expected_root, expected_criteria)
         resume_key = idempotency_key or f"resume_{task_id}_{int(time.time())}"
         if current.status == TaskStatus.ACTIVE and idempotency_key:
             return self._replay_same_status_transition(

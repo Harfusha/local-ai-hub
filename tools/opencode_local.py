@@ -8,14 +8,19 @@ from pathlib import Path
 
 _SANDBOX_BLOCKER = "\n".join((
     "Managed OpenCode sandbox launch is disabled. Verified blockers:",
-    "- Filesystem: no verified project workspace grant; the AppContainer API grants only its private staging directory.",
+    "- Filesystem: managed sessions now use an independent Git-backed snapshot inside the private stage; source ACLs stay untouched. "
+    "Patch export checks the source baseline and requires all children stopped, but production launcher does not yet deliver/apply it.",
     "- Network: strict ProcessContainer policy made `opencode run --standalone` fail `Transport: EACCES`; "
     "separate host-to-AppContainer `opencode serve` access also failed. A same-AppContainer serve+client test "
-    "with a fake provider passed, but production outbound denial and launcher integration remain unverified; "
-    "the named-pipe MCP bridge is isolated-test-only.",
+    "with a fake provider passed. OpenCode 2.2.5 completed MCP initialize/tools/list and called live Hub "
+    "local_ai_repo search through the named-pipe bridge in a managed AppContainer with a fake provider; a "
+    "preflight-heavy test run timed out after tools/list, then two fresh runs passed after isolating live MCP "
+    "from unrelated bridge requests. This does not prove general transport reliability or production outbound "
+    "denial. The bridge has no production launcher caller.",
     "- GPU admission: no fresh candidate-bound admission, capacity, and shutdown-owner receipt; inference remains blocked.",
-    "- Process cleanup: ManagedAppContainerProcessSession has no production launcher caller; real OpenCode process-tree cleanup is unverified.",
-    "- Live Hub: managed MCP tests use fake status callbacks or an isolated fake HTTP server; no live Hub tool receipt exists.",
+    "- Process cleanup: isolated managed-session cleanup passed; production launcher process-tree cleanup remains unverified.",
+    "- Live Hub: real `local_ai_repo` search used HubClient(auto_start=False); an isolated temporary TaskStore "
+    "covered get/claim/resume/cancel and denied completion without a receipt. Production task/session receipts remain unverified.",
 ))
 
 

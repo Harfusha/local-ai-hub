@@ -143,6 +143,7 @@ _STATUS_TELEMETRY_SUMMARY_TIMEOUT_SECONDS = 1.0
 _STATUS_OLLAMA_PROFILE_TIMEOUT_SECONDS = 1.0
 _STATUS_PREPROCESSING_STATUS_TIMEOUT_SECONDS = 2.0
 _STATUS_SCHEDULER_TIMEOUT_SECONDS = 1.0
+_STATUS_VRAM_BALANCER_TIMEOUT_SECONDS = 1.0
 _STATUS_AGENT_STATE_TIMEOUT_SECONDS = 2.0
 _STATUS_RECOVERY_TIMEOUT_SECONDS = 1.0
 _STATUS_MAX_WORKERS = 32
@@ -165,6 +166,8 @@ def _status_dependency_timeout_seconds(key: str) -> float:
         timeout = max(timeout, float(_STATUS_PREPROCESSING_STATUS_TIMEOUT_SECONDS))
     elif key == "scheduler":
         timeout = max(timeout, float(_STATUS_SCHEDULER_TIMEOUT_SECONDS))
+    elif key == "vram_balancer":
+        timeout = max(timeout, float(_STATUS_VRAM_BALANCER_TIMEOUT_SECONDS))
     return max(0.0, timeout)
 
 

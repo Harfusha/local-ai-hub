@@ -224,6 +224,8 @@ export async function checkpointTask(state, sessionId, options) {
   const result = await request("/api/agent-state/tasks", {
     action: "checkpoint", root: state.root, task_id: state.taskId, session_id: sessionId,
     expected_revision: revision, idempotency_key: `opencode_goal_checkpoint_${digest}`,
+    expected_binding: { goal: state.goal, session_id: sessionId },
+    expected_root: state.root, expected_criteria: state.criteria,
     attempt_fence: claimed.attempt_fence, checkpoint,
   }, true)
   const saved = result?.task

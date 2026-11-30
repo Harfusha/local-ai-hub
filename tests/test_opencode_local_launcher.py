@@ -43,11 +43,15 @@ def test_managed_opencode_launcher_fails_closed_with_sandbox_reason():
     assert "disabled" in result.stderr.lower()
     for blocker in ("filesystem:", "network:", "gpu admission:", "process cleanup:", "live hub:"):
         assert blocker in result.stderr.lower()
+    assert "opencode 2.2.5 completed mcp initialize/tools/list and called live hub local_ai_repo search" in result.stderr.lower()
+    assert "a preflight-heavy test run timed out after tools/list" in result.stderr.lower()
+    assert "two fresh runs passed after isolating live mcp" in result.stderr.lower()
+    assert "the bridge has no production launcher caller" in result.stderr.lower()
+    assert "production task/session receipts remain unverified" in result.stderr.lower()
     assert "opencode run --standalone" in result.stderr.lower()
     assert "transport: eacces" in result.stderr.lower()
     assert "same-appcontainer serve+client test" in result.stderr.lower()
     assert "production outbound denial" in result.stderr.lower()
-    assert "named-pipe mcp bridge is isolated-test-only" in result.stderr.lower()
 
 
 def test_managed_opencode_launcher_help_remains_available():

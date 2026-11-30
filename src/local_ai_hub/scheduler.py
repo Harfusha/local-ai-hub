@@ -748,6 +748,22 @@ class AffinityScheduler:
     def _admission(self, *, background: bool, model: str | None = None) -> dict[str, Any]:
         resource = self._resource_status()
         pressure = str(resource.get("pressure_level", "nominal") or "nominal").lower()
+        if resource.get("available") is not True:
+            hardware = self.config.get("_hardware", {})
+            requested_hardware = self.config.get("hardware", {})
+            detected_profile = hardware.get("profile") if isinstance(hardware, dict) else None
+            requested_profile = requested_hardware.get("profile") if isinstance(requested_hardware, dict) else None
+            profile = detected_profile if isinstance(detected_profile, str) and detected_profile.lower() != "auto" else requested_profile
+            if not isinstance(profile, str) or profile.lower() != "cpu":
+                return {
+                    "state": "rejected",
+                    "reason": "vram_telemetry_unavailable",
+                    "pressure_level": "unknown",
+                    "queue_age_ms": 0,
+                    "retryable": True,
+                    "vram_admission": "unknown",
+                    "vram_estimate_source": "unknown",
+                }
         if "throttle_background" in resource and type(resource.get("throttle_background")) is not bool:
             return {
                 "state": "rejected",

@@ -1,8 +1,8 @@
 """Fail-closed Windows AppContainer primitives for managed OpenCode sessions.
 
-These primitives intentionally do not create a workspace snapshot or expose a
-Hub endpoint. Callers must provide a disposable staged directory and an owned
-kill-on-close Job Object before launching a child.
+These primitives keep project files inside a disposable private stage and do
+not expose a Hub endpoint. Callers must provide an owned kill-on-close Job
+Object before launching a child.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from .process_utils import (
     terminate_job_object,
     wait_job_object_empty,
 )
+from .opencode_workspace import WorkspaceSnapshot, create_workspace_snapshot, export_workspace_patch
 
 
 _ENVIRONMENT_KEYS = frozenset({
@@ -385,6 +386,7 @@ class ManagedAppContainerProcessSession:
         self.pipe_listener = None
         self.pipe_thread: threading.Thread | None = None
         self.pipe_error: BaseException | None = None
+        self.workspace_snapshot: WorkspaceSnapshot | None = None
         self.state = "created"
 
     @classmethod
@@ -445,6 +447,21 @@ class ManagedAppContainerProcessSession:
         self.bridge_pid = self._launch(application, arguments, bridge_environment, bridge_client=True)
         return self.bridge_pid
 
+    def prepare_workspace(self, source_root: Path | str) -> Path:
+        """Stage project files privately before any AppContainer child starts."""
+        if self.state != "created" or self.processes or self.workspace_snapshot is not None:
+            raise RuntimeError("project workspace must be prepared exactly once before child launch")
+        self.workspace_snapshot = create_workspace_snapshot(source_root, self.stage / "project")
+        return self.workspace_snapshot.workspace_root
+
+    def export_workspace_patch(self) -> bytes:
+        """Return a baseline-guarded patch after every managed child has exited."""
+        if self.workspace_snapshot is None:
+            raise RuntimeError("session has no staged project workspace")
+        if self.processes or self.state in {"running", "cleanup_failed", "launch_failed"}:
+            raise RuntimeError("workspace patch cannot be exported while child state is live or uncertain")
+        return export_workspace_patch(self.workspace_snapshot)
+
     def wait_bridge_port(self, timeout_seconds: float = 10.0) -> int:
         if self.bridge_pid is None or not hasattr(self, "bridge_port_path"):
             raise RuntimeError("bridge process has not been launched")
@@ -495,7 +512,8 @@ class ManagedAppContainerProcessSession:
             import win32api
             win32api.CloseHandle(path_handle)
         child = launch_suspended_appcontainer(
-            application, arguments, self.profile.sid, environment, cwd=str(self.stage),
+            application, arguments, self.profile.sid, environment,
+            cwd=str(self.workspace_snapshot.workspace_root if self.workspace_snapshot else self.stage),
             bridge_client=bridge_client, job_handle=self.job_handle,
         )
         try:

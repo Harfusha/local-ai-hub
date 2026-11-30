@@ -1,0 +1,43 @@
+{
+  "evidence": [],
+  "id": "opencode-max-integration-20261130",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [
+        "src/local_ai_hub/operation_contracts.py",
+        "tests/test_mcp_task_memory_adoption_wire.py",
+        "tests/test_operation_contracts.py"
+      ],
+      "blockers": [
+        "MCP structuredContent rounds task.updated_at, causing stale numeric CAS revisions; raw MCP text preserves the exact value.",
+        "Production launcher and real model/GPU acceptance remain unverified."
+      ],
+      "next_action": "Repair precision loss in MCP structured task revision, reconcile the worktree and master CAS contracts, then verify real model, GPU and sandbox acceptance.",
+      "phase": "checkpoint-cas-diagnosis"
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "Managed OpenCode V2 MCP/config/agents/commands/plugin runs in isolated configuration and exposes real Hub tools.",
+        "Hub-aware routing uses installed Gemma 4 12B Q4_K_M when eligible, respects explicit selection, and validates effective context and KV cache.",
+        "Bound Agent OS task lifecycle supports safe checkpoint, resume, cancel, verification receipts, and receipt-gated completion.",
+        "Hub and OpenCode inference share atomic GPU admission/fencing; unknown capacity fails closed.",
+        "Managed launcher provides bounded filesystem, environment, secret, network, child-process, and cleanup boundaries.",
+        "Focused source tests and separate live OpenCode/MCP/model/GPU acceptance evidence are recorded."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Complete and verify maximum safe Local AI Hub integration with OpenCode in this checkout.",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "active",
+    "task_id": "opencode-max-integration-20261130"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

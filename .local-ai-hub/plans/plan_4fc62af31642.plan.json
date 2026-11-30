@@ -102,7 +102,7 @@
         "Focused tests cover changed config, routing, lifecycle/recovery, receipts, GPU fencing and sandbox behavior; final acceptance separately records a real local-model and GPU run, live client handshake, installation state, and sandbox evidence."
       ],
       "accountable_role": "primary_agent",
-      "blocker": "Windows AppContainer transport suite passed: tests/test_opencode_appcontainer.py 5 passed, 1 skipped; tests/test_opencode_pipe_windows_e2e.py 17 passed in 43.03 s. This proves isolated Windows AppContainer pipe transactions only; managed live OpenCode/plugin handshake and real Hub local_ai_status receipt remain unverified. Current Hub reports gpu_admission_state=unknown and vram_pressure=unknown; no model run.",
+      "blocker": "Live master expects numeric task checkpoint revision plus expected_binding/root/criteria; the worktree OpenCode plugin and managed pipe send a SHA-256 string revision and omit those binding fields. The worktree HTTP handler accepts the digest contract; its fixture E2E cannot establish compatibility with the deployed master. Master and worktree both contain overlapping dirty changes.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -123,7 +123,7 @@
       "depends_on": [],
       "description": "Dodat úplnou, nativní a bezpečnostně ověřenou integraci OpenCode s Local AI Hubem podle Superpowers specifikace a plánu; cílový model Gemma 4 12B Q4_K_M, runtime context 128k a Q4 KV pouze při živém potvrzení.",
       "kind": "code",
-      "next_action": "Keep launcher fail-closed. Continue source-only review of managed plugin-to-pipe path and targeted tests; do not retry live status/network. Perform target Gemma OpenCode acceptance only after fresh safe GPU admission and capacity evidence.",
+      "next_action": "Reconcile one checkpoint CAS contract end-to-end across live master HTTP, task store, OpenCode goal transport and managed pipe; add focused integration tests with real server behavior before enabling launcher. Then verify model/GPU and sandbox gates.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-25-opencode-max-integration.md",
