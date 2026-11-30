@@ -1066,3 +1066,92 @@ last online F5 failure; Linux passed its offline sample before the online F5
 failure. All four bridge jobs and the Rust dependency audit passed. These
 results establish the Windows renderer and macOS minimize corrections, but
 do not substitute for fresh native or full integration checks on this revision.
+
+## Work continuation and final interaction polish — 2026-11-30
+
+The next product iteration adds an inventory of actual unsaved plan/task forms,
+Hub/project settings and Knowledge declarations. Home exposes the first three
+with direct Resume actions; a complete inventory remains accessible in the
+status bar. Project, installation and native-window close transitions ask users
+to keep working, review drafts or explicitly discard. No draft is automatically
+saved or persisted across application exits.
+
+Dirty cache entries are protected from eviction. Same-project task/trace links
+use normal navigation and preserve both scope and selection. Task contracts
+retain exact multiline criterion groups. Project configuration refreshes keep
+edited values and invalidate authority when the observed baseline changes.
+Confirmed writes clear only the exact submitted form, including responses that
+arrive after navigating away; subsequent edits remain unsaved. New plan/task
+creation receipts are handled outside the renderer, so a collapsed editor does
+not prevent acknowledgement. Search is stored per view and starts empty in an
+unvisited view.
+
+Knowledge record switching stages the exact destination and revision while
+retaining the current text and preview. Keep editing preserves both; explicit
+discard revalidates the target. Reordered catalogs cannot retarget a selection,
+and changed/missing records or unknown save outcomes preserve recoverable work.
+
+The plan board filters All/Open/Blocked/Completed using reported work status,
+separates cancelled work, searches human-readable fields before applying its
+display cap, and reports loaded/matching/displayed counts. Empty inventories
+and empty filter results are distinct. Declared completion and verification
+remain separate. Home's project/status header and metric cards were corrected
+for long titles and compact layouts.
+
+### Observed Linux native scenarios
+
+The release binary was exercised against the production bridge and an isolated
+real Hub with a disposable Git project, with model/optional-tool startup off.
+
+| Scenario | Observed result |
+| --- | --- |
+| Plan edit → Home → Resume | Original task and edited title restored in the editor |
+| Change project with a draft | Guard offered Keep working, Review drafts and explicit discard; review retained the original project and text |
+| Native Alt+F4 with a draft | Close cancelled; Keep working returned to the same editor |
+| Confirm save, immediately navigate Home | Pending draft stayed visible until the successful receipt, then disappeared; completed result remained accessible |
+| Refresh and search at 800 × 500 | Persisted title displayed, multiword search showed 1 of 3 loaded tasks, full navigation labels remained accessible |
+| Blocked / Completed / Clear filters | 1 of 3, then 0 of 3 with a useful empty state, then all 3 loaded cards |
+| New Knowledge declaration while dirty | Explicit decision appeared; Keep editing retained the exact title; Home listed the actual Knowledge draft |
+| Discard and close a disposable draft | Native window closed after the explicit choice |
+
+The actual interaction used 1200 × 760 and 800 × 500 Linux windows. The final
+per-view search correction was separately covered by its navigation regression.
+This is native interaction evidence; AccessKit pointer/render tests are listed
+separately and do not substitute for OS screen-reader acceptance.
+
+### Validation and current CI boundary
+
+The final Rust suite passes **255 tests**, including real egui input for Home
+Resume, draft dialogs, linked task navigation, Knowledge switching and board
+filter clearing. Formatting, all-target Clippy with warnings denied and the
+locked offline release build pass.
+
+The previous candidate's [native run 46330378243](https://github.com/Harfusha/local-ai-hub/actions/runs/46330378243)
+completed successfully: all four native jobs, all four bridge jobs and the Rust
+dependency audit passed. This closes the earlier Linux/Intel repeated-F5
+failure for that candidate; this new source still requires its own fresh matrix.
+
+The same candidate's [Linux full integration job](https://github.com/Harfusha/local-ai-hub/actions/runs/46330378248/job/141558755970)
+finished on Python 3.14.10 at PR merge checkout `8a278edfff75675c2d405bf1948aaf47e2937a7c`
+with **18,927 passed, 228 failed, 264 skipped and four teardown errors**. It was
+not a timeout. The critical cohort passed **1,165 tests with six skips**, but its
+separate branch-coverage comparison failed for the extracted settings contract.
+
+This iteration corrects typed settings provenance (`false` is not numeric zero)
+and covers **26/26 branches** of the canonical contract using the existing
+CI-selected audit file; the historical threshold is unchanged. Its bounded
+audit/settings/gate cohort passed 214 tests. Four additional proven causes from
+full integration were corrected: CLI config environment leaking between tests,
+stale SSE cursor parser/encoder imports, exposure of the absolute defaults path,
+and a smoke-test clock mock affecting unrelated threads. Their bounded cohort
+passed 57 tests, including numeric, prefixed and escaped SSE resume identities.
+The combined final source passes all **271** tests from those two bounded
+cohorts in one fresh offline-guarded run. Full-repository Ruff and Pyflakes,
+Python compilation and the working-checkout release check also pass.
+
+Those four causes explain at least 80 failed reports in the old full job.
+The remaining 148 failed reports and four teardown errors have not been closed
+by these bounded fixes; they are not claimed to be 148 independent causes.
+Full integration, historical behavioral parity, physical platform/screen-reader
+acceptance, installed-service/GPU evidence and signed/notarized installation
+remain open. The PR remains a draft.

@@ -29,7 +29,7 @@
         "Required cross-platform runtime, security, performance, installation/update, regression, CI and release checks pass with authentic evidence.",
         "PR #10 is synchronized with current master, updated, merged under required branch protections, and post-merge state is verified."
       ],
-      "blocker": "Full integration and historical behavioral parity are not established. At eb06aae all four bridge jobs, dependency audit, Windows native and ARM macOS native passed. Linux and Intel macOS failed repeated F5 during an existing read; the scoped follow-up correction needs fresh CI. Physical platform and screen-reader acceptance, installed-service/GPU evidence and signed/notarized installation remain open. Retain draft until those gates are satisfied.",
+      "blocker": "Previous candidate native run 46330378243 passed all nine jobs. Main Linux full integration at PR merge checkout 8a278ed ended 18927 passed, 228 failed, 264 skipped and 4 teardown errors. Four fixed causes account for at least 80 failed reports; 148 remaining reports and 4 teardown errors are unclosed, not claimed independent causes. Combined final bounded Python verification passes 271 tests. New candidate full checks, historical parity, physical/screen-reader/GPU/installed-service and signed/notarized release acceptance remain open. PR stays draft.",
       "clarifications": [
         {
           "adoption": "adopted",
@@ -101,7 +101,7 @@
       "depends_on": [],
       "description": "Deliver every requirement in the supplied goal document, sections 1–35, including branch synchronization, complete native UI and CLI parity, system and workload views, Agent OS and knowledge workflows, project/model/telemetry features, security, performance, cross-platform runtime, installation/updater, documentation, complete validation, independent audit, and actual PR merge/post-merge verification. No runtime backward compatibility or legacy behavior; the only exception is one-time migration during update.",
       "kind": "code",
-      "next_action": "Workspace implementation and final corrections are ready: guided navigation, typed task/plan/knowledge editing, compact layouts, scope-bound deferred read refresh, clear handoff readback, stable duplicate-name choices and preserved portable ancestry. Latest local Rust 226/226, critical context/correlation/isolation 57/57, handoff plus actual HTTP/CLI acceptance 40/40, audit/registry 153/153, formatting, Clippy, release build, Ruff and Pyflakes passed. Earlier desktop/HTTP/knowledge cohort passed 370 with one opt-in skip. Publish reviewed trees, assess fresh full integration and native-window checks, then complete remaining historical/platform/release acceptance.",
+      "next_action": "Publish this verified product iteration and assess fresh CI. Local desktop 255/255 tests plus native Linux scenarios pass. Typed settings provenance and CI-selected audit now cover 26/26 branches without changing thresholds; bounded operator cohort 214/214. Four proven full-CI causes are corrected with 57/57 targeted tests: leaked CLI config environment, canonical SSE cursor parser/encoder imports, defaults-path redaction and scoped smoke clock mocks. Continue triage of remaining full-integration reports and historical/platform/release acceptance; do not infer merge readiness.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -143,7 +143,7 @@
         "Actual UI screenshots and scenario table cover first run, representative journeys, errors/offline/stale/long operations and scope switching.",
         "Platform measurements cover startup, usable time, idle/active/minimized CPU and RSS, large lists and long runs; full suites only after implementation."
       ],
-      "blocker": "Windows CI software rendering is not physical GPU evidence. New Linux/Intel macOS full smoke receipts, complete integration/historical workflows, physical Windows/macOS interaction, OS screen-reader acceptance and signed release installation remain open. Keep draft status and distinguish earlier candidate evidence from current checks.",
+      "blocker": "Full integration and historical parity are open. Windows CI software rendering is not physical GPU evidence. Physical Windows/macOS interaction, OS screen-reader acceptance, installed-service/GPU evidence and signed/notarized installation remain open.",
       "clarifications": [],
       "depends_on": [
         {
@@ -157,7 +157,7 @@
       ],
       "description": "Verify UX, accessibility and performance. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Linux release-window acceptance covers project selection, command search, plan detail/edit/save/refresh, draft return, Knowledge tabs, export/resume/readback and original-handoff preview with unambiguous same-title choices. Dark/light layouts were inspected at 1200x760 and 800x500. Latest Rust suite passes 226 tests. At eb06aae Windows and ARM macOS each passed six visible/focused/minimized samples and three online refresh/Hub-survival samples. Intel macOS verified actual Command+M in five complete samples before a repeated-F5 failure; Linux failed the same refresh race. Assess fresh checks for the reviewed coalesced-read fix; smoke assertions and timeouts are unchanged.",
+      "next_action": "Final local desktop source passed 255 Rust tests, formatting, Clippy and release build; actual Linux interaction covers draft continuation, project/close guards, save after navigation, Knowledge dirty-switch handling, and board filters/search at 1200x760/800x500. Previous-candidate native run 46330378243 passed all four native jobs, four bridge jobs and dependency audit, closing its repeated-F5 failures. Assess the new candidate matrix and remaining physical/accessibility/release checks.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -193,7 +193,7 @@
       ],
       "description": "Implement shared desktop UX foundation. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Navigation, local appearance, Home entry, accessible labels, per-view cache, explicit eviction and targeted tests are implemented. UX acceptance remains in its separate task.",
+      "next_action": "Shared UX foundation and this iteration are verified: Home continuation from actual drafts, explicit project/installation/window-close guards, protected dirty cache and exact same-project navigation, per-view search, status-aware board filters/counts, and Knowledge switching decisions. Final 255 Rust tests, formatting, all-target Clippy, locked release build and real Linux 1200x760/800x500 interaction pass. No persisted-draft or screen-reader claim is made; remaining broader gates belong to journeys/acceptance.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",
@@ -211,6 +211,7 @@
         }
       ],
       "title": "Implement shared desktop UX foundation",
+      "work_phase": "verification",
       "work_status": "completed"
     },
     "task_pr10_ux_inventory": {
@@ -248,7 +249,7 @@
         "Home, project, work/task/run, knowledge, models, diagnostics and settings expose supported backend actions without CLI/raw JSON/internal IDs.",
         "Ordinary navigation preserves view state and scope changes isolate data."
       ],
-      "blocker": "The verified core workflows and bounded regressions do not establish every historical dashboard/CLI operation or all cross-platform interactions. Candidate-bound native refresh, full integration, screen-reader and release acceptance remain pending.",
+      "blocker": "This bounded native product iteration is verified; complete historical dashboard/CLI behavior and current full integration remain unestablished. The previous candidate native matrix passed all nine jobs; the new source needs fresh checks.",
       "clarifications": [],
       "depends_on": [
         {
@@ -258,7 +259,7 @@
       ],
       "description": "Complete operator workflow journeys. See UX addendum in the bound PR #10 specification and implementation plan.",
       "kind": "code",
-      "next_action": "Core journeys are implemented and locally verified. Actual Linux UI retained a plan draft across navigation, confirmed and saved it through the Hub, and showed the new title after F5. Actual handoff publication, resume and task readback succeeded. Final GUI verification showed stable identity suffixes for same-title tasks and a resumed-task preview updating its original handoff at the reviewed revision. Two complete HTTP/CLI resume/export/apply cycles preserved one shared identity, exact revisions and user constraints, without duplicated policy or inherited verification receipts. Complete historical operation-by-operation acceptance before declaring full parity.",
+      "next_action": "Core continuation journeys now include plan/task/config/Knowledge/new-item drafts, exact identity/revision restoration, successful background-save cleanup without losing later edits, safe Knowledge switching, and useful board search/status filters. Actual Linux verified edit -> Home -> Resume, project guard -> review, Alt+F4 -> keep, confirmed save -> Home cleanup -> persisted refresh, and Knowledge keep/discard. Complete historical operation-by-operation acceptance before full parity.",
       "spec_refs": [
         {
           "path": "docs/superpowers/specs/2026-11-27-pr10-native-desktop-design.md",

@@ -19,7 +19,7 @@ The desktop has seven main sections. Their secondary views are grouped by purpos
 
 | Section | Main workflows |
 | --- | --- |
-| Home | Connection status, project entry points, current workload, activity and available telemetry |
+| Home | Connection status, project entry points, unsaved work, current workload, activity and available telemetry |
 | Projects | Choose a repository, inspect project/worktree status and edit project configuration |
 | Work | Tasks, plans and the plan board; runs, verification, incidents, requests and coordination |
 | Knowledge | Search sources, edit supported declarations, review records and transfer task context |
@@ -29,11 +29,21 @@ The desktop has seven main sections. Their secondary views are grouped by purpos
 
 Use **Ctrl/Cmd+K** to search all views, **Ctrl/Cmd+L** to choose a project, **Ctrl/Cmd+F** to filter the current view, and **F5** to refresh it. Project selection is explicit; typing a path does not change the active scope. The selector retains up to eight recent repository paths locally.
 
-Actions and filters can be expanded above the main content. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**. Normal navigation preserves each view's selection and drafts within a bounded session cache. Changing repositories clears scope-bound drafts. Failed plan/settings writes preserve edited text while requiring a fresh revision before another submission.
+Actions and filters can be expanded above the main content. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**.
+
+The plan board offers **All**, **Open**, **Blocked** and **Completed** filters. Search matches words across task/plan titles, identifiers, descriptions, next steps, blockers and acceptance criteria. Counts describe the loaded inventory; any display limit is explicit. Completed and verified are separate observations. Cancelled tasks remain visible in All and do not appear as open work. **Clear filters** restores the loaded board without another server request.
+
+### Continue safely
+
+Home's **Continue working** cards and the status bar's **Unsaved work** button lead directly to edited plans, task contracts, project/Hub settings, knowledge records and new plan/task forms. **Resume** restores the original editor and selected identity. The list contains actual changed forms rather than inferred recent activity.
+
+Normal navigation, including task and trace links, preserves each view's selection and drafts in a bounded session cache. Dirty entries are retained; reaching the draft limit asks you to save or discard work before leaving the current view. Changing project or Hub installation, or closing the native window with unsaved work, offers **Keep working**, **Review drafts**, and an explicit discard action. Selecting the current project does not reset its forms. Drafts are kept only in the current window, not persisted across exits or crashes.
+
+Refreshing a task or project configuration preserves edited fields. Failed writes retain the text; revision conflicts require review and a fresh observation. A confirmed write clears only its exact submitted draft, including a cached form when you navigated away while it was saving. Text entered after submission stays unsaved. New plan/task forms have individual discard controls. Closing the GUI still leaves the Hub service running.
 
 Work that finishes after navigation remains available under **Review background results**. Its result distinguishes success, failure and unknown outcome, including results from a previous repository. An unknown outcome is not automatically replayed.
 
-Repository knowledge has **Search & sources**, **Task handoffs**, **Records & reviews**, and **Advanced** sections. Supported declarations use title, statement, kind and evidence-layer fields. Handoffs are selected by task goals and reviewed before publication or resumption; historical context never substitutes for current execution or verification evidence.
+Repository knowledge has **Search & sources**, **Task handoffs**, **Records & reviews**, and **Advanced** sections. Supported declarations use title, statement, kind and evidence-layer fields. Switching a dirty declaration or choosing **New declaration** preserves the current text and preview until you choose **Keep editing** or **Discard and continue**. Confirmation rechecks the exact selected record and revision; catalog reordering does not change the target, and an unknown save outcome keeps its recovery context. Handoffs are selected by task goals and reviewed before publication or resumption; historical context never substitutes for current execution or verification evidence.
 
 ## Portable build
 
