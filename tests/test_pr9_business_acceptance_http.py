@@ -34,7 +34,7 @@ def _post(base_url: str, path: str, payload: dict, *, dashboard: bool = False):
         headers=headers, method="POST",
     )
     try:
-        with urlopen(request, timeout=5) as response:
+        with urlopen(request, timeout=15) as response:
             return response.status, json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         with exc:

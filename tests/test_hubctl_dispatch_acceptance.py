@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import subprocess
 import sys
 import types
+from contextlib import closing
 from pathlib import Path
 
 import tools
 import tools.hubctl as hubctl
 import pytest
+from local_ai_hub.repo_agent_state import ensure_agent_os_layout
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_project_tasks import build_project_task_record
 
 
 def _invoke(monkeypatch, *args: str) -> int:
@@ -69,6 +75,83 @@ def test_hubctl_rejects_removed_legacy_migration_flags(monkeypatch, capsys):
 
     assert error.value.code == 2
     assert "unrecognized arguments" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("removed_command", ["legacy-memory-batch", "legacy-incident-batch"])
+def test_hubctl_rejects_removed_legacy_batch_commands(monkeypatch, capsys, removed_command):
+    monkeypatch.setattr(sys, "argv", [
+        "hubctl.py", "knowledge", removed_command, "--root", str(Path.cwd()),
+    ])
+
+    with pytest.raises(SystemExit) as error:
+        hubctl.main()
+
+    assert error.value.code == 2
+    assert "knowledge requires" in capsys.readouterr().err
+
+
+def test_hubctl_projection_rebuild_publishes_canonical_task_to_sqlite(monkeypatch, capsys, tmp_path):
+    root = tmp_path / "billing-service"
+    control = root / ".local-ai-hub"
+    control.mkdir(parents=True)
+    (control / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "mode": "shared",
+    }), encoding="utf-8")
+    (control / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", "."], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "bootstrap"],
+                   check=True)
+    ensure_agent_os_layout(root)
+    store = RepoKnowledgeStore(root)
+    record = build_project_task_record(store, {
+        "task_id": "task-cli-rebuild",
+        "status": "active",
+        "contract": {
+            "goal": "Keep billing retries idempotent", "description": "",
+            "acceptance_criteria": ["One charge per request key"],
+            "non_goals": [], "constraints": [], "risk_profile": "normal",
+        },
+        "checkpoint": {
+            "phase": "verification", "next_action": "check retry replay",
+            "blockers": [], "affected_paths": [],
+        },
+    })
+    task_path = control / "agent-os/tasks/task-cli-rebuild.json"
+    task_path.write_text(json.dumps(record), encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/agent-os"], check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "task contract"],
+                   check=True)
+    initial_head = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    state_dir = tmp_path / "hub-state"
+    monkeypatch.setattr(hubctl, "load_config", lambda *_: {
+        "server": {"state_dir": str(state_dir)},
+        "security": {"allowed_roots": [str(tmp_path)]},
+    })
+
+    assert _invoke(monkeypatch, "knowledge", "projection-rebuild", "--root", str(root)) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["success"] is True
+    assert result["rebuilt"]["tasks"] == 1
+    with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
+        row = con.execute(
+            "SELECT status,contract FROM agent_tasks_projection WHERE task_id='task-cli-rebuild'"
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "active"
+    assert json.loads(row[1])["goal"] == "Keep billing retries idempotent"
+    assert subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True,
+        text=True,
+    ).stdout.strip() == initial_head
 
 
 def test_hubctl_start_dispatch_calls_start_and_reports_result(monkeypatch, capsys):
