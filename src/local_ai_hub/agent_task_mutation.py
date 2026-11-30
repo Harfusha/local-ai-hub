@@ -359,19 +359,30 @@ class TaskMutationMixin:
         )
         self._preflight_response_budget(updated, response_budget_tokens)
 
-        snapshots = restored_checkpoint.state_data.get("file_snapshots")
-        if isinstance(snapshots, dict):
-            for fpath, orig_content in snapshots.items():
-                try:
-                    p = Path(fpath)
-                    if orig_content is None:
-                        if p.exists():
-                            p.unlink()
-                    else:
-                        p.parent.mkdir(parents=True, exist_ok=True)
-                        p.write_text(str(orig_content), encoding="utf-8")
-                except Exception:
-                    pass
+        if "file_snapshots" in restored_checkpoint.state_data:
+            snapshots = restored_checkpoint.state_data["file_snapshots"]
+            root = _task_scope_root(current)
+            if not isinstance(snapshots, dict) or len(snapshots) > 128 or not root:
+                raise ValueError("file snapshots require a repository-scoped task and at most 128 files")
+            from .repo_plan.host_hooks import checked_root, confined_path
+
+            repository_root = checked_root(Path(root))
+            restores = []
+            for fpath, content in snapshots.items():
+                path = Path(fpath) if isinstance(fpath, str) else Path()
+                if not path.is_absolute() or (content is not None and not isinstance(content, str)):
+                    raise ValueError("file snapshots require absolute paths and text contents")
+                path = confined_path(repository_root, path)
+                if path.exists() and (not path.is_file() or path.stat().st_nlink > 1):
+                    raise ValueError("file snapshot target must be a regular, singly linked file")
+                restores.append((path, content))
+            for path, content in restores:
+                if content is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    confined_path(repository_root, path)
+                    path.write_text(content, encoding="utf-8")
 
         event = AgentEvent.create(
             stream_id=f"task:{task_id}",

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 import pytest
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_tasks import (
+    build_historical_verification,
     build_project_task_record,
     competing_project_task_attempts,
     list_project_tasks,
@@ -107,6 +109,57 @@ def test_canonical_task_rejects_legacy_in_progress_status(tmp_path: Path):
 
     with pytest.raises(RepoPlanValidationError):
         validate_project_task_payload(record)
+
+
+def test_canonical_task_rejects_malformed_historical_verification(tmp_path: Path):
+    store = _setup_repo(tmp_path)
+    record = build_project_task_record(store, {
+        "task_id": "task-history-contract", "status": "completed",
+        "contract": {"goal": "Check history", "acceptance_criteria": ["Verified"]},
+        "checkpoint": {"phase": "completed", "next_action": "", "blockers": [], "affected_paths": []},
+    })
+    record["payload"]["historical_verification"] = [{
+        "criterion_digest": [], "revision_digest": "a" * 64,
+        "evidence_type": [], "reported_pass": True,
+    }]
+
+    with pytest.raises(RepoPlanValidationError):
+        validate_project_task_payload(record)
+
+
+def test_completed_task_verification_summary_is_scoped_and_redacted():
+    task = {
+        "task_id": "task-remediation",
+        "status": "completed",
+        "contract": {"acceptance_criteria": ["Recheck finding"]},
+        "verification_receipts": {"Recheck finding": "receipt-private"},
+    }
+    receipt = {
+        "receipt_id": "receipt-private",
+        "task_id": "task-remediation",
+        "criterion": "Recheck finding",
+        "repository_revision": "a" * 40,
+        "evidence_type": "test",
+        "passed": True,
+        "evidence_id": "private-evidence",
+        "command_id": "private-command",
+        "details": {"token": "private-secret"},
+    }
+
+    source_snapshot = "b" * 64
+    summary = build_historical_verification(task, [receipt], source_snapshot_id=source_snapshot)
+
+    assert summary == [{
+        "criterion_digest": hashlib.sha256(b"Recheck finding").hexdigest(),
+        "revision_digest": hashlib.sha256(b"a" * 40).hexdigest(),
+        "source_snapshot_digest": source_snapshot,
+        "evidence_type": "test",
+        "reported_pass": True,
+    }]
+    assert "receipt-private" not in repr(summary)
+    assert "private-evidence" not in repr(summary)
+    assert "private-command" not in repr(summary)
+    assert "private-secret" not in repr(summary)
 
 
 def test_task_validation_rejects_missing_criteria(tmp_path: Path):

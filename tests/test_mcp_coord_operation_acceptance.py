@@ -487,7 +487,8 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     control = tmp_path / ".local-ai-hub"
     control.mkdir()
     (control / ".gitignore").write_text("local/\n", encoding="utf-8")
-    target = tmp_path / "rollback-target.txt"
+    target = control / "local" / "rollback-target.txt"
+    target.parent.mkdir(parents=True)
     target.write_text("baseline", encoding="utf-8")
     subprocess.run(["git", "-C", str(tmp_path), "init", "--quiet"], check=True, timeout=15)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Fixture", "-c",
@@ -575,6 +576,28 @@ def test_local_ai_coord_task_rollback_restores_and_persists_previous_checkpoint(
     assert persisted is not None
     assert persisted.checkpoint.phase == "baseline"
     assert reopened.state_store.events(f"task:{task_id}")[-1].kind == "task.rolled_back"
+
+
+def test_task_rollback_rejects_file_snapshots_without_repository_scope(tmp_path):
+    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    tasks = TaskStore(state_store)
+    task_id = "task-unscoped-rollback"
+    external = tmp_path / "outside.txt"
+    external.write_text("private", encoding="utf-8")
+    tasks.create(
+        GoalContract(goal="reject unscoped restore", acceptance_criteria=("keep external file",)),
+        ScopeContext(task_id=task_id), task_id=task_id,
+    )
+    tasks.checkpoint(task_id, TaskCheckpoint(
+        phase="baseline", state_data={"file_snapshots": {str(external): "overwritten"}},
+    ))
+    tasks.checkpoint(task_id, TaskCheckpoint(phase="changed"))
+
+    with pytest.raises(ValueError, match="repository-scoped task"):
+        tasks.rollback(task_id)
+
+    assert external.read_text(encoding="utf-8") == "private"
+    assert state_store.events(f"task:{task_id}")[-1].kind == "task.checkpointed"
 
 
 def test_local_ai_coord_feature_disabled_rejects_valid_action_before_backend_dispatch(monkeypatch):

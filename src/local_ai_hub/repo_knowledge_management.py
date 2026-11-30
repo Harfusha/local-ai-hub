@@ -111,7 +111,17 @@ def manage_repository_knowledge(
                 return _error(409, "Handoff revision changed; refresh before resuming")
             return {"success": True, **preview}
         if action == "audit":
-            return {"success": True, **quality_report(store.catalog())}
+            from .repo_project_tasks import list_project_tasks
+            from .project_identity import repository_snapshot_id
+
+            catalog = store.catalog()
+            tasks = list_project_tasks(root)
+            repository_revision = repository_snapshot_id(root)
+            if store.manifest()[1] != manifest_revision:
+                return _error(409, "Project changed during quality audit; refresh before reviewing")
+            return {"success": True, **quality_report(
+                catalog, project_tasks=tasks, repository_revision=repository_revision,
+            )}
         if action == "impact":
             return {"success": True, **knowledge_impact(store.catalog(), payload["changed_paths"])}
         if action == "preview_remediation":

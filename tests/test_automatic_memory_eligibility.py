@@ -31,9 +31,9 @@ def test_unconfirmed_consistency_guard_memory_is_management_only(tmp_path) -> No
             provenance={**provenance, "tenant": None},
         )
 
-    legacy_automatic = MemoryRecord.create(
+    unapproved_guard_decision = MemoryRecord.create(
         kind=MemoryKind.DECISION,
-        scope=AgentScope.REPOSITORY,
+        scope=AgentScope.GLOBAL,
         key="legacy-automatic-guard-decision",
         value={"decision": "reuse", "approved": False},
         status=MemoryStatus.ACTIVE,
@@ -42,7 +42,7 @@ def test_unconfirmed_consistency_guard_memory_is_management_only(tmp_path) -> No
     )
     manual_active = MemoryRecord.create(
         kind=MemoryKind.FACT,
-        scope=AgentScope.REPOSITORY,
+        scope=AgentScope.GLOBAL,
         key="operator-maintained-memory",
         value="manually maintained active context",
         status=MemoryStatus.ACTIVE,
@@ -51,7 +51,7 @@ def test_unconfirmed_consistency_guard_memory_is_management_only(tmp_path) -> No
     )
     confirmed_guard_decision = MemoryRecord.create(
         kind=MemoryKind.DECISION,
-        scope=AgentScope.REPOSITORY,
+        scope=AgentScope.GLOBAL,
         key="confirmed-guard-decision",
         value={"decision": "reuse", "approved": True},
         status=MemoryStatus.CONFIRMED,
@@ -59,7 +59,7 @@ def test_unconfirmed_consistency_guard_memory_is_management_only(tmp_path) -> No
         provenance=provenance,
     )
     records = (
-        replace(legacy_automatic, updated_at=30.0),
+        replace(unapproved_guard_decision, updated_at=30.0),
         replace(manual_active, updated_at=20.0),
         replace(confirmed_guard_decision, updated_at=10.0),
     )
@@ -70,7 +70,7 @@ def test_unconfirmed_consistency_guard_memory_is_management_only(tmp_path) -> No
         root=str(root), coordination_id=coordination_id, limit=20
     )
     context_ids = {record.record_id for record in context_records}
-    assert legacy_automatic.record_id not in context_ids
+    assert unapproved_guard_decision.record_id not in context_ids
     assert manual_active.record_id in context_ids
     assert confirmed_guard_decision.record_id in context_ids
 
@@ -81,16 +81,15 @@ def test_unconfirmed_consistency_guard_memory_is_management_only(tmp_path) -> No
     )
     assert [record.record_id for record in bounded_context] == [manual_active.record_id]
 
-    # Management lookups still expose the stored record; filtering does not
-    # delete or rewrite legacy data.
+    # Owner-global management lookups retain records excluded from task context.
     assert store.get(
-        legacy_automatic.record_id,
-        scope=AgentScope.REPOSITORY,
+        unapproved_guard_decision.record_id,
+        scope=AgentScope.GLOBAL,
         root=str(root), repository_id=coordination_id,
     ) == records[0]
     assert store.find(
-        scope=AgentScope.REPOSITORY,
-        record_id=legacy_automatic.record_id,
+        scope=AgentScope.GLOBAL,
+        record_id=unapproved_guard_decision.record_id,
         root=str(root), repository_id=coordination_id,
 
         semantic=False,
