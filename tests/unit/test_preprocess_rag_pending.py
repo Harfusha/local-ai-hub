@@ -6,8 +6,15 @@ from contextlib import closing, contextmanager
 import pytest
 
 import local_ai_hub.preprocess as preprocess_module
+from local_ai_hub import preprocess_lexical
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.preprocess_cards import _is_safe_vram_budget_admission_rejection
+
+
+def _seed_source_fts(con, rows):
+    con.commit()
+    preprocess_lexical.initialize_fts_rows(con, allow_create=True)
+    preprocess_lexical.insert_fts_rows(con, rows)
 
 
 def test_retryable_vram_budget_rejection_allows_bounded_model_fallback():
@@ -154,10 +161,9 @@ def test_recreated_file_is_not_removed_by_old_rag_batch(tmp_path, recreate):
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
-        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
         con.execute("INSERT INTO file_refs VALUES(?, 'file.py', 'old', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
         con.execute("INSERT INTO source_index VALUES(?, 'file.py', 'old', 'old')", (str(root),))
-        con.execute("INSERT INTO source_fts VALUES(?, 'file.py', 'old')", (str(root),))
+        _seed_source_fts(con, [(str(root), "file.py", "old")])
         con.commit()
 
     def connect():
@@ -213,7 +219,6 @@ def test_stale_rag_refs_are_invalidated_in_bounded_write_batches(tmp_path, monke
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
-        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
         con.executemany(
             "INSERT INTO file_refs VALUES(?, ?, ?, 0, ?, 0, 3, 0, 0.0)",
             [(str(root), name, old_hash, None) for name in names],
@@ -222,10 +227,7 @@ def test_stale_rag_refs_are_invalidated_in_bounded_write_batches(tmp_path, monke
             "INSERT INTO source_index VALUES(?, ?, ?, 'old')",
             [(str(root), name, old_hash) for name in names],
         )
-        con.executemany(
-            "INSERT INTO source_fts VALUES(?, ?, 'old')",
-            [(str(root), name) for name in names],
-        )
+        _seed_source_fts(con, [(str(root), name, "old") for name in names])
         con.commit()
 
     statements = []
@@ -324,10 +326,9 @@ def test_rag_cleanup_escaped_path_removes_ref_safely(tmp_path):
     with closing(sqlite3.connect(db)) as con:
         con.execute("CREATE TABLE file_refs(root TEXT, path TEXT, content_hash TEXT, needs_hash INTEGER, rag_hash TEXT, last_accessed_at REAL, size INTEGER, updated_at REAL, centrality_score REAL DEFAULT 0.0)")
         con.execute("CREATE TABLE source_index(root TEXT, path TEXT, content_hash TEXT, text TEXT)")
-        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
         con.execute("INSERT INTO file_refs VALUES(?, 'escaped.py', 'old', 0, NULL, 0, 3, 0, 0.0)", (str(root),))
         con.execute("INSERT INTO source_index VALUES(?, 'escaped.py', 'old', 'old')", (str(root),))
-        con.execute("INSERT INTO source_fts VALUES(?, 'escaped.py', 'old')", (str(root),))
+        _seed_source_fts(con, [(str(root), "escaped.py", "old")])
         con.commit()
 
     symlink_escaped = root / "escaped.py"

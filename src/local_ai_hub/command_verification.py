@@ -221,10 +221,10 @@ class CommandVerificationMixin:
             exit_code = result.get("exit_code")
             if type(exit_code) is not int or exit_code != 0 or not verified_owner:
                 return
-            from .agent_tasks import _task_scope_root
+            from .verification_rules import _task_execution_root
             from .repository_scope import canonical_repository_root
 
-            scope_root = _task_scope_root(task)
+            scope_root = str(canonical_repository_root(str(_task_execution_root(task_store, task))))
             canonical_root = str(canonical_repository_root(repository_root))
             if not scope_root or Path(canonical_root) != Path(scope_root):
                 raise ValueError("verification root differs from the server-managed task scope")

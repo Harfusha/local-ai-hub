@@ -121,6 +121,7 @@ def test_default_config_declares_three_advisory_profiles() -> None:
 def test_profile_limits_are_validated_at_config_load() -> None:
     with pytest.raises(ConfigError, match="max_steps"):
         validate_config({
+            "local_ai_hub": {"config_schema_version": 1},
             "ollama_subagents": {
                 "profiles": {"qwen-explorer": {"max_steps": 0}},
             },

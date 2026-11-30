@@ -77,7 +77,7 @@ Existing registered projects reach file-card enrichment through ordinary increme
 
 `pubsub_publish` accepts JSON values as `message`; `pubsub_poll` preserves their type and value, including `null`, falsey values and strings. Caller-authored payload keys remain intact when detailed diagnostics are disabled; internal response diagnostics remain filtered. An insufficient response budget rejects rather than silently changing message payloads; reduce the requested poll limit or increase the budget.
 
-`wait_for_event` delivers the original JSON message and preserves caller-authored payload keys. A filter requiring `null` matches only a present key whose value is null. An insufficient response budget rejects instead of returning a partial event; the event may already have been consumed, so do not assume a retry recovers it.
+`wait_for_event` takes the canonical `filter_payload` field, delivers the original JSON message and preserves caller-authored payload keys. A filter requiring `null` matches only a present key whose value is null. An insufficient response budget rejects instead of returning a partial event; the event may already have been consumed, so do not assume a retry recovers it.
 
 `memory_find` forwards explicit `key` and `status` filters alongside `query`; `memory_record` forwards an explicitly supplied `status`. Continue to use explicit root and scope and verify returned record identity.
 

@@ -12,7 +12,7 @@ from local_ai_hub.config import ConfigError, validate_config
 @pytest.mark.parametrize("value", [None, False, ""])
 def test_retired_security_identity_config_rejects_presence(retired, value):
     with pytest.raises(ConfigError, match=retired):
-        validate_config({"security": {retired: value}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "security": {retired: value}})
 
 
 def test_http_identity_module_is_removed():
@@ -22,9 +22,9 @@ def test_http_identity_module_is_removed():
 
 def test_api_token_and_permissions_are_retired():
     with pytest.raises(ConfigError, match="security.api_token was removed"):
-        validate_config({"security": {"api_token": "secret"}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "security": {"api_token": "secret"}})
     with pytest.raises(ConfigError, match="security.api_token_permissions was removed"):
-        validate_config({"security": {"api_token_permissions": ["read", "write"]}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "security": {"api_token_permissions": ["read", "write"]}})
 
 
 def test_agent_header_fallback_does_not_recurse():

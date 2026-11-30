@@ -307,7 +307,13 @@ def test_http_context_ignores_client_coordination_identity(tmp_path: Path, monke
     app = LocalAIApp(str(config_path))
     session_id = "session-coordination-http-test"
     app.agent_tasks.create(
-        GoalContract(goal="Compile trusted repository context"),
+        GoalContract(
+            goal="Compile trusted repository context",
+            acceptance_criteria=("context identity",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "context identity": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(
             repository_id=str(root_b.resolve()), task_id="coordination-http-task",
             session_id=session_id,

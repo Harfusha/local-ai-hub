@@ -147,8 +147,7 @@ def test_complete_http_reports_repetition_with_unknown_gpu_outcome(live_client, 
 @pytest.mark.parametrize(("payload", "expected"), [
     ({"paths": []}, []),
     ({}, None),
-    ({"changed_paths": ["tests/a.py"]}, ["tests/a.py"]),
-    ({"paths": [], "changed_paths": ["tests/a.py"]}, []),
+    ({"paths": ["tests/a.py"]}, ["tests/a.py"]),
 ])
 def test_affected_tests_http_preserves_explicit_paths(live_client, monkeypatch, tmp_path, payload, expected):
     app, client = live_client
@@ -160,8 +159,21 @@ def test_affected_tests_http_preserves_explicit_paths(live_client, monkeypatch, 
 
     monkeypatch.setattr(app.services, "affected_tests", affected_tests)
     result = client.post("/api/repo/affected_tests", {"root": str(tmp_path), **payload})
-    assert result["success"] is True
+    assert result["success"] is True, result
     assert observed == [expected]
+
+
+def test_affected_tests_http_rejects_retired_changed_paths_field(live_client, tmp_path):
+    _, client = live_client
+
+    result = client.post(
+        "/api/repo/affected_tests",
+        {"root": str(tmp_path), "changed_paths": ["tests/a.py"]},
+    )
+
+    assert result["success"] is False
+    assert result["status_code"] == 400
+    assert result["error"] == "retired HTTP request field"
 
 
 @pytest.mark.parametrize("invalid_paths", [False, 0, ""])
@@ -235,6 +247,7 @@ def test_http_search_finds_hinted_file_beyond_git_inventory_cap(live_client, tmp
     assert "path_hint_usage" not in result
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_telemetry_report_http_distinguishes_inference_and_all_events(live_client):
     app, client = live_client
     app.telemetry.record(event_type="inference", success=True, duration_ms=1)
@@ -249,6 +262,7 @@ def test_telemetry_report_http_distinguishes_inference_and_all_events(live_clien
     assert report["window"]["events"] >= 2
 
 
+@pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_telemetry_report_http_preserves_unknown_phase_latency(live_client):
     app, client = live_client
     app.telemetry.record_http(action="/api/search", success=True, duration_ms=20)
@@ -377,7 +391,13 @@ def test_verification_sdk_methods_forward_root_through_allowed_http_route(root_s
     _app, client, workspace = root_scoped_live_client
     root = str(workspace)
     created = client.create_task(
-        {"goal": "Verify a root-scoped SDK task", "acceptance_criteria": ["receipt accepted"]},
+        {
+            "goal": "Verify a root-scoped SDK task",
+            "acceptance_criteria": ["receipt accepted"],
+            "slo_profile": {"verified_execution": {"version": 1, "units": {
+                "receipt accepted": {"evidence_type": "test"},
+            }}},
+        },
         task_id="sdk-root-verification",
         root=root,
     )
@@ -386,6 +406,7 @@ def test_verification_sdk_methods_forward_root_through_allowed_http_route(root_s
     receipt = client.verify_receipt(
         "sdk-root-verification",
         "receipt accepted",
+        evidence_type="test",
         passed=False,
         repository_revision="rev-sdk-test",
         root=root,
@@ -398,6 +419,7 @@ def test_verification_sdk_methods_forward_root_through_allowed_http_route(root_s
     rejected = client.verify_receipt(
         "sdk-root-verification",
         "receipt accepted",
+        evidence_type="test",
         root=str(tmp_path / "outside-allowlist"),
     )
     assert rejected.get("success") is False
@@ -627,7 +649,13 @@ def test_sdk_resume_and_verification_use_real_agent_state_handlers(live_client, 
     app, client = live_client
     root = str(tmp_path)
     created = client.create_task(
-        {"goal": "SDK route flow", "acceptance_criteria": ["change_verified"]},
+        {
+            "goal": "SDK route flow",
+            "acceptance_criteria": ["change_verified"],
+            "slo_profile": {"verified_execution": {"version": 1, "units": {
+                "change_verified": {"evidence_type": "source_review"},
+            }}},
+        },
         task_id="sdk-route-task",
         root=root,
     )
@@ -679,6 +707,7 @@ def test_sdk_resume_and_verification_use_real_agent_state_handlers(live_client, 
     receipt = client.verify_receipt(
         "sdk-route-task",
         "change_verified",
+        evidence_type="source_review",
         evidence_id=evidence_id,
         root=root,
     )

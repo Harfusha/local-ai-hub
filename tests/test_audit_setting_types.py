@@ -42,7 +42,11 @@ def test_type_matrix_covers_the_canonical_operator_setting_catalog():
 
 
 def _dispatch_settings_update(monkeypatch, tmp_path: Path, setting: str, value, *, write_error=None):
-    config = {"_config_path": str(tmp_path / "config.toml"), "security": {}}
+    config = {
+        "_config_path": str(tmp_path / "config.toml"),
+        "local_ai_hub": {"config_schema_version": 1},
+        "security": {},
+    }
     original_config = copy.deepcopy(config)
     app = SimpleNamespace(config=config, debug_traces=SimpleNamespace(enabled=True))
     writes = []

@@ -5,7 +5,7 @@ from contextlib import closing
 import pytest
 
 from local_ai_hub.code_index import CodeIndex
-from local_ai_hub.preprocess import ProjectPreprocessor
+from local_ai_hub.preprocess import ProjectPreprocessor, initialize_fts_rows, insert_fts_rows
 from local_ai_hub.repo_tools import RepositoryTools
 
 
@@ -23,11 +23,14 @@ def test_missing_file_prune_removes_trigrams_and_invalidates_index_cache(tmp_pat
 
     db = tmp_path / "pre.sqlite"
     with closing(sqlite3.connect(db)) as con:
-        for table in ("file_refs", "source_index", "source_fts"):
+        for table in ("file_refs", "source_index"):
             con.execute(f"CREATE TABLE {table}(root TEXT,path TEXT)")
-            con.execute(f"INSERT INTO {table} VALUES(?, 'a.py')", (str(root),))
         for table in ("module_cards", "project_cards", "hot_query_state", "task_capsules"):
             con.execute(f"CREATE TABLE {table}(root TEXT)")
+        initialize_fts_rows(con, allow_create=True)
+        for table in ("file_refs", "source_index"):
+            con.execute(f"INSERT INTO {table} VALUES(?, 'a.py')", (str(root),))
+        insert_fts_rows(con, [(str(root), "a.py", "indexed source text")])
         con.commit()
 
     def connect():
@@ -90,29 +93,24 @@ def test_missing_file_prune_splits_large_project_into_bounded_batches(tmp_path):
     db = tmp_path / "pre.sqlite"
     paths = [f"missing-{i}.py" for i in range(300)]
     with closing(sqlite3.connect(db)) as con:
+        initialize_fts_rows(con, allow_create=True)
         for table in ("file_refs", "source_index"):
             con.execute(f"CREATE TABLE {table}(root TEXT,path TEXT)")
             con.executemany(f"INSERT INTO {table} VALUES(?, ?)", [(str(root), path) for path in paths])
-        con.execute("CREATE VIRTUAL TABLE source_fts USING fts5(root UNINDEXED,path UNINDEXED,content)")
-        con.executemany(
-            "INSERT INTO source_fts(root,path,content) VALUES(?,?,?)",
-            [(str(root), path, "indexed source text") for path in paths],
-        )
+        insert_fts_rows(con, [(str(root), path, "indexed source text") for path in paths])
         for table in ("module_cards", "project_cards", "hot_query_state", "task_capsules"):
             con.execute(f"CREATE TABLE {table}(root TEXT)")
         con.commit()
 
     batches = []
-    sql_statements = []
+    fts_batches = []
 
     class RecordingIndex:
         def _remove_indexed_paths(self, _root, batch):
             batches.append(len(batch))
 
     def connect():
-        con = sqlite3.connect(db)
-        con.set_trace_callback(sql_statements.append)
-        return con
+        return sqlite3.connect(db)
 
     def write(callback):
         with closing(connect()) as con:
@@ -123,10 +121,17 @@ def test_missing_file_prune_splits_large_project_into_bounded_batches(tmp_path):
     pre._db_lock, pre._stats_lock = threading.RLock(), threading.RLock()
     pre._connect, pre._write_retry, pre._stats = connect, write, {}
     pre.code_index, pre.deterministic = RecordingIndex(), None
+    delete_fts_rows = pre._delete_fts_rows
+
+    def record_fts_batch(con, where, params):
+        fts_batches.append(len(params) - 1)
+        return delete_fts_rows(con, where, params)
+
+    pre._delete_fts_rows = record_fts_batch
 
     assert pre._prune_missing_file_refs(str(root)) == len(paths)
     assert batches == [128, 128, 44]
-    assert sum(statement.lstrip().upper().startswith("DELETE FROM SOURCE_FTS") for statement in sql_statements) == 3
+    assert fts_batches == [128, 128, 44]
     with closing(connect()) as con:
         assert con.execute("SELECT COUNT(*) FROM file_refs").fetchone()[0] == 0
         assert con.execute("SELECT COUNT(*) FROM source_fts").fetchone()[0] == 0

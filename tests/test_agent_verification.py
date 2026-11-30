@@ -3244,19 +3244,22 @@ def test_verified_execution_graph_amendment_retires_only_affected_receipts(store
     patch = {"add_criteria": ["d"], "units": {
         "b": {"depends_on": ["d"]}, "d": {"evidence_type": "source_review"},
     }}
-    command = {"expected_revision": 1, "reason": "new prerequisite", "patch": patch}
+    current = task_store.get(task.task_id)
+    assert current is not None
+    command = {"expected_revision": current.checkpoint.state_data["contract_revision"],
+               "reason": "new prerequisite", "patch": patch}
     changed = task_store.checkpoint(task.task_id, TaskCheckpoint(state_data={
         "execution_graph_revision": command,
     }))
     assert changed.contract.acceptance_criteria == ("a", "b", "c", "d")
     assert set(changed.verification_receipts) == {"a"}
-    assert changed.checkpoint.state_data["contract_revision"] == 2
+    assert changed.checkpoint.state_data["contract_revision"] == command["expected_revision"] + 1
     result = verifier.completion(task.task_id)
     assert not result.complete
     assert result.satisfied_criteria == ("a",)
     assert result.execution["next_obligation"]["criterion"] == "d"
     task_store.checkpoint(task.task_id, TaskCheckpoint(phase="review"))
-    assert task_store.get(task.task_id).checkpoint.state_data["contract_revision"] == 2
+    assert task_store.get(task.task_id).checkpoint.state_data["contract_revision"] == command["expected_revision"] + 1
     with pytest.raises(ValueError, match="history is server-managed"):
         task_store.checkpoint(task.task_id, TaskCheckpoint(state_data={"contract_revision": 1}))
     with pytest.raises(ConcurrentTaskUpdateError):

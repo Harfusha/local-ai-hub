@@ -154,6 +154,8 @@ def build_task_handoff(store: RepoKnowledgeStore, task: Mapping[str, Any]) -> di
     raw_checkpoint = task.get("checkpoint")
     if not isinstance(raw_contract, Mapping) or not isinstance(raw_checkpoint, Mapping):
         raise _reject()
+    if set(raw_contract) != set(GoalContract.__dataclass_fields__):
+        raise _reject("Task contract is not canonical")
     goal = GoalContract.from_dict(raw_contract).to_dict()
     origin_task_id = task_id
     previous_attempt = None

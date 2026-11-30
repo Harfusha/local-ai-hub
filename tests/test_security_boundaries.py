@@ -111,7 +111,13 @@ def test_unauthorized_agent_cannot_complete_other_agent_task(tmp_path):
 
     state_store = AgentStateStore(str(tmp_path / "state.db"))
     tasks = TaskStore(state_store)
-    contract = GoalContract(goal="test task", acceptance_criteria=["criterion 1"])
+    contract = GoalContract(
+        goal="test task",
+        acceptance_criteria=["criterion 1"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "criterion 1": {"evidence_type": "test"},
+        }}},
+    )
     task = tasks.create(
         contract,
         ScopeContext(repository_id="repo-1", task_id="task-1"),
@@ -142,7 +148,13 @@ def test_reserved_actor_cleanup_rejection(tmp_path):
 
     state_store = AgentStateStore(str(tmp_path / "state.db"))
     tasks = TaskStore(state_store)
-    contract = GoalContract(goal="test task", acceptance_criteria=["criterion 1"])
+    contract = GoalContract(
+        goal="test task",
+        acceptance_criteria=["criterion 1"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "criterion 1": {"evidence_type": "test"},
+        }}},
+    )
     task = tasks.create(
         contract,
         ScopeContext(repository_id="repo-1", task_id="task-2"),

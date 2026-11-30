@@ -178,7 +178,6 @@ def test_retired_http_request_fields_and_actions_are_rejected(path: str, payload
         "/api/code/find_symbol?pattern=New&relative_path=old.py",
         "/api/code/find_implementations?name=Old",
         "/api/code/find_referencing_symbols?name=Old",
-        "/api/agent-state/blackboard?task_id=old",
         "/api/telemetry/report?recent_errors=5",
         "/api/repo/affected_tests?path=old.py",
         "/api/resolve_imports?symbol=Old",

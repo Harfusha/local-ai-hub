@@ -149,7 +149,16 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     calls.clear()
     criterion = "test"
     created = client.create_task(
-        {"goal": "Verify sample change", "acceptance_criteria": [criterion]},
+        {
+            "goal": "Verify sample change",
+            "acceptance_criteria": [criterion],
+            "slo_profile": {
+                "verified_execution": {
+                    "version": 1,
+                    "units": {criterion: {"evidence_type": "test"}}
+                }
+            },
+        },
         task_id="t19-change-check",
         root=str(workspace),
     )
@@ -195,7 +204,16 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     assert calls[0]["path"] == "/api/agent-state/tasks"
     assert calls[0]["payload"] == {
         "action": "create",
-        "contract": {"goal": "Verify sample change", "acceptance_criteria": [criterion]},
+        "contract": {
+            "goal": "Verify sample change",
+            "acceptance_criteria": [criterion],
+            "slo_profile": {
+                "verified_execution": {
+                    "version": 1,
+                    "units": {criterion: {"evidence_type": "test"}},
+                }
+            },
+        },
         "task_id": "t19-change-check",
         "root": str(workspace),
     }
@@ -284,8 +302,18 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     }
 
     calls.clear()
+    resume_contract = {
+        "goal": "Resume task",
+        "acceptance_criteria": ["resume"],
+        "slo_profile": {
+            "verified_execution": {
+                "version": 1,
+                "units": {"resume": {"evidence_type": "test"}},
+            }
+        },
+    }
     resumable = client.create_task(
-        {"goal": "Resume task"}, task_id="t19-resume", root=str(workspace)
+        resume_contract, task_id="t19-resume", root=str(workspace)
     )
     resumed = client.coord(
         "task_resume", task_id="t19-resume", root=str(workspace)
@@ -300,7 +328,7 @@ def test_seven_sdk_workflows_have_measured_production_route_outcomes(
     assert len(calls) == 2
     assert calls[0]["payload"] == {
         "action": "create",
-        "contract": {"goal": "Resume task"},
+        "contract": resume_contract,
         "task_id": "t19-resume",
         "root": str(workspace),
     }

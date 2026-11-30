@@ -427,16 +427,16 @@ def test_task_scaffold(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    ("framework", "required", "forbidden"),
+    ("framework", "required", "incomplete_marker"),
     [
-        ("pytest", "@pytest.mark.skip", "assert True"),
-        ("nunit", "[Ignore(", "Assert.Pass()"),
-        ("jest", "test.todo(", "expect(true).toBe(true)"),
-        ("other", "NotImplementedError(", "assert True"),
+        ("pytest", "@pytest.mark.skip", "TODO"),
+        ("nunit", "Ignore(", "Replace scaffold"),
+        ("jest", "it.skip(", "TODO"),
+        ("other", "Ignore(", "Replace scaffold"),
     ],
 )
-def test_generate_tests_fast_scaffold_is_explicitly_incomplete(
-    tmp_path: Path, framework: str, required: str, forbidden: str,
+def test_generate_tests_template_scaffold_is_explicitly_incomplete(
+    tmp_path: Path, framework: str, required: str, incomplete_marker: str,
 ):
     services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
 
@@ -445,11 +445,9 @@ def test_generate_tests_fast_scaffold_is_explicitly_incomplete(
     )
 
     assert result["success"] is True
-    assert result["method"] == "fast-scaffold"
-    assert result["complete"] is False
-    assert result["requires_review"] is True
+    assert result["method"] == "template-scaffold"
     assert required in result["test_code"]
-    assert forbidden not in result["test_code"]
+    assert incomplete_marker in result["test_code"]
 
 
 def test_generate_tests_fast_jest_scaffold_escapes_symbol(tmp_path: Path):

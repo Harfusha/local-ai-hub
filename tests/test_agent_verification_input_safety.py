@@ -136,7 +136,13 @@ def change_store(tmp_path):
     state = AgentStateStore(tmp_path / "state.sqlite3")
     tasks = TaskStore(state)
     tasks.create(
-        GoalContract(goal="checkpoint change", acceptance_criteria=("review",)),
+        GoalContract(
+            goal="checkpoint change",
+            acceptance_criteria=("review",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "review": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="change-task"),
         task_id="change-task",
     )

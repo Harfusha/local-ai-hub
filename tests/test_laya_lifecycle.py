@@ -7,6 +7,10 @@ from local_ai_hub.config import ConfigError, validate_config
 from local_ai_hub.laya_lifecycle import LayaSessionLifecycle, validate_idle_unload_seconds
 
 
+def _canonical_config(sections):
+    return {"local_ai_hub": {"config_schema_version": 1}, **sections}
+
+
 class FakeClock:
     def __init__(self):
         self.value = 0.0
@@ -399,43 +403,43 @@ def test_lifecycle_timeout_validator_accepts_finite_controller_values(value):
 
 
 def test_config_accepts_the_fixed_ten_minute_laya_timeout():
-    validate_config({"laya": {"idle_unload_seconds": 600}})
+    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600}}))
 
 
 def test_config_requires_boolean_laya_enabled():
-    validate_config({"laya": {"enabled": False}})
+    validate_config(_canonical_config({"laya": {"enabled": False}}))
     with pytest.raises(ConfigError, match="laya.enabled must be boolean"):
-        validate_config({"laya": {"enabled": "false"}})
+        validate_config(_canonical_config({"laya": {"enabled": "false"}}))
 
 
 def test_configured_laya_checkpoint_is_valid_even_when_legacy_enabled_is_false(tmp_path):
     checkpoint = tmp_path / "pinned-revision"
-    validate_config({"laya": {"idle_unload_seconds": 600, "runtime": {
+    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": {
         "enabled": False,
         "checkpoint_path": str(checkpoint),
         "revision": checkpoint.name,
         "expected_sha256": {"weights.safetensors": "a" * 64},
-    }}})
+    }}}))
 
 
 def test_config_allows_service_without_a_checkpoint():
-    validate_config({"laya": {"idle_unload_seconds": 600, "runtime": {
+    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": {
         "checkpoint_path": "", "revision": "", "expected_sha256": {},
-    }}})
+    }}}))
 
 
 def test_partial_laya_checkpoint_is_rejected_without_legacy_enabled_gate(tmp_path):
     with pytest.raises(ConfigError, match="laya.runtime requires revision"):
-        validate_config({"laya": {"idle_unload_seconds": 600, "runtime": {
+        validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": {
             "enabled": False,
             "checkpoint_path": str(tmp_path / "pinned-revision"),
-        }}})
+        }}}))
 
 
 @pytest.mark.parametrize("value", [0, 1.5, 599, 601, 86400])
 def test_config_rejects_non_ten_minute_laya_timeouts(value):
     with pytest.raises(ConfigError, match="laya.idle_unload_seconds"):
-        validate_config({"laya": {"idle_unload_seconds": value}})
+        validate_config(_canonical_config({"laya": {"idle_unload_seconds": value}}))
 
 
 @pytest.mark.parametrize("value", [-1, 86401, 10**400, float("nan"), float("inf"), float("-inf"), True, "600"])
@@ -443,4 +447,4 @@ def test_idle_unload_setting_rejects_invalid_values(value):
     with pytest.raises(ValueError, match="0 through 86400"):
         validate_idle_unload_seconds(value)
     with pytest.raises(ConfigError, match="laya.idle_unload_seconds"):
-        validate_config({"laya": {"idle_unload_seconds": value}})
+        validate_config(_canonical_config({"laya": {"idle_unload_seconds": value}}))

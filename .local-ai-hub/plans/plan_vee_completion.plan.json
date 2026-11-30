@@ -24,12 +24,12 @@
         "Only targeted tests run until all implementation work is complete; full suite runs afterward",
         "Unmapped server progress states stay visible in the Work Center"
       ],
-      "blocker": null,
+      "blocker": "Plan steering for the V8 clarification could not run: plan_reconcile_steering terminally requires a matching task-bound session; task_e76d9130e71a has empty session_id. Real-host Stop and fresh safe GPU admission remain external gates.",
       "clarifications": [],
       "depends_on": [],
       "description": "Complete native Work Center parity; remove persistent legacy paths; validate updater migration and supported-platform CI.",
       "kind": "operation",
-      "next_action": "One-time v13→v14 updater migration and runtime fallback removals remain in place. Added current centrality_score to demand-priority test and benchmark fixtures; focused migration/RAG/scheduler/demand/lexical/overhaul suite: 132 passed. Semantic critic prompt/verdict tightened; production seeded result is recorded on task_semantic_evaluation (28 TP/13 FP/4 FN, 56/64 critic success; token overhead and runtime measured). Focused critic/context suite: 60 passed. Remaining: final no-legacy audit, real-host Stop delivery, supported-platform CI, full suite after implementation, then push current commits and dirty accepted work to PR #12, make ready, and merge when checks/protections allow. AgentOS task repair remains impossible: operator confirms no session_id; continue via this plan.",
+      "next_action": "All known targeted prior failure clusters now pass on candidate: CI selectors 155/144 (2,556 collected/30 nodes), selector test 3; V8 updater 9; RAG runtime/no-tenancy 6; T04/audit settings 189; task contract/lifecycle/handoff/completion/repair 135; broker provenance/consistency 85; preprocess canonical/pending 40; update install/state migration 55; CASE098 fixture guard 8; generator/release contract 77; Work Center Rust 9 + 2 individual regression tests; desktop cutover and route/dashboard removals 14. Candidate import and clean child GIT_CONFIG_* verified for Python runs. Next: confirm no candidate test process, run one final clean-env `--run-all --no-cache` suite, resolve any failures with targeted fixes, then fresh PR CI/review/integration when external acceptance gates permit.",
       "order": 8,
       "spec_refs": [
         {
@@ -55,7 +55,7 @@
       "depends_on": [],
       "description": "Persist full graph metadata changes and replay through CAS while preserving repository plan bindings.",
       "kind": "code",
-      "next_action": "Current focused revision: 3 passed; git diff --check passed. Coverage now includes all accepted patch fields, canonical task reload, selective receipt retirement/retention, stale contract CAS, plan/task synchronization, idempotent replay, stale plan CAS rejection without mutation, and rejection of plan-bound raw checkpoint amendment. Plan validates. Task remains open until authentic command receipts and remaining VEE acceptance are satisfied.",
+      "next_action": "Focused graph steering and replay validation passed: tests/test_plan_reconcile_steering.py selectors for persisted spec/plan/task, obligation preservation, bound graph replay, CAS/revision gates, idempotent replay, clarification integrity and write-recovery: 14 passed; tests/test_agent_verification.py::test_verified_execution_graph_amendment_retires_only_affected_receipts: 1 passed. Real-host Stop and cross-platform desktop/CI remain tracked by separate tasks.",
       "order": 4,
       "spec_refs": [
         {
@@ -68,19 +68,19 @@
       ],
       "title": "Reconcile graph steering and replay",
       "work_phase": "verification",
-      "work_status": "in_progress"
+      "work_status": "completed"
     },
     "task_host_continuation": {
       "acceptance_criteria": [
         "Continuation hooks pass real-host acceptance",
         "Stagnation and drift are detected beyond receipt age and repeated failure"
       ],
-      "blocker": null,
+      "blocker": "Real-host Stop acceptance requires a fresh Codex session bound to a VEE task. Current session has no such binding, and user instruction prohibits creating a new Codex thread/session.",
       "clarifications": [],
       "depends_on": [],
       "description": "Run real-host acceptance and detect no progress, stagnation, and drift.",
       "kind": "operation",
-      "next_action": "User confirmed project hooks trusted in Codex. Registration/handler tests: 66 passed, 1 Windows symlink skip. Need a fresh Codex session to verify real Stop delivery and continuation; mocked acceptance is not real-host evidence.",
+      "next_action": "When an existing fresh task-bound Codex session is available, verify actual Stop delivery and continuation with authentic host receipt. Unit/mock tests are not sufficient.",
       "order": 7,
       "spec_refs": [
         {
@@ -92,7 +92,8 @@
         }
       ],
       "title": "Verify host hooks and stagnation detection",
-      "work_status": "in_progress"
+      "work_phase": "verification",
+      "work_status": "blocked"
     },
     "task_invalidation_retrieval": {
       "acceptance_criteria": [
@@ -105,7 +106,7 @@
       "depends_on": [],
       "description": "Invalidate only mutation-affected receipts; retrieve bounded evidence for every obligation kind.",
       "kind": "code",
-      "next_action": "Full critical verification rerun after earlier three failures were fixed: 2,012 passed, 13 platform/host skips, 16,941 deselected, 1 warning. Retain separate Linux/macOS CI and real-host evidence gates.",
+      "next_action": "Targeted verification passed: tests/unit/test_execution_inventory.py retrieval, policy, freshness and CodeIndex candidates: 40 passed, 1 skipped (Windows symlink creation unavailable); tests/test_agent_verification.py plus tests/unit/test_verified_execution.py selective direct/dependent invalidation, language/Python transitive impact, prerequisite ordering, unknown-impact global fallback and graph amendment: 9 passed. CodeIndex relation coverage remains explicitly incomplete; full inventory is retained and ambiguous changes fall back conservatively.",
       "order": 5,
       "spec_refs": [
         {
@@ -118,7 +119,7 @@
       ],
       "title": "Implement selective invalidation and retrieval",
       "work_phase": "verification",
-      "work_status": "in_progress"
+      "work_status": "completed"
     },
     "task_problem_workflow": {
       "acceptance_criteria": [
@@ -181,7 +182,7 @@
       "depends_on": [],
       "description": "Expand dependencies across supported languages and project rules, approved exclusions, and hierarchical plans.",
       "kind": "code",
-      "next_action": "Closed four selective-impact false negatives: same-package Go/JVM/C# edges; Rust path attributes/include macros and C/C++ macro includes now force conservative full-repository verification. Added focused regressions. Targeted tests: tests/unit/test_execution_imports.py 13 passed; tests/unit/test_execution_inventory.py 30 passed, 1 Windows symlink skip; git diff --check passed. Remaining: continue VEE acceptance (graph steering, critic/evaluation quality, host continuation, desktop parity, migration/no-legacy, CI) and record fresh receipts.",
+      "next_action": "Verified polyglot dependency families and fail-closed fallbacks: focused tests/test_execution_inventory.py selectors 31/31; hierarchy traversal through 1,001 refs and explicit truncation at 4,097: tests/unit/test_plan_execution.py selectors 6/6. Added PHP Tree-sitter import edges (flat/grouped aliases) through CodeIndex._parse_file_content_report; candidate-root tests/test_t10_treesitter_runtime_contract.py: 3 passed, including the new PHP regression (1 passed), and scoped git diff --check passed. 4,096 traversal cap remains explicit/incomplete beyond cap. No inference/full suite.",
       "order": 2,
       "spec_refs": [
         {
@@ -193,7 +194,8 @@
         }
       ],
       "title": "Complete semantic dependencies and hierarchy",
-      "work_status": "in_progress"
+      "work_phase": "verification",
+      "work_status": "completed"
     },
     "task_typed_receipts": {
       "acceptance_criteria": [

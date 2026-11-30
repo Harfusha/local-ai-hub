@@ -72,6 +72,7 @@ def _run_shutdown_during_long_wait(tmp_path, monkeypatch, *, wait_status: str) -
     state_dir = tmp_path / "state"
     config = tmp_path / "hub.toml"
     config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nstate_dir = "{state_dir.as_posix()}"\nport = 11435\n'
         '[headless]\nrespect_disabled_marker = false\nmanage_ollama = false\n'
         'health_check_interval_seconds = 15\n'
@@ -198,6 +199,7 @@ def test_disabled_marker_returns_without_creating_wakeup_resources(tmp_path, mon
     state_dir = tmp_path / "state"
     config = tmp_path / "hub.toml"
     config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
         f'[server]\nstate_dir = "{state_dir.as_posix()}"\nport = 11435\n'
         '[headless]\nrespect_disabled_marker = true\n',
         encoding="utf-8",

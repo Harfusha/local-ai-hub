@@ -184,10 +184,13 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     state.mkdir()
     (state / "service.managed").touch()
     write_state_version(state, version=1)
+    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
+    fingerprint = update_install.rag_index_fingerprint(config)
     database = state / "rag.sqlite3"
     with closing(sqlite3.connect(database)) as con:
         con.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         con.execute("INSERT INTO rag_meta VALUES('migration_value', 'before')")
+        con.execute("INSERT INTO rag_meta VALUES('index_fingerprint', ?)", (fingerprint,))
         con.commit()
 
     events = []
@@ -207,11 +210,13 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
     )
     real_reset = update_install.apply_embedding_reset
 
-    def reset(path):
+    def reset(path, *, index_fingerprint):
         events.append("embedding-reset")
-        return real_reset(path)
+        assert index_fingerprint == fingerprint
+        return real_reset(path, index_fingerprint=index_fingerprint)
 
     monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "load_config", lambda *_args, **_kwargs: config)
     monkeypatch.setattr(update_install, "venv_python", lambda _venv: tmp_path / "python.exe")
     monkeypatch.setattr(update_install, "install_runtime", lambda *_args: None)
     monkeypatch.setattr(update_install, "run_state_migrations", lambda path, **kwargs: state_migrations.run_state_migrations(
@@ -228,6 +233,7 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
         with closing(sqlite3.connect(database)) as con:
             assert con.execute("SELECT value FROM rag_meta WHERE key='migration_value'").fetchone() == ("after",)
             assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() == ("8.0",)
+            assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == (fingerprint,)
         raise RuntimeError("injected candidate health failure")
 
     def replace_payload(_source, _install, _config, _files, **kwargs):

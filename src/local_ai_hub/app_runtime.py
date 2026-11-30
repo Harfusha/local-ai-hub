@@ -304,6 +304,7 @@ class AppRuntimeMixin:
             task_store=self.agent_tasks,
             memory_store=self.agent_memory,
             verification_store=self.agent_verification,
+            code_index=self.code_index,
         )
         self.services.set_consistency_guard(self.consistency_guard)
         self.swarm = SwarmCoordinator(state_dir / "agent_state.sqlite", leases=self.leases, blackboard=self.agent_blackboard, verifications=self.agent_verification)

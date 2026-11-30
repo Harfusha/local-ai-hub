@@ -1630,9 +1630,15 @@ class VerificationStore:
             task = self.task_store.get(receipt.task_id) if self.task_store is not None else None
             state_data = getattr(getattr(task, "checkpoint", None), "state_data", {}) or {}
             try:
+                from .verification_rules import _task_execution_root
+                from .repository_scope import canonical_repository_root
                 from .agent_tasks import _task_scope_root
 
                 trusted_root = _task_scope_root(task) if task is not None else ""
+                if task is not None and self.task_store is not None:
+                    execution_root = _task_execution_root(self.task_store, task)
+                    if execution_root and str(execution_root) != trusted_root:
+                        trusted_root = str(canonical_repository_root(str(execution_root)))
             except (ImportError, AttributeError, TypeError, ValueError):
                 trusted_root = ""
             if (
@@ -2029,6 +2035,12 @@ class VerificationStore:
         from .repository_scope import canonical_repository_root
 
         trusted_repository_root = _task_scope_root(task_state) if task_state else ""
+        if task_state and self.task_store is not None:
+            from .verification_rules import _task_execution_root
+
+            execution_root = _task_execution_root(self.task_store, task_state)
+            if execution_root and str(execution_root) != trusted_repository_root:
+                trusted_repository_root = str(canonical_repository_root(str(execution_root)))
         if project_root and str(canonical_repository_root(str(project_root))) != trusted_repository_root:
             raise ValueError("project_root conflicts with the server-managed task scope")
         repo_bound = bool(

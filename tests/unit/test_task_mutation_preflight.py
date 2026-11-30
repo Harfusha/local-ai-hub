@@ -544,7 +544,7 @@ def test_task_projection_rejects_contract_without_canonical_goal(tmp_path, contr
         1.0,
     )
 
-    with pytest.raises(ValueError, match="goal contract fields are not canonical"):
+    with pytest.raises(ValueError, match="task contract fields are not canonical"):
         store._row_to_state(row)
 
     assert "goal" not in contract_data

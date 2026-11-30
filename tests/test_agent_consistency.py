@@ -227,6 +227,18 @@ def test_bound_consistency_request_never_falls_back_to_synthetic_contract(reposi
         guard.build_contract(_request(repository))
 
 
+def test_bound_consistency_request_rejects_partial_persisted_contract(repository: Path):
+    contract = GoalContract(goal="exact task").to_dict()
+    del contract["description"]
+    guard = AgentConsistencyGuard(
+        RepositoryTools(_cfg(repository.parent)),
+        task_store=SimpleNamespace(get=lambda _task_id: {"contract": contract}),
+    )
+
+    with pytest.raises(ValueError, match="bound task contract is not canonical"):
+        guard.build_contract(_request(repository))
+
+
 def test_reuse_candidates_are_ranked_before_new_symbols(repository: Path):
     guard = _guard(repository)
     request = _request(repository, query="user endpoint get_user")
@@ -340,6 +352,68 @@ def test_scope_drift_uses_verified_execution_inventory(repository: Path):
     assert scope_drift.affected_paths == ("frontend/users.ts",)
     assert scope_drift.evidence_ids == ("diff-evidence",)
     assert scope_drift.requires_approval is True
+
+
+@pytest.mark.parametrize(("mapped_symbol", "freshness_status", "expected_warning"), [
+    ("UserRoute", "verified_current", True),
+    ("NewAdminRoute", "verified_current", False),
+    ("NewAdminRoute", "stale", True),
+])
+def test_changed_symbol_requires_explicit_goal_mapping(repository: Path, mapped_symbol, freshness_status, expected_warning):
+    class CodeIndex:
+        def impact(self, root, changed_paths, **_limits):
+            return {
+                "success": True, "root": str(Path(root).resolve()), "truncated": True,
+                "coverage": {"complete": True, "changed_files_count": 1, "indexed_changed_files": 1},
+                "truncation": {"changed_symbols": False},
+                "likely_dependents": [{"path": "tests/test_users.py"}],
+                "suggested_tests": [],
+                "changed_symbols": [{
+                "path": "backend/users.py", "name_path": "NewAdminRoute",
+                    "line": 10, "end_line": 12,
+                }],
+            }
+
+        def verify_impact_freshness(self, root, changed_paths, impact):
+            return {
+                "status": freshness_status, "checked_paths": 1,
+                "verified_count": int(freshness_status == "verified_current"),
+                "stale_count": int(freshness_status == "stale"), "unknown_count": 0,
+            }
+
+    guard = AgentConsistencyGuard(
+        RepositoryTools(_cfg(repository.parent)), code_index=CodeIndex(),
+    )
+    contract = GoalContract(
+        goal="change the user service",
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "inventory": {
+                "scope": "changes", "resources": ["backend/users.py"],
+                "checks": [{"name": "review", "evidence_type": "source_review"}],
+            },
+            "units": {"review: backend/users.py": {
+                "symbols": [{"path": "backend/users.py", "name_path": mapped_symbol}],
+            }},
+        }},
+    )
+    diff = {
+        "success": True, "paths_complete": True,
+        "changed_paths": ["backend/users.py"],
+        "diff": "diff --git a/backend/users.py b/backend/users.py\n--- a/backend/users.py\n+++ b/backend/users.py\n@@ -9,0 +10,3 @@\n+def NewAdminRoute():\n+    pass\n+",
+        "revision": guard.repository_tools.git_snapshot(str(repository)).revision,
+    }
+
+    warnings = guard.check_drift(
+        _request(repository, changed_paths=("backend/users.py",)),
+        contract, ("backend/users.py",), diff, reuse_candidates=(),
+    )
+
+    warning = next((item for item in warnings if item.code == "goal_drift_unverified"), None)
+    assert (warning is not None) is expected_warning
+    if warning is not None:
+        assert warning.affected_paths == ("backend/users.py",)
+        assert warning.requires_approval is True
 
 
 def test_check_drift_rejects_disagreement_with_complete_diff_paths(repository: Path):

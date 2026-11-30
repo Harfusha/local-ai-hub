@@ -63,7 +63,13 @@ def test_services_synthesize_commit_queries_task_and_verification_stores(tmp_pat
 
     # Create task
     t = task_store.create(
-        GoalContract(goal="support sse events stream", acceptance_criteria=("stream_events_live",)),
+        GoalContract(
+            goal="support sse events stream",
+            acceptance_criteria=("stream_events_live",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "stream_events_live": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id="task-sse-1"),
         task_id="task-sse-1",
     )
@@ -71,8 +77,8 @@ def test_services_synthesize_commit_queries_task_and_verification_stores(tmp_pat
     rcpt = VerificationReceipt.create(
         task_id="task-sse-1",
         criterion="stream_events_live",
-        passed=True,
-        evidence_id="E-sse-stream",
+        passed=False,
+        evidence_type="test",
     )
     verification_store.record(rcpt)
 
@@ -91,9 +97,7 @@ def test_services_synthesize_commit_queries_task_and_verification_stores(tmp_pat
     assert dummy_det.last_call is not None
     assert len(dummy_det.last_call["tasks"]) == 1
     assert dummy_det.last_call["tasks"][0]["task_id"] == "task-sse-1"
-    assert len(dummy_det.last_call["receipts"]) == 1
-    assert dummy_det.last_call["receipts"][0]["criterion"] == "stream_events_live"
-    assert dummy_det.last_call["receipts"][0]["evidence_id"] == "E-sse-stream"
+    assert dummy_det.last_call["receipts"] == []
 
 
 def test_services_synthesize_commit_does_not_silently_ignore_task_store_failure(tmp_path: Path):

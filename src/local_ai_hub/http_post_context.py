@@ -189,6 +189,30 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
 
         request = ConsistencyRequest(root=root, task_id=str(payload.get("task_id", "")), session_id=str(payload.get("session_id", "")), query=guarded_query, phase=phase, focus=focus_values, workspace=str(payload.get("workspace", "")), preload_profile=str(payload.get("preload_profile", "")), token_budget=max_tokens, changed_paths=tuple(str(item) for item in (payload.get("changed_paths") or [])), base=str(payload.get("base", "HEAD")), staged=bool(payload.get("staged", False)), override_reason=str(payload.get("override_reason", "")), approval=approval, path_hints=path_controls.path_hints if path_controls else (), directory_hints=path_controls.directory_hints if path_controls else (), exclude_paths=path_controls.exclude_paths if path_controls else (), force_include_paths=path_controls.force_include_paths if path_controls else (), project_config_digest=project_config_digest)
         has_task_id = bool(str(payload.get("task_id", "")).strip())
+        task_request = None
+        if guarded_requested and has_task_id and getattr(services_module.APP, "agent_context", None):
+            task_request_payload = {
+                "task_id": payload.get("task_id", ""),
+                "session_id": payload.get("session_id", ""),
+                "token_budget": max_tokens,
+                "root": root,
+                "phase": payload.get("phase", ""),
+                "focus": payload.get("focus") or [],
+                "preload_profile": payload.get("preload_profile", ""),
+                "changed_paths": payload.get("changed_paths") or [],
+                "repository_revision": payload.get("repository_revision", payload.get("repo_revision", "")),
+                "since_hash": payload.get("task_since_hash", ""),
+                "_scoped_task_only": True,
+                "clone_id": payload.get("clone_id", ""),
+                "worktree_id": payload.get("worktree_id", ""),
+                "branch": payload.get("branch", ""),
+                "repository_id": payload.get("repository_id", ""),
+                "include_diagnostics": payload.get("include_diagnostics", False),
+            }
+            task_request = services_module.build_context_request(
+                task_request_payload,
+                project_context=services_module._trusted_project_context(root),
+            )
         if guarded_requested and has_task_id:
             preflight = services_module.APP.services.preflight_guard_task_state(request)
             if preflight is not None:
@@ -228,29 +252,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                     "stop_code": "context_task_context_unavailable",
                     "error": "task context compiler unavailable",
                 }); return
-        if guarded_requested and has_task_id and getattr(services_module.APP, "agent_context", None):
-            task_request_payload = {
-                "task_id": payload.get("task_id", ""),
-                "session_id": payload.get("session_id", ""),
-                "token_budget": max_tokens,
-                "root": root,
-                "phase": payload.get("phase", ""),
-                "focus": payload.get("focus") or [],
-                "preload_profile": payload.get("preload_profile", ""),
-                "changed_paths": payload.get("changed_paths") or [],
-                "repository_revision": payload.get("repository_revision", payload.get("repo_revision", "")),
-                "since_hash": payload.get("task_since_hash", ""),
-                "_scoped_task_only": True,
-                "clone_id": payload.get("clone_id", ""),
-                "worktree_id": payload.get("worktree_id", ""),
-                "branch": payload.get("branch", ""),
-                "repository_id": payload.get("repository_id", ""),
-                "include_diagnostics": payload.get("include_diagnostics", False),
-            }
-            task_request = services_module.build_context_request(
-                task_request_payload,
-                project_context=services_module._trusted_project_context(root),
-            )
+        if guarded_requested and has_task_id and task_request is not None:
             unified = None
             try:
                 compiled = services_module.APP.agent_context.compile(task_request)

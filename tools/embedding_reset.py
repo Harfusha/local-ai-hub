@@ -15,7 +15,7 @@ from typing import Any
 RESET_VERSION = "8.0"
 _DATABASES = (
     "rag.sqlite3", "cache.sqlite", "cache.sqlite3", "semantic-cache.sqlite3",
-    "agent_state.sqlite", "agent_state.sqlite3",
+    "agent_state.sqlite", "agent_state.sqlite3", "preprocess.sqlite3",
 )
 _ARCHIVE_ROOT_NAMES = {"backups", "recovery"}
 _ARCHIVE_PREFIXES = ("rag-", "state.embedding-reset-v8.0-")
@@ -213,7 +213,10 @@ def _path_has_link(root: Path, relative: PurePosixPath) -> bool:
     return False
 
 
-def _clear_database(path: Path, *, is_rag: bool = False) -> None:
+def _clear_database(
+    path: Path, *, is_rag: bool = False, is_preprocess: bool = False,
+    index_fingerprint: str | None = None,
+) -> None:
     with closing(_connect(path)) as con:
         con.execute("PRAGMA secure_delete=ON")
         tables = _tables(con)
@@ -224,7 +227,10 @@ def _clear_database(path: Path, *, is_rag: bool = False) -> None:
                 con.execute("UPDATE content_rag_chunks SET embedding_blob=X'' WHERE length(embedding_blob)>0")
             if _require(con, "rag_meta", {"key", "value"}):
                 con.execute("DELETE FROM rag_meta WHERE key LIKE 'workspace_embedding_space:%' OR key LIKE 'workspace_reindex_target:%'")
-                con.execute("INSERT INTO rag_meta(key,value) VALUES('embedding_reset_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (RESET_VERSION,))
+                if index_fingerprint is not None:
+                    con.execute("INSERT INTO rag_meta(key,value) VALUES('index_fingerprint',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (index_fingerprint,))
+                else:
+                    con.execute("INSERT INTO rag_meta(key,value) VALUES('embedding_reset_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (RESET_VERSION,))
         elif path.name in {"cache.sqlite", "cache.sqlite3"} and "cache_entries" in tables:
             _require(con, "cache_entries", {"namespace"})
             con.execute("DELETE FROM cache_entries WHERE namespace='embeddings' OR namespace LIKE '%:embeddings'")
@@ -232,6 +238,19 @@ def _clear_database(path: Path, *, is_rag: bool = False) -> None:
             con.execute("UPDATE semantic_entries SET vector_blob=X'' WHERE length(vector_blob)>0")
         elif path.name in {"agent_state.sqlite", "agent_state.sqlite3"} and _require(con, "agent_memory_embeddings", {"embedding"}):
             con.execute("DELETE FROM agent_memory_embeddings")
+        elif is_preprocess:
+            _require(con, "file_refs", {"rag_hash"})
+            _require(con, "hot_query_state", {"root", "query", "revision_hash", "updated_at"})
+            _require(con, "task_capsules", {"root", "query", "revision_hash", "capsule_json", "updated_at"})
+            _require(con, "projects", {"root", "phase", "status", "paused", "retry_after", "next_check_at", "updated_at"})
+            con.execute("UPDATE file_refs SET rag_hash=NULL")
+            con.execute("DELETE FROM hot_query_state")
+            con.execute("DELETE FROM task_capsules")
+            con.execute(
+                "UPDATE projects SET phase='rag',status=CASE WHEN paused=1 THEN 'paused' ELSE 'waiting' END,"
+                "retry_after=0,next_check_at=0,updated_at=?",
+                (time.time(),),
+            )
         con.commit()
         checkpoint = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if checkpoint and int(checkpoint[0]) != 0:
@@ -273,6 +292,15 @@ def verify_embedding_reset(state_dir: Path | str) -> bool:
                     "SELECT 1 FROM agent_memory_embeddings LIMIT 1"
                 ).fetchone():
                     return False
+            elif path == state / "preprocess.sqlite3":
+                if not {"file_refs", "hot_query_state", "task_capsules"}.issubset(tables):
+                    return False
+                if con.execute("SELECT 1 FROM file_refs WHERE rag_hash IS NOT NULL LIMIT 1").fetchone():
+                    return False
+                if con.execute("SELECT 1 FROM hot_query_state LIMIT 1").fetchone():
+                    return False
+                if con.execute("SELECT 1 FROM task_capsules LIMIT 1").fetchone():
+                    return False
     return True
 
 
@@ -282,13 +310,16 @@ def clear_embedding_payloads(state_dir: Path | str) -> bool:
     if not state.is_dir() or state.is_symlink():
         raise ValueError("embedding cleanup requires an existing, unlinked state directory")
     for path in _embedding_databases(state):
-        _clear_database(path, is_rag=path.name == "rag.sqlite3")
+        _clear_database(
+            path, is_rag=path.name == "rag.sqlite3",
+            is_preprocess=path == state / "preprocess.sqlite3",
+        )
     if not verify_embedding_reset(state):
         raise RuntimeError(f"embedding cleanup verification failed: {state}")
     return True
 
 
-def _reset_marker_present(state_dir: Path) -> bool:
+def _reset_marker_present(state_dir: Path, index_fingerprint: str) -> bool:
     rag = state_dir / "rag.sqlite3"
     if not rag.exists():
         return False
@@ -297,22 +328,53 @@ def _reset_marker_present(state_dir: Path) -> bool:
             "SELECT 1 FROM rag_meta WHERE key='embedding_reset_version' AND value=?",
             (RESET_VERSION,),
         ).fetchone() is not None
-    return bool(marker and verify_embedding_reset(state_dir))
+        fingerprint = con.execute(
+            "SELECT value FROM rag_meta WHERE key='index_fingerprint'"
+        ).fetchone()
+    return bool(marker and fingerprint == (index_fingerprint,))
 
 
-def apply_embedding_reset(state_dir: Path | str) -> dict[str, Any]:
+def apply_embedding_reset(state_dir: Path | str, *, index_fingerprint: str) -> dict[str, Any]:
     """Clear stored vectors with a verified backup for rollback."""
     state = Path(state_dir).absolute()
     if not state.is_dir() or state.is_symlink():
         raise ValueError("embedding reset requires an existing, unlinked state directory")
-    if _reset_marker_present(state):
+    if type(index_fingerprint) is not str or len(index_fingerprint) != 64 or any(char not in "0123456789abcdef" for char in index_fingerprint):
+        raise ValueError("embedding reset requires a canonical RAG index fingerprint")
+    active_rag = state / "rag.sqlite3"
+    if active_rag.exists():
+        if _is_link(active_rag) or not active_rag.is_file():
+            raise RuntimeError("embedding reset refuses a linked or non-file RAG database")
+        with closing(_connect(active_rag, read_only=True)) as con:
+            if "rag_meta" not in _tables(con) or con.execute(
+                "SELECT value FROM rag_meta WHERE key='index_fingerprint'"
+            ).fetchone() in (None, (None,), ("",)):
+                raise RuntimeError("RAG database is missing its index fingerprint; updater left state unchanged")
+    if _reset_marker_present(state, index_fingerprint):
         return {"status": "already_applied", "backup": None}
     databases = _embedding_databases(state)
     backup = _backup(state, databases)
     try:
+        if active_rag.exists():
+            with closing(_connect(active_rag)) as con:
+                con.execute("DELETE FROM rag_meta WHERE key='embedding_reset_version'")
+                con.commit()
         for path in databases:
-            _clear_database(path, is_rag=path.name == "rag.sqlite3")
-        if not verify_embedding_reset(state):
+            _clear_database(
+                path,
+                is_rag=path == active_rag or path.name == "rag.sqlite3",
+                is_preprocess=path == state / "preprocess.sqlite3",
+                index_fingerprint=index_fingerprint if path == active_rag else None,
+            )
+        if active_rag.exists():
+            with closing(_connect(active_rag)) as con:
+                con.execute(
+                    "INSERT INTO rag_meta(key,value) VALUES('embedding_reset_version',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (RESET_VERSION,),
+                )
+                con.commit()
+        if not verify_embedding_reset(state) or (active_rag.exists() and not _reset_marker_present(state, index_fingerprint)):
             raise RuntimeError("embedding reset postcondition failed")
     except Exception as exc:
         try:

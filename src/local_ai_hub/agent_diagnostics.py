@@ -194,10 +194,18 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
     requested_extra = set(extra_fields) if isinstance(extra_fields, (set, list, tuple)) else set()
     projected = {}
     for key, item in value.items():
+        if key == "request_id" and (
+            type(item) is not str or not item or len(item) > 256
+            or any(ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F for character in item)
+        ):
+            continue
         # Private accounting is consumed by telemetry, never part of the wire.
         if key == "_token_accounting":
             continue
         if not enabled and key == "response_budget" and isinstance(item, dict):
+            if (item.get("rejected") is not True and not value.get("task_context_artifact_id")
+                    and value.get("success") is True and set(value) <= {"success", "response_budget"}):
+                continue
             item = {name: detail for name, detail in item.items() if name != "original_tokens"}
         if not enabled and key == "routing":
             if "routing" not in requested_extra or not isinstance(item, dict):
@@ -227,6 +235,13 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                             or (key == "diagnostics" and isinstance(item, dict))):
             if key == "selection_complete" and item is False:
                 pass
+            elif key in {"review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded"} and value.get("review_scope_complete") is False:
+                if key == "untracked_inventory_complete" and type(item) is not bool:
+                    continue
+                if key == "untracked_files_excluded" and (
+                    not isinstance(item, list) or any(not isinstance(path, str) for path in item)
+                ):
+                    continue
             elif key == "stop_reason" and bool(item):
                 pass
             elif key in {"review_consistency", "semantic_quality"} and isinstance(item, dict) and item.get("usable") is False:
@@ -324,8 +339,6 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
             ]
         if not enabled and key == "total_matches" and (item is None or item == 0) and ("has_more" in value or "returned_count" in value):
             continue
-        if not enabled and key == "coverage_complete" and "has_more" in value:
-            continue
         if not enabled and key == "context_pack" and "adaptive_context_pack" in value:
             continue
         if not enabled and key == "deterministic" and isinstance(item, dict) and "context" in value and isinstance(value["context"], str):
@@ -417,6 +430,19 @@ def project_status_response(value: Any, *, enabled: bool, **kwargs: Any) -> Any:
         pressure = value.get("vram_pressure")
         if isinstance(pressure, str) and pressure in {"nominal", "moderate", "high", "critical", "unknown"}:
             projected["vram_pressure"] = pressure
+        telemetry = value.get("vram_telemetry")
+        if isinstance(telemetry, dict):
+            error = telemetry.get("error")
+            projected["vram_telemetry"] = {
+                "available": telemetry.get("available") if type(telemetry.get("available")) is bool else None,
+                "error": error if error in {
+                    "sample_failed", "sample_wait_timeout", "sample_pending",
+                    "sample_start_failed", "sample_invalid", "sample_unavailable",
+                } else None,
+                "sampling": telemetry.get("sampling") if type(telemetry.get("sampling")) is bool else None,
+                "stale": telemetry.get("stale") if type(telemetry.get("stale")) is bool else None,
+                "wait_timed_out": telemetry.get("wait_timed_out") if type(telemetry.get("wait_timed_out")) is bool else None,
+            }
     dependencies = projected.get("dependency_status")
     if isinstance(dependencies, dict):
         operational = {"degraded", "status", "error", "error_type", "stale", "retryable", "available"}

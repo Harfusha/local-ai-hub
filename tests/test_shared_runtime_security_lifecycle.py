@@ -1343,7 +1343,13 @@ def scoped_reaper_store(tmp_path, monkeypatch):
     def create(task_id, task_root, session_id):
         token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
         try:
-            store.create(GoalContract(goal="Recover scoped expired work"), ScopeContext(
+            store.create(GoalContract(
+                goal="Recover scoped expired work",
+                acceptance_criteria=("reap stale task",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "reap stale task": {"evidence_type": "test"},
+                }}},
+            ), ScopeContext(
                 repository_id=coordination_id, session_id=session_id, task_id=task_id,
             ), task_id=task_id, repo_root=str(task_root), actor="owner")
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key=f"start-{task_id}")

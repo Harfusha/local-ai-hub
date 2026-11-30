@@ -9,11 +9,21 @@ from local_ai_hub.agent_tasks import (CompletionGateError, ConcurrentTaskUpdateE
 from local_ai_hub.work_fencing import FencingLeaseStore, LeaseLostError
 
 
+def _contract() -> GoalContract:
+    return GoalContract(
+        goal="change",
+        acceptance_criteria=("mutation",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "mutation": {"evidence_type": "test"},
+        }}},
+    )
+
+
 def test_fenced_mutation_blocks_completion_and_checkpoint_tampering(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
-    task = tasks.create(GoalContract(goal="change"), ScopeContext(task_id="task"),
+    task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
     fences = FencingLeaseStore(tmp_path / "fences.sqlite3")
@@ -41,7 +51,7 @@ def test_fenced_mutation_blocks_completion_and_checkpoint_tampering(tmp_path):
 
 def test_untrusted_checkpoint_cannot_forge_barrier(tmp_path):
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
-    task = tasks.create(GoalContract(goal="change"), ScopeContext(task_id="task"), task_id="task")
+    task = tasks.create(_contract(), ScopeContext(task_id="task"), task_id="task")
     with pytest.raises(ValueError):
         tasks.checkpoint(task.task_id, TaskCheckpoint(state_data={"_pending_fenced_work": None}))
 
@@ -50,7 +60,7 @@ def test_expired_fence_never_creates_barrier(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
-    task = tasks.create(GoalContract(goal="change"), ScopeContext(task_id="task"),
+    task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
     fences = FencingLeaseStore(tmp_path / "fences.sqlite3")
@@ -68,7 +78,7 @@ def test_finalization_keeps_barrier_until_fenced_action_succeeds(tmp_path, rollb
     root = tmp_path / "repo"
     root.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
-    task = tasks.create(GoalContract(goal="change"), ScopeContext(task_id="task"),
+    task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
     fences = FencingLeaseStore(tmp_path / "fences.sqlite3")
@@ -87,14 +97,16 @@ def test_finalization_keeps_barrier_until_fenced_action_succeeds(tmp_path, rollb
     result = tasks._finish_fenced_work_mutation(task.task_id, rollback=rollback, finalize=lambda: None, **args)
     assert "_pending_fenced_work" not in result.checkpoint.state_data
     assert result.checkpoint.state_data["mutation_generation"] == previous_generation + int(rollback)
-    tasks.validate_completion(task.task_id)
+    with pytest.raises(CompletionGateError) as error:
+        tasks.validate_completion(task.task_id)
+    assert "fenced work mutation" not in str(error.value)
 
 
 def test_recovery_adopts_only_same_work_and_rejects_old_fence(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
-    task = tasks.create(GoalContract(goal="change"), ScopeContext(task_id="task"),
+    task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
     fences = FencingLeaseStore(tmp_path / "fences.sqlite3")
@@ -120,14 +132,16 @@ def test_recovery_adopts_only_same_work_and_rejects_old_fence(tmp_path):
                                             rollback=True, finalize=lambda: None, **base)
     tasks._finish_fenced_work_mutation(task.task_id, lease=new_lease, attempt=new,
                                         rollback=True, finalize=lambda: None, **base)
-    tasks.validate_completion(task.task_id)
+    with pytest.raises(CompletionGateError) as error:
+        tasks.validate_completion(task.task_id)
+    assert "fenced work mutation" not in str(error.value)
 
 
 def test_fenced_barrier_and_concurrent_transition_cannot_overwrite_each_other(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     tasks = TaskStore(AgentStateStore(tmp_path / "agent.sqlite3"))
-    task = tasks.create(GoalContract(goal="change"), ScopeContext(task_id="task"),
+    task = tasks.create(_contract(), ScopeContext(task_id="task"),
                         task_id="task", actor="owner", repo_root=str(root))
     tasks.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
     fences = FencingLeaseStore(tmp_path / "fences.sqlite3")

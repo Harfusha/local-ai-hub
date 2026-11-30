@@ -116,7 +116,7 @@ def test_receipt_http_binding_cannot_manufacture_a_missing_repository_root(monke
 
 
 @pytest.mark.parametrize("payload", [
-    {"action": " SUBMIT ", "job_action": "Hardware-Benchmark"},
+    {"action": " SUBMIT ", "job_action": " Hardware_Benchmark "},
     {"action": "submit", "job_action": " ROUTE "},
 ])
 def test_http_async_diagnostic_gate_matches_existing_dispatch_normalization(payload):

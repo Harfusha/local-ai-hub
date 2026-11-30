@@ -181,14 +181,9 @@ class TaskLifecycleMixin:
 
         state_data = task.checkpoint.state_data
         try:
-            from .verification_rules import (
-                _task_created_state_data,
-                _task_project_root,
-                project_command_environment_sha256,
-            )
+            from .verification_rules import _task_execution_root, project_command_environment_sha256
 
-            initial_state_data = _task_created_state_data(self, task.task_id)
-            repo_root = _task_project_root(task, initial_state_data)
+            repo_root = _task_execution_root(self, task)
         except Exception as exc:
             raise CompletionGateError(
                 "Cannot transition to COMPLETED: trusted task project root is unavailable"
@@ -384,6 +379,8 @@ class TaskLifecycleMixin:
         current = self.get(task_id)
         if not current:
             raise KeyError(f"Task {task_id} not found")
+        if current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
+            raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
         if _expected_completion_content is not None and (
             current.contract != _expected_completion_content[0]
             or current.context != _expected_completion_content[1]
@@ -727,20 +724,12 @@ class TaskLifecycleMixin:
                 _expected_completion_content=expected_completion_content,
             )
             return completed
-        if current.status not in (TaskStatus.PLANNED, TaskStatus.ACTIVE, TaskStatus.VERIFYING,
-                                  TaskStatus.WAITING, TaskStatus.BLOCKED):
-            raise InvalidTransitionError(f"Cannot complete task {task_id} from {current.status.value}")
+        if current.status not in (TaskStatus.PLANNED, TaskStatus.ACTIVE, TaskStatus.VERIFYING):
+            raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
         self.preflight_completion_response_budget(
             task_id, response_budget_tokens, actor=actor, checkpoint=completion_checkpoint,
             completion_updated_at=completion_updated_at,
         )
-        if response_budget_tokens is not None:
-            candidate = replace(
-                current, status=TaskStatus.COMPLETED, owner=actor,
-                updated_at=completion_updated_at, heartbeat_expires_at=0.0,
-                checkpoint=completion_checkpoint,
-            )
-            self._verify_completion(candidate, _waive_receipts=operator_waiver is not None)
         if current.status == TaskStatus.PLANNED:
             current = self.transition(
                 task_id,
@@ -748,16 +737,6 @@ class TaskLifecycleMixin:
                 reason="auto-activated before completion",
                 actor=actor,
                 idempotency_key=f"{idempotency_key}_act" if idempotency_key else "",
-                _prepared_updated_at=completion_updated_at,
-                _expected_completion_content=expected_completion_content,
-            )
-        if current.status in (TaskStatus.WAITING, TaskStatus.BLOCKED):
-            current = self.transition(
-                task_id,
-                TaskStatus.ACTIVE,
-                reason="auto-resumed before completion",
-                actor=actor,
-                idempotency_key=f"{idempotency_key}_res" if idempotency_key else "",
                 _prepared_updated_at=completion_updated_at,
                 _expected_completion_content=expected_completion_content,
             )

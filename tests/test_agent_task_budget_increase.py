@@ -19,7 +19,13 @@ def budget_case(tmp_path):
     state = AgentStateStore(tmp_path / "agent-state.sqlite", enabled=True)
     tasks = TaskStore(state)
     tasks.create(
-        GoalContract(goal="Existing task", acceptance_criteria=("validated",)),
+        GoalContract(
+            goal="Existing task",
+            acceptance_criteria=("validated",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "validated": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id="repository", task_id="existing"),
         task_id="existing", actor="owner", repo_root=str(root),
     )

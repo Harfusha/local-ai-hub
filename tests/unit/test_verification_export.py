@@ -46,6 +46,7 @@ def test_export_verification_receipts_markdown(tmp_path: Path):
         passed=True,
         evidence_id="art_12345",
         command_id="cmd_12345",
+        evidence_type="test",
         repository_revision="abcdef0123456789",
     )
     r2 = VerificationReceipt.create(
@@ -54,6 +55,7 @@ def test_export_verification_receipts_markdown(tmp_path: Path):
         passed=True,
         evidence_id="art_67890",
         command_id="cmd_67890",
+        evidence_type="source_review",
         repository_revision="abcdef0123456789",
     )
     verif.record(r1)
@@ -80,6 +82,7 @@ def test_export_verification_receipts_git_trailers(tmp_path: Path):
         passed=True,
         evidence_id="art_perf_99",
         command_id="cmd_perf_99",
+        evidence_type="benchmark",
         repository_revision="1234567890ab",
     )
     verif.record(r)
@@ -102,6 +105,7 @@ def test_export_verification_receipts_standalone_and_json(tmp_path: Path):
         passed=True,
         evidence_id="art_gate_1",
         command_id="cmd_gate_1",
+        evidence_type="test",
         repository_revision="9876543210ab",
     )
     verif.record(r)

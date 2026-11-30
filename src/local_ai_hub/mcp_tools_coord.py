@@ -80,7 +80,7 @@ def local_ai_coord(
     remote_sections: dict[str, Any] | None = None,
     topic: str = "default",
     message: Any = None,
-    publisher: str = "agent",
+    sender: str = "agent",
     goal: str = "",
     target_paths: list[str] | None = None,
     test_command: str = "",
@@ -101,7 +101,6 @@ def local_ai_coord(
     description: str = "",
     capacity: int = 1,
     timeout: float = 0.0,
-    filter: dict[str, Any] | None = None,
     filter_payload: dict[str, Any] | None = None,
     include: list[str] | None = None,
     confidence: float | None = None,
@@ -507,12 +506,12 @@ def local_ai_coord(
                 return services_module.contract_error(f"task and blackboard fields are not valid for action='{action}'", status_code=400)
             canonical_inputs.update(topic=topic)
             if action == "pubsub_publish":
-                canonical_inputs.update(message=message, publisher=publisher)
+                canonical_inputs.update(message=message, sender=sender)
                 if after_seq is not None or limit is not None or after_ts is not None:
                     return services_module.contract_error("after_seq, limit, and after_ts are only valid for action='pubsub_poll'", status_code=400)
             else:
-                if message is not None or publisher != "agent":
-                    return services_module.contract_error("message and publisher are only valid for action='pubsub_publish'", status_code=400)
+                if message is not None or sender != "agent":
+                    return services_module.contract_error("message and sender are only valid for action='pubsub_publish'", status_code=400)
                 if after_seq is not None:
                     canonical_inputs["after_seq"] = after_seq
                 if limit is not None:
@@ -662,7 +661,7 @@ def local_ai_coord(
             "root": root, "fingerprint": fingerprint,
             "state_revision": state_revision,
         },
-        "wait_for_event": {k: v for k, v in {"root": root, "topic": topic, "timeout": timeout, "filter": filter or filter_payload}.items() if v is not None and v != ""},
+        "wait_for_event": {k: v for k, v in {"root": root, "topic": topic, "timeout": timeout, "filter_payload": filter_payload}.items() if v is not None and v != ""},
         "semaphore_acquire": {k: v for k, v in {"root": root, "name": name, "capacity": capacity, "timeout": timeout, "ttl_seconds": ttl_seconds, "purpose": purpose, "owner": owner}.items() if v is not None and v != ""},
         "semaphore_release": {k: v for k, v in {"root": root, "name": name, "lease_id": lease_id, "owner": owner}.items() if v is not None and v != ""},
         "semaphore_status": {k: v for k, v in {"root": root, "name": name}.items() if v is not None and v != ""},
@@ -1078,7 +1077,7 @@ def local_ai_coord(
     if action == "pubsub_publish":
         return services_module._compact(services_module.CLIENT.coord(
             action="pubsub_publish", topic=topic, message=message,
-            publisher=publisher, root=root,
+            sender=sender, root=root,
         ), "status")
     if action == "pubsub_poll":
         return services_module._compact(services_module.CLIENT.coord(
@@ -1123,7 +1122,7 @@ def local_ai_coord(
             name=name,
             capacity=capacity, timeout=timeout, ttl_seconds=ttl_seconds, purpose=purpose,
             owner=owner, lease_id=lease_id, topic=topic,
-            filter=filter or filter_payload, limit=limit, include=include, session_id=session_id,
+            filter_payload=filter_payload, limit=limit, include=include, session_id=session_id,
             query=query,
         )
         return services_module._compact(services_module.CLIENT.coord(**coord_kwargs), "status")

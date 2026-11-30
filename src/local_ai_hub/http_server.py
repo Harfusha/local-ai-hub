@@ -1228,8 +1228,6 @@ def _telemetry_http_outcome(status: int, data: Any, path: str = "") -> tuple[boo
     success = status < 400 and payload.get("success") is not False
     if payload.get("policy_blocked"):
         return True, "policy_block", False
-    if status == 404 and str(path).startswith("/" + "v" + "1/"):
-        return True, "compatibility_404", False
     if payload.get("in_progress"):
         return True, "in_progress", False
     if payload.get("terminal") and status < 500:

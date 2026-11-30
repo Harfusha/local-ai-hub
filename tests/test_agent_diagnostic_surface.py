@@ -47,6 +47,19 @@ def test_request_history_keeps_latency_when_detailed_diagnostics_are_disabled():
     assert "trace" not in projected
 
 
+def test_compact_search_keeps_incomplete_coverage_status_but_hides_hint_diagnostics():
+    result = {
+        "coverage_complete": False,
+        "has_more": False,
+        "path_hint_usage": {"used": 1, "paths": ["private.py"]},
+    }
+
+    projected = project_agent_response(result, enabled=False)
+
+    assert projected["coverage_complete"] is False
+    assert "path_hint_usage" not in projected
+
+
 def test_diagnostic_mode_keeps_detail_but_never_exposes_private_accounting():
     result = {"success": True, "debug": {"trace": "complete"}, "_token_accounting": {"internal": 1}}
     assert project_agent_response(result, enabled=True) == {

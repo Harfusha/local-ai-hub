@@ -992,6 +992,7 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
                  ScopeContext(task_id="legacy-task"), task_id="legacy-task")
     VerificationStore(tasks.state_store, task_store=tasks)
     legacy = GoalContract("old task", acceptance_criteria=("review source",)).to_dict()
+    legacy.pop("description")
     legacy["title"] = legacy.pop("goal")
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
         con.execute("UPDATE agent_tasks_projection SET contract=? WHERE task_id=?",
@@ -1006,6 +1007,31 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
         con.commit()
     write_state_version(state, version=17)
 
+    database = state / "agent_state.sqlite"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute(
+            "CREATE TRIGGER fail_vee_migration BEFORE UPDATE ON agent_tasks_projection "
+            "BEGIN SELECT RAISE(ABORT, 'injected VEE migration failure'); END"
+        )
+        con.commit()
+    original_database = database.read_bytes()
+    with pytest.raises(StateMigrationError) as failure:
+        run_state_migrations(state)
+    backup = failure.value.backup_path
+    assert backup.is_dir()
+    manifest = json.loads((backup / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["kind"] == "state_migration_backup"
+    assert manifest["source_version"] == 17
+    for relative_path, metadata in manifest["files"].items():
+        payload = (backup / relative_path).read_bytes()
+        assert metadata["size_bytes"] == len(payload)
+        assert metadata["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert read_state_version(state) == 17
+    assert database.read_bytes() == original_database
+
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("DROP TRIGGER fail_vee_migration")
+        con.commit()
     migration = run_state_migrations(state)
     assert migration["status"] == "migrated" and migration["version"] == 20
     assert migration["backups"]
@@ -1017,6 +1043,7 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
     migrated = tasks.get("legacy-task")
     assert migrated is not None
     assert migrated.contract.goal == "old task"
+    assert set(migrated.contract.to_dict()) == set(GoalContract.__dataclass_fields__)
     assert migrated.checkpoint.state_data["contract_history"][0]["contract"]["title"] == "old task"
     config = migrated.contract.slo_profile["verified_execution"]
     assert config["version"] == 1
@@ -1043,6 +1070,63 @@ def test_vee_update_migration_blocks_untyped_legacy_task_until_recontracted(tmp_
     assert revised.contract.slo_profile["verified_execution"]["units"]["review source"]["evidence_type"] == "test"
     assert "vee_migration" not in revised.checkpoint.state_data
     assert "vee_migration_review_required" not in revised.checkpoint.blockers
+
+
+def test_vee_update_migration_keeps_empty_goal_uncompletable_until_recontracted(tmp_path: Path):
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, ScopeContext, TaskStore
+    from local_ai_hub.agent_verification import VerificationStore
+    from local_ai_hub.verification_rules import complete_task_with_project_rules
+    from tools.state_migrations import run_state_migrations
+
+    state = tmp_path / "state"
+    state.mkdir()
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    tasks = TaskStore(AgentStateStore(state / "agent_state.sqlite"))
+    created = tasks.create(
+        GoalContract(
+            "obsolete empty goal",
+            acceptance_criteria=("review source",),
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"review source": {"evidence_type": "test"}},
+            }},
+        ),
+        ScopeContext(task_id="legacy-empty-goal"),
+        task_id="legacy-empty-goal",
+        repo_root=str(repository),
+    )
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con:
+        con.execute(
+            "UPDATE agent_tasks_projection SET contract=? WHERE task_id=?",
+            (json.dumps(GoalContract("obsolete empty goal").to_dict()), created.task_id),
+        )
+        con.commit()
+    write_state_version(state, version=17)
+
+    migration = run_state_migrations(state)
+    assert migration["status"] == "migrated" and migration["version"] == CURRENT_STATE_VERSION
+    migrated = tasks.get(created.task_id)
+    assert migrated is not None
+    assert migrated.contract.acceptance_criteria == ()
+    assert migrated.checkpoint.state_data["vee_migration"]["requires_recontract"] is True
+
+    verification = VerificationStore(tasks.state_store, task_store=tasks)
+    tasks.set_verification_store(verification)
+    with pytest.raises(CompletionGateError, match="canonical verified_execution contract"):
+        complete_task_with_project_rules(
+            tasks,
+            verification,
+            created.task_id,
+            root=repository,
+            state_dir=state,
+            current_revision="repo-revision",
+            actor=migrated.owner,
+        )
+    after = tasks.get(created.task_id)
+    assert after is not None
+    assert after.status is migrated.status
+    assert after.checkpoint == migrated.checkpoint
 
 
 def test_vee_update_migration_restores_creation_only_task_projection(tmp_path: Path):

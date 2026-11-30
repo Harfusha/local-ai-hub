@@ -3,7 +3,19 @@ import threading
 import pytest
 
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.agent_tasks import GoalContract
 from test_work_orchestrator import init_repo, wait_terminal
+
+
+def _contract(goal: str, criterion: str | None = None) -> GoalContract:
+    criterion = criterion or goal
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=(criterion,),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": "test"},
+        }}},
+    )
 
 
 @pytest.mark.parametrize("scenario", ["allowed", "denied", "qualified_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])
@@ -600,7 +612,7 @@ def test_isolated_app_bounded_work_uses_real_service_and_broker(tmp_path, monkey
             from local_ai_hub.agent_identity import ScopeContext
             from local_ai_hub.agent_tasks import GoalContract, TaskStatus
             store = app.work_orchestrator.verification_store.task_store
-            task = store.create(GoalContract(goal="bounded task"), ScopeContext(task_id="bounded-task"),
+            task = store.create(_contract("bounded task", "a.txt contains new"), ScopeContext(task_id="bounded-task"),
                                 task_id="bounded-task", actor="owner", repo_root=str(root))
             task_id = task.task_id
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
@@ -738,7 +750,7 @@ def test_task_bound_rollback_conflict_preserves_foreign_change_and_barrier(tmp_p
     app = LocalAIApp(str(config))
     try:
         store = app.work_orchestrator.verification_store.task_store
-        task = store.create(GoalContract(goal="change"), ScopeContext(task_id="task"),
+        task = store.create(_contract("change", "a.txt updated"), ScopeContext(task_id="task"),
                             task_id="task", actor="owner", repo_root=str(root))
         store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")
         calls = []
@@ -791,7 +803,7 @@ def test_isolated_app_rolls_back_when_broker_command_fails(tmp_path, monkeypatch
             from local_ai_hub.agent_identity import ScopeContext
             from local_ai_hub.agent_tasks import GoalContract, TaskStatus
             store = app.work_orchestrator.verification_store.task_store
-            task = store.create(GoalContract(goal="bounded task"), ScopeContext(task_id="bounded-task"),
+            task = store.create(_contract("bounded task", "a.txt updated"), ScopeContext(task_id="bounded-task"),
                                 task_id="bounded-task", actor="owner", repo_root=str(root))
             task_id = task.task_id
             store.transition(task_id, TaskStatus.ACTIVE, reason="start", actor="owner", idempotency_key="start")

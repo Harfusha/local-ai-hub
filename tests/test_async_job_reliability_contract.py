@@ -1131,7 +1131,7 @@ def test_async_job_submit_maps_retryable_queue_rejection_to_429(monkeypatch) -> 
     handler.headers = {}
     sent: list[tuple[int, Any]] = []
     handler._send = lambda status, payload: sent.append((status, payload))
-    jobs = SimpleNamespace(submit=lambda _action, _payload: rejection)
+    jobs = SimpleNamespace(ACTIONS={"reason"}, submit=lambda _action, _payload: rejection)
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=jobs))
 
     handler._handle_post_async_jobs({"action": "submit", "job_action": "reason"})

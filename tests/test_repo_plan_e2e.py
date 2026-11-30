@@ -89,6 +89,14 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
                 "title": "Implement core parser",
                 "description": "Parse basic tokens",
                 "acceptance_criteria": ["Parser passes unit tests"],
+                "verified_execution": {
+                    "version": 1,
+                    "profile": "custom",
+                    "units": {"Parser passes unit tests": {
+                        "depends_on": [], "dimension": "general", "evidence_type": "test", "priority": 0,
+                    }},
+                    "required_dimensions": [],
+                },
                 "work_status": "planned",
                 "deliveries": {
                     "delivery_master": {
@@ -137,6 +145,9 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
     contract_a = GoalContract(
         goal="Implement core parser",
         acceptance_criteria=["Parser passes unit tests"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "Parser passes unit tests": {"evidence_type": "test"},
+        }}},
     )
     context_a = ScopeContext(
         repository_id=str(wt_a_dir),
@@ -195,6 +206,10 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
         spec_rel_path="docs/superpowers/specs/parser.md",
         spec_content=updated_spec_text,
         owner="agent_a",
+        execution_patch={
+            "add_criteria": ["Parser supports hex literal syntax (0x...)"],
+            "units": {"Parser supports hex literal syntax (0x...)": {"evidence_type": "test"}},
+        },
     )
     assert rec_res["success"] is True
     assert new_rev == 2

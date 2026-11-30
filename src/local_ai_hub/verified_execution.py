@@ -348,7 +348,7 @@ def normalize_execution(criteria: Sequence[str], raw: Any) -> dict[str, Any]:
         raise ValueError("every criterion requires an explicit evidence_type")
     units: dict[str, dict[str, Any]] = {}
     for criterion, metadata in supplied.items():
-        if type(metadata) is not dict or set(metadata) - {"dimension", "depends_on", "priority", "risk", "verification_cost", "evidence_type", "parent"}:
+        if type(metadata) is not dict or set(metadata) - {"dimension", "depends_on", "priority", "risk", "verification_cost", "evidence_type", "parent", "symbols"}:
             raise ValueError("invalid execution unit metadata")
         dimension = _canonical(metadata.get("dimension", "general"), "dimension", 64)
         dependencies = metadata.get("depends_on", [])
@@ -376,10 +376,30 @@ def normalize_execution(criteria: Sequence[str], raw: Any) -> dict[str, Any]:
             _canonical(parent, "parent obligation")
             if parent not in criteria or parent == criterion:
                 raise ValueError("invalid execution parent obligation")
+        symbols = metadata.get("symbols", [])
+        inventory = raw.get("inventory")
+        inventory_paths = set(inventory.get("resources", [])) if isinstance(inventory, dict) else None
+        if type(symbols) is not list or len(symbols) > 64:
+            raise ValueError("execution symbols must be a bounded array")
+        symbol_targets = []
+        for target in symbols:
+            if type(target) is not dict or set(target) != {"path", "name_path"}:
+                raise ValueError("execution symbol target requires path and name_path")
+            path = _canonical(target["path"], "symbol path", 360)
+            name_path = _canonical(target["name_path"], "symbol name_path", 240)
+            if ("\\" in path or path.startswith("/")
+                    or any(part in {"", ".", ".."} for part in path.split("/"))
+                    or (inventory_paths is not None and path not in inventory_paths)):
+                raise ValueError("execution symbol path must be in the declared inventory")
+            symbol_targets.append({"path": path, "name_path": name_path})
+        symbol_targets.sort(key=lambda item: (item["path"], item["name_path"]))
+        if len({(item["path"], item["name_path"]) for item in symbol_targets}) != len(symbol_targets):
+            raise ValueError("duplicate execution symbol target")
         units[criterion] = {"dimension": dimension, "depends_on": list(dependencies), "priority": priority,
                             **({"risk": risk} if risk is not None else {}),
                             **({"verification_cost": verification_cost} if verification_cost is not None else {}),
                             **({"evidence_type": evidence} if evidence is not None else {}),
+                            **({"symbols": symbol_targets} if symbol_targets else {}),
                             **({"parent": parent} if parent is not None else {})}
     # Parent obligations aggregate direct child obligations in the same
     # completion graph, so a parent receipt cannot hide unfinished children.
@@ -929,6 +949,10 @@ def execution_resume_summary(execution: Mapping[str, Any]) -> str:
                 parts.append(f"Declared resource: {next_unit['resource']}; check: {next_unit['check']}")
             if next_unit.get("evidence_type"):
                 parts.append(f"Required evidence: {next_unit['evidence_type']}")
+            if type(next_unit.get("risk")) is int and 1 <= next_unit["risk"] <= 100:
+                parts.append(f"Declared risk score: {next_unit['risk']}/100")
+            if type(next_unit.get("verification_cost")) is int and 1 <= next_unit["verification_cost"] <= 100:
+                parts.append(f"Declared verification cost estimate: {next_unit['verification_cost']}/100")
             if next_unit.get("criterion") in problems.get("owner_handoff_criteria", []):
                 parts.append("This confirmation requires an authorized task handoff to a different receipt owner.")
         elif execution.get("ready_for_completion_attempt") is True:

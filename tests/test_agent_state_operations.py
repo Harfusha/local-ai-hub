@@ -39,7 +39,14 @@ retention_days = 14
 
 
 def active_contract() -> GoalContract:
-    return GoalContract(goal="Active Operator Task")
+    return GoalContract(
+        goal="Active Operator Task",
+        acceptance_criteria=("operator state is visible",),
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "units": {"operator state is visible": {"evidence_type": "test"}},
+        }},
+    )
 
 
 def task_context() -> ScopeContext:

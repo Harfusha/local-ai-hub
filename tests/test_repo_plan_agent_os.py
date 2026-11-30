@@ -62,6 +62,10 @@ def create_initial_plan_file(storage: RepoPlanStorage, rel_path: str):
                     "Core module passes unit tests",
                     "Specification documentation is verified",
                 ],
+                "verified_execution": {"version": 1, "profile": "custom", "required_dimensions": [], "units": {
+                    "Core module passes unit tests": {"dimension": "general", "depends_on": [], "priority": 0, "evidence_type": "test"},
+                    "Specification documentation is verified": {"dimension": "general", "depends_on": [], "priority": 0, "evidence_type": "source_review"},
+                }},
                 "next_action": "",
                 "blocker": None,
                 "deliveries": {
@@ -163,16 +167,25 @@ def test_contract_revision_reconciliation(test_environment):
                 "Core module passes unit tests",
                 "Specification documentation is verified",
             ],
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "Core module passes unit tests": {"evidence_type": "test"},
+                "Specification documentation is verified": {"evidence_type": "source_review"},
+            }}},
         ),
         ScopeContext(repository_id=str(tmp_path)),
         task_id="task_001", actor="test_agent", repo_root=str(tmp_path),
     )
     binding = binding_manager.bind_task("task_001", "plan_workflow", "task_core", rel_path)
+    stored_plan, _ = storage.read_plan_file(rel_path)
+    assert stored_plan["tasks"]["task_core"]["verified_execution"] == task_store.get(
+        "task_001"
+    ).contract.slo_profile["verified_execution"]
 
     spec_path = "docs/superpowers/specs/feature.md"
     spec_content = "# Refined Specification\n\nNew acceptance details.\n"
     new_criteria = [
         "Core module passes unit tests",
+        "Specification documentation is verified",
         "Refined criteria: support concurrent readers",
     ]
 
@@ -185,6 +198,10 @@ def test_contract_revision_reconciliation(test_environment):
         spec_content=spec_content,
         owner="test_agent",
         task_store=task_store,
+        execution_patch={
+            "add_criteria": ["Refined criteria: support concurrent readers"],
+            "units": {"Refined criteria: support concurrent readers": {"evidence_type": "test"}},
+        },
     )
     assert save_res["success"] is True
     assert new_rev == 2
@@ -216,7 +233,14 @@ def test_authentic_native_receipts(test_environment):
     ]
 
     # Create Agent OS task contract
-    contract = GoalContract(goal="Test Task", acceptance_criteria=tuple(criteria))
+    contract = GoalContract(
+        goal="Test Task",
+        acceptance_criteria=tuple(criteria),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criteria[0]: {"evidence_type": "test"},
+            criteria[1]: {"evidence_type": "source_review"},
+        }}},
+    )
     context = ScopeContext(repository_id=str(tmp_path))
     task_state = task_store.create(
         contract,
@@ -226,7 +250,16 @@ def test_authentic_native_receipts(test_environment):
     )
     task_id = task_state.task_id
 
+    stored_plan, _ = storage.read_plan_file(rel_path)
+    assert stored_plan["tasks"]["task_core"]["verified_execution"] == task_store.get(
+        task_id
+    ).contract.slo_profile["verified_execution"]
+
     binding = binding_manager.bind_task(task_id, "plan_workflow", "task_core", rel_path)
+    stored_plan, _ = storage.read_plan_file(rel_path)
+    assert stored_plan["tasks"]["task_core"]["verified_execution"] == task_store.get(
+        task_id
+    ).contract.slo_profile["verified_execution"]
 
     # Human supplied process claims and output text are never execution proof.
     for kwargs in (

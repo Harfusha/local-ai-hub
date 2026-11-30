@@ -200,7 +200,9 @@ def test_reconcile_steering_updates_bound_execution_graph_and_replays(test_envir
         root=str(root), task_id="task_001", steering_id="graph_steering_001",
         spec_rel_path="docs/feature.md", spec_content="graph updated\n",
         acceptance_criteria=criteria,
-        execution_patch={"units": {criteria[0]: {"dimension": "security"}}},
+        execution_patch={"units": {criteria[0]: {
+            "dimension": "security", "risk": 90, "verification_cost": 35,
+        }}},
         expected_revision=plan_revision,
         expected_spec_revision=hashlib.sha256(spec.read_bytes()).hexdigest(),
     )
@@ -212,6 +214,8 @@ def test_reconcile_steering_updates_bound_execution_graph_and_replays(test_envir
     updated_graph = updated.contract.slo_profile["verified_execution"]
     plan_after, saved_revision = storage.read_plan_file(plan_path)
     assert updated_graph["units"][criteria[0]]["dimension"] == "security"
+    assert updated_graph["units"][criteria[0]]["risk"] == 90
+    assert updated_graph["units"][criteria[0]]["verification_cost"] == 35
     assert updated.verification_receipts == {criteria[1]: "receipt-retained"}
     assert plan_after["tasks"]["task_core"]["verified_execution"] == updated_graph
     revision = updated.checkpoint.state_data["contract_revision"]

@@ -154,7 +154,13 @@ def _run_handoff(tmp_path, validation_command="git diff --check", command_id="")
     task_id = "verified-handoff-task"
     repository_id = resolve_project_context(str(root), state).coordination_id
     tasks.create(
-        GoalContract(goal="verified handoff", acceptance_criteria=["tests pass"]),
+        GoalContract(
+            goal="verified handoff",
+            acceptance_criteria=["tests pass"],
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests pass": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=repository_id),
         task_id=task_id,
         actor="handoff-owner",
@@ -321,7 +327,8 @@ def test_task_cleanup_checks_owner_and_preserves_dirty_worktree(tmp_path):
     repo = _repo(tmp_path / "repo")
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.db"))
     task = tasks.create(
-        GoalContract(goal="safe worktree", acceptance_criteria=["feature"]),
+        GoalContract(goal="safe worktree", acceptance_criteria=["feature"],
+                     slo_profile={"verified_execution": {"version": 1, "units": {"feature": {"evidence_type": "test"}}}}),
         _repository_scope(repo, tmp_path / "project-state"),
         actor="owner-a", auto_worktree=True,
         repo_root=str(repo),
@@ -352,7 +359,8 @@ def test_task_cleanup_removes_owned_clean_worktree_and_records_trace(tmp_path):
     repo = _repo(tmp_path / "repo")
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.db"))
     task = tasks.create(
-        GoalContract(goal="clean owned worktree", acceptance_criteria=["feature"]),
+        GoalContract(goal="clean owned worktree", acceptance_criteria=["feature"],
+                     slo_profile={"verified_execution": {"version": 1, "units": {"feature": {"evidence_type": "test"}}}}),
         _repository_scope(repo, tmp_path / "project-state"),
         actor="owner-a",
         auto_worktree=True,
@@ -379,7 +387,8 @@ def test_task_cleanup_rejects_tampered_ownership_metadata(tmp_path, field):
     repo = _repo(tmp_path / "repo")
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.db"))
     task = tasks.create(
-        GoalContract(goal="validate worktree identity", acceptance_criteria=["feature"]),
+        GoalContract(goal="validate worktree identity", acceptance_criteria=["feature"],
+                     slo_profile={"verified_execution": {"version": 1, "units": {"feature": {"evidence_type": "test"}}}}),
         _repository_scope(repo, tmp_path / "project-state"),
         actor="owner-a",
         auto_worktree=True,
@@ -439,7 +448,8 @@ def test_task_cleanup_rejects_reserved_or_missing_actor(tmp_path, actor):
     repo = _repo(tmp_path / "repo")
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.db"))
     task = tasks.create(
-        GoalContract(goal="owner-gated cleanup", acceptance_criteria=["feature"]),
+        GoalContract(goal="owner-gated cleanup", acceptance_criteria=["feature"],
+                     slo_profile={"verified_execution": {"version": 1, "units": {"feature": {"evidence_type": "test"}}}}),
         _repository_scope(repo, tmp_path / "project-state"),
         actor="owner-a", auto_worktree=True,
         repo_root=str(repo),
@@ -460,7 +470,8 @@ def test_task_cleanup_rejects_foreign_worktree_path(tmp_path):
     foreign = create_git_worktree(repo_b, branch_name="foreign-owner", worktree_path=tmp_path / "foreign-checkout")
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.db"))
     task = tasks.create(
-        GoalContract(goal="safe worktree", acceptance_criteria=["feature"]),
+        GoalContract(goal="safe worktree", acceptance_criteria=["feature"],
+                     slo_profile={"verified_execution": {"version": 1, "units": {"feature": {"evidence_type": "test"}}}}),
         _repository_scope(repo_a, tmp_path / "project-state"),
         actor="owner-a", auto_worktree=True,
         repo_root=str(repo_a),
@@ -492,7 +503,8 @@ def test_task_cleanup_rejects_same_repo_foreign_worktree_retarget(tmp_path):
     )
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.db"))
     task = tasks.create(
-        GoalContract(goal="safe worktree", acceptance_criteria=["feature"]),
+        GoalContract(goal="safe worktree", acceptance_criteria=["feature"],
+                     slo_profile={"verified_execution": {"version": 1, "units": {"feature": {"evidence_type": "test"}}}}),
         _repository_scope(repo, tmp_path / "project-state"),
         actor="owner-a",
         auto_worktree=True,
@@ -524,7 +536,13 @@ def test_task_cleanup_rejects_same_repo_foreign_worktree_retarget(tmp_path):
 def test_cancelled_task_cannot_reach_completed_handoff(tmp_path):
     tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.db"))
     task = tasks.create(
-        GoalContract(goal="cancel before handoff", acceptance_criteria=["tests pass"]),
+        GoalContract(
+            goal="cancel before handoff",
+            acceptance_criteria=["tests pass"],
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests pass": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=str(tmp_path)),
         task_id="cancelled-task",
     )

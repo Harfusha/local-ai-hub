@@ -13,6 +13,7 @@ from local_ai_hub.preprocess import (
     ProjectPreprocessor,
     _ensure_file_refs_revision_tracking,
     _NonRetryablePreprocessingError,
+    initialize_fts_rows,
 )
 from local_ai_hub.rag import RAGStore
 from local_ai_hub.services import LocalAIServices
@@ -53,7 +54,6 @@ def prep(tmp_path):
             );
             CREATE TABLE file_refs_revision (root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE source_index (root TEXT, path TEXT, content_hash TEXT, text TEXT);
-            CREATE TABLE source_fts (root TEXT, path TEXT, content TEXT);
             CREATE TABLE hot_query_state (
                 root TEXT, query TEXT, revision_hash TEXT, updated_at REAL
             );
@@ -61,6 +61,7 @@ def prep(tmp_path):
                 root TEXT, query TEXT, revision_hash TEXT, capsule_json TEXT, updated_at REAL
             );
         """)
+        initialize_fts_rows(con, allow_create=True)
     return worker
 
 

@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -11,6 +12,8 @@ import pytest
 from local_ai_hub.agent_blackboard import BlackboardStore
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_tasks import TaskStore, GoalContract, ScopeContext, TaskStatus, AgentScope, TaskCheckpoint
+from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub import trace_context
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.deterministic import DeterministicEngine
@@ -189,7 +192,14 @@ def test_task_checkpoint_and_rollback(tmp_path: Path):
     test_file = tmp_path / "app.py"
     test_file.write_text("print('version 1')\n", encoding="utf-8")
 
-    contract = GoalContract(goal="test task rollback", acceptance_criteria=(), scope=AgentScope.TASK)
+    contract = GoalContract(
+        goal="test task rollback",
+        acceptance_criteria=("rollback",),
+        scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "rollback": {"evidence_type": "test"},
+        }}},
+    )
     ctx = ScopeContext(repository_id="repo1", branch="main", task_id="t-rollback")
     task = task_store.create(contract, ctx, actor="agent1")
     task_id = task.task_id
@@ -216,23 +226,74 @@ def test_task_checkpoint_and_rollback(tmp_path: Path):
 def test_curate_training_dataset(tmp_path: Path):
     state_store = AgentStateStore(db_path=tmp_path / "agent_state.db", enabled=True)
     task_store = TaskStore(state_store)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    (repo / "README.md").write_text("verified dataset fixture\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "fixture"], cwd=repo, capture_output=True, check=True)
 
-    contract = GoalContract(goal="curate test", acceptance_criteria=(), scope=AgentScope.TASK)
+    contract = GoalContract(
+        goal="curate test",
+        acceptance_criteria=("tests pass",),
+        scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "tests pass": {"evidence_type": "test"},
+        }}},
+    )
     ctx = ScopeContext(repository_id="repo1", branch="main", task_id="t-curate")
     context_token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
-        task = task_store.create(contract, ctx, actor="agent1", repo_root=str(tmp_path))
+        task = task_store.create(contract, ctx, actor="agent1", repo_root=str(repo))
     finally:
         trace_context.reset_context(context_token)
     task_id = task.task_id
 
-    # Append verification receipt and transition
-    task_store.add_verification_receipt(task_id, "tests pass", "receipt-1")
+    # Record a task-bound command proof before completing the task.
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    verifier = VerificationStore(state_store, task_store=task_store, artifact_store=artifacts)
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, text=True, capture_output=True,
+    ).stdout.strip()
+    state_data = dict(task.checkpoint.state_data)
+    state_data["repository_revision"] = revision
+    task = task_store.checkpoint(
+        task_id,
+        TaskCheckpoint(state_data=state_data),
+        actor="agent1",
+    )
+    command_id = hashlib.sha256(b"curate-dataset-command").hexdigest()[:32]
+    evidence_id = artifacts.put_json({
+        "kind": "work_command_verification",
+        "passed": True,
+        "task_id": task_id,
+        "owner": task.owner,
+        "criterion": "tests pass",
+        "command_id": command_id,
+        "command_classification": "test",
+        "command": "python -m pytest tests/test_all_categories_expanded.py::test_curate_training_dataset",
+        "repository_revision": revision,
+        "mutation_generation": 0,
+        "exit_code": 0,
+        "cached": False,
+        "result": {"success": True, "exit_code": 0},
+    }, kind="command_verification")
+    verifier.record(VerificationReceipt.create(
+        task_id,
+        "tests pass",
+        passed=True,
+        evidence_id=evidence_id,
+        command_id=command_id,
+        evidence_type="test",
+        repository_revision=revision,
+        owner=task.owner,
+        mutation_generation=0,
+    ))
     task_store.transition(task_id, TaskStatus.ACTIVE, actor="agent1", reason="start", idempotency_key="act_1")
     task_store.complete(task_id, actor="agent1", reason="done", idempotency_key="comp_1")
 
-    out_file = tmp_path / "dataset.jsonl"
-    cur_res = task_store.curate_training_dataset(str(out_file), min_receipts=1, format="jsonl", repo_root=tmp_path)
+    out_file = repo / "dataset.jsonl"
+    cur_res = task_store.curate_training_dataset(str(out_file), min_receipts=1, format="jsonl", repo_root=repo)
     assert cur_res["success"] is True
     assert cur_res["dataset_count"] == 1
     assert out_file.is_file()

@@ -95,7 +95,13 @@ def isolated_hub(tmp_path, monkeypatch):
                 "root": str(root), "action": "create", "task_id": f"isolated-task-{index}",
                 "goal": "Isolated fixture task",
                 "context": {"session_id": f"isolated-chat-{index}"},
-                "contract": {"goal": "Isolated fixture task", "acceptance_criteria": []},
+                "contract": {
+                    "goal": "Isolated fixture task",
+                    "acceptance_criteria": ["fixture isolation"],
+                    "slo_profile": {"verified_execution": {"version": 1, "units": {
+                        "fixture isolation": {"evidence_type": "test"},
+                    }}},
+                },
             }
             status, created = post("/api/agent-state/tasks", payload)
             assert status == 200 and created["success"] is True, created
@@ -174,7 +180,7 @@ def test_two_unbound_commands_never_look_up_active_tasks(isolated_hub, tmp_path,
             future.result(timeout=15)
 
 
-def test_fresh_mcp_sessions_after_task_completion_keep_explicit_scope(isolated_hub):
+def test_fresh_mcp_sessions_after_rejected_task_completion_keep_explicit_scope(isolated_hub):
     _app, roots, post, _retrievals = isolated_hub
 
     async def request(index):
@@ -195,12 +201,17 @@ def test_fresh_mcp_sessions_after_task_completion_keep_explicit_scope(isolated_h
         await asyncio.gather(request(0), request(1))
 
     asyncio.run(parallel_sessions())
-    for phase in ("verifying", "completed"):
-        status, completed = post("/api/agent-state/tasks", {
-            "root": str(roots[0]), "action": "transition", "task_id": "isolated-task-0",
-            "status": phase, "reason": "isolated fixture work complete",
-        })
-        assert status == 200 and completed["success"] is True, completed
+    status, verifying = post("/api/agent-state/tasks", {
+        "root": str(roots[0]), "action": "transition", "task_id": "isolated-task-0",
+        "status": "verifying", "reason": "isolated fixture work complete",
+    })
+    assert status == 200 and verifying["success"] is True, verifying
+    status, completed = post("/api/agent-state/tasks", {
+        "root": str(roots[0]), "action": "transition", "task_id": "isolated-task-0",
+        "status": "completed", "reason": "isolated fixture work complete",
+    })
+    assert status == 400 and completed["success"] is False, completed
+    assert _app.agent_tasks.get("isolated-task-0").status.value == "verifying"
     # Both sessions are closed; initialize two genuinely new MCP connections.
     asyncio.run(parallel_sessions())
 
@@ -208,6 +219,7 @@ def test_fresh_mcp_sessions_after_task_completion_keep_explicit_scope(isolated_h
 @pytest.mark.parametrize("wrong_field", ["root", "session_id"])
 def test_explicit_task_context_rejects_foreign_identity_before_retrieval(isolated_hub, wrong_field):
     _app, roots, post, retrievals = isolated_hub
+    retrievals.clear()
     payload = {"root": str(roots[0]), "session_id": "isolated-chat-0",
                "task_id": "isolated-task-0", "query": "explicit task", "mode": "adaptive"}
     payload[wrong_field] = str(roots[1]) if wrong_field == "root" else "isolated-chat-1"

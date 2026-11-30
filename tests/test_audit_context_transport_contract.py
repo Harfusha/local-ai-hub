@@ -83,7 +83,13 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
     original = app.agent_tasks.get("isolated-task-0")
     large_goal = " ".join(f"large-context-item-{index:04d}" for index in range(1100))
     task = app.agent_tasks.create(
-        GoalContract(goal=large_goal, acceptance_criteria=()),
+        GoalContract(
+            goal=large_goal,
+            acceptance_criteria=("context transport",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "context transport": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=original.context.repository_id, session_id="large-context-session"),
         repo_root=str(roots[0]),
     )
@@ -146,7 +152,10 @@ def test_large_task_context_is_recoverable_with_exact_artifact_identity(isolated
                     assert stored["root"] == str(roots[0].resolve())
                     assert stored["session_id"] == "large-context-session"
                     assert stored["success"] is True and stored["complete"] is True
-                    assert stored["omitted_task_goal"] == f"Task Goal: {large_goal}\nCriteria: "
+                    assert stored["omitted_task_goal"].startswith(
+                        f"Task Goal: {large_goal}\nMandatory obligations: 1 (full contract via task_get)."
+                    )
+                    assert "coverage 0/1" in stored["omitted_task_goal"]
                     assert stored["truncated"] is True
                     assert stored["context_id"] and stored["etag"]
 

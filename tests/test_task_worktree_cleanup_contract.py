@@ -30,7 +30,13 @@ def _task(tmp_path: Path, repo: Path) -> tuple[TaskStore, object]:
     tasks = TaskStore(AgentStateStore(state_dir / "agent-state.sqlite3"))
     coordination_id = resolve_project_context(str(repo), state_dir).coordination_id
     task = tasks.create(
-        GoalContract(goal="owned worktree cleanup", acceptance_criteria=["feature"]),
+        GoalContract(
+            goal="owned worktree cleanup",
+            acceptance_criteria=["feature"],
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "feature": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=coordination_id),
         actor="owner-a",
         auto_worktree=True,

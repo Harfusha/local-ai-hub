@@ -127,6 +127,9 @@ def test_checkpoint_root_tampering_cannot_replace_trusted_task_root(
             GoalContract(
                 goal="keep completion bound to trusted task root",
                 acceptance_criteria=("required_commands",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "required_commands": {"evidence_type": "source_review"},
+                }}},
             ),
             ScopeContext(task_id=task_id, repository_id=str(trusted_root)),
             task_id=task_id,
@@ -214,6 +217,9 @@ def test_direct_task_complete_cannot_use_checkpoint_root_to_drop_lint_rule(
             GoalContract(
                 goal="retain trusted lint requirement",
                 acceptance_criteria=("test",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "test": {"evidence_type": "test"},
+                }}},
             ),
             ScopeContext(task_id=task_id, repository_id=str(trusted_root)),
             task_id=task_id,

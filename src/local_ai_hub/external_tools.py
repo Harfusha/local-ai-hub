@@ -366,20 +366,27 @@ class MCPStdioClient:
             proc.wait(timeout=1.0)
         except Exception:
             pass
-        # Popen does not guarantee pipe file objects are closed merely because
-        # the child exited. Closing them also unblocks line-reader threads.
-        for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
-            try:
-                if stream:
-                    stream.close()
-            except Exception:
-                pass
         for thread in reader_threads:
             try:
                 if thread is not threading.current_thread():
-                    thread.join(timeout=0.5)
+                    thread.join(timeout=1.0)
             except Exception:
                 pass
+        # Closing a buffered pipe while its reader thread is in readline can
+        # deadlock on the stream lock. Reap readers after the child exits first.
+        readers_stopped = True
+        for thread in reader_threads:
+            try:
+                readers_stopped = readers_stopped and not thread.is_alive()
+            except Exception:
+                readers_stopped = False
+        if readers_stopped:
+            for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
+                try:
+                    if stream:
+                        stream.close()
+                except Exception:
+                    pass
         while True:
             try:
                 responses.get_nowait()

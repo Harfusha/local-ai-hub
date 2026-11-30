@@ -122,8 +122,8 @@ def test_reasoning_profiles_reject_override_below_reasoning_tier(profile):
         ("integrated", [{"integrated": True, "vendor": "intel"}], 16, "qwen2.5-coder:3b", "qwen2.5-coder:7b"),
         ("balanced", [{"integrated": False, "vram_mb": 8 * 1024}], 16, "qwen2.5-coder:7b", "qwen3.5:9b"),
         ("medium", [{"integrated": False, "vram_mb": 12 * 1024}], 16, "qwen2.5-coder:7b", "qwen3.5:9b"),
-        ("high", [{"integrated": False, "vram_mb": 16 * 1024}], 16, "qwen2.5-coder:14b", "qwen3.5:9b"),
-        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "qwen2.5-coder:32b", "qwen3.5:9b"),
+        ("high", [{"integrated": False, "vram_mb": 16 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "qwen3.5:9b-q4_K_M"),
+        ("max", [{"integrated": False, "vram_mb": 20 * 1024}], 16, "qwen2.5-coder:14b-instruct-q4_K_M", "qwen2.5-coder:14b-instruct-q4_K_M"),
     ],
 )
 def test_detected_hardware_profile_feeds_profile_models_to_router(
@@ -212,11 +212,13 @@ def test_repository_context_does_not_fake_a_semantic_user_intent():
     assert route["semantic_required"] is False
 
 
-@pytest.mark.parametrize("profile", ["cpu", "low"])
-def test_cpu_and_low_profiles_keep_integrated_model_role_map(profile):
+def test_low_profile_raises_only_reasoning_model_tier_over_cpu():
     from local_ai_hub.hardware import PROFILE_OVERRIDES
 
-    assert PROFILE_OVERRIDES[profile]["models"] == PROFILE_OVERRIDES["integrated"]["models"]
+    cpu_models = PROFILE_OVERRIDES["cpu"]["models"]
+    low_models = PROFILE_OVERRIDES["low"]["models"]
+    assert {**cpu_models, "reasoning": low_models["reasoning"]} == low_models
+    assert low_models["reasoning"] == "qwen2.5-coder:7b"
 
 
 @pytest.mark.parametrize("profile", ["cpu", "low", "integrated", "balanced", "medium", "high", "max"])

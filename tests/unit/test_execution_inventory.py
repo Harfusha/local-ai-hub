@@ -573,6 +573,60 @@ def test_current_typescript_code_index_edge_adds_candidate_without_narrowing_inv
         index.close()
 
 
+@pytest.mark.parametrize(
+    ("freshness", "expected_status"),
+    [
+        pytest.param({
+            "status": "stale", "checked_paths": 2,
+            "verified_count": 1, "stale_count": 1, "unknown_count": 0,
+        }, "stale", id="stale-edge-endpoint"),
+        pytest.param({
+            "status": "verified_current", "checked_paths": 1,
+            "verified_count": 1, "stale_count": 0, "unknown_count": 0,
+        }, "verification_incomplete", id="underreported-endpoint-count"),
+    ],
+)
+def test_unverified_code_index_candidates_are_not_added_to_inventory(
+    tmp_path: Path, freshness: dict, expected_status: str,
+):
+    import subprocess
+
+    for path in ("api.py", "consumer.py", "unrelated.py"):
+        (tmp_path / path).write_text("pass\n", encoding="utf-8")
+    subprocess.check_call(["git", "-C", str(tmp_path), "init"], stdout=subprocess.DEVNULL)
+    subprocess.check_call(["git", "-C", str(tmp_path), "add", "."])
+    subprocess.check_call(["git", "-C", str(tmp_path), "-c", "user.email=fixture@example.invalid",
+                           "-c", "user.name=Fixture", "commit", "-m", "initial"],
+                          stdout=subprocess.DEVNULL)
+    (tmp_path / "api.py").write_text("updated\n", encoding="utf-8")
+
+    class StaleCodeIndex:
+        def impact(self, root, changed_paths, *, max_dependents):
+            return {
+                "success": True, "root": str(tmp_path.resolve()), "confidence": 0.8,
+                "coverage": {"complete": True}, "dependency_graph_complete": False,
+                "truncated": False, "likely_dependents": [{
+                    "path": "consumer.py", "symbols": ["consumer"], "mentions": 1,
+                    "edge_kinds": ["imports"], "edge_evidence": [],
+                }], "suggested_tests": [],
+            }
+
+        def verify_impact_freshness(self, root, changed_paths, impact):
+            return freshness
+
+    contract = _contract()
+    contract["slo_profile"]["verified_execution"]["inventory"].update(
+        scope="changes", include_semantic_impact=True,
+    )
+    created = GoalContract.from_dict(
+        compile_repository_contract(contract, str(tmp_path), code_index=StaleCodeIndex())
+    )
+    inventory = created.slo_profile["verified_execution"]["inventory"]
+    assert inventory["resources"] == ["api.py", "consumer.py", "unrelated.py"]
+    assert inventory["semantic_impact"]["candidate_paths"] == []
+    assert inventory["semantic_impact"]["analysis"]["freshness"]["status"] == expected_status
+
+
 def test_code_index_impact_falls_back_to_full_repository_when_incomplete(tmp_path: Path):
     import subprocess
 

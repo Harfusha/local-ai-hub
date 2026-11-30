@@ -273,6 +273,9 @@ class TaskCheckpoint:
     def from_dict(cls, data: Any) -> TaskCheckpoint:
         if not isinstance(data, Mapping):
             raise ValueError("checkpoint must be a mapping")
+        fields = {"phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data"}
+        if set(data) - fields:
+            raise ValueError("checkpoint fields are not canonical")
         raw_state_data = data.get("state_data", {})
         if not isinstance(raw_state_data, Mapping):
             raise ValueError("checkpoint state_data must be a mapping")
@@ -393,8 +396,17 @@ class TaskState:
     def from_dict(cls, data: Any) -> TaskState:
         if not isinstance(data, Mapping):
             raise ValueError("task state data must be a mapping")
+        canonical_fields = {
+            "task_id", "status", "owner", "lease_id", "repo_root", "contract", "context",
+            "checkpoint", "verification_receipts", "created_at", "updated_at",
+            "heartbeat_expires_at", "stale", "stale_reason",
+        }
+        if set(data) != canonical_fields:
+            raise ValueError("task state fields are not canonical")
         contract_data = data["contract"]
         if isinstance(contract_data, Mapping):
+            if set(contract_data) != set(GoalContract.__dataclass_fields__):
+                raise ValueError("task contract fields are not canonical")
             contract = GoalContract.from_dict(contract_data)
         elif isinstance(contract_data, GoalContract):
             contract = contract_data

@@ -769,7 +769,7 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
         "`local_ai_rag` only after indexed repository evidence is insufficient",
-        "`local_ai_task`: after evidence, default to exposed semantic QA",
+        "Required semantic second pass: after deterministic/indexed evidence",
         "Recipe — Explore:",
         "Recipe — Change:",
         "Recipe — Validate:",
@@ -824,7 +824,7 @@ def test_agent_policy_has_default_delegation_triggers():
     }
     expected = (
         "Direct ownership is the default.",
-        "Semantic delegation is on-demand under the active schema and quality gates",
+        "Required semantic second pass: after deterministic/indexed evidence",
         "Use native Codex subagents only for independent bounded implementation or an explicit user request.",
         "Do not duplicate tasks or chats.",
     )

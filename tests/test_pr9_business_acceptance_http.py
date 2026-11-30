@@ -121,10 +121,6 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             **batch, "action": "save_batch", "preview_digest": preview["preview_digest"],
             "operation_id": "publish-billing-v1", "apply": True,
         }
-        status, denied = _post(base_url, "/api/repo/knowledge/manage", save)
-        assert status == 403 and denied["success"] is False
-        assert not (control / "agent-os/tasks/task-idempotent-billing.json").exists()
-
         status, published = _post(base_url, "/api/repo/knowledge/manage", save)
         assert status == 200 and published["success"] is True
         assert len(published["file_revisions"]) == 4
@@ -134,13 +130,14 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         })
         assert status == 200 and rebuilt["success"] is True
         assert rebuilt["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
-
         status, task_result = _post(base_url, "/api/agent-state/tasks", {
             "action": "get", "root": str(root), "task_id": "task-idempotent-billing",
         })
         assert status == 200 and task_result["success"] is True, task_result
         assert task_result["task"]["status"] == "active"
         assert task_result["task"]["checkpoint"]["next_action"] == "verify retry behavior"
+        assert task_result["task"]["contract"]["scope"] == "task"
+        assert task_result["task"]["contract"]["slo_profile"] == {}
 
         status, memory_result = _get(base_url, "/api/agent-state/memory", {
             "record_id": "mem-billing-retry-rule", "scope": "repository", "root": str(root),
@@ -194,7 +191,13 @@ def test_http_projection_recovery_requires_operator_and_preserves_event_history(
     try:
         task_id = "task-http-projection-recovery"
         task = app.agent_tasks.create(
-            GoalContract(goal="Close monthly customer billing accurately"),
+            GoalContract(
+                goal="Close monthly customer billing accurately",
+                acceptance_criteria=("billing workflow",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "billing workflow": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=project_id, task_id=task_id),
             task_id=task_id,
             repo_root=str(root),

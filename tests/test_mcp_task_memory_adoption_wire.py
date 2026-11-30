@@ -38,6 +38,16 @@ from mcp import ClientSession
 import mcp.client.stdio as stdio
 import pytest
 
+
+def _task_contract_payload(goal: str) -> dict[str, object]:
+    return {
+        "goal": goal,
+        "acceptance_criteria": ["memory context"],
+        "slo_profile": {"verified_execution": {"version": 1, "units": {
+            "memory context": {"evidence_type": "test"},
+        }}},
+    }
+
 from local_ai_hub.operation_contracts import validate_operation_output
 from local_ai_hub.task_memory_wire import task_memory_original_tokens, task_memory_projection
 from local_ai_hub.token_accounting import json_tokens
@@ -154,7 +164,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
                 try:
                     action = body["action"]
                     if action == "create":
-                        task = tasks.create(GoalContract(goal="Verify renderer cache theme revision"),
+                        task = tasks.create(GoalContract(**_task_contract_payload("Verify renderer cache theme revision")),
                             ScopeContext(repository_id=repository_id, task_id=TASK_ID), task_id=TASK_ID,
                             repo_root=str(repo), actor="wire-owner")
                     elif action == "checkpoint":
@@ -325,7 +335,7 @@ def _round_trip(tmp_path, requests, monkeypatch, *, real_store=False, return_sto
 def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio(tmp_path, monkeypatch):
     audit = {"used_ids": ["mem_store_wire"]}
     requests = [
-        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision"}},
+        {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],
@@ -361,7 +371,7 @@ def test_real_store_create_checkpoint_get_and_resume_deliver_memories_over_stdio
 
 def test_repeated_task_get_delta_marks_unchanged_over_stdio(tmp_path, monkeypatch):
     requests = [
-        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision"}},
+        {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
         {"action": "task_get", "response_profile": "delta", "reuse_key": "task-delta-wire"},
         {"action": "task_get", "response_profile": "delta", "reuse_key": "task-delta-wire"},
     ]
@@ -378,7 +388,7 @@ def test_repeated_task_get_delta_marks_unchanged_over_stdio(tmp_path, monkeypatc
 def test_registered_mcp_checkpoint_budget_preflight_is_atomic_at_128_tokens(tmp_path, monkeypatch):
     audit = {"used_ids": ["mem_store_wire"]}
     _, calls, results, tasks = _round_trip(tmp_path, [
-        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision"}},
+        {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],
@@ -407,7 +417,7 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
         tmp_path, monkeypatch, detailed_diagnostics):
     audit = {"used_ids": ["mem_store_wire"]}
     _, calls, results, tasks = _round_trip(tmp_path, [
-        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision"}},
+        {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],
@@ -433,7 +443,7 @@ def test_registered_mcp_checkpoint_preflight_allows_full_memory_wire(
 
 def test_registered_mcp_checkpoint_rejects_malformed_audit_before_preflight(tmp_path, monkeypatch):
     _, calls, results, tasks = _round_trip(tmp_path, [
-        {"action": "task_create", "contract": {"goal": "Verify renderer cache theme revision"}},
+        {"action": "task_create", "contract": _task_contract_payload("Verify renderer cache theme revision")},
         {"action": "task_checkpoint", "checkpoint": {
             "phase": "edit", "next_action": "verify renderer cache theme revision",
             "affected_paths": [], "evidence_ids": [], "blockers": [],

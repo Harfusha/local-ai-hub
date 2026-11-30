@@ -39,7 +39,13 @@ def make_task(tmp_path):
         tasks.set_memory_adoption(memory_store=memory, context_compiler=ContextCompiler(state, task_store=tasks, memory_store=memory))
         task_id = f"checkpoint-memory-{count}"
         task = tasks.create(
-            GoalContract(goal="Fix parser identifier tokenization"),
+            GoalContract(
+                goal="Fix parser identifier tokenization",
+                acceptance_criteria=("checkpoint memory",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "checkpoint memory": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=repository_id, task_id=task_id),
             task_id=task_id, repo_root=str(root),
         )

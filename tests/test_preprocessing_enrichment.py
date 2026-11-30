@@ -1376,25 +1376,24 @@ def test_card_publication_and_claim_completion_roll_back_together(tmp_path):
         prep.close()
 
 
-def test_legacy_enrichment_rows_keep_existing_attempts_and_retry(tmp_path, monkeypatch):
+def test_enrichment_rows_keep_existing_attempts_and_retry(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
-    with closing(sqlite3.connect(state / "preprocess.sqlite3")) as con, con:
-        con.execute("""CREATE TABLE file_card_enrichment (
-            content_hash TEXT NOT NULL, model TEXT NOT NULL, pipeline_version TEXT NOT NULL,
-            status TEXT NOT NULL, attempts INTEGER NOT NULL, retry_after REAL NOT NULL,
-            lease_until REAL NOT NULL, last_error TEXT, updated_at REAL NOT NULL,
-            PRIMARY KEY(content_hash,model,pipeline_version)
-        )""")
-        con.execute("""INSERT INTO file_card_enrichment VALUES
-            ('running-hash','configured-model','legacy-test','running',1,0,?,NULL,0),
-            ('failed-hash','configured-model','legacy-test','failed',2,?,0,'timeout',0)""",
-            (time.time() + 120, time.time() + 120),
-        )
     config = {"server": {"state_dir": str(state)}, "preprocessing": {"enabled": False}}
     prep = ProjectPreprocessor(config, None, None, None, None, RepositoryTools(config))
     try:
-        monkeypatch.setattr(prep, "_file_card_pipeline_version", lambda: "legacy-test")
+        monkeypatch.setattr(prep, "_file_card_pipeline_version", lambda: "current-test")
+        with closing(prep._connect()) as con, con:
+            con.executemany(
+                """INSERT INTO file_card_enrichment(
+                    content_hash,model,pipeline_version,status,attempts,retry_after,
+                    lease_until,last_error,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (
+                    ("running-hash", "configured-model", "current-test", "running", 1, 0, time.time() + 120, None, 0),
+                    ("failed-hash", "configured-model", "current-test", "failed", 2, time.time() + 120, 0, "timeout", 0),
+                ),
+            )
         assert prep._claim_file_card_enrichment("running-hash", "configured-model") is None
         assert prep._claim_file_card_enrichment("failed-hash", "configured-model") is None
         with closing(prep._connect()) as con, con:

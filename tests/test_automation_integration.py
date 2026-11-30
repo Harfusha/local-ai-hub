@@ -128,7 +128,11 @@ def test_actual_http_task_root_binding_and_session_lifecycle(tmp_path):
             with exc:
                 return json.load(exc)
     try:
-        created = post("/api/agent-state/tasks", {"action": "create", "root": str(root), "contract": {"goal": "HTTP automation fixture", "acceptance_criteria": ["owned fixture"]}})
+        created = post("/api/agent-state/tasks", {"action": "create", "root": str(root), "contract": {
+            "goal": "HTTP automation fixture", "acceptance_criteria": ["owned fixture"],
+            "slo_profile": {"verified_execution": {"version": 1, "profile": "change_review",
+                "units": {"owned fixture": {"dimension": "integration", "evidence_type": "source_review"}}}},
+        }})
         assert created["success"], created
         task = created["task"]["task_id"]
         base = {"root": str(root), "task_id": task}

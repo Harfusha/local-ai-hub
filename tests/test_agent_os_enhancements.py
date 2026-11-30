@@ -319,6 +319,24 @@ allowed_roots = ["{tmp_path.as_posix()}"]
         assert r2["success"] is True
         assert r2["task"]["checkpoint"]["phase"] == "validation"
 
+        for checkpoint_action in ("checkpoint", "transition"):
+            status, response = post_json_status(
+                "/api/agent-state/tasks",
+                {
+                    "action": checkpoint_action,
+                    "task_id": "flat-1",
+                    "status": "active",
+                    "checkpoint": {"phase": "validation", "next_step": "legacy alias"},
+                },
+            )
+            assert status == 400
+            assert response["error"] == "checkpoint fields are not canonical"
+        unchanged = post_json(
+            "/api/agent-state/tasks", {"action": "get", "task_id": "flat-1"},
+        )
+        assert unchanged["task"]["status"] == "planned"
+        assert unchanged["task"]["checkpoint"]["phase"] == "validation"
+
         # 3. Flat memory_record
         r3 = post_json(
             "/api/agent-state/memory",

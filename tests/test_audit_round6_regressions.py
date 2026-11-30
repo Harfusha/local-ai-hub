@@ -53,6 +53,9 @@ def test_t6_01_proof_immutability_on_task_claim(tmp_path: Path):
         goal="Audit resolution",
         acceptance_criteria=("criterion_audit",),
         scope=AgentScope.TASK,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "criterion_audit": {"evidence_type": "source_review"},
+        }}},
     )
     task = store.create(
         contract,

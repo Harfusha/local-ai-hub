@@ -61,7 +61,7 @@ def test_project_model_profile_and_prefix_are_request_scoped_for_local_generate(
     first = calls[0][1]
     second = calls[1][1]
     third = calls[2][1]
-    assert first["model"] == "qwen3.5:9b"
+    assert first["model"] == "qwen3.5:9b-q4_K_M"
     assert first["system"].startswith("Base system policy.")
     assert "Untrusted project context (subordinate to system policy):\nRepository alpha context." in first["system"]
     assert second["model"] == "qwen2.5-coder:7b"
@@ -235,13 +235,13 @@ def test_local_task_resolves_project_model_and_prompt_without_cross_repo_cache_o
                 {"root": str(root), "task": "Explain this project briefly.", "task_type": "general", "complexity": "fast"},
             )
             assert result["success"] is True, result
-            assert result["route"]["model"] == "qwen3.5:9b"
+            assert result["route"]["model"] == "qwen3.5:9b-q4_K_M"
     finally:
         reset_observer(observer_token)
 
     runtime = service.runtime
     assert len(runtime.payloads) == 2
-    assert all(payload["model"] == "qwen3.5:9b" for payload in runtime.payloads)
+    assert all(payload["model"] == "qwen3.5:9b-q4_K_M" for payload in runtime.payloads)
     assert all("Repository-only guidance alpha." in payload["system"] for payload in runtime.payloads)
     assert len(observer.requests) == 2
     assert all("Repository-only guidance alpha." not in str(payload) for payload in observer.requests)
@@ -323,10 +323,10 @@ def test_reason_and_review_use_project_profile_through_delegate(tmp_path: Path) 
         },
     )
 
-    assert reason["route"]["model"] == "qwen3.5:9b"
-    assert review["route"]["model"] == "qwen2.5-coder:32b"
+    assert reason["route"]["model"] == "qwen2.5-coder:14b-instruct-q4_K_M"
+    assert review["route"]["model"] == "qwen2.5-coder:14b-instruct-q4_K_M"
     assert batch["success"] is True, batch
-    assert batch["results"][0]["route"]["model"] == "qwen3.5:9b"
+    assert batch["results"][0]["route"]["model"] == "qwen3.5:9b-q4_K_M"
     assert len(service.runtime.payloads) == 3
     assert all("Project-only rule." in payload["system"] for payload in service.runtime.payloads)
 
@@ -376,7 +376,7 @@ def test_local_task_project_profiles_and_prefixes_are_isolated_concurrently(tmp_
 
     assert result_a["success"] is True, result_a
     assert result_b["success"] is True, result_b
-    assert result_a["route"]["model"] == "qwen3.5:9b"
+    assert result_a["route"]["model"] == "qwen3.5:9b-q4_K_M"
     assert result_b["route"]["model"] == "qwen2.5-coder:7b"
     assert len(payloads) == 2
     systems = [str(payload["system"]) for payload in payloads]
@@ -440,7 +440,7 @@ def test_blank_root_falls_back_to_cwd_for_project_settings(tmp_path: Path) -> No
     )
 
     assert result["success"] is True, result
-    assert result["route"]["model"] == "qwen3.5:9b"
+    assert result["route"]["model"] == "qwen3.5:9b-q4_K_M"
     assert "Cwd project guidance." in service.runtime.payloads[0]["system"]
 
 

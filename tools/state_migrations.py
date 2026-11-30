@@ -274,9 +274,8 @@ def _migrate_preprocess_schema_6_to_7(state: Path) -> None:
         return
     if not database.is_file() or database.is_symlink():
         raise RuntimeError(f"preprocess state path is not a regular database file: {database}")
-    from tools.preprocess_fts_migration import (
-        SHARED_FTS_ROWS, advance_fts_migration, fts_layout, has_canonical_shared_fts, initialize_fts_rows,
-    )
+    from local_ai_hub.preprocess_lexical import SHARED_FTS_ROWS, has_canonical_shared_fts, initialize_fts_rows
+    from tools.preprocess_fts_migration import advance_fts_migration, fts_layout
 
     with closing(sqlite3.connect(database, timeout=15.0)) as con:
         con.execute("PRAGMA busy_timeout=15000")

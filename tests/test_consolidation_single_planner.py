@@ -82,6 +82,9 @@ def test_single_source_of_truth_propagation(repo_env):
             "task_1": {
                 "title": "Implement core parser",
                 "acceptance_criteria": ["All tests pass"],
+                "verified_execution": {"version": 1, "profile": "custom", "required_dimensions": [], "units": {
+                    "All tests pass": {"dimension": "general", "depends_on": [], "priority": 0, "evidence_type": "test"},
+                }},
                 "work_status": "planned",
                 "work_phase": "discovery",
             }
@@ -111,12 +114,18 @@ def test_single_source_of_truth_propagation(repo_env):
     contract = GoalContract(
         goal="Implement core parser",
         acceptance_criteria=["All tests pass"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "All tests pass": {"evidence_type": "test"},
+        }}},
     )
     context = ScopeContext(
         repository_id=str(root),
         task_id=actual_tid,
     )
     created_task = task_store.create(contract=contract, context=context, actor="agent", repo_root=str(root), task_id="agent_task_100")
+    assert create_res["plan"]["tasks"]["task_1"]["verified_execution"] == task_store.get(
+        created_task.task_id
+    ).contract.slo_profile["verified_execution"]
 
     actual_tid = created_task.task_id
     binding_mgr = TaskBindingManager(str(root))
@@ -126,6 +135,9 @@ def test_single_source_of_truth_propagation(repo_env):
         plan_task_id="task_1",
         plan_rel_path=".local-ai-hub/plans/plan_alpha.plan.json",
     )
+    assert ws.get_plan("plan_alpha")["plan"]["tasks"]["task_1"]["verified_execution"] == task_store.get(
+        actual_tid
+    ).contract.slo_profile["verified_execution"]
     assert binding.task_id == actual_tid
 
     # 4. Checkpoint the Agent OS task -> progress to in_progress
@@ -192,6 +204,9 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
             "task_b1": {
                 "title": "Build storage layer",
                 "acceptance_criteria": ["Supports save and read"],
+                "verified_execution": {"version": 1, "profile": "custom", "required_dimensions": [], "units": {
+                    "Supports save and read": {"dimension": "general", "depends_on": [], "priority": 0, "evidence_type": "test"},
+                }},
                 "work_status": "in_progress",
             }
         },
@@ -201,7 +216,13 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
     state_store = AgentStateStore(state_dir / "agent_tasks.db")
     task_store = TaskStore(state_store)
     task = task_store.create(
-        GoalContract(goal="Build storage", acceptance_criteria=("Supports save and read",)),
+        GoalContract(
+            goal="Build storage",
+            acceptance_criteria=("Supports save and read",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "Supports save and read": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=str(root)),
         actor="agent",
         repo_root=str(root), task_id="agent_task_200",
@@ -226,6 +247,10 @@ def test_contract_reconciliation_single_source_of_truth(repo_env):
         owner="agent",
         spec_rel_path=".local-ai-hub/specs/storage_spec.md",
         spec_content="# Storage Spec\n\nMust support atomic write and crash recovery.",
+        execution_patch={
+            "add_criteria": ["Supports crash recovery"],
+            "units": {"Supports crash recovery": {"evidence_type": "test"}},
+        },
     )
 
     assert save_res["success"] is True

@@ -31,14 +31,14 @@ def test_http_dispatch_rejects_retired_tenant_headers(header):
 
 
 def test_config_keeps_allowed_roots_without_hub_api_token(tmp_path):
-    validate_config({"security": {"allowed_roots": [str(tmp_path)]}})
+    validate_config({"local_ai_hub": {"config_schema_version": 1}, "security": {"allowed_roots": [str(tmp_path)]}})
 
 
 @pytest.mark.parametrize("field", ["users", "api_token_tenant", "api_token_principal"])
 @pytest.mark.parametrize("value", [None, False, ""])
 def test_config_rejects_retired_principal_configuration_by_presence(field, value):
     with pytest.raises(ConfigError, match=field):
-        validate_config({"security": {field: value}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "security": {field: value}})
 
 
 def test_sdk_and_http_have_no_principal_selector():

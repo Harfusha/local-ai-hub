@@ -1658,23 +1658,23 @@ class HubClient:
                 "branch": kwargs.get("branch") or None,
             })
         if act == "pubsub_publish":
-            allowed = {"root", "topic", "message", "publisher"}
+            allowed = {"root", "topic", "message", "sender"}
             if set(kwargs) - allowed:
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
-                        "error": "pubsub_publish accepts only root, topic, message, and publisher"}
+                        "error": "pubsub_publish accepts only root, topic, message, and sender"}
             if "message" not in kwargs:
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
                         "error": "pubsub_publish requires message"}
             topic = kwargs.get("topic", "default")
-            publisher = kwargs.get("publisher", "agent")
-            if not isinstance(topic, str) or not isinstance(publisher, str):
+            sender = kwargs.get("sender", "agent")
+            if not isinstance(topic, str) or not isinstance(sender, str):
                 return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
-                        "error": "pubsub topic and publisher must be strings"}
+                        "error": "pubsub topic and sender must be strings"}
             return self.post("/api/coord/pubsub_publish", {
                 "root": kwargs.get("root", "."),
                 "topic": topic,
                 "message": kwargs["message"],
-                "publisher": publisher,
+                "sender": sender,
             })
         if act == "pubsub_poll":
             allowed = {"root", "topic", "after_seq", "limit", "after_ts"}
@@ -1718,11 +1718,14 @@ class HubClient:
                 "target_branch": kwargs.get("target_branch", "HEAD"),
             })
         if act == "wait_for_event":
+            if "filter" in kwargs:
+                return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                        "error": "wait_for_event field 'filter' is retired; use filter_payload"}
             timeout_val = float(kwargs.get("timeout", 60.0))
             return self.post("/api/coord/wait_for_event", {
                 "topic": kwargs.get("topic", "default"),
                 "timeout": timeout_val,
-                "filter": kwargs.get("filter") or kwargs.get("filter_payload"),
+                "filter_payload": kwargs.get("filter_payload"),
             }, timeout=max(timeout_val + 5.0, 180.0))
         if act == "semaphore_acquire":
             timeout_val = float(kwargs.get("timeout", 0.0))
@@ -1871,6 +1874,8 @@ class HubClient:
         details: dict[str, Any] | None = None,
         root: str | None = None,
         repository_revision: str | None = None,
+        *,
+        evidence_type: str,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "action": "receipt",
@@ -1881,6 +1886,7 @@ class HubClient:
                 "command_id": command_id,
                 "evidence_id": evidence_id,
                 "details": details or {},
+                "evidence_type": evidence_type,
             },
         }
         if root is not None:

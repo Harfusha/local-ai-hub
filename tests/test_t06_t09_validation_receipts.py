@@ -42,7 +42,13 @@ def _setup(tmp_path: Path, task_id: str) -> tuple[LocalAIApp, Path, str]:
     coordination_id = resolve_project_context(repo, state).coordination_id
     assert isinstance(coordination_id, str) and coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="validate configured lint", acceptance_criteria=("lint",)),
+        GoalContract(
+            goal="validate configured lint",
+            acceptance_criteria=("lint",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "lint": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id=task_id, repository_id=coordination_id),
         task_id=task_id,
         actor="agent",

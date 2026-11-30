@@ -20,6 +20,7 @@ sys.path[:0] = [str(SOURCE), str(SOURCE / "src")]
 
 from local_ai_hub.client import HubClient  # noqa: E402
 from local_ai_hub.config import load_config  # noqa: E402
+from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from local_ai_hub.state_lifecycle import read_state_version  # noqa: E402
 from tools.auto_update import installed_version, managed_target  # noqa: E402
 from tools.prepare_release import version_parts  # noqa: E402
@@ -173,7 +174,10 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
             raise
         if _release_requires_embedding_reset(version):
             try:
-                reset = apply_embedding_reset(state)
+                active_config = load_config(install / "config.toml", probe_hardware=False)
+                reset = apply_embedding_reset(
+                    state, index_fingerprint=rag_index_fingerprint(active_config),
+                )
                 embedding_reset_backup = reset.get("backup")
                 migration["embedding_reset"] = reset["status"]
                 migration["embedding_reset_backup"] = embedding_reset_backup

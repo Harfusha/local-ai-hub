@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import Counter, defaultdict, deque
 from typing import Any
 
@@ -10,6 +11,9 @@ from .verified_execution import EXECUTION_KEY
 
 DEFAULT_TASK_PAGE_SIZE = 64
 MAX_TASK_PAGE_SIZE = 128
+MAX_CROSS_PLAN_TASKS = 4096
+MAX_PENDING_DEPENDENCIES = 4096
+MAX_CROSS_PLAN_SECONDS = 15.0
 
 
 def partition_coverage(configs: list[dict[str, Any]], *,
@@ -258,13 +262,24 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
 
     pending: deque[tuple[str, str]] = deque()
     queued: set[tuple[str, str]] = set()
+    omitted_dependency_edges = 0
+    omitted_dependency_preview: set[tuple[str, str]] = set()
+    dependency_truncated = False
 
     def enqueue_dependencies(spec: dict[str, Any]) -> None:
+        nonlocal dependency_truncated, omitted_dependency_edges
         for dep in spec.get("depends_on", []):
             key = (dep["plan_id"], dep["task_id"])
-            if key not in queued and key not in graph_rows:
-                queued.add(key)
-                pending.append(key)
+            if key in queued or key in graph_rows:
+                continue
+            if len(pending) >= MAX_PENDING_DEPENDENCIES:
+                dependency_truncated = True
+                omitted_dependency_edges += 1
+                if len(omitted_dependency_preview) < 12:
+                    omitted_dependency_preview.add(key)
+                continue
+            queued.add(key)
+            pending.append(key)
 
     for plan_task_id, spec in tasks.items():
         row, config = evaluate_row(plan_id, plan_task_id, spec)
@@ -287,10 +302,17 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
 
     missing: set[tuple[str, str]] = set()
     unavailable_plans: set[str] = set()
+    dependency_scan_started = time.monotonic()
+    scanned_dependency_tasks = 0
     while pending:
+        if (scanned_dependency_tasks >= MAX_CROSS_PLAN_TASKS
+                or time.monotonic() - dependency_scan_started >= MAX_CROSS_PLAN_SECONDS):
+            dependency_truncated = True
+            break
         key = pending.popleft()
         if key in graph_rows:
             continue
+        scanned_dependency_tasks += 1
         ref_plan, ref_task = key
         if ref_plan in unavailable_plans:
             missing.add(key)
@@ -347,11 +369,15 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         stable = False
     external_rows = {key: row for key, row in graph_rows.items() if key[0] != plan_id}
     external_verified = {key for key in verified if key[0] != plan_id}
-    external_observed = set(external_rows) | {key for key in missing if key[0] != plan_id}
-    unresolved = sorted(key for key in external_observed if key not in external_verified)
     unresolved_pending = {key for key in pending if key not in graph_rows}
+    external_observed = (set(external_rows) | {key for key in missing if key[0] != plan_id}
+                         | {key for key in unresolved_pending if key[0] != plan_id}
+                         | {key for key in omitted_dependency_preview if key[0] != plan_id})
+    unresolved = sorted(key for key in external_observed if key not in external_verified)
+    unresolved_pending_preview = sorted(unresolved_pending)[:12]
+    dependency_truncated = dependency_truncated or bool(unresolved_pending)
     exhaustive = len(rows) == len(tasks)
-    complete = bool(tasks) and stable and exhaustive and not unresolved_pending and not unresolved and counts["verified"] == len(tasks) and all(
+    complete = bool(tasks) and stable and exhaustive and not dependency_truncated and not unresolved and counts["verified"] == len(tasks) and all(
         group["verified_complete"] for group in partitions
     )
     hierarchy_rows = [
@@ -379,6 +405,9 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         "repository_revision": revision,
         "plan_revisions": sorted((ref, item["file_revision"]) for ref, item in snapshots.items()),
         "bindings": binding_fingerprints,
+        "pending_dependencies": sorted(unresolved_pending),
+        "omitted_dependency_edges": omitted_dependency_edges,
+        "omitted_dependency_preview": sorted(omitted_dependency_preview),
         "tasks": [(plan, task, row["status"], row.get("coverage", {}), row.get("next_obligation"))
                   for (plan, task), row in sorted(graph_rows.items())],
     }, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
@@ -386,25 +415,37 @@ def plan_execution_preview(workspace: Any, plan_id: str, task_store: Any,
         "complete": complete, "status": "snapshot" if stable else "snapshot_changed",
         "total_tasks": len(tasks), "scanned_tasks": len(rows),
         "graph_tasks": len(graph_rows),
-        "truncated": not exhaustive, "counts": dict(counts),
+        "truncated": not exhaustive or dependency_truncated, "counts": dict(counts),
         "repository_revision": revision, "plan_revision": snapshot["file_revision"],
         "execution_snapshot_id": snapshot_id,
         "partition_groups": partitions, "tasks": task_page,
         "task_page": {"offset": task_offset, "limit": task_limit, "total": len(hierarchy_rows),
                        "next_offset": next_offset if next_offset < len(hierarchy_rows) else None,
                        "has_more": next_offset < len(hierarchy_rows)},
-        "referenced_dependencies": {"scanned_plans": len(snapshots), "scanned_tasks": len(external_rows),
+        "referenced_dependencies": {"scanned_plans": len((set(snapshots) | unavailable_plans) - {plan_id}),
+                                    "scanned_tasks": len(external_rows),
+                                    "scanned_references": scanned_dependency_tasks,
                                     "verified_tasks": len(external_verified), "unresolved_count": len(unresolved),
                                     "unresolved_preview": [{"plan_id": p, "task_id": t} for p, t in unresolved[:12]],
-                                    "truncated": bool(unresolved_pending)},
+                                    "pending_preview": [{"plan_id": p, "task_id": t}
+                                                        for p, t in unresolved_pending_preview],
+                                    "omitted_dependency_edges": omitted_dependency_edges,
+                                    "omitted_dependency_preview": [
+                                        {"plan_id": p, "task_id": t}
+                                        for p, t in sorted(omitted_dependency_preview)
+                                    ],
+                                    "limits": {"cross_plan_task_references": MAX_CROSS_PLAN_TASKS,
+                                               "pending_dependency_edges": MAX_PENDING_DEPENDENCIES,
+                                               "evaluation_seconds": MAX_CROSS_PLAN_SECONDS},
+                                    "truncated": dependency_truncated},
         "actionability": plan_actionability(plan_id, tasks, rows, external_verified=external_verified,
-                                             external_observed=external_observed) if stable and exhaustive and not unresolved_pending else {
+                                             external_observed=external_observed) if stable and exhaustive and not dependency_truncated else {
             "status": "partial_or_changed_snapshot", "next_plan_task": None,
         },
         "obligation_coverage": {"tasks_with_coverage": tasks_with_coverage,
                                 "counts": dict(obligation_counts),
                                 "dimensions": {name: dict(values) for name, values in sorted(dimension_counts.items())},
                                 "partial": (not exhaustive or tasks_with_coverage != len(graph_rows)
-                                            or bool(unresolved_pending) or bool(unresolved) or not stable)},
+                                            or dependency_truncated or bool(unresolved) or not stable)},
         "advisory": True,
     }

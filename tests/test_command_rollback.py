@@ -2383,7 +2383,13 @@ def test_successful_short_command_creates_auditable_verification_evidence(tmp_pa
     tasks = TaskStore(state)
     owner = "command-test-owner"
     task = tasks.create(
-        GoalContract(goal="record command evidence", acceptance_criteria=("tests",)),
+        GoalContract(
+            goal="record command evidence",
+            acceptance_criteria=("tests",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "tests": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(task_id="task-proof"),
         task_id="task-proof",
         actor=owner,

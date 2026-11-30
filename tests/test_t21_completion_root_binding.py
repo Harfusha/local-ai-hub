@@ -36,7 +36,13 @@ def _task_with_test_receipt(tmp_path: Path, *, opaque_id: bool = False, require_
     owner = "task-owner"
     revision = "current-source-revision"
     task = tasks.create(
-        GoalContract(goal="complete within the task project", acceptance_criteria=("test",)),
+        GoalContract(
+            goal="complete within the task project",
+            acceptance_criteria=("test",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "test": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(
             repository_id="opaque-repository-identity" if opaque_id else str(project),
             task_id=task_id,

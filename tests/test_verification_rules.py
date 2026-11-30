@@ -161,6 +161,13 @@ def test_completion_handler_does_not_mutate_task_when_receipts_fail(tmp_path: Pa
     task_store.task = SimpleNamespace(
         task_id="task-1",
         owner="owner-1",
+        contract=GoalContract(
+            goal="verify configured rule",
+            acceptance_criteria=("required_commands",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "required_commands": {"evidence_type": "source_review"},
+            }}},
+        ),
         context=SimpleNamespace(repository_id=coordination_id),
         checkpoint=SimpleNamespace(state_data={"mutation_generation": 0}),
     )
@@ -209,8 +216,10 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
             return result
 
     class Tasks:
+        preflight_completion_response_budget = TaskStore.preflight_completion_response_budget
         state_store = SimpleNamespace(
             enabled=True,
+            append=lambda *_args, **_kwargs: SimpleNamespace(succeeded=lambda: True),
             events=lambda **_kwargs: [SimpleNamespace(
                 kind="task.created",
                 payload={
@@ -224,6 +233,7 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
             return SimpleNamespace(
                 task_id="task-1",
                 owner="agent",
+                verification_receipts={},
                 context=SimpleNamespace(repository_id=coordination_id, session_id="default"),
                 checkpoint=SimpleNamespace(state_data={
                     "repo_root": str(root.resolve()),
@@ -234,7 +244,12 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
                     "repository_revision": "rev-1",
                     "mutation_generation": 0,
                 }),
-                contract=SimpleNamespace(acceptance_criteria=("check",)),
+                contract=SimpleNamespace(
+                    acceptance_criteria=("check",),
+                    slo_profile={"verified_execution": {"version": 1, "units": {
+                        "check": {"evidence_type": "test"},
+                    }}},
+                ),
             )
 
         def complete(self, task_id: str, **kwargs: object) -> object:
@@ -286,7 +301,7 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
 
     handler.do_POST()
 
-    assert responses[0][0] == 200
+    assert responses[0][0] == 200, responses[0]
     assert verification.calls[0]["current_revision"] == "rev-1"
     assert verification.calls[0]["verification_rules"] == {"required_commands": ("check",)}
     assert verification.calls[0]["configured_criteria"] == ("check",)
@@ -313,7 +328,14 @@ def test_mcp_task_completion_enforces_project_verification_rules(
     )
     verification_store.set_command_execution_record_lookup(lambda *_args, **_kwargs: None)
     task_store.create(
-        GoalContract(goal="verify configured rule", acceptance_criteria=("required_commands",)),
+        GoalContract(
+            goal="verify configured rule",
+            acceptance_criteria=("test", "required_commands"),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "test": {"evidence_type": "test"},
+                "required_commands": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="task-mcp", repository_id=coordination_id, session_id=session_id),
         task_id="task-mcp",
         repo_root=str(root),
@@ -388,7 +410,7 @@ def test_mcp_task_completion_enforces_project_verification_rules(
         verification_store.record(
             VerificationReceipt.create(
                 "task-mcp", "required_commands", evidence_id=source_evidence,
-                owner="agent", repository_revision="rev-mcp",
+                owner="agent", repository_revision="rev-mcp", evidence_type="source_review",
             )
         )
     first_completion_attempt = mcp_server.local_ai_coord(
@@ -475,7 +497,14 @@ def test_completion_handler_uses_persisted_receipts_and_completes_task(tmp_path:
         state_store, task_store=task_store, artifact_store=artifact_store
     )
     task_store.create(
-        GoalContract(goal="verify configured rule", acceptance_criteria=("required_commands",)),
+        GoalContract(
+            goal="verify configured rule",
+            acceptance_criteria=("test", "required_commands"),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "test": {"evidence_type": "test"},
+                "required_commands": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="task-live", repository_id=coordination_id, session_id="session-live"),
         task_id="task-live",
         repo_root=str(root),
@@ -537,6 +566,7 @@ def test_completion_handler_uses_persisted_receipts_and_completes_task(tmp_path:
             evidence_id=source_evidence,
             owner="agent",
             repository_revision="rev-live",
+            evidence_type="source_review",
         )
     )
     command_receipt = VerificationReceipt.create(

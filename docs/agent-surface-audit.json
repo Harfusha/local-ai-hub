@@ -723,7 +723,12 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "_handle_get_live_status",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
         "response_producers": [
           "local:status"
         ],
@@ -6450,8 +6455,6 @@
         ],
         "action_literals": [
           "rediscover",
-          "refresh",
-          "reset",
           "reset_sessions",
           "status"
         ]

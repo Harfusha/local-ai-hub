@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .agent_incidents import _incident_scope_key
+from .agent_task_models import GoalContract, TaskCheckpoint
 from .repo_project_tasks import list_project_tasks
 from .repo_project_memory import list_project_memory
 from .repo_project_incidents import list_project_incidents
@@ -77,14 +78,21 @@ def rebuild_agent_state_projection(
             task_id = payload.get("task_id")
             if not task_id:
                 continue
-            contract_json = json.dumps(payload.get("contract", {}), ensure_ascii=False)
-            checkpoint = dict(payload.get("checkpoint", {}))
-            checkpoint["state_data"] = {
-                "_agent_task_scope": {
-                    "version": 2,
-                    "repo_root": str(root),
-                }
-            }
+            project_contract = payload["contract"]
+            runtime_contract = GoalContract.from_dict({
+                **project_contract,
+                "scope": "task",
+                "slo_profile": {},
+            }).to_dict()
+            contract_json = json.dumps(runtime_contract, ensure_ascii=False)
+            project_checkpoint = payload["checkpoint"]
+            checkpoint = TaskCheckpoint.from_dict({
+                **project_checkpoint,
+                "evidence_ids": [],
+                "state_data": {
+                    "_agent_task_scope": {"version": 2, "repo_root": str(root)},
+                },
+            }).to_dict()
             checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
             status = payload.get("status", "planned")
             # Canonical project records accept the plan-facing spelling, while

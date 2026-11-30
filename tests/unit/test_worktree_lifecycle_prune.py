@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import tempfile
 import json
 import time
@@ -9,8 +10,11 @@ import local_ai_hub.process_utils as process_utils
 from local_ai_hub import git_worktrees
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_tasks import GoalContract, TaskStatus, TaskStore
+from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskStatus, TaskStore
+from local_ai_hub.agent_verification import VerificationStore
+from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.app import LocalAIApp
+from local_ai_hub.command_broker import CommandBroker
 
 
 @pytest.fixture(autouse=True)
@@ -42,11 +46,21 @@ def _create_owned_task(tmp_path):
     subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
     (repo / "README.md").write_text("# Test")
-    subprocess.run(["git", "add", "README.md"], cwd=str(repo), check=True)
+    (repo / "test_lifecycle.py").write_text(
+        "def test_lifecycle_contract():\n    assert 'Test' in open('README.md', encoding='utf-8').read()\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "README.md", "test_lifecycle.py"], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
-    tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite"))
+    tasks = TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite", enabled=True))
     task = tasks.create(
-        GoalContract("finish task"),
+        GoalContract(
+            "finish task",
+            acceptance_criteria=("pytest",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "pytest": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=str(repo)),
         task_id="task-lifecycle-test",
         actor="agent-1",
@@ -55,6 +69,57 @@ def _create_owned_task(tmp_path):
         worktree_ttl_seconds=3600,
     )
     return repo, tasks, task
+
+
+def _verify_owned_task(tasks, task):
+    state_dir = Path(tasks.state_store.db_path).parent
+    artifacts = ArtifactStore(state_dir / "artifacts")
+    verifier = VerificationStore(tasks.state_store, task_store=tasks, artifact_store=artifacts)
+    broker = CommandBroker(
+        {"server": {"state_dir": str(state_dir)}, "commands": {"enabled": True}},
+        artifacts=artifacts,
+    )
+    broker.set_task_store(tasks)
+    broker.set_verification_store(verifier)
+    verifier.set_command_execution_record_lookup(broker.get_command_execution_record)
+    worktree = Path(task.checkpoint.state_data["worktree"]["worktree_path"])
+    command = subprocess.list2cmdline([
+        sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_lifecycle.py",
+    ])
+    result = broker.run(
+        command, str(worktree), task_id=task.task_id, criterion="pytest", timeout=30, bypass_cache=True,
+    )
+    assert result.get("success") is True, result
+    receipt = result.get("verification_receipt")
+    assert isinstance(receipt, dict) and receipt.get("command_id"), result
+    current = tasks.get(task.task_id)
+    assert current is not None
+    state_data = dict(current.checkpoint.state_data)
+    state_data["repository_revision"] = str(receipt["repository_revision"])
+    tasks.checkpoint(
+        task.task_id,
+        TaskCheckpoint(
+            phase=current.checkpoint.phase,
+            next_action=current.checkpoint.next_action,
+            affected_paths=current.checkpoint.affected_paths,
+            evidence_ids=current.checkpoint.evidence_ids,
+            blockers=current.checkpoint.blockers,
+            state_data=state_data,
+        ),
+        actor="agent-1",
+        idempotency_key=f"lifecycle-proof-{receipt['command_id']}",
+    )
+    return broker
+
+
+def test_completion_rejects_project_root_outside_owned_task_worktree(tmp_path):
+    _, tasks, task = _create_owned_task(tmp_path)
+    verifier = VerificationStore(tasks.state_store, task_store=tasks)
+    foreign_root = tmp_path / "foreign-project"
+    foreign_root.mkdir()
+
+    with pytest.raises(ValueError, match="project_root conflicts with the server-managed task scope"):
+        verifier.completion(task.task_id, project_root=str(foreign_root))
 
 
 def _cleanup_task_worktree(repo, task):
@@ -159,6 +224,7 @@ def test_task_completion_schedules_then_owner_cleans_clean_worktree(tmp_path):
     worktree = Path(task.checkpoint.state_data["worktree"]["worktree_path"])
 
     try:
+        _verify_owned_task(tasks, task)
         completed = tasks.complete(task.task_id, actor="agent-1")
 
         assert completed.status is TaskStatus.COMPLETED
@@ -180,6 +246,7 @@ def test_task_completion_preserves_dirty_worktree_with_pending_cleanup(tmp_path)
     marker.write_text("preserve until owner resolves")
 
     try:
+        _verify_owned_task(tasks, task)
         completed = tasks.complete(task.task_id, actor="agent-1")
 
         assert completed.status is TaskStatus.COMPLETED
@@ -198,6 +265,7 @@ def test_owner_cleanup_removes_completed_worktree_merged_into_newer_root_head(tm
     subprocess.run(["git", "commit", "-m", "advance root"], cwd=str(repo), check=True, capture_output=True)
 
     try:
+        _verify_owned_task(tasks, task)
         completed = tasks.complete(task.task_id, actor="agent-1")
 
         assert completed.status is TaskStatus.COMPLETED
@@ -220,6 +288,7 @@ def test_task_completion_preserves_unique_commit_worktree_with_pending_cleanup(t
     branch_head = subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
 
     try:
+        _verify_owned_task(tasks, task)
         completed = tasks.complete(task.task_id, actor="agent-1")
 
         assert completed.status is TaskStatus.COMPLETED
@@ -245,6 +314,7 @@ def test_completion_rechecks_history_before_remove_and_preserves_racing_commit(m
             original_run_hidden(["git", "commit", "-m", "racing unique commit"], cwd=str(wt), check=True, capture_output=True, timeout=5)
         return original_run_hidden(command, *args, **kwargs)
 
+    _verify_owned_task(tasks, task)
     monkeypatch.setattr(process_utils, "run_hidden", commit_before_ancestry_proof)
     try:
         completed = tasks.complete(task.task_id, actor="agent-1")
@@ -326,6 +396,7 @@ def test_idle_sweep_retries_pending_after_owner_resolves_dirty_checkout(monkeypa
     wt = Path(task.checkpoint.state_data["worktree"]["worktree_path"])
     marker_file = wt / "later-clean.txt"
     marker_file.write_text("owner work in progress")
+    _verify_owned_task(tasks, task)
     completed = tasks.complete(task.task_id, actor="agent-1")
     assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
     receipts_before = dict(completed.verification_receipts)

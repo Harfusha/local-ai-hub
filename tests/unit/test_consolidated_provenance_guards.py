@@ -4,8 +4,9 @@ import json
 
 import pytest
 
-from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_consistency import ConsistencyRequest
+from local_ai_hub.agent_memory import MemoryKind, MemoryRecord
 from local_ai_hub.agent_tasks import GoalContract, TaskState, TaskStatus
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub import json_utils
@@ -76,12 +77,33 @@ def test_task_state_roundtrip():
     assert TaskState.from_dict(payload).to_dict() == payload
 
 
-@pytest.mark.parametrize("field", ["task_id", "status", "contract", "context", "checkpoint",
-                                  "verification_receipts", "created_at", "updated_at", "heartbeat_expires_at"])
+@pytest.mark.parametrize("alias", ["title", "task", "legacy_state"])
+def test_task_state_rejects_noncanonical_extra_fields(alias):
+    payload = task_payload()
+    payload[alias] = "stale task data"
+    with pytest.raises(ValueError, match="task state fields are not canonical"):
+        TaskState.from_dict(payload)
+
+
+@pytest.mark.parametrize("field", [
+    "task_id", "status", "owner", "lease_id", "repo_root", "contract", "context", "checkpoint",
+    "verification_receipts", "created_at", "updated_at", "heartbeat_expires_at", "stale", "stale_reason",
+])
 def test_task_state_missing_provenance_rejects(field):
     payload = task_payload()
     del payload[field]
-    with pytest.raises(KeyError):
+    with pytest.raises(ValueError, match="task state fields are not canonical"):
+        TaskState.from_dict(payload)
+
+
+@pytest.mark.parametrize("field", [
+    "description", "acceptance_criteria", "scope", "non_goals", "constraints",
+    "risk_profile", "slo_profile",
+])
+def test_task_state_rejects_partial_contract_fields(field):
+    payload = task_payload()
+    del payload["contract"][field]
+    with pytest.raises(ValueError, match="task contract fields are not canonical"):
         TaskState.from_dict(payload)
 
 
@@ -92,6 +114,19 @@ def test_task_state_invalid_time_rejects(field, value):
     payload[field] = value
     with pytest.raises(ValueError):
         TaskState.from_dict(payload)
+
+
+@pytest.mark.parametrize("defect", ["missing", "extra"])
+def test_memory_record_rejects_noncanonical_fields(defect):
+    payload = MemoryRecord.create(
+        kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY, key="canonical", value="fact"
+    ).to_dict()
+    if defect == "missing":
+        del payload["source"]
+    else:
+        payload["legacy_source"] = "old"
+    with pytest.raises(ValueError, match="memory record fields are not canonical"):
+        MemoryRecord.from_dict(payload)
 
 
 @pytest.mark.parametrize("value", [42, None, "task\x00-1", " task-1"])

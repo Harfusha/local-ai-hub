@@ -57,7 +57,13 @@ def test_zombie_task_watchdog_and_recovery(tmp_path: Path) -> None:
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
 
-    contract = GoalContract(goal="work", acceptance_criteria=["c1"])
+    contract = GoalContract(
+        goal="work",
+        acceptance_criteria=["c1"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "c1": {"evidence_type": "test"},
+        }}},
+    )
     context = ScopeContext(repository_id="repo1")
     context_token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
@@ -97,7 +103,13 @@ def test_auto_worktree_task_lifecycle(tmp_path: Path) -> None:
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
 
-    contract = GoalContract(goal="dev", acceptance_criteria=["feature"])
+    contract = GoalContract(
+        goal="dev",
+        acceptance_criteria=["feature"],
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "feature": {"evidence_type": "test"},
+        }}},
+    )
     context = ScopeContext(repository_id=str(repo_dir))
     task = tasks.create(contract, context, auto_worktree=True, repo_root=str(repo_dir))
     wt_info = task.checkpoint.state_data.get("worktree", {})

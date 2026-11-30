@@ -199,6 +199,10 @@ def test_task_completion_http_receipt_and_memory_matrix(
         GoalContract(
             goal="exercise project completion receipt gates over HTTP",
             acceptance_criteria=("test", "lint"),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "test": {"evidence_type": "test"},
+                "lint": {"evidence_type": "source_review"},
+            }}},
         ),
         ScopeContext(repository_id=coordination_id, task_id=task_id, session_id=session_id),
         task_id=task_id,
@@ -230,7 +234,13 @@ def test_task_completion_http_receipt_and_memory_matrix(
         )
     if changes.get("test_receipt_task_id") == "other-task":
         app.agent_tasks.create(
-            GoalContract(goal="unrelated task", acceptance_criteria=("test",)),
+            GoalContract(
+                goal="unrelated task",
+                acceptance_criteria=("test",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "test": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=coordination_id, task_id="other-task", session_id=session_id),
             task_id="other-task",
             actor=str(changes.get("task_owner", "agent-t09")),

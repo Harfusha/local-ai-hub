@@ -700,6 +700,32 @@ class LocalAIServices(ServiceGenerationMixin, ServiceDelegationMixin, ServiceRep
                 "stop_code": "context_task_state_missing",
                 "error": "context task does not exist",
             }
+        try:
+            from .agent_tasks import _task_scope_root
+
+            trusted_root = Path(_task_scope_root(state)).expanduser().resolve(strict=True)
+            requested_root = Path(request.root).expanduser().resolve(strict=True)
+            task_context = getattr(state, "context", None)
+            trusted_session = str(getattr(task_context, "session_id", "") or "")
+            if (not trusted_root.is_dir() or requested_root != trusted_root
+                    or request.session_id != trusted_session):
+                return {
+                    "status_code": 403,
+                    "success": False,
+                    "terminal": True,
+                    "retryable": False,
+                    "stop_code": "context_task_identity_mismatch",
+                    "error": "task context identity does not match",
+                }
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return {
+                "status_code": 403,
+                "success": False,
+                "terminal": True,
+                "retryable": False,
+                "stop_code": "context_task_identity_unavailable",
+                "error": "task context identity could not be verified",
+            }
         return None
 
     def _guard_task_state(self, request: ConsistencyRequest, warnings: tuple[GuardWarning, ...], revision: str) -> tuple[str, bool, bool]:

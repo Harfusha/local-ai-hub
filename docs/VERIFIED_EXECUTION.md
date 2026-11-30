@@ -5,6 +5,9 @@ store or orchestration service. It supports audits, implementation, refactoring,
 migrations, debugging and other tasks with explicit evidence-backed criteria.
 VEE contracts require explicit `version: 1`; older persisted tasks receive one
 updater migration, and runtime rejects missing or unsupported versions.
+Persisted task contracts must use the complete canonical field set; only the
+updater migration normalizes older stored shapes. Request parsers do not accept
+legacy field aliases.
 
 Use the existing `local_ai_coord(action="task_create")` with a goal contract
 containing `slo_profile.verified_execution`:
@@ -214,6 +217,13 @@ table. Task receipt mappings are scrubbed; completed tasks that depended on
 invalidated evidence reopen as `active` and receive an audit event. Migration
 fails with the original state intact when receipt history cannot be preserved.
 Runtime startup never converts old receipt shapes.
+The VEE contract migration is staged behind a verified backup; an injected
+transaction failure regression verifies every backup file hash, confirms the
+original database remains byte-identical at version 17, then exercises a safe
+retry.
+Legacy tasks with no acceptance criteria stay visible and receive an explicit
+recontract blocker; every completion entry point rejects them before preflight
+until an owner supplies a canonical `verified_execution` contract.
 The same updater-only migration converts old preprocessing FTS tables to the
 canonical shared schema before service startup; runtime readers and writers
 reject noncanonical layouts and do not dual-read or dual-write.
@@ -304,9 +314,12 @@ for calls, imports, inheritance and interface implementation. Each edge record
 contains the indexed source, target and source line. These records are candidate
 provenance only: partial index coverage, dynamic dispatch and unindexed sources
 prevent a completeness claim. The contract therefore records the graph as
-incomplete and inventories the entire repository. Completion rechecks both the
-candidate evidence and complete resource set; candidate counts never replace
-resource coverage or test receipts.
+incomplete and inventories the entire repository. A candidate is emitted only
+when hash verification covers every changed path and in-inventory dependency or
+test endpoint. Stale, unknown, inconsistent or budget-limited freshness results
+emit no candidates. Completion rechecks both the candidate evidence and
+complete resource set; candidate counts never replace resource coverage or test
+receipts.
 
 ### Git-managed impact policy
 
@@ -545,13 +558,20 @@ Remaining acceptance work (not claimed complete):
    signs the canonical payload from `execution_exclusion_signing_payload` with
    an Ed25519 private key held outside Hub. The signer must differ from task
    requester. Hub verifies signature at creation/recheck and pins policy digest.
-   Hierarchical aggregation covers paged plans beyond 64 tasks, partition
-   manifests and transitive cross-plan dependencies. Focused tests cover 150
-   tasks, an 18-plan dependency chain, duplicate/missing partitions and policy
-   changes: 49 passed, 1 symlink test skipped because creation was unavailable.
-   Verified dependency closure now walks reverse edges in O(V+E); the focused
-   512-task lookup-count regression and complete plan-execution file passed
-   (18 tests).
+    Hierarchical aggregation covers paged plans up to the 1,000-task plan limit,
+    partition manifests and transitive cross-plan dependencies. A focused
+    1,001-reference regression aggregates dependencies across two child plans
+    while returning only a bounded task page. Existing tests cover 1,000 tasks,
+    a 32-plan dependency chain, duplicate/missing partitions and policy changes:
+    49 passed, 1 symlink test skipped because creation was unavailable.
+    Each preview now scans at most 4,096 cross-plan task references, holds at most
+   4,096 pending dependency edges and stops cross-plan evaluation after 15 s.
+   The response exposes scanned references and limits. Limit hits return
+   explicit truncation with pending/omitted previews and withhold actionability;
+   the bounded preview never claims closure completeness.
+    Verified dependency closure walks reverse edges in O(V+E); the prior
+    512-task lookup-count regression passed. The current 4,096-reference change
+    has a separate six-test targeted receipt below; the full module was not rerun.
 2. The native Work Center now submits full plan-bound graph metadata through
    revision-checked steering with stable replay identity. Live desktop acceptance
    still needs to verify persisted task/session binding, replay, and stale CAS
@@ -664,12 +684,16 @@ Remaining acceptance work (not claimed complete):
    regressions passed. Compact task context now names server-projected blocking
    problem IDs and criteria and withholds the next-obligation recommendation
    until those blockers are resolved; the focused progress/context selection
-   passed 68 tests. Broader semantic goal drift and unnecessary edits inside
-   an allowed file remain unclassified: the contract maps inventory resources
-   to check obligations, but not changed hunks or symbols to those obligations;
-   CodeIndex edges remain incomplete candidates. Model text is not authoritative
-   proof of relevance, so no deterministic relevance predicate is available
-   without an explicit contract mapping. A detected `scope_drift`
+   passed 68 tests. For `inventory.scope=changes`, added source lines now
+   require an explicit per-unit `{path, name_path}` mapping to the narrowest
+   covering CodeIndex symbol. The mapping is accepted only when changed-symbol
+   coverage is complete and current content hashes verify; missing, stale,
+   truncated, malformed, or unsupported evidence emits approval-required
+   `goal_drift_unverified`. A focused regression covers wrong mapping, correct
+   mapping, and stale index evidence. This does not establish that every edit
+   inside a mapped symbol is necessary, and CodeIndex dependency edges remain
+   incomplete candidates. Model text is not authoritative proof of relevance.
+   A detected `scope_drift`
    now requires approval, stopping guarded context delivery until the scope is
    reconciled; two focused regressions passed. No fresh host session with a
    bound VEE task was available for live Stop acceptance. The mocked Stop tests
@@ -708,21 +732,24 @@ incomplete handler extraction, not an old request format fallback. Runtime
 preprocessing rejects a preexisting retired FTS schema; conversion runs through
 the installer/update migration. Targeted route/MCP alias, dashboard-route, and
 FTS rejection checks passed. This source audit does not replace live host or
-cross-platform acceptance.
+cross-platform acceptance. Runtime task-state deserialization now requires the
+exact canonical event shape and rejects title/task aliases and unknown fields;
+projection rows use typed construction from their canonical columns. Old task
+contracts are converted only by the updater migration.
 
 The two vision POST aliases (`/api/vision` and `/api/vision/review`) are removed;
 the browser preflight, auth/body validation, desktop upload client and inventory
 now use `/api/task/vision`. Old paths are unregistered. Route, vision-origin and
 route-registry regressions: 487 passed; generated API registry/client checks: 8
-passed. The audit artifact classifies `local_ai_coord.critic_review`; its check
-still reports preexisting unrelated response-contract drift for live status and
-code-intelligence control.
+passed. The agent-surface audit classifies `local_ai_coord.critic_review` and
+tracks the current live-status and code-intelligence response contracts.
 
 The Work Center now explicitly labels task-bound active operations and counts
-repeated completion attempts, and surfaces unavailable attempt history. Focused
-Rust progress and freshness projection tests passed; host-session acceptance
-remains separate. It now withholds a next obligation unrelated to an open
-blocking problem while preserving an obligation that resolves that problem;
+repeated completion attempts, surfaces unavailable attempt history, and labels
+repeated verification failures, repeated checkpoint patterns, and stale evidence.
+Focused Rust progress and freshness projection tests passed; host-session
+acceptance remains separate. It now withholds a next obligation unrelated to an
+open blocking problem while preserving an obligation that resolves that problem;
 the focused `execution::tests` module passed 13 tests.
 
 The canonical completion gate does not prove that user intent was translated
@@ -731,6 +758,20 @@ can be forced to continue indefinitely through MCP.
 
 ### Current targeted verification snapshot (2026-11-29)
 
+- PR #12 platform-smoke failure reproductions plus VEE regressions: 162 passed.
+  Follow-up diagnostic projection caller regressions: 6 passed. The fixes update
+  the automation fixture to a canonical VEE contract, set config schema version
+  in the GPU-fence fixture, reject unsafe request IDs, and suppress only a
+  standalone successful budget without recovery context. These local receipts
+  do not replace fresh cross-platform CI on the candidate head.
+- Native VEE projection and desktop adapter: `cargo test --manifest-path
+  desktop/Cargo.toml execution::tests` (17 passed) and
+  `python -m pytest tests/test_desktop_control.py -q` (102 passed). These are
+  focused source/bridge checks, not live desktop or Hub acceptance.
+- Canonical persisted-contract boundaries: bound consistency loading, portable
+  task handoff, strict task-state projection, provenance guards, and updater
+  recontract migration: 208 passed. Migration alone normalizes incomplete old
+  stored contracts; request parsing and persisted runtime reads stay distinct.
 - Synthetic graph benchmark (seed 17, 32 trials × 128 obligations): graph
   projection 1,856 TP, 0 FP, 0 FN (1,000,000 ppm precision/recall) in 0.058924 s;
   receipt-only baseline 256 TP, 1,600 FN (137,931 ppm recall). Estimated full
@@ -760,6 +801,19 @@ can be forced to continue indefinitely through MCP.
   routes 8 passed; Rust unknown-progress and plan-steering tests 4 passed.
   Desktop cutover source/import guard passed. The V18→V19 failure-path test
   confirms a verified backup remains and the original version/data stay intact.
+- Current candidate field-contract and VEE/desktop revalidation (2026-11-29):
+  canonical `sender`/`filter_payload` plus task projection tests 117 passed;
+  VEE lifecycle, graph, consistency, memory, task, Stop-unit and plan execution
+  cohort 452 passed; Rust execution UI 22 passed; desktop-control bridge 102
+  passed; graph-steering/state-migration focus 96 passed with 1 POSIX FIFO skip;
+  canonical HTTP route regressions 405 passed; schema-version/automation/task
+  binding CI regressions 219 passed; context delivery, repository knowledge and
+  CodeIndex relation regressions 83 passed; direct client `filter` rejection and
+  canonical wait-event loopback 12 passed; task-state/e2e/completion waiver
+  regressions 57 passed; adapter pyflakes passed.
+  `surface_inventory.py --write-doc` refreshed
+  API coverage to 673 rows with no source drift. These are focused source tests,
+  not full-suite, live-host, or cross-platform CI acceptance.
 - Import-graph and inventory regression suite after adding literal TypeScript
   dynamic-import edges: 81 passed, 1 symlink test skipped (Windows privilege).
 - VEE contract and critic API/endpoint unit tests: 65 passed.
@@ -788,6 +842,10 @@ can be forced to continue indefinitely through MCP.
   recorded scope and checkpoint patterns, not subtle semantic goal drift.
 - Plan execution hierarchy and schema checks: 39 passed, including paged task
   totals and transitive cross-plan prerequisite verification.
+- Current plan-execution regressions after widening the hierarchy bound: 6 passed,
+  including 1,001 external references across two child plans, 4,096-reference
+  truncation, the deadline, 32-plan traversal and 1,000-task pagination. The full
+  module was not rerun after this change.
 - Canonical MCP actions, retired HTTP aliases and removed web routes: 9 passed.
 - Dashboard cutover source/import guard passed.
 - State 19→20 now migrates retired preprocessing `serena` checkpoints to

@@ -56,7 +56,13 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         task_id = "t04-public-auth-cancel"
         session_id = "session:t04-public-auth-cancel"
         app.agent_tasks.create(
-            GoalContract(goal="verify scoped event streaming"),
+            GoalContract(
+                goal="verify scoped event streaming",
+                acceptance_criteria=("event streaming",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "event streaming": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=str(root), session_id=session_id, task_id=task_id),
             task_id=task_id,
             actor="agent",
@@ -64,7 +70,13 @@ def test_public_http_conversation_stream_cancel_and_deadline(tmp_path, monkeypat
         )
         deadline_task_id = "t04-public-deadline"
         app.agent_tasks.create(
-            GoalContract(goal="verify scoped event deadline"),
+            GoalContract(
+                goal="verify scoped event deadline",
+                acceptance_criteria=("event deadline",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "event deadline": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=str(root), session_id=session_id, task_id=deadline_task_id),
             task_id=deadline_task_id,
             actor="agent",

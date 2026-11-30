@@ -32,6 +32,9 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
         GoalContract(
             goal="route receipt validation",
             acceptance_criteria=("focused test",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "focused test": {"evidence_type": "test"},
+            }}},
         ),
         ScopeContext(
             repository_id=mcp_server.canonical_workspace_id(root),

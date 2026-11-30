@@ -24,6 +24,16 @@ def tasks(tmp_path):
     return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
 
 
+def _contract(goal, criteria=("task",), evidence_type="test"):
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=criteria,
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": evidence_type} for criterion in criteria
+        }}},
+    )
+
+
 @pytest.mark.parametrize("requested,expected", [
     (-1, 60), (59, 60), (60, 60), (7200, 7200),
     (30 * 86400, 30 * 86400), (31 * 86400, 30 * 86400),
@@ -49,7 +59,7 @@ def test_worktree_ttl_clamp_preserves_owned_metadata(tasks, tmp_path, monkeypatc
     monkeypatch.setattr(git_worktrees, "prepare_git_worktree", prepare_owned)
     monkeypatch.setattr(git_worktrees, "create_git_worktree", create_owned)
     task = tasks.create(
-        GoalContract(goal="bounded owned worktree"), ScopeContext(repository_id=str(tmp_path)),
+        _contract("bounded owned worktree"), ScopeContext(repository_id=str(tmp_path)),
         task_id="ttl-task", actor="owner", auto_worktree=True, repo_root=str(tmp_path),
         worktree_ttl_seconds=requested,
     )
@@ -65,7 +75,7 @@ def test_worktree_ttl_clamp_preserves_owned_metadata(tasks, tmp_path, monkeypatc
 
 @pytest.mark.parametrize("status", [TaskStatus.COMPLETED, TaskStatus.CANCELLED, TaskStatus.FAILED, TaskStatus.ABANDONED])
 def test_no_query_list_keeps_expired_terminal_status(tasks, status):
-    task = tasks.create(GoalContract(goal="terminal retained"), ScopeContext(), task_id="terminal")
+    task = tasks.create(_contract("terminal retained"), ScopeContext(), task_id="terminal")
     with closing(connect_sqlite(tasks.state_store.db_path)) as con, con:
         con.execute(
             "UPDATE agent_tasks_projection SET status=?, heartbeat_expires_at=1 WHERE task_id=?",
@@ -79,7 +89,7 @@ def test_no_query_list_keeps_expired_terminal_status(tasks, status):
 def test_terminal_listing_keeps_active_stale_filter_and_query_scan_limit(tasks, monkeypatch):
     monkeypatch.setattr(agent_tasks, "MAX_TASK_QUERY_SCAN_ROWS", 2)
     for task_id in ("one", "two", "three"):
-        tasks.create(GoalContract(goal="terminal retained"), ScopeContext(), task_id=task_id)
+        tasks.create(_contract("terminal retained"), ScopeContext(), task_id=task_id)
     with closing(connect_sqlite(tasks.state_store.db_path)) as con, con:
         con.execute("UPDATE agent_tasks_projection SET status='completed', heartbeat_expires_at=1")
         con.execute("UPDATE agent_tasks_projection SET status='active' WHERE task_id='one'")
@@ -93,7 +103,7 @@ def test_terminal_listing_keeps_active_stale_filter_and_query_scan_limit(tasks, 
 
 def _completed_with_trusted_review(tasks, tmp_path):
     task = tasks.create(
-        GoalContract(goal="trusted completion replay", acceptance_criteria=("review",)),
+        _contract("trusted completion replay", ("review",), "source_review"),
         ScopeContext(), task_id="review-task", actor="owner", repository_revision="rev-1",
     )
     artifacts = ArtifactStore(tmp_path / "artifacts")
@@ -153,7 +163,7 @@ def test_completed_retry_preserves_events_and_checks_original_operation(tasks, t
 
 
 def test_mutation_generation_keeps_entire_checkpoint_and_revision(tasks):
-    task = tasks.create(GoalContract(goal="preserve checkpoint"), ScopeContext(), task_id="generation")
+    task = tasks.create(_contract("preserve checkpoint"), ScopeContext(), task_id="generation")
     checkpoint = TaskCheckpoint(
         phase="implementation", next_action="verify", affected_paths=("module.py",),
         evidence_ids=("evidence",), blockers=("waiting for owner",),
@@ -166,13 +176,13 @@ def test_mutation_generation_keeps_entire_checkpoint_and_revision(tasks):
             phase=checkpoint.phase, next_action=checkpoint.next_action,
             affected_paths=checkpoint.affected_paths, evidence_ids=checkpoint.evidence_ids,
             blockers=checkpoint.blockers,
-            state_data={**checkpoint.state_data, "mutation_generation": generation, "repository_revision": expected_revision},
+            state_data={**checkpoint.state_data, "mutation_generation": generation, "repository_revision": expected_revision, "contract_revision": 1},
         )
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("unexpected"), sqlite3.OperationalError("disk error")])
 def test_mutation_generation_does_not_swallow_checkpoint_failures(tasks, monkeypatch, failure):
-    task = tasks.create(GoalContract(goal="propagate writer failure"), ScopeContext())
+    task = tasks.create(_contract("propagate writer failure"), ScopeContext())
 
     def fail_checkpoint(*args, **kwargs):
         raise failure
@@ -190,7 +200,7 @@ def test_mutation_generation_missing_task_is_not_silently_ignored(tasks):
 
 @pytest.mark.parametrize("bad_generation", [True, -1, "bad", None])
 def test_mutation_generation_rejects_invalid_counter_without_reset(tasks, bad_generation):
-    task = tasks.create(GoalContract(goal="invalid counter"), ScopeContext())
+    task = tasks.create(_contract("invalid counter"), ScopeContext())
     tasks.checkpoint(task.task_id, TaskCheckpoint(state_data={"mutation_generation": bad_generation}))
     before = tasks.get(task.task_id)
     with pytest.raises(ValueError, match="mutation_generation"):
@@ -222,7 +232,7 @@ def test_mutation_generation_preserves_server_owned_scope_and_memory(tasks, tmp_
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         created = tasks.create(
-            GoalContract(goal="owned generation"), ScopeContext(repository_id=coordination_id, task_id=task_id),
+            _contract("owned generation"), ScopeContext(repository_id=coordination_id, task_id=task_id),
             task_id=task_id,
             repo_root=str(tmp_path), actor="owner", repository_revision="rev-1",
         )

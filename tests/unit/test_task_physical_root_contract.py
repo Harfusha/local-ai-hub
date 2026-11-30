@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub import process_utils
+from local_ai_hub import git_worktrees
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import (
@@ -22,13 +22,23 @@ def _task_store(tmp_path: Path) -> TaskStore:
     return TaskStore(AgentStateStore(tmp_path / "agent-state.sqlite3"))
 
 
+def _contract(goal: str, criterion: str = "physical root") -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=(criterion,),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            criterion: {"evidence_type": "test"},
+        }}},
+    )
+
+
 def test_active_task_preserves_filesystem_case_boundaries(tmp_path):
     store = _task_store(tmp_path)
     upper = tmp_path / "Project"
     lower = tmp_path / "project"
     upper.mkdir()
     store.create(
-        GoalContract(goal="upper project", acceptance_criteria=()),
+        _contract("upper project"),
         ScopeContext(repository_id="shared-coordination", task_id="upper-task"),
         task_id="upper-task", repo_root=str(upper),
     )
@@ -38,7 +48,7 @@ def test_active_task_preserves_filesystem_case_boundaries(tmp_path):
         assert store.get_active_task(str(lower)).task_id == "upper-task"
     else:
         store.create(
-            GoalContract(goal="lower project", acceptance_criteria=()),
+            _contract("lower project"),
             ScopeContext(repository_id="shared-coordination", task_id="lower-task"),
             task_id="lower-task", repo_root=str(lower),
         )
@@ -50,14 +60,14 @@ def test_auto_worktree_requires_explicit_physical_root_before_prepare(tmp_path, 
     store = _task_store(tmp_path)
     prepare_calls = []
     monkeypatch.setattr(
-        process_utils,
-        "prepare_git_worktree",
+        git_worktrees,
+        "create_git_worktree",
         lambda *args, **kwargs: prepare_calls.append((args, kwargs)),
     )
 
     with pytest.raises(TaskWorktreeError) as raised:
         store.create(
-            GoalContract(goal="Worktree root contract", acceptance_criteria=("worktree",)),
+            _contract("Worktree root contract", "worktree"),
             ScopeContext(repository_id=str(tmp_path)),
             task_id="task-needs-explicit-root",
             auto_worktree=True,
@@ -77,7 +87,7 @@ def test_logical_repository_id_does_not_replace_task_physical_root(tmp_path):
     logical_repository_id = "coordination:project-4821"
 
     task = store.create(
-        GoalContract(goal="Separate identities", acceptance_criteria=("root-bound",)),
+        _contract("Separate identities", "root-bound"),
         ScopeContext(repository_id=logical_repository_id, task_id="task-separated-root"),
         task_id="task-separated-root",
         repo_root=str(physical_root),

@@ -452,6 +452,8 @@ class MemoryRecord:
     def from_dict(cls, data: Mapping[str, Any]) -> MemoryRecord:
         if _RETIRED_TENANT_IDENTITY_FIELDS.intersection(data):
             raise ValueError("retired memory field: tenant identity")
+        if set(data) != set(cls.__dataclass_fields__):
+            raise ValueError("memory record fields are not canonical")
         return cls(
             record_id=str(data["record_id"]),
             kind=MemoryKind(data["kind"]),

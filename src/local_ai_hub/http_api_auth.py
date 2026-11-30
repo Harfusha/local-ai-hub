@@ -34,7 +34,6 @@ _RETIRED_HTTP_FIELDS = {
     "/api/repo/profile_digest": {"path"},
     "/api/coord/pubsub_publish": {"publisher"},
     "/api/coord/wait_for_event": {"filter"},
-    "/api/agent-state/blackboard": {"task_id"},
     "/api/telemetry/report": {"recent_errors"},
 }
 

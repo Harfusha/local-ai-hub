@@ -25,6 +25,7 @@ def _config(tmp_path: Path, *, startup_wait: float) -> tuple[Path, Path]:
     state_dir = tmp_path / "state"
     config_path = tmp_path / "isolated-hub.toml"
     config_path.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n"
         f'[server]\nbind="127.0.0.1"\nport={_free_port()}\n'
         f'state_dir={json.dumps(state_dir.as_posix())}\nmax_concurrent_requests=8\n'
         f'[client]\nstartup_wait_seconds={startup_wait}\nstartup_poll_seconds=0.05\n'

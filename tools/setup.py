@@ -119,6 +119,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from local_ai_hub.config import load_config as load_hub_config  # noqa: E402
+from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from tools.config_migrations import run_config_migrations  # noqa: E402
 from tools.embedding_reset import (  # noqa: E402
     apply_embedding_reset, clear_embedding_payloads, discard_embedding_reset_backup,
@@ -352,12 +353,14 @@ def copy_install_tree(
     return success
 
 
-def migrate_release_state(state_dir: Path) -> dict[str, Any]:
+def migrate_release_state(state_dir: Path, *, config: dict[str, Any]) -> dict[str, Any]:
     """Run ordered state migrations and the v8 vector reset for installer paths."""
     result = run_state_migrations(state_dir)
     version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     if version_parts(version) >= (8, 0, 0):
-        reset = apply_embedding_reset(state_dir)
+        reset = apply_embedding_reset(
+            state_dir, index_fingerprint=rag_index_fingerprint(config),
+        )
         result["embedding_reset"] = reset["status"]
         result["embedding_reset_backup"] = reset.get("backup")
         for state_backup in result.get("backups", []):
@@ -5085,7 +5088,7 @@ def run_installation(args: argparse.Namespace, config_source: Path, cfg: dict[st
     def migrate_state_after_swap() -> tuple[bool, str]:
         nonlocal migration_result, migration_error, embedding_reset_backup
         try:
-            migration_result = migrate_release_state(state_dir)
+            migration_result = migrate_release_state(state_dir, config=cfg)
             embedding_reset_backup = migration_result.get("embedding_reset_backup")
             return True, str(migration_result.get("status", "completed"))
         except Exception as exc:

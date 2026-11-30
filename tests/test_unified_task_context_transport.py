@@ -26,7 +26,13 @@ def test_context_endpoint_composes_agent_and_repository_context(tmp_path: Path, 
     coordination_id = resolve_project_context(tmp_path, state_dir).coordination_id
     assert isinstance(coordination_id, str) and coordination_id
     app.agent_tasks.create(
-        GoalContract(goal="compose task and repository context"),
+        GoalContract(
+            goal="compose task and repository context",
+            acceptance_criteria=("task context",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "task context": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=coordination_id, task_id="task-1", session_id="session-1"),
         task_id="task-1",
         actor="agent",

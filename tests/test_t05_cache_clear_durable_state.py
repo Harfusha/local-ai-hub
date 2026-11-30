@@ -24,7 +24,13 @@ def test_cache_namespace_clear_preserves_durable_agent_os_state(tmp_path):
     state = AgentStateStore(state_dir / "agent_state.sqlite")
     tasks = TaskStore(state)
     task = tasks.create(
-        GoalContract(goal="preserve durable state", acceptance_criteria=("receipt",)),
+        GoalContract(
+            goal="preserve durable state",
+            acceptance_criteria=("receipt",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "receipt": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id="t05-clear-task"),
         task_id="t05-clear-task",
     )
@@ -51,6 +57,7 @@ def test_cache_namespace_clear_preserves_durable_agent_os_state(tmp_path):
         passed=True,
         expires_at=None,
         evidence_id="t05-clear-evidence",
+        evidence_type="source_review",
     )
     verifications.record(receipt)
 

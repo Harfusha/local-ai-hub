@@ -483,6 +483,16 @@ def test_inventory_rejects_duplicate_or_oversized_scope(inventory):
         GoalContract("review", slo_profile={"verified_execution": {"version": 1, "inventory": inventory}})
 
 
+@pytest.mark.parametrize("risk", [True, 0, 101])
+def test_inventory_check_rejects_invalid_declared_risk(risk):
+    with pytest.raises(ValueError, match="risk"):
+        GoalContract("review", slo_profile={"verified_execution": {"version": 1,
+            "inventory": {"resources": ["a"], "checks": [{
+                "name": "review", "evidence_type": "source_review", "risk": risk,
+            }]},
+        }})
+
+
 def test_inventory_rejects_conflicting_generated_metadata():
     with pytest.raises(ValueError):
         GoalContract("review", slo_profile={"verified_execution": {"version": 1,
@@ -512,6 +522,30 @@ def test_inventory_check_dependencies_apply_per_resource():
                                   stale=(), receipt_ids={}, receipt_gate_complete=False)
     assert result["coverage"]["dependency_blocked"] == 1
     assert result["next_obligation"]["criterion"] == "verify: a"
+
+
+def test_inventory_symbol_targets_are_canonical_and_inventory_scoped():
+    raw = {"version": 1, "inventory": {
+        "scope": "changes", "resources": ["src/users.py"],
+        "checks": [{"name": "review", "evidence_type": "source_review"}],
+    }, "units": {"review: src/users.py": {
+        "symbols": [
+            {"path": "src/users.py", "name_path": "Users.route"},
+            {"path": "src/users.py", "name_path": "Users"},
+        ],
+    }}}
+    contract = GoalContract("review users", slo_profile={"verified_execution": raw})
+    targets = contract.slo_profile["verified_execution"]["units"]["review: src/users.py"]["symbols"]
+    assert targets == [
+        {"path": "src/users.py", "name_path": "Users"},
+        {"path": "src/users.py", "name_path": "Users.route"},
+    ]
+
+    raw["units"]["review: src/users.py"]["symbols"] = [
+        {"path": "src/other.py", "name_path": "Users.route"},
+    ]
+    with pytest.raises(ValueError, match="declared inventory"):
+        GoalContract("review users", slo_profile={"verified_execution": raw})
 
 
 @pytest.mark.parametrize("checks", [
@@ -650,7 +684,8 @@ def test_inventory_projection_preserves_exact_resource_and_check_identity():
 
     contract = GoalContract("review", slo_profile={"verified_execution": {
         "version": 1, "inventory": {"resources": ["module: detail.py"], "checks": [
-            {"name": "inspect", "evidence_type": "source_review"},
+            {"name": "inspect", "evidence_type": "source_review", "risk": 70,
+             "verification_cost": 20},
         ]},
     }})
     result = execution_projection(
@@ -662,8 +697,12 @@ def test_inventory_projection_preserves_exact_resource_and_check_identity():
     assert unit["resource"] == "module: detail.py"
     assert unit["check"] == "inspect"
     assert unit["evidence_type"] == "source_review"
+    assert unit["risk"] == 70
+    assert unit["verification_cost"] == 20
     assert "Declared resource: module: detail.py; check: inspect" in execution_resume_summary(result)
     assert "Required evidence: source_review" in execution_resume_summary(result)
+    assert "Declared risk score: 70/100" in execution_resume_summary(result)
+    assert "Declared verification cost estimate: 20/100" in execution_resume_summary(result)
 
 
 def test_execution_projection_exposes_bounded_verified_receipt_rows():

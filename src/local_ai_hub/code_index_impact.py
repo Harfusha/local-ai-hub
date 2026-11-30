@@ -119,7 +119,7 @@ class CodeIndexImpactMixin:
                     if len(symbol_rows) < max_symbols:
                         remaining = max_symbols - len(symbol_rows)
                         fetched_symbols = con.execute(
-                            f"SELECT path,name,kind,line,name_path FROM symbols WHERE root=? AND {_root_archive_path_sql('path')} AND path IN ({placeholders}) ORDER BY path,line LIMIT ?",
+                            f"SELECT path,name,kind,line,end_line,name_path FROM symbols WHERE root=? AND {_root_archive_path_sql('path')} AND path IN ({placeholders}) ORDER BY path,line LIMIT ?",
                             (resolved_root, *chunk, remaining),
                         ).fetchall()
                         if len(fetched_symbols) == remaining:
@@ -138,7 +138,7 @@ class CodeIndexImpactMixin:
                             symbols_truncated = True
                 symbol_rows = symbol_rows[:max_symbols]
                 changed_symbols = [
-                    {"name": str(r["name"]), "name_path": str(r["name_path"] or r["name"]), "kind": str(r["kind"]), "path": str(r["path"]), "line": int(r["line"])}
+                    {"name": str(r["name"]), "name_path": str(r["name_path"] or r["name"]), "kind": str(r["kind"]), "path": str(r["path"]), "line": int(r["line"]), "end_line": int(r["end_line"] or r["line"])}
                     for r in symbol_rows
                 ]
                 names = list(dict.fromkeys(str(r["name"]) for r in symbol_rows if str(r["name"])))

@@ -75,7 +75,13 @@ def test_completion_revision_pin_http_contract(
     task_id = "completion-pin-task"
     session_id = "completion-session"
     app.agent_tasks.create(
-        GoalContract(goal="test pinned completion", acceptance_criteria=("test",)),
+        GoalContract(
+            goal="test pinned completion",
+            acceptance_criteria=("test",),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "test": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id=str(project_root), task_id=task_id, session_id=session_id),
         task_id=task_id,
         actor="operator",

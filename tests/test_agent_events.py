@@ -101,7 +101,7 @@ def test_registered_mcp_pubsub_preserves_falsey_json(tmp_path, monkeypatch, mess
         payload = json.loads(json.dumps(payload))
         http_server.Handler._validate_payload(path, payload)
         if path == "/api/coord/pubsub_publish":
-            return service.pubsub_publish(payload["topic"], payload["message"], sender=payload["publisher"])
+            return service.pubsub_publish(payload["topic"], payload["message"], sender=payload["sender"])
         assert path == "/api/coord/pubsub_poll"
         return service.pubsub_poll(payload["topic"], after_seq=payload["after_seq"], limit=payload["limit"])
 
@@ -121,7 +121,8 @@ def test_registered_mcp_pubsub_preserves_falsey_json(tmp_path, monkeypatch, mess
         contents = result[0] if isinstance(result, tuple) else result
         return json.loads(next(item.text for item in contents if item.type == "text"))
 
-    assert call("pubsub_publish", message=message, publisher="synthetic")["success"] is True
+    published = call("pubsub_publish", message=message, sender="synthetic")
+    assert published["success"] is True, published
     received = call("pubsub_poll", after_seq=0, limit=10)
     assert received["success"] is True
     actual = received["messages"][0]["payload"]
@@ -227,7 +228,8 @@ def test_pubsub_roundtrip_over_isolated_loopback_http(tmp_path, monkeypatch, mes
             contents = result[0] if isinstance(result, tuple) else result
             return json.loads(next(item.text for item in contents if item.type == "text"))
 
-        assert call("pubsub_publish", message=message, publisher="synthetic")["success"] is True
+        published = call("pubsub_publish", message=message, sender="synthetic")
+        assert published["success"] is True, published
         result = call("pubsub_poll", after_seq=0, limit=10)
         assert result["success"] is True
         received = result["messages"][0]["payload"]

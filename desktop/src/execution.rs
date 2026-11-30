@@ -162,8 +162,9 @@ fn progress_status_label(progress: &Value) -> Option<String> {
         "checkpoint_cycle" => "Alternating checkpoint cycle",
         "checkpoint_churn_without_evidence" => "Checkpoint churn without verified evidence",
         "completion_attempt_history_unavailable" => "Completion-attempt history unavailable",
-        "no_recent_verified_evidence" | "repeated_checkpoint_pattern"
-        | "repeated_failed_verification" => return None,
+        "repeated_failed_verification" => "Repeated failed verification of the next obligation",
+        "repeated_checkpoint_pattern" => "Repeated checkpoint pattern without new verified evidence",
+        "no_recent_verified_evidence" => "No recent verified evidence",
         "active_operation" => return Some(format!(
             "Task-bound operations active: {}",
             count(progress, "active_operation_count").map(|n| n.to_string()).unwrap_or_else(|| "unknown".into()),
@@ -756,6 +757,9 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
         if referenced["truncated"].as_bool() == Some(true) {
             ui.small("Referenced dependency scan incomplete; next task is not authorized by this preview.");
         }
+        if let Some(notice) = omitted_dependency_notice(referenced) {
+            ui.small(notice);
+        }
         if let Some(rows) = referenced["unresolved_preview"].as_array() {
             for row in rows.iter().take(12) {
                 ui.small(format!("Unresolved: {}/{}", label(row, "plan_id"), label(row, "task_id")));
@@ -815,6 +819,12 @@ pub fn render_plan(ui: &mut egui::Ui, snapshot: &Value) {
             }
         }
     }
+}
+
+fn omitted_dependency_notice(referenced: &Value) -> Option<String> {
+    count(referenced, "omitted_dependency_edges")
+        .filter(|count| *count > 0)
+        .map(|count| format!("Dependency preview omitted {count} edges at its queue limit."))
 }
 
 #[cfg(test)]
@@ -917,6 +927,30 @@ mod tests {
     }
 
     #[test]
+    fn progress_status_label_surfaces_server_drift_warnings() {
+        assert_eq!(
+            progress_status_label(&json!({"status": "repeated_failed_verification"})).as_deref(),
+            Some("Repeated failed verification of the next obligation")
+        );
+        assert_eq!(
+            progress_status_label(&json!({"status": "repeated_checkpoint_pattern"})).as_deref(),
+            Some("Repeated checkpoint pattern without new verified evidence")
+        );
+        assert_eq!(
+            progress_status_label(&json!({"status": "no_recent_verified_evidence"})).as_deref(),
+            Some("No recent verified evidence")
+        );
+    }
+
+    #[test]
+    fn progress_status_label_keeps_unmapped_server_states_visible() {
+        assert_eq!(
+            progress_status_label(&json!({"status": "waiting_for_policy_review"})).as_deref(),
+            Some("Additional progress status: waiting_for_policy_review")
+        );
+    }
+
+    #[test]
     fn migration_recovery_shows_the_explicit_recontract_action() {
         let lines = migration_recovery_lines(&json!({"migration_recovery": {
             "required": true,
@@ -961,6 +995,16 @@ mod tests {
         let tasks = json!([{"plan_id":"plan_main","plan_task_id":"build",
             "depends_on":[{"plan_id":"plan_shared","task_id":"api"}]}]);
         assert_eq!(dependency_edges(&tasks), ["plan_main/build depends on plan_shared/api"]);
+    }
+
+    #[test]
+    fn omitted_dependency_notice_reports_only_positive_counts() {
+        assert_eq!(
+            omitted_dependency_notice(&json!({"omitted_dependency_edges": 3})).as_deref(),
+            Some("Dependency preview omitted 3 edges at its queue limit.")
+        );
+        assert_eq!(omitted_dependency_notice(&json!({"omitted_dependency_edges": 0})), None);
+        assert_eq!(omitted_dependency_notice(&json!({"omitted_dependency_edges": "3"})), None);
     }
 
     #[test]

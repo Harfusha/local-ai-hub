@@ -971,7 +971,7 @@ def test_coord_pubsub_adapters_send_canonical_fields_without_numeric_coercion(tm
         root="repo",
         topic="updates",
         message={"state": "ready"},
-        publisher="worker-1",
+        sender="worker-1",
     )
     invalid = client.coord(
         "pubsub_poll",
@@ -1010,7 +1010,7 @@ def test_coord_pubsub_adapters_send_canonical_fields_without_numeric_coercion(tm
                 "root": "repo",
                 "topic": "updates",
                 "message": {"state": "ready"},
-                "publisher": "worker-1",
+                "sender": "worker-1",
             },
         },
         {

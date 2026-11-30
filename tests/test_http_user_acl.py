@@ -6,6 +6,10 @@ from local_ai_hub import http_server
 from local_ai_hub.config import ConfigError, validate_config
 
 
+def _canonical_config(sections):
+    return {"local_ai_hub": {"config_schema_version": 1}, **sections}
+
+
 def _handler(monkeypatch, security=None, token=None, peer="127.0.0.1"):
     monkeypatch.setattr(
         http_server,
@@ -33,28 +37,28 @@ def test_remote_peer_is_rejected_even_with_legacy_hub_token_header(monkeypatch):
 
 def test_retired_user_credentials_are_rejected_by_config():
     with pytest.raises(ConfigError, match="security.users was removed"):
-        validate_config({"security": {
+        validate_config(_canonical_config({"security": {
             "users": {"viewer": {"token": "viewer-secret", "permissions": ["api:read"]}},
-        }})
+        }}))
 
 
 @pytest.mark.parametrize("field", ["api_token", "supervisor_token", "action_tokens", "api_token_permissions"])
 def test_retired_hub_auth_configuration_is_rejected(field):
     with pytest.raises(ConfigError, match="was removed"):
-        validate_config({"security": {field: "legacy-value"}})
+        validate_config(_canonical_config({"security": {field: "legacy-value"}}))
 
 
 def test_security_config_rejects_duplicate_credentials_and_retired_user_scopes():
     with pytest.raises(ConfigError, match="security.users was removed"):
-        validate_config({"security": {
+        validate_config(_canonical_config({"security": {
             "users": {"viewer": {"token": "viewer-secret", "permissions": ["api:read"]}},
-        }})
+        }}))
 
 
 def test_empty_or_false_retired_auth_fields_are_still_rejected():
     for value in (None, "", False, {}):
         with pytest.raises(ConfigError, match="was removed"):
-            validate_config({"security": {"api_token": value}})
+            validate_config(_canonical_config({"security": {"api_token": value}}))
 
 
 @pytest.mark.parametrize("bind", ["0.0.0.0", "localhost", "::1"])
@@ -99,9 +103,9 @@ def test_config_redaction_rejects_retired_users_by_presence(retired_value):
 def test_config_validation_rejects_retired_auth_fields_after_mutation():
     config = {"security": {"api_token": "secret"}}
     with pytest.raises(ConfigError, match="security.api_token was removed"):
-        validate_config(config)
+        validate_config(_canonical_config(config))
     config["security"].pop("api_token")
     config["security"]["users"] = False
 
     with pytest.raises(ConfigError, match="security.users was removed"):
-        validate_config(config)
+        validate_config(_canonical_config(config))

@@ -4,8 +4,11 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from tools.embedding_reset import (
-    apply_embedding_reset, clear_embedding_payloads, restore_embedding_reset_backup, verify_embedding_reset,
+    EmbeddingResetMigrationError, apply_embedding_reset, clear_embedding_payloads,
+    restore_embedding_reset_backup, verify_embedding_reset,
 )
 
 
@@ -46,20 +49,39 @@ def _state(root: Path) -> None:
     """)
 
 
+def _preprocess_state(root: Path) -> None:
+    _db(root / "preprocess.sqlite3", """
+        CREATE TABLE file_refs(root TEXT,path TEXT,rag_hash TEXT);
+        CREATE TABLE hot_query_state(root TEXT,query TEXT,revision_hash TEXT,updated_at REAL);
+        CREATE TABLE task_capsules(root TEXT,query TEXT,revision_hash TEXT,capsule_json TEXT,updated_at REAL);
+        CREATE TABLE projects(root TEXT PRIMARY KEY,phase TEXT,status TEXT,paused INTEGER,retry_after REAL,next_check_at REAL,updated_at REAL);
+    """, """
+        INSERT INTO file_refs VALUES('repo','a.py','content-hash');
+        INSERT INTO hot_query_state VALUES('repo','q','rev',1);
+        INSERT INTO task_capsules VALUES('repo','q','rev','{}',1);
+        INSERT INTO projects VALUES('repo','complete','complete',0,50,60,1);
+    """)
+
+
 def test_embedding_reset_clears_vectors_preserves_records_and_is_idempotent(tmp_path: Path) -> None:
     _state(tmp_path)
+    _preprocess_state(tmp_path)
     archived = tmp_path / "recovery" / "rag-before-upgrade" / "rag.sqlite3"
     archived.parent.mkdir(parents=True)
     _db(archived, "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL); CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);", "INSERT INTO chunks VALUES('[0.4,0.5]','retired-space');")
+    archived_preprocess = archived.parent / "preprocess.sqlite3"
+    _db(archived_preprocess, "CREATE TABLE file_refs(rag_hash TEXT);", "INSERT INTO file_refs VALUES('historical-hash');")
     legacy_cache = tmp_path / "recovery" / "rag-before-upgrade" / "cache.sqlite3"
     _db(legacy_cache, "CREATE TABLE cache_entries(namespace TEXT,cache_key TEXT,value_json TEXT,created_at REAL,accessed_at REAL,hits INTEGER);", "INSERT INTO cache_entries VALUES('embeddings','old','[0.4,0.5]',1,1,0);")
 
-    first = apply_embedding_reset(tmp_path)
-    second = apply_embedding_reset(tmp_path)
+    first = apply_embedding_reset(tmp_path, index_fingerprint="a" * 64)
+    second = apply_embedding_reset(tmp_path, index_fingerprint="a" * 64)
 
     assert first["status"] == "migrated"
     assert second["status"] == "already_applied"
     assert verify_embedding_reset(tmp_path)
+    with closing(sqlite3.connect(Path(first["backup"]) / "preprocess.sqlite3")) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone() == ("content-hash",)
     with closing(sqlite3.connect(tmp_path / "rag.sqlite3")) as con:
         assert con.execute("SELECT text,embedding,embedding_space FROM chunks").fetchone() == ("preserve text", "[]", "")
         assert con.execute("SELECT COUNT(*) FROM content_rag_chunks WHERE chunk_text='preserve content' AND embedding_blob=X''").fetchone() == (2,)
@@ -74,10 +96,19 @@ def test_embedding_reset_clears_vectors_preserves_records_and_is_idempotent(tmp_
     with closing(sqlite3.connect(tmp_path / "agent_state.sqlite")) as con:
         assert con.execute("SELECT content FROM agent_memory_records").fetchone() == ("preserve memory",)
         assert con.execute("SELECT COUNT(*) FROM agent_memory_embeddings").fetchone() == (0,)
+    with closing(sqlite3.connect(tmp_path / "rag.sqlite3")) as con:
+        assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == ("a" * 64,)
+    with closing(sqlite3.connect(tmp_path / "preprocess.sqlite3")) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone() == (None,)
+        assert con.execute("SELECT COUNT(*) FROM hot_query_state").fetchone() == (0,)
+        assert con.execute("SELECT COUNT(*) FROM task_capsules").fetchone() == (0,)
+        assert con.execute("SELECT phase,status FROM projects").fetchone() == ("rag", "waiting")
     with closing(sqlite3.connect(archived)) as con:
         assert con.execute("SELECT embedding,embedding_space FROM chunks").fetchone() == ("[]", "")
     with closing(sqlite3.connect(legacy_cache)) as con:
         assert con.execute("SELECT COUNT(*) FROM cache_entries").fetchone() == (0,)
+    with closing(sqlite3.connect(archived_preprocess)) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone() == ("historical-hash",)
 
 
 def test_embedding_reset_backup_restores_only_affected_database_files(tmp_path: Path) -> None:
@@ -88,7 +119,7 @@ def test_embedding_reset_backup_restores_only_affected_database_files(tmp_path: 
     unrelated = tmp_path / "unrelated.txt"
     unrelated.write_text("untouched", encoding="utf-8")
 
-    result = apply_embedding_reset(tmp_path)
+    result = apply_embedding_reset(tmp_path, index_fingerprint="a" * 64)
     backup = Path(result["backup"])
     unrelated.write_text("changed after reset", encoding="utf-8")
     restore_embedding_reset_backup(tmp_path, backup)
@@ -103,12 +134,44 @@ def test_embedding_reset_backup_restores_only_affected_database_files(tmp_path: 
 def test_embedding_reset_always_creates_backup(tmp_path: Path) -> None:
     _state(tmp_path)
 
-    result = apply_embedding_reset(tmp_path)
+    result = apply_embedding_reset(tmp_path, index_fingerprint="a" * 64)
 
     assert result["status"] == "migrated"
     assert result["backup"]
     assert Path(result["backup"]).is_dir()
     assert verify_embedding_reset(tmp_path)
+
+
+def test_embedding_reset_refuses_missing_index_fingerprint_without_writing(tmp_path: Path) -> None:
+    _state(tmp_path)
+    database = tmp_path / "rag.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("DELETE FROM rag_meta WHERE key='index_fingerprint'")
+        con.commit()
+    before = database.read_bytes()
+
+    with pytest.raises(RuntimeError, match="missing its index fingerprint"):
+        apply_embedding_reset(tmp_path, index_fingerprint="a" * 64)
+
+    assert database.read_bytes() == before
+    assert not list(tmp_path.parent.glob(f"{tmp_path.name}.embedding-reset-v8.0-*"))
+
+
+def test_embedding_reset_rolls_back_rag_when_preprocess_schema_is_incomplete(tmp_path: Path) -> None:
+    _state(tmp_path)
+    _preprocess_state(tmp_path)
+    with closing(sqlite3.connect(tmp_path / "preprocess.sqlite3")) as con:
+        con.execute("DROP TABLE hot_query_state")
+        con.commit()
+
+    with pytest.raises(EmbeddingResetMigrationError):
+        apply_embedding_reset(tmp_path, index_fingerprint="a" * 64)
+
+    with closing(sqlite3.connect(tmp_path / "rag.sqlite3")) as con:
+        assert con.execute("SELECT embedding FROM chunks").fetchone() == ("[0.1,0.2]",)
+        assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == ("old-fingerprint",)
+    with closing(sqlite3.connect(tmp_path / "preprocess.sqlite3")) as con:
+        assert con.execute("SELECT rag_hash FROM file_refs").fetchone() == ("content-hash",)
 
 
 def test_retained_state_snapshot_is_sanitized_without_restoring_old_vectors(tmp_path: Path) -> None:
@@ -127,7 +190,7 @@ def test_retained_state_snapshot_is_sanitized_without_restoring_old_vectors(tmp_
         assert con.execute("SELECT COUNT(*) FROM chunks WHERE embedding<>'[]' OR embedding_space<>''").fetchone() == (0,)
 
 
-def test_rag_store_tolerates_stale_fingerprint_and_adopts_after_reset(tmp_path: Path) -> None:
+def test_offline_reset_finalizes_fingerprint_and_runtime_never_adopts_marker(tmp_path: Path) -> None:
     from local_ai_hub.rag import RAGStore
 
     config = {
@@ -147,17 +210,28 @@ def test_rag_store_tolerates_stale_fingerprint_and_adopts_after_reset(tmp_path: 
 
     stale = RAGStore(config)
     assert stale.index_fingerprint_mismatch is True
-    with closing(stale._connect()) as con:
-        con.execute("UPDATE chunks SET embedding='[]',embedding_space=''")
-        con.execute("INSERT INTO rag_meta(key,value) VALUES('embedding_reset_version','8.0')")
-        con.commit()
+    apply_embedding_reset(tmp_path, index_fingerprint=current)
 
     reset = RAGStore(config)
     assert reset.index_fingerprint_mismatch is False
-    assert reset.index_reset is True
+    assert reset.index_reset is False
     with closing(reset._connect()) as con:
         assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == (current,)
         assert con.execute("SELECT value FROM rag_meta WHERE key='embedding_reset_version'").fetchone() == ("8.0",)
+        con.execute("INSERT INTO chunks VALUES('w','new.py',0,'new-hash','new source','[0.3]','current-space')")
+        con.commit()
+    again = apply_embedding_reset(tmp_path, index_fingerprint=current)
+    assert again["status"] == "already_applied"
+    with closing(reset._connect()) as con:
+        assert con.execute("SELECT embedding FROM chunks WHERE path='new.py'").fetchone() == ("[0.3]",)
+
+    with closing(reset._connect()) as con:
+        con.execute("UPDATE rag_meta SET value='old-fingerprint' WHERE key='index_fingerprint'")
+        con.commit()
+    stale_after_marker = RAGStore(config)
+    assert stale_after_marker.index_fingerprint_mismatch is True
+    with closing(stale_after_marker._connect()) as con:
+        assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == ("old-fingerprint",)
 
 
 def test_indexed_paths_marks_vectorless_files_as_missing_after_embedding_reset(tmp_path: Path) -> None:

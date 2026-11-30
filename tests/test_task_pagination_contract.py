@@ -3,12 +3,22 @@ from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
+def _contract(goal):
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=("task list",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "task list": {"evidence_type": "test"},
+        }}},
+    )
+
+
 def task_store(tmp_path):
     root = tmp_path / "repository"
     root.mkdir()
     store = TaskStore(AgentStateStore(tmp_path / "tasks.sqlite", enabled=True))
     for task_id, goal in (("a", "needle alpha"), ("b", "other"), ("c", "needle charlie")):
-        store.create(GoalContract(goal=goal), ScopeContext(repository_id="repository"),
+        store.create(_contract(goal), ScopeContext(repository_id="repository"),
                      task_id=task_id, actor="owner", repo_root=str(root))
     return store
 

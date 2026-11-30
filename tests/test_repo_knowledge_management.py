@@ -4,6 +4,18 @@ import json
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
+from local_ai_hub.agent_tasks import GoalContract
+
+
+def _canonical_task_contract(goal: str, criterion: str, evidence_type: str = "source_review") -> dict:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=(criterion,),
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "units": {criterion: {"evidence_type": evidence_type}},
+        }},
+    ).to_dict()
 
 
 def test_preview_requires_current_revision_and_explicit_authorized_save(tmp_path):
@@ -94,54 +106,39 @@ def test_handoff_inventory_includes_only_valid_project_records(tmp_path):
     assert not (root / ".local-ai-hub/local").exists()
 
 
-def test_handoff_preflight_is_scoped_read_only_and_never_imports_runtime_state(tmp_path):
+def test_handoff_preflight_rejects_vee_tasks_without_publishing(tmp_path):
+    import pytest
+
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
     from local_ai_hub.repo_task_handoff import build_task_handoff, preflight_task_handoffs
 
     root = tmp_path / "repo"
     directory = root / ".local-ai-hub/agent-os/handoffs"
     directory.mkdir(parents=True)
-    other = tmp_path / "other"
-    other.mkdir()
     project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
     (root / ".local-ai-hub/project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": project, "mode": "shared",
     }), encoding="utf-8")
     store = RepoKnowledgeStore(root)
 
-    def task(task_id, **changes):
-        return {
-            "task_id": task_id, "status": "planned", "repo_root": str(root),
-            "contract": {"goal": "Private task details", "description": ""},
-            "checkpoint": {}, "verification_receipts": {"criterion": "local-receipt"},
-            **changes,
-        }
-
-    existing = task("existing")
-    record = build_task_handoff(store, existing)
-    (directory / (record["id"] + ".json")).write_text(json.dumps(record), encoding="utf-8")
-    result = preflight_task_handoffs(store, [
-        existing, task("new"), task("live", status="active", lease_id="local-lease"),
-        task("outside", repo_root=str(other)), task("new"),
-    ], inventory_complete=False)
-    assert [row["state"] for row in result["records"]] == [
-        "already_published", "review_required", "blocked_live_attempt",
-        "blocked_invalid_or_out_of_scope", "blocked_duplicate_task",
-    ]
+    task = {
+        "task_id": "task-vee", "status": "planned", "repo_root": str(root),
+        "contract": _canonical_task_contract("Private task details", "review safe changes"),
+        "checkpoint": {},
+    }
+    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
+        build_task_handoff(store, task)
+    result = preflight_task_handoffs(store, [task], inventory_complete=False)
     assert not result["complete"]
-    assert not result["canonical_cutover_supported"]
     assert not result["runtime_state_imported"]
-    assert "Private task details" not in str(result)
-    assert "local-receipt" not in str(result)
-    assert "local-lease" not in str(result)
-    assert "outside" not in str(result)
-    assert len(list(directory.iterdir())) == 1
+    assert len(result["records"]) == 1
+    assert result["records"][0]["state"] == "blocked_invalid_or_out_of_scope"
+    assert not list(directory.iterdir())
     assert not (root / ".local-ai-hub/local").exists()
 
 
-def test_portable_handoff_receipt_summary_never_grants_current_verification(tmp_path):
-    from local_ai_hub.repo_task_handoff import (
-        attach_historical_verification, build_task_handoff, handoff_resume_contract,
-    )
+def test_vee_portable_handoff_rejects_before_receipt_projection(tmp_path):
+    from local_ai_hub.repo_task_handoff import build_task_handoff
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
     import pytest
 
@@ -153,146 +150,62 @@ def test_portable_handoff_receipt_summary_never_grants_current_verification(tmp_
     store = RepoKnowledgeStore(root)
     task = {
         "task_id": "task-demo", "status": "completed", "repo_root": str(root),
-        "contract": {"goal": "Review the order", "acceptance_criteria": ["Run order tests"]},
-        "checkpoint": {}, "verification_receipts": {"Run order tests": "local-receipt"},
+        "contract": _canonical_task_contract("Review the order", "Run order tests", "test"),
+        "checkpoint": {},
     }
-    receipt = {
-        "task_id": "task-demo", "receipt_id": "local-receipt",
-        "criterion": "Run order tests", "repository_revision": "local-revision",
-        "passed": True, "evidence_type": "test", "command_id": "local-command",
-        "details": {"raw": "private output"},
-    }
-    record = build_task_handoff(store, task)
-    shared = attach_historical_verification(record, task, [receipt])
-    summary = shared["payload"]["historical_verification"][0]
-    assert summary["reported_pass"] is True
-    assert len(summary["revision_digest"]) == 64
-    for value in ("local-receipt", "local-command", "local-revision", "private output"):
-        assert value not in str(shared)
-    contract = handoff_resume_contract(shared)
-    assert contract["acceptance_criteria"] == ["Run order tests"]
-    assert "verification_receipts" not in contract
-    assert "none are valid verification" in contract["description"]
-    for bad in (
-        {**receipt, "task_id": "other-task"},
-        {**receipt, "criterion": "Different criterion"},
-        {**receipt, "repository_revision": ""},
-        {**receipt, "passed": "true"},
-    ):
-        with pytest.raises(RepoPlanValidationError):
-            attach_historical_verification(record, task, [bad])
-    with pytest.raises(RepoPlanValidationError):
-        attach_historical_verification(record, task, [])
+    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
+        build_task_handoff(store, task)
 
 
-def test_handoff_detects_uncommitted_changes_missing_in_second_clone(tmp_path, monkeypatch):
+def test_vee_handoff_rejects_without_changing_uncommitted_source(tmp_path):
     import shutil
     import subprocess
-
     import pytest
 
-    from local_ai_hub.repo_task_handoff import attach_source_dependencies, build_task_handoff, inspect_handoff_dependencies
     from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+    from local_ai_hub.repo_task_handoff import build_task_handoff
 
     if shutil.which("git") is None:
         pytest.skip("Git unavailable")
+    root = tmp_path / "repo"
+    root.mkdir()
 
-    def git(root, *args):
+    def git(*args):
         return subprocess.run(["git", "-C", str(root), *args], check=True,
                               capture_output=True, timeout=15).stdout
 
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    git(origin, "init")
-    git(origin, "config", "user.name", "Fixture")
-    git(origin, "config", "user.email", "fixture@example.invalid")
-    (origin / ".local-ai-hub").mkdir()
-    (origin / ".local-ai-hub/project.json").write_text(json.dumps({
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    (root / ".local-ai-hub").mkdir()
+    (root / ".local-ai-hub/project.json").write_text(json.dumps({
         "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
     }), encoding="utf-8")
-    (origin / ".local-ai-hub/.gitignore").write_text("local/\n", encoding="utf-8")
-    (origin / "order.py").write_bytes(b"paid = False\n")
-    git(origin, "add", ".")
-    git(origin, "commit", "-m", "base")
-    (origin / "order.py").write_bytes(b"paid = True\n")
-    before = git(origin, "status", "--porcelain")
-    store = RepoKnowledgeStore(origin)
-    task = {"task_id": "task-1", "repo_root": str(origin), "status": "blocked",
-            "contract": {"goal": "Fix order"}, "checkpoint": {"affected_paths": ["order.py"]}}
-    handoff = build_task_handoff(store, task)
-    assert inspect_handoff_dependencies(store, handoff)["resume_allowed"] is False
-    record = attach_source_dependencies(store, handoff)
-    assert inspect_handoff_dependencies(store, record)["resume_allowed"] is True
-    assert before == git(origin, "status", "--porcelain")
-    store.save(record, expected_revision="", owner="operator",
-               idempotency_key="handoff", authorize_write=lambda: True)
-    git(origin, "add", ".local-ai-hub/agent-os/handoffs")
-    git(origin, "commit", "-m", "handoff only")
-    clone = tmp_path / "clone"
-    git(tmp_path, "clone", str(origin), str(clone))
-    copy = RepoKnowledgeStore(clone)
-    item = copy.get("handoff", record["id"], verify_sources=False)
-    request = {"root": str(clone), "action": "preview_handoff_resume",
-               "handoff_id": record["id"], "expected_revision": item["revision"]}
-    blocked = manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)
-    assert blocked["success"] is True
-    assert blocked["resume_allowed"] is False
-    assert blocked["dependencies"]["paths"][0]["status"] == "different"
-    assert blocked["dependencies"]["runtime_verified"] is False
-    (clone / "order.py").write_bytes(b"paid = True\n")
-    allowed = manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)
-    assert allowed["resume_allowed"] is True
-    assert allowed["preview_digest"] != blocked["preview_digest"]
-    assert allowed["dependencies"]["coverage"] == "declared_affected_paths_only"
-    from local_ai_hub.repo_task_handoff import validate_resume_creation
-
-    creation = {
-        "action": "create", "root": str(clone), "repo_root": str(clone),
-        "task_id": "task-new", "contract": allowed["contract"],
-        "handoff_resume": {"handoff_id": record["id"], "revision": allowed["revision"],
-                           "preview_digest": allowed["preview_digest"]},
+    source = root / "order.py"
+    source.write_bytes(b"paid = False\n")
+    git("add", ".")
+    git("commit", "-m", "base")
+    source.write_bytes(b"paid = True\n")
+    before = git("status", "--porcelain")
+    task = {
+        "task_id": "task-1", "repo_root": str(root), "status": "blocked",
+        "contract": _canonical_task_contract("Fix order", "inspect order behavior"),
+        "checkpoint": {"affected_paths": ["order.py"]},
     }
-    validate_resume_creation(creation)
-    with pytest.raises(RepoPlanValidationError):
-        validate_resume_creation({**creation, "task_id": task["task_id"]})
-    with pytest.raises(RepoPlanValidationError):
-        validate_resume_creation({**creation, "contract": {"goal": "Different goal"}})
-    (clone / "order.py").unlink()
-    assert manage_repository_knowledge({}, request, authorize_operator_write=lambda: False)["resume_allowed"] is False
-    with pytest.raises(RepoPlanValidationError):
-        validate_resume_creation(creation)
 
-    # The real HTTP create handler must reject before invoking the existing store.
-    from types import SimpleNamespace
-    from local_ai_hub import http_server
-    from local_ai_hub.http_post_tasks import handle_agent_state_tasks
+    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
+        build_task_handoff(RepoKnowledgeStore(root), task)
+    assert git("status", "--porcelain") == before
+    assert source.read_bytes() == b"paid = True\n"
+    assert not (root / ".local-ai-hub/agent-os/handoffs").exists()
 
-    created = []
-    responses = []
-    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
-        agent_tasks=SimpleNamespace(state_store=SimpleNamespace(enabled=True),
-                                    create=lambda *args, **kwargs: created.append((args, kwargs))),
-    ))
-    handler = SimpleNamespace(_agent=lambda: "agent", _authorization_root=str(clone),
-                              _send=lambda status, body: responses.append((status, body)))
-    handle_agent_state_tasks(handler, creation)
-    assert responses[0][0] == 409
-    assert responses[0][1]["operation_not_started"] is True
-    assert not created
-    assert not (clone / ".local-ai-hub/local").exists()
-    assert "paid = True" not in str(record)
-    bad = {**record, "payload": {**record["payload"], "source_dependencies": []}}
-    with pytest.raises(RepoPlanValidationError):
-        inspect_handoff_dependencies(store, bad)
-
-
-def test_handoff_untracked_private_and_unsafe_dependency_is_not_hashed(tmp_path):
+def test_vee_handoff_rejects_before_private_source_export(tmp_path):
     import shutil
     import subprocess
-
     import pytest
 
-    from local_ai_hub.repo_task_handoff import attach_source_dependencies, build_task_handoff, inspect_handoff_dependencies
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+    from local_ai_hub.repo_task_handoff import build_task_handoff
 
     if shutil.which("git") is None:
         pytest.skip("Git unavailable")
@@ -306,15 +219,17 @@ def test_handoff_untracked_private_and_unsafe_dependency_is_not_hashed(tmp_path)
     (root / "untracked.py").write_bytes(b"data")
     (root / ".env").write_bytes(b"example")
     subprocess.run(["git", "-C", str(root), "add", ".env"], check=True, capture_output=True, timeout=15)
-    store = RepoKnowledgeStore(root)
-    task = {"task_id": "task-private", "repo_root": str(root), "status": "planned",
-            "contract": {"goal": "Review source"}, "checkpoint": {"affected_paths": ["untracked.py", ".env"]}}
-    record = attach_source_dependencies(store, build_task_handoff(store, task))
-    assert record["payload"]["source_dependencies"] == [
-        {"path": ".env", "content_digest": ""}, {"path": "untracked.py", "content_digest": ""},
-    ]
-    assert inspect_handoff_dependencies(store, record)["resume_allowed"] is False
+    task = {
+        "task_id": "task-private", "repo_root": str(root), "status": "planned",
+        "contract": _canonical_task_contract("Review source", "review untracked changes"),
+        "checkpoint": {"affected_paths": ["untracked.py", ".env"]},
+    }
 
+    with pytest.raises(RepoPlanValidationError, match="custom SLO profile"):
+        build_task_handoff(RepoKnowledgeStore(root), task)
+    assert (root / ".env").read_bytes() == b"example"
+    assert (root / "untracked.py").read_bytes() == b"data"
+    assert not (root / ".local-ai-hub/agent-os/handoffs").exists()
 
 def test_agent_state_inventory_reads_only_schema_and_rejects_unknown_fields(tmp_path):
     import sqlite3

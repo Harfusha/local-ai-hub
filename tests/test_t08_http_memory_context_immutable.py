@@ -1,16 +1,68 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import json
 from pathlib import Path
+import sys
 
 import pytest
 
 from local_ai_hub import http_server, project_config, trace_context
 from local_ai_hub.agent_identity import AgentScope
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus
+from local_ai_hub.agent_tasks import TaskCheckpoint
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.token_accounting import json_tokens
 from task_memory_support import repository_memory_id
+from test_work_orchestrator import init_repo
+
+
+def _contract(goal: str) -> dict:
+    return {
+        "goal": goal,
+        "acceptance_criteria": ["test"],
+        "slo_profile": {"verified_execution": {"version": 1, "units": {
+            "test": {"evidence_type": "test"},
+        }}},
+    }
+
+
+def _write_test_command(root: Path) -> None:
+    (root / "test_memory_receipt.py").write_text(
+        "def test_memory_receipt_fixture():\n    assert True\n", encoding="utf-8"
+    )
+    command = f'"{Path(sys.executable).as_posix()}" -m pytest -q test_memory_receipt.py'
+    (root / ".local-ai.toml").write_text(
+        f"[commands]\ntest = {json.dumps(command)}\n"
+        '[verification_rules]\ntest = ["test"]\n',
+        encoding="utf-8",
+    )
+
+
+def _record_memory_context_receipt(app: LocalAIApp, task_id: str) -> None:
+    root = Path(app.agent_tasks.get(task_id).checkpoint.state_data["_agent_task_scope"]["repo_root"])
+    result = app.commands.run_project_command(
+        "test", str(root), task_id=task_id, criterion="test", timeout=10, force=True
+    )
+    assert result.get("success") is True, result
+    receipt = result.get("verification_receipt")
+    assert isinstance(receipt, dict), result
+    task = app.agent_tasks.get(task_id)
+    assert task is not None
+    state_data = dict(task.checkpoint.state_data)
+    state_data["repository_revision"] = receipt["repository_revision"]
+    app.agent_tasks.checkpoint(
+        task_id,
+        TaskCheckpoint(
+            phase=task.checkpoint.phase,
+            next_action=task.checkpoint.next_action,
+            affected_paths=task.checkpoint.affected_paths,
+            evidence_ids=task.checkpoint.evidence_ids,
+            blockers=task.checkpoint.blockers,
+            state_data=state_data,
+        ),
+        actor=task.owner,
+    )
 
 
 def _public_task_client(tmp_path: Path, monkeypatch):
@@ -20,8 +72,8 @@ def _public_task_client(tmp_path: Path, monkeypatch):
         "\n[agent_state]\nenabled=true\n",
         encoding="utf-8",
     )
-    root = tmp_path / "repo"
-    root.mkdir()
+    root = init_repo(tmp_path)
+    _write_test_command(root)
     app = LocalAIApp(str(config))
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server.Handler, "_require_authorized", lambda _self: True)
@@ -69,8 +121,8 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
         "\n[agent_state]\nenabled=true\n",
         encoding="utf-8",
     )
-    root = tmp_path / "repo"
-    root.mkdir()
+    root = init_repo(tmp_path)
+    _write_test_command(root)
     app = LocalAIApp(str(config))
     try:
         record = MemoryRecord.create(
@@ -123,7 +175,7 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
                 "task_id": task_id,
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Use relevant verified memory"},
+                "contract": _contract("Use relevant verified memory"),
                 "context": {"repository_id": repository_memory_id(root, app.agent_state), "branch": "main", "task_id": task_id},
             },
             "http-create-memory-task",
@@ -208,6 +260,7 @@ def test_http_task_checkpoint_cannot_replace_server_memory_context(tmp_path: Pat
         )
         assert status == 200 and response["success"] is True, response
         assert response["task"]["checkpoint"]["state_data"]["memory_context"] == authoritative
+        _record_memory_context_receipt(app, task_id)
         status, completed = post({"action": "complete", "task_id": task_id}, "http-complete-with-memory-reason")
         assert status == 200 and completed["success"] is True, completed
     finally:
@@ -283,7 +336,7 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
                 "task_id": "public-memory-resume",
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Use first and later verified task facts"},
+                "contract": _contract("Use first and later verified task facts"),
                 "context": {"repository_id": repository_memory_id(root, app.agent_state), "task_id": "public-memory-resume"},
             },
             "public-memory-create",
@@ -358,6 +411,7 @@ def test_public_task_create_resume_and_checkpoint_audit_memory_per_attempt(
             "public-memory-not-used-audit",
         )
         assert status == 200 and unused["success"] is True, unused
+        _record_memory_context_receipt(app, "public-memory-resume")
         status, completed = post(
             {"action": "complete", "task_id": "public-memory-resume"},
             "public-memory-complete",
@@ -395,7 +449,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
                 "task_id": "public-transition-memory",
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Guard transition checkpoints"},
+                "contract": _contract("Guard transition checkpoints"),
                 "context": {"repository_id": repository_memory_id(root, app.agent_state), "task_id": "public-transition-memory"},
             },
             "public-transition-memory-create",
@@ -418,6 +472,7 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
             "public-transition-memory-audit",
         )
         assert status == 200 and audited["success"] is True, audited
+        _record_memory_context_receipt(app, "public-transition-memory")
 
         forged_context = dict(authoritative)
         forged_context["items"] = []
@@ -452,7 +507,6 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
         verifying_state = verifying["task"]["checkpoint"]["state_data"]
         assert verifying_state["memory_context"] == authoritative
         assert verifying_state["memory_audit"] == {"used_ids": [record.record_id]}
-
         status, rejected_audit = post(
             {
                 "action": "transition",
@@ -471,6 +525,23 @@ def test_public_transition_checkpoint_is_guarded_and_completion_uses_supplied_ch
         assert current["task"]["checkpoint"] == verifying["task"]["checkpoint"]
 
         reason = "The task did not rely on advisory memory."
+        status, rejected_revision = post(
+            {
+                "action": "transition",
+                "task_id": "public-transition-memory",
+                "status": "completed",
+                "checkpoint": {
+                    "phase": "verify",
+                    "state_data": {
+                        "repository_revision": "forged-revision",
+                        "memory_audit": {"used_ids": [], "not_used_reason": reason},
+                    },
+                },
+            },
+            "public-transition-memory-forged-revision",
+        )
+        assert status == 409
+        assert rejected_revision["stop_code"] == "completion_repository_revision_mismatch"
         status, completed = post(
             {
                 "action": "transition",
@@ -534,7 +605,7 @@ def test_public_task_memory_unavailable_is_bounded_and_redacted(
                 "task_id": "public-memory-unavailable",
                 "root": str(root),
                 "repo_root": str(root),
-                "contract": {"goal": "Continue when advisory memory lookup is unavailable"},
+                "contract": _contract("Continue when advisory memory lookup is unavailable"),
                 "context": {"repository_id": repository_memory_id(root, app.agent_state), "task_id": "public-memory-unavailable"},
             },
             "public-memory-unavailable-create",

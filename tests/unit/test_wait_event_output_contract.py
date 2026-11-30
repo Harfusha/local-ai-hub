@@ -4,7 +4,32 @@ import json
 import pytest
 
 from local_ai_hub import mcp_server
-from local_ai_hub.operation_contracts import operation_tool_output_schema, validate_operation_output
+from local_ai_hub.client import HubClient
+from local_ai_hub.operation_contracts import (
+    operation_tool_output_schema, validate_operation_arguments, validate_operation_output,
+)
+
+
+def test_wait_event_uses_only_canonical_filter_payload():
+    assert validate_operation_arguments(
+        "local_ai_coord", "wait_for_event", {"topic": "events", "filter": {"state": "ready"}},
+    ) is not None
+    assert validate_operation_arguments(
+        "local_ai_coord", "wait_for_event", {"topic": "events", "filter_payload": {"state": "ready"}},
+    ) is None
+
+
+def test_client_wait_event_rejects_legacy_filter_before_transport(monkeypatch):
+    client = object.__new__(HubClient)
+    calls = []
+    monkeypatch.setattr(client, "post", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    result = client.coord("wait_for_event", filter={"state": "ready"})
+
+    assert calls == []
+    assert result["success"] is False
+    assert result["status_code"] == 400
+    assert result["terminal"] is True
 
 
 @pytest.mark.parametrize("payload", [{"probe": "ok"}, [], False, 0, None, "text"])
@@ -93,12 +118,12 @@ def test_wait_event_loopback_mcp_delivery(tmp_path, monkeypatch):
         with ThreadPoolExecutor(max_workers=1) as pool:
             waiting = pool.submit(lambda: asyncio.run(mcp_server.mcp.call_tool("local_ai_coord", {
                 "action": "wait_for_event", "root": str(tmp_path), "topic": "integration",
-                "timeout": 5, "filter": {"token": None},
+                "timeout": 5, "filter_payload": {"token": None},
             })))
-            assert ready.wait(3), "waiter did not register"
-            first = client.coord(action="pubsub_publish", root=str(tmp_path), topic="integration", message={}, publisher="test")
+            assert ready.wait(3), waiting.result() if waiting.done() else "waiter did not register"
+            first = client.coord(action="pubsub_publish", root=str(tmp_path), topic="integration", message={}, sender="test")
             assert first["success"] is True
-            second = client.coord(action="pubsub_publish", root=str(tmp_path), topic="integration", message=payload, publisher="test")
+            second = client.coord(action="pubsub_publish", root=str(tmp_path), topic="integration", message=payload, sender="test")
             assert second["success"] is True
             contents, result = waiting.result(timeout=6)
         assert result["success"] is True, result

@@ -42,7 +42,14 @@ def _write_project(tmp_path: Path) -> tuple[LocalAIApp, Path, str]:
     app = LocalAIApp(str(config_path))
     task_id = "t06-project-validation"
     app.agent_tasks.create(
-        GoalContract(goal="validate project", acceptance_criteria=("test", "lint")),
+        GoalContract(
+            goal="validate project",
+            acceptance_criteria=("test", "lint"),
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "test": {"evidence_type": "test"},
+                "lint": {"evidence_type": "source_review"},
+            }}},
+        ),
         ScopeContext(task_id=task_id, repository_id=str(repo)),
         task_id=task_id,
         actor="agent",

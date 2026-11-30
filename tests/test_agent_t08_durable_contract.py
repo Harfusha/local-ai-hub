@@ -41,6 +41,16 @@ def test_event_insert_failure_does_not_advance_cursor_or_survive_restart(tmp_pat
             "WHEN NEW.kind = 'test.fault' BEGIN SELECT RAISE(ABORT, 'event fault'); END"
         )
 
+
+def _contract(goal: str) -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=("tests",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "tests": {"evidence_type": "test"},
+        }}},
+    )
+
     failed = store.append(AgentEvent.create("task:fault", "test.fault", {"x": 1}))
     assert failed.error == "event fault"
     assert store.event_page("task:fault")["last_seq"] == 0
@@ -178,7 +188,7 @@ def test_task_receipt_projection_rejects_connection_without_caller_transaction(t
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="receipt transaction", acceptance_criteria=("tests",)),
+        _contract("receipt transaction"),
         ScopeContext(task_id="task-receipt-transaction"),
         task_id="task-receipt-transaction",
     )
@@ -267,7 +277,7 @@ def test_task_transition_append_result_error_rolls_back_projection(tmp_path, mon
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="atomic transition"),
+        _contract("atomic transition"),
         ScopeContext(task_id="task-append-error"),
         task_id="task-append-error",
     )
@@ -291,7 +301,7 @@ def test_task_transition_cas_has_one_winner_and_one_conflict(tmp_path, monkeypat
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
-        GoalContract(goal="concurrent transition"),
+        _contract("concurrent transition"),
         ScopeContext(task_id="task-transition-cas"),
         task_id="task-transition-cas",
     )
@@ -346,7 +356,7 @@ def test_verification_append_result_error_rolls_back_receipt_projection(tmp_path
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     tasks.create(
-        GoalContract(goal="atomic receipt", acceptance_criteria=("tests",)),
+        _contract("atomic receipt"),
         ScopeContext(task_id="task-append-error"),
         task_id="task-append-error",
     )
@@ -377,7 +387,7 @@ def test_verification_receipt_task_projection_and_events_rollback_together(tmp_p
     tasks = TaskStore(state_store)
     verifications = VerificationStore(state_store, task_store=tasks)
     tasks.create(
-        GoalContract(goal="atomic receipt", acceptance_criteria=("tests",)),
+        _contract("atomic receipt"),
         ScopeContext(task_id="task-atomic-receipt"),
         task_id="task-atomic-receipt",
     )
@@ -451,7 +461,7 @@ def test_add_verification_receipt_wrapper_rolls_back_when_event_append_fails(tmp
     db_path = tmp_path / "agent_state.sqlite3"
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
-    task = tasks.create(GoalContract(goal="atomic receipt wrapper"), ScopeContext())
+    task = tasks.create(_contract("atomic receipt wrapper"), ScopeContext())
     stream_id = f"task:{task.task_id}"
     before = state_store.event_page(stream_id)["events"]
     subscriber = state_store.subscribe()
@@ -1024,7 +1034,7 @@ def test_missing_task_projection_with_durable_events_requires_recovery(tmp_path)
     state_store = AgentStateStore(db_path)
     tasks = TaskStore(state_store)
     tasks.create(
-        GoalContract(goal="preserve durable task", acceptance_criteria=("tests",)),
+        _contract("preserve durable task"),
         ScopeContext(task_id="task-projection-preserve"),
         task_id="task-projection-preserve",
     )

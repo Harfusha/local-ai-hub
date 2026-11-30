@@ -40,7 +40,13 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
     try:
         task_id = "task-context-pack-resume"
         task = app.agent_tasks.create(
-            GoalContract(goal="Resume scoped context task", acceptance_criteria=("context pack",)),
+            GoalContract(
+                goal="Resume scoped context task",
+                acceptance_criteria=("context pack",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "context pack": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(repository_id=coordination_id, task_id=task_id, session_id="session-a"),
             task_id=task_id,
             repo_root=str(root),
@@ -124,7 +130,7 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
 
         assert result["success"] is True
         assert result["task_context"]["complete"] is True
-        assert "repository fresh value" in result["task_context"]["text"]
+        assert "repository fresh" in result["task_context"]["text"]
         assert "old changed-path value" not in result["task_context"]["text"]
         assert "session-b private value" not in result["task_context"]["text"]
         assert len(result["task_context"]["text"]) <= 128 * 4

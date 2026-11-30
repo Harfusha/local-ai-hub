@@ -2496,9 +2496,11 @@ def test_v8_setup_migration_clears_active_vectors_without_backup(tmp_path: Path,
         "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL);"
         "CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
     )
+    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
     with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
         con.executescript(schema)
         con.execute("INSERT INTO chunks VALUES('[0.1,0.2]','old-space')")
+        con.execute("INSERT INTO rag_meta VALUES('index_fingerprint',?)", (setup.rag_index_fingerprint(config),))
         con.commit()
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
@@ -2506,12 +2508,16 @@ def test_v8_setup_migration_clears_active_vectors_without_backup(tmp_path: Path,
         "status": "current", "version": 9, "backups": [],
     })
 
-    result = setup.migrate_release_state(state)
+    result = setup.migrate_release_state(state, config=config)
 
     assert result["embedding_reset"] == "migrated"
     assert Path(result["embedding_reset_backup"]).is_dir()
     assert setup.run_state_migrations(state)["status"] == "current"
     assert verify_embedding_reset(state)
+    with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
+        assert con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone() == (
+            setup.rag_index_fingerprint(config),
+        )
 
 
 def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, monkeypatch):
@@ -2525,9 +2531,11 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
         "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL);"
         "CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
     )
+    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
     with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
         con.executescript(schema)
         con.execute("INSERT INTO chunks VALUES('[0.1,0.2]','old-space')")
+        con.execute("INSERT INTO rag_meta VALUES('index_fingerprint',?)", (setup.rag_index_fingerprint(config),))
         con.commit()
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "discard_stale_migration_artifacts", lambda _state: [])
@@ -2535,7 +2543,7 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
         "status": "current", "version": 9, "backups": [],
     })
 
-    result = setup.migrate_release_state(state)
+    result = setup.migrate_release_state(state, config=config)
 
     assert result["embedding_reset"] == "migrated"
     assert result["embedding_reset_backup"] is not None

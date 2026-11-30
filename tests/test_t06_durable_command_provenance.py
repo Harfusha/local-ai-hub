@@ -55,7 +55,13 @@ def _task_store(state_dir: Path, repo: Path, *, create: bool = False) -> TaskSto
         coordination_id = resolve_project_context(repo, state_dir).coordination_id
         assert isinstance(coordination_id, str) and coordination_id
         store.create(
-            GoalContract(goal="record actual command execution"),
+            GoalContract(
+                goal="record actual command execution",
+                acceptance_criteria=("pytest",),
+                slo_profile={"verified_execution": {"version": 1, "units": {
+                    "pytest": {"evidence_type": "test"},
+                }}},
+            ),
             ScopeContext(
                 task_id="task-1",
                 repository_id=coordination_id,

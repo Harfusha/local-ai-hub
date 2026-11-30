@@ -156,6 +156,15 @@ def _semantic_impact_manifest(
                 }
                 verify_freshness = getattr(code_index, "verify_impact_freshness", None)
                 if analysis["status"] == "candidate_scan" and callable(verify_freshness):
+                    expected_paths = set(changed_paths)
+                    for field in ("likely_dependents", "suggested_tests"):
+                        rows = result.get(field)
+                        if isinstance(rows, list):
+                            expected_paths.update(
+                                row["path"] for row in rows
+                                if isinstance(row, Mapping) and type(row.get("path")) is str
+                                and row["path"] in available
+                            )
                     try:
                         checked = verify_freshness(root, changed_paths, result)
                     except (OSError, RuntimeError, TypeError, ValueError):
@@ -169,6 +178,8 @@ def _semantic_impact_manifest(
                             and all(type(checked.get(key)) is int and checked[key] >= 0
                                     for key in expected - {"status"})
                             and checked["checked_paths"] == checked["verified_count"] + checked["stale_count"]
+                            and checked["verified_count"] + checked["stale_count"] + checked["unknown_count"]
+                            == len(expected_paths)
                             and (
                                 checked["status"] == "stale" and checked["stale_count"] > 0
                                 or checked["status"] == "unknown" and checked["unknown_count"] > 0
@@ -192,7 +203,8 @@ def _semantic_impact_manifest(
                     ("likely_dependent", "likely_dependents", "mentions"),
                     ("suggested_test", "suggested_tests", "score"),
                 ):
-                    if analysis["status"] != "candidate_scan":
+                    if (analysis["status"] != "candidate_scan"
+                            or analysis["freshness"].get("status") != "verified_current"):
                         break
                     items = result.get(field)
                     if not isinstance(items, list):

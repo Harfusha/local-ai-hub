@@ -28,7 +28,12 @@ def store(tmp_path: Path) -> TaskStore:
 
 def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: str = "agent") -> TaskState:
     task = store.create(
-        GoalContract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+        GoalContract(
+            goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK,
+            slo_profile={"verified_execution": {"version": 1, "units": {
+                "receipt": {"evidence_type": "test"},
+            }}},
+        ),
         ScopeContext(repository_id="logical-repository", task_id=task_id),
         task_id=task_id, repo_root=str(root) if root is not None else "", actor=actor,
     )

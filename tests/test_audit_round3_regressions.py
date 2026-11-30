@@ -45,7 +45,13 @@ def test_t3_02_session_briefing_handles_taskstate_objects(tmp_path: Path):
     state_store._ensure_schema()
     task_store = TaskStore(state_store=state_store)
 
-    contract = GoalContract(goal="Audit Round 3 test task", acceptance_criteria=("tested",))
+    contract = GoalContract(
+        goal="Audit Round 3 test task",
+        acceptance_criteria=("tested",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "tested": {"evidence_type": "test"},
+        }}},
+    )
     context = ScopeContext(task_id="t3_task")
     task = task_store.create(contract=contract, context=context)
     repo_a = tmp_path / "repo-a"
@@ -58,7 +64,7 @@ def test_t3_02_session_briefing_handles_taskstate_objects(tmp_path: Path):
     foreign_task = replace(
         task,
         task_id="foreign_task",
-        contract=GoalContract(goal="Foreign repository task", acceptance_criteria=("tested",)),
+        contract=contract,
         checkpoint=TaskCheckpoint(state_data={
             "_agent_task_scope": {"version": 2, "repo_root": str(repo_b)},
         }),

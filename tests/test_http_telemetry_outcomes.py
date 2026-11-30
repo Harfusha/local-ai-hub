@@ -27,14 +27,21 @@ def test_service_failure_remains_a_runtime_failure():
     assert outcome == (False, "http_error", True)
 
 
-def test_legacy_v1_not_found_is_compatibility_noise():
+def test_retired_v1_route_404_is_an_http_failure():
     outcome = _telemetry_http_outcome(
         404,
         {"success": False, "error": "not found"},
         "/" + "v1/live/status",
     )
 
-    assert outcome == (True, "compatibility_404", False)
+    assert outcome == (False, "http_error", True)
+
+
+def test_retired_compatibility_outcome_uses_generic_http_cohort():
+    from local_ai_hub.telemetry_aggregates import TelemetryAggregateMixin
+
+    assert TelemetryAggregateMixin._event_cohort("http", "compatibility_404") == "agent_http"
+    assert "compatibility" not in TelemetryAggregateMixin._cohort_summary([])
 
 
 def test_task_failure_with_http_200_is_an_application_error():

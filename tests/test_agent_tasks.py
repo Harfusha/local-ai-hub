@@ -27,6 +27,7 @@ from local_ai_hub.agent_tasks import (
     TaskStore,
 )
 from local_ai_hub.agent_verification import CompletionResult, VerificationReceipt, VerificationStore
+from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.task_memory_wire import task_memory_projection
 from local_ai_hub.sqlite_support import connect_sqlite
 from local_ai_hub import trace_context
@@ -51,6 +52,32 @@ def test_task_state_deserialization_rejects_noncanonical_checkpoint_shape() -> N
 
     with pytest.raises(ValueError, match="checkpoint fields are not canonical"):
         TaskState.from_dict(payload)
+
+
+def test_task_projection_rejects_partial_contract_fields(tmp_path: Path) -> None:
+    store = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
+    task = store.create(
+        GoalContract(
+            goal="canonical task",
+            acceptance_criteria=("criterion",),
+            slo_profile={"verified_execution": {
+                "version": 1, "units": {"criterion": {"evidence_type": "test"}},
+            }},
+        ),
+        ScopeContext(task_id="task-canonical-contract"),
+        task_id="task-canonical-contract",
+    )
+    contract = task.contract.to_dict()
+    del contract["description"]
+    with closing(connect_sqlite(store.state_store.db_path)) as con:
+        con.execute(
+            "UPDATE agent_tasks_projection SET contract = ? WHERE task_id = ?",
+            (json.dumps(contract), task.task_id),
+        )
+        con.commit()
+
+    with pytest.raises(ValueError, match="task contract fields are not canonical"):
+        store.get(task.task_id)
 
 
 def test_new_tasks_require_a_complete_verified_execution_contract(tmp_path: Path) -> None:
@@ -539,15 +566,17 @@ def test_budget_watchdog_preflights_failed_state_with_preserved_checkpoint(store
 def make_trusted_repository(parent: Path) -> tuple[Path, str]:
     root = parent / "repo"
     root.mkdir()
+    (root / "test_smoke.py").write_text(
+        "def test_smoke():\n    assert 1 + 1 == 2\n", encoding="utf-8"
+    )
     (root / ".local-ai.toml").write_text(
-        '[commands.test]\nargv = ["python", "-B", "-c", "print(1)"]\n'
-        '[verification_rules]\ntests = ["test"]\n',
+        f"[commands.test]\nargv = {json.dumps([sys.executable, '-B', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test_smoke.py'])}\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "T08 test"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "t08-test@example.invalid"], cwd=root, check=True)
-    subprocess.run(["git", "add", ".local-ai.toml"], cwd=root, check=True)
+    subprocess.run(["git", "add", ".local-ai.toml", "test_smoke.py"], cwd=root, check=True)
     subprocess.run(["git", "commit", "--quiet", "-m", "test project config"], cwd=root, check=True)
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
@@ -558,41 +587,32 @@ def make_trusted_repository(parent: Path) -> tuple[Path, str]:
 def record_test_receipt(
     store: TaskStore,
     task: TaskState,
-    *,
-    repository_revision: str = "rev-1",
-    mutation_generation: int = 0,
-    artifact_store: ArtifactStore | None = None,
-) -> ArtifactStore:
-    artifacts = artifact_store or ArtifactStore(store.state_store.db_path.parent / "artifacts")
-    command_id = f"cmd-{task.task_id}"
-    proof = {
-        "kind": "work_command_verification",
-        "passed": True,
-        "task_id": task.task_id,
-        "owner": task.owner,
-        "criterion": "tests",
-        "command_id": command_id,
-        "exit_code": 0,
-        "repository_revision": repository_revision,
-        "mutation_generation": mutation_generation,
-        "result": {"success": True, "exit_code": 0},
-    }
-    evidence_id = artifacts.put_json(proof, kind="command_verification")
-    VerificationStore(
-        store.state_store, task_store=store, artifact_store=artifacts
-    ).record(
-        VerificationReceipt.create(
-            task.task_id,
-            "tests",
-            evidence_id=evidence_id,
-            command_id=command_id,
-            owner=task.owner,
-            repository_revision=repository_revision,
-            mutation_generation=mutation_generation,
-            evidence_type="test",
-        )
+) -> tuple[ArtifactStore, CommandBroker]:
+    artifacts = ArtifactStore(store.state_store.db_path.parent / "artifacts")
+    verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
+    broker = CommandBroker(
+        {"server": {"state_dir": str(store.state_store.db_path.parent / "command-broker")}, "commands": {"enabled": True}},
+        artifacts=artifacts,
     )
-    return artifacts
+    broker.set_task_store(store)
+    broker.set_verification_store(verifier)
+    verifier.set_command_execution_record_lookup(broker.get_command_execution_record)
+    root = task.context.repository_id
+    from local_ai_hub.project_config import resolve_project_context
+
+    project = resolve_project_context(root, str(store.state_store.db_path.parent / "command-broker"))
+    command = subprocess.list2cmdline(list(project.settings.commands["test"].argv))
+    result = broker.run(
+        command, root, task_id=task.task_id, criterion="tests: test_smoke.py", timeout=30,
+        force=True, bypass_cache=True,
+    )
+    assert result.get("success") is True, result
+    receipt = result.get("verification_receipt")
+    assert isinstance(receipt, dict) and receipt.get("command_id"), {
+        key: result.get(key)
+        for key in ("error", "exit_code", "success", "verification_error", "verification_receipt", "stderr", "stdout")
+    }
+    return artifacts, broker
 
 
 def prepare_project_rule_completion(
@@ -606,7 +626,15 @@ def prepare_project_rule_completion(
     repo_root, revision = make_trusted_repository(tmp_path)
     contract = replace(
         contract_with_criteria("tests"),
-        slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+        acceptance_criteria=("tests: test_smoke.py",),
+        slo_profile={"verified_execution": {
+            "version": 1,
+            "units": {"tests: test_smoke.py": {"evidence_type": "test"}},
+            "inventory": {
+                "resources": ["test_smoke.py"],
+                "checks": [{"name": "tests", "dimension": "test", "evidence_type": "test"}],
+            },
+        }},
     )
     task = store.create(
         contract,
@@ -626,18 +654,18 @@ def prepare_project_rule_completion(
         idempotency_key="project-root",
     )
     if with_receipt:
-        record_test_receipt(
-            store,
-            task,
-            repository_revision=revision if with_revision else "rev-1",
-        )
+        record_test_receipt(store, task)
+    from local_ai_hub.project_config import resolve_project_context
+
+    actual_config = resolve_project_context(str(repo_root), str(store.state_store.db_path.parent))
     project_config = ModuleType("local_ai_hub.project_config")
     project_config.ProjectSettings = SimpleNamespace
     project_config.resolve_project_context = lambda root, state_dir: SimpleNamespace(
-        config_digest="",
+        config_digest=actual_config.config_digest,
         settings=SimpleNamespace(
-            verification_rules={"tests": ("test",)}, commands={"test": "pytest"}
-        )
+            verification_rules={"tests: test_smoke.py": ("test",)},
+            commands=actual_config.settings.commands,
+        ),
     )
     monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
     return task
@@ -980,12 +1008,23 @@ def test_completed_succeeds_when_verified(
     assert completed.status == TaskStatus.COMPLETED
 
 
-def test_repeated_complete_revalidates_completed_task_with_trusted_project_evaluator(
+def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
     store: TaskStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     repo_root, revision = make_trusted_repository(tmp_path)
     task = store.create(
-        contract_with_criteria("tests"),
+        replace(
+            contract_with_criteria("tests"),
+            acceptance_criteria=("tests: test_smoke.py",),
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"tests: test_smoke.py": {"evidence_type": "test"}},
+                "inventory": {
+                    "resources": ["test_smoke.py"],
+                    "checks": [{"name": "tests", "dimension": "test", "evidence_type": "test"}],
+                },
+            }},
+        ),
         ScopeContext(repository_id=str(repo_root), branch="main", task_id="revalidate-complete"),
         repo_root=str(repo_root),
         repository_revision=revision,
@@ -998,60 +1037,29 @@ def test_repeated_complete_revalidates_completed_task_with_trusted_project_evalu
         actor="agent",
         idempotency_key="verify-revision",
     )
-    receipt = VerificationReceipt.create(
-        task.task_id, "tests", evidence_id="ev-tests", evidence_type="source_review"
-    )
-    VerificationStore(store.state_store, task_store=store).record(receipt)
+    artifacts, broker = record_test_receipt(store, task)
+    from local_ai_hub.project_config import resolve_project_context
+
+    actual_config = resolve_project_context(str(repo_root), str(store.state_store.db_path.parent))
     project_config = ModuleType("local_ai_hub.project_config")
     project_config.ProjectSettings = SimpleNamespace
     project_config.resolve_project_context = lambda root, state_dir: SimpleNamespace(
-        config_digest="trusted-project-config",
-        settings=SimpleNamespace(verification_rules={"tests": ("test",)}, commands={"test": "pytest"})
+        config_digest=actual_config.config_digest,
+        settings=SimpleNamespace(
+            verification_rules={"tests: test_smoke.py": ("test",)},
+            commands=actual_config.settings.commands,
+        ),
     )
     monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
 
-    class ChangingVerifier(VerificationStore):
-        def __init__(self):
-            super().__init__(store.state_store, task_store=store)
-            self.calls = 0
-
-        def completion(
-            self,
-            task_id,
-            *,
-            current_revision,
-            current_mutation_generation,
-            verification_rules,
-            configured_criteria,
-            configured_commands,
-            project_config_digest,
-            configured_environment_sha256,
-            project_root,
-        ):
-            self.calls += 1
-            assert task_id == task.task_id
-            assert current_revision
-            assert verification_rules == {"tests": ("test",)}
-            assert configured_criteria == ("test",)
-            assert configured_commands == {"test": "pytest"}
-            assert project_root == repo_root
-            if self.calls == 1:
-                return CompletionResult(task_id, True, ("tests",), (), (), (receipt,))
-            return CompletionResult(task_id, False, (), ("tests",), (), ())
-
-    verifier = ChangingVerifier()
+    verifier = VerificationStore(store.state_store, task_store=store, artifact_store=artifacts)
+    verifier.set_command_execution_record_lookup(broker.get_command_execution_record)
     store.set_verification_store(verifier)
-    completed = store.complete(task.task_id, actor="release-agent", idempotency_key="complete")
-    assert completed.status is TaskStatus.COMPLETED
-    events_before_retry = store.state_store.events(f"task:{task.task_id}")
-
-    with pytest.raises(CompletionGateError, match="tests"):
+    with pytest.raises(CompletionGateError, match="criterion 'test' receipt"):
         store.complete(task.task_id, actor="release-agent", idempotency_key="complete")
 
     current = store.get(task.task_id)
-    assert current is not None and current.status is TaskStatus.COMPLETED
-    assert verifier.calls == 2
-    assert store.state_store.events(f"task:{task.task_id}") == events_before_retry
+    assert current is not None and current.status is TaskStatus.VERIFYING
 
 
 def test_historical_transition_idempotency_reuse_by_different_actor_is_rejected(store: TaskStore):
@@ -1244,7 +1252,15 @@ def test_nonapplicable_project_rule_does_not_bypass_missing_repository_revision(
     task = store.create(
         replace(
             contract_with_criteria("tests"),
-            slo_profile={"verified_execution": {"version": 1, "units": {"tests": {"evidence_type": "test"}}}},
+            acceptance_criteria=("tests: test_smoke.py",),
+            slo_profile={"verified_execution": {
+                "version": 1,
+                "units": {"tests: test_smoke.py": {"evidence_type": "test"}},
+                "inventory": {
+                    "resources": ["test_smoke.py"],
+                    "checks": [{"name": "tests", "dimension": "test", "evidence_type": "test"}],
+                },
+            }},
         ),
         context,
         repo_root=str(repo_root),
@@ -1257,25 +1273,21 @@ def test_nonapplicable_project_rule_does_not_bypass_missing_repository_revision(
         actor="agent",
         idempotency_key="project-rules-without-revision",
     )
-    artifacts = record_test_receipt(
-        store, task, repository_revision="rev-1", mutation_generation=4
-    )
-    verifications = VerificationStore(
-        store.state_store, task_store=store, artifact_store=artifacts
-    )
-
     project_config = ModuleType("local_ai_hub.project_config")
     project_config.ProjectSettings = SimpleNamespace
+    from local_ai_hub.project_config import resolve_project_context
+
+    actual_config = resolve_project_context(str(repo_root), str(store.state_store.db_path.parent))
     project_config.resolve_project_context = lambda root, state_dir: SimpleNamespace(
-        config_digest="",
+        config_digest=actual_config.config_digest,
         settings=SimpleNamespace(
             verification_rules={"lint": ("lint",)}, commands={"lint": "ruff"}
         )
     )
     monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
 
-    store.set_verification_store(verifications)
-    with pytest.raises(CompletionGateError, match="criterion 'tests' receipt"):
+    store.set_verification_store(VerificationStore(store.state_store, task_store=store))
+    with pytest.raises(CompletionGateError, match="criterion 'tests: test_smoke.py' has no verified receipt"):
         store.transition(
             task.task_id, TaskStatus.COMPLETED, reason="verified", actor="agent", idempotency_key="c"
         )
@@ -1473,13 +1485,10 @@ def test_completed_uses_receipts_when_no_project_root_is_available(store: TaskSt
     )
     store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="a")
     store.transition(task.task_id, TaskStatus.VERIFYING, reason="ready", actor="agent", idempotency_key="v")
-    record_test_receipt(store, task)
-
-    completed = store.transition(
-        task.task_id, TaskStatus.COMPLETED, reason="verified", actor="agent", idempotency_key="c"
-    )
-
-    assert completed.status is TaskStatus.COMPLETED
+    with pytest.raises(CompletionGateError, match="tests"):
+        store.transition(
+            task.task_id, TaskStatus.COMPLETED, reason="verified", actor="agent", idempotency_key="c"
+        )
 
 
 def test_completed_uses_task_context_repo_root_without_worktree_checkpoint(
@@ -2025,7 +2034,7 @@ def test_task_keyword_index_does_not_recover_goal_from_legacy_title(store: TaskS
     finally:
         con.close()
 
-    with pytest.raises(ValueError, match="requires goal"):
+    with pytest.raises(ValueError, match="task contract fields are not canonical"):
         store.list_tasks(query="quasar")
 
 

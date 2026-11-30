@@ -554,5 +554,5 @@ def test_retired_rag_tenant_scope_is_rejected():
     from local_ai_hub.config import ConfigError, validate_config
 
     with pytest.raises(ConfigError, match="rag.scope was removed"):
-        validate_config({"rag": {"scope": "tenant"}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "rag": {"scope": "tenant"}})
 

@@ -181,6 +181,9 @@ independently. No threshold claimed.
 
 ## Latest implementation evidence
 
+- Current candidate focused VEE desktop checks: 22 Rust execution projection
+  tests and 102 desktop-control bridge tests passed. Live UI, configured Hub,
+  and platform runtime acceptance remain open.
 - On 2026-11-28 the active worktree is at `f89bdb4c` on `feat/verified-execution-engine`; fetched `master` is `8fa0dbf3` and is an ancestor (`231 0` from `git rev-list --left-right --count HEAD...FETCH_HEAD`). The branch is 34 commits ahead of its fetched feature remote and has extensive uncommitted changes. Do not merge or publish this dirty candidate.
 - This continuation added plan-bound steering to the native Work Center through the canonical `plan_reconcile_steering` route. Targeted evidence: desktop bridge tests 79 passed; the new Rust request test 1 passed; plan reconciliation persistence/replay/stale-revision tests 3 passed; desktop cutover guard passed; `git diff --check` passed with existing line-ending warnings.
 - Fresh targeted verification on the current dirty candidate (2026-11-29): `cargo test execution::` from `desktop/` passed 16 Rust execution UI tests; `python -m pytest tests/test_desktop_control.py -q` passed 79 bridge tests. These do not close live UI, authorization/session-binding, cross-platform, or current-head CI gates.

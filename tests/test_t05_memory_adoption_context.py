@@ -14,6 +14,16 @@ from local_ai_hub.token_accounting import json_tokens
 from task_memory_support import repository_memory_id
 
 
+def _memory_contract(goal: str) -> GoalContract:
+    return GoalContract(
+        goal=goal,
+        acceptance_criteria=("memory context",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "memory context": {"evidence_type": "test"},
+        }}},
+    )
+
+
 def test_task_memory_snapshot_preserves_freshness_provenance_and_evidence(tmp_path: Path):
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
@@ -40,7 +50,7 @@ def test_task_memory_snapshot_preserves_freshness_provenance_and_evidence(tmp_pa
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
-            GoalContract(goal="use scoped memory"),
+            _memory_contract("use scoped memory"),
             ScopeContext(repository_id=repository_memory_id(root, state), task_id="memory-task"),
             task_id="memory-task",
             repo_root=str(root),
@@ -77,7 +87,7 @@ def test_task_memory_fallback_is_bounded_and_does_not_echo_error_or_secret(tmp_p
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
-            GoalContract(goal="continue without unavailable memory"),
+            _memory_contract("continue without unavailable memory"),
             ScopeContext(repository_id=repository_memory_id(root, state), task_id="fallback-task"),
             task_id="fallback-task",
             repo_root=str(root),
@@ -118,7 +128,7 @@ def test_task_resume_recompiles_context_after_memory_becomes_stale(tmp_path: Pat
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task = tasks.create(
-            GoalContract(goal="recheck memory on resume"),
+            _memory_contract("recheck memory on resume"),
             ScopeContext(repository_id=repository_memory_id(root, state), task_id="stale-task"),
             task_id="stale-task",
             repo_root=str(root),
@@ -193,13 +203,13 @@ def test_task_creation_shares_repository_memory_across_worktrees_and_isolates_id
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
         task_a = tasks.create(
-            GoalContract(goal="inspect worktree a"),
+            _memory_contract("inspect worktree a"),
             ScopeContext(repository_id=repository_memory_id(root, state), clone_id="clone-a", worktree_id="worktree-a", task_id="task-a"),
             task_id="task-a",
             repo_root=str(root),
         )
         task_b = tasks.create(
-            GoalContract(goal="inspect worktree b"),
+            _memory_contract("inspect worktree b"),
             ScopeContext(repository_id=repository_memory_id(root, state), clone_id="clone-b", worktree_id="worktree-b", task_id="task-b"),
             task_id="task-b",
             repo_root=str(root),

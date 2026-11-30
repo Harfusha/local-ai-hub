@@ -150,8 +150,15 @@ def test_brief_status_preserves_authoritative_online_state_on_wire(
     }
     wire_tokens = json_tokens(wire)
     assert wire_tokens <= requested
-    assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(actual)
-    assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(structured)
+    for payload in (actual, structured):
+        if payload is None:
+            continue
+        assert not {"token_efficiency", "request_id", "reused"}.intersection(payload)
+        budget = payload.get("response_budget")
+        assert isinstance(budget, dict)
+        assert budget.get("requested_tokens") == requested
+        assert type(budget.get("returned_tokens")) is int
+        assert budget["returned_tokens"] <= requested
 
 
 def test_brief_status_rejects_unrepresentable_budget_without_false_success(
@@ -186,7 +193,12 @@ def test_brief_status_rejects_unrepresentable_budget_without_false_success(
     actual = json.loads(contents[0].text)
     assert actual["success"] is False
     assert isinstance(actual.get("error"), str) and actual["error"]
-    assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(actual)
+    assert not {"token_efficiency", "request_id", "reused"}.intersection(actual)
+    budget = actual.get("response_budget")
+    assert isinstance(budget, dict)
+    assert budget.get("requested_tokens") == requested
+    assert type(budget.get("returned_tokens")) is int
+    assert budget["returned_tokens"] <= requested
 
     wire = {"content": [{"type": "text", "text": contents[0].text}]}
     if structured is not None:
@@ -196,4 +208,9 @@ def test_brief_status_rejects_unrepresentable_budget_without_false_success(
     assert wire_tokens <= requested
     if structured is not None:
         assert structured["success"] is False
-        assert not {"response_budget", "token_efficiency", "request_id", "reused"}.intersection(structured)
+        assert not {"token_efficiency", "request_id", "reused"}.intersection(structured)
+        structured_budget = structured.get("response_budget")
+        assert isinstance(structured_budget, dict)
+        assert structured_budget.get("requested_tokens") == requested
+        assert type(structured_budget.get("returned_tokens")) is int
+        assert structured_budget["returned_tokens"] <= requested

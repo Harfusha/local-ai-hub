@@ -307,9 +307,56 @@ def handle_agent_state_tasks(self: Any, payload: dict[str, Any]) -> None:
         if checkpoint_data is not None and not isinstance(checkpoint_data, dict):
             self._send(400, {"success": False, "error": "checkpoint must be an object", "terminal": True, "retryable": False}); return
         checkpoint = services_module.TaskCheckpoint.from_dict(checkpoint_data) if checkpoint_data is not None else None
+        task_id = str(payload.get("task_id", ""))
+        current_task = services_module.APP.agent_tasks.get(task_id)
+        contract_profile = getattr(getattr(current_task, "contract", None), "slo_profile", {})
+        if (
+            target_status is services_module.TaskStatus.COMPLETED
+            and isinstance(contract_profile, dict)
+            and "verified_execution" in contract_profile
+        ):
+            try:
+                from .verification_rules import _task_execution_root
+
+                trusted_root = _task_execution_root(services_module.APP.agent_tasks, current_task)
+                revision, revision_stop = services_module._completion_revision_or_stop(
+                    trusted_root,
+                    getattr(services_module.APP, "repo_tools", None),
+                    getattr(services_module.APP, "repo_state", None),
+                )
+                if revision_stop:
+                    self._send(409, revision_stop); return
+                checkpoint = checkpoint or current_task.checkpoint
+                state_data = dict(checkpoint.state_data)
+                requested_revision = state_data.get("repository_revision", "")
+                if requested_revision not in ("", revision):
+                    self._send(409, {
+                        "success": False,
+                        "error": "requested repository revision does not match the current repository revision",
+                        "stop_code": "completion_repository_revision_mismatch",
+                        "terminal": True,
+                        "retryable": False,
+                    }); return
+                state_data["repository_revision"] = revision
+                checkpoint = services_module.TaskCheckpoint(
+                    phase=checkpoint.phase,
+                    next_action=checkpoint.next_action,
+                    affected_paths=checkpoint.affected_paths,
+                    evidence_ids=checkpoint.evidence_ids,
+                    blockers=checkpoint.blockers,
+                    state_data=state_data,
+                )
+            except (KeyError, ValueError, TypeError):
+                self._send(409, {
+                    "success": False,
+                    "error": "trusted task repository revision could not be resolved",
+                    "stop_code": "completion_repository_revision_unavailable",
+                    "terminal": True,
+                    "retryable": False,
+                }); return
         try:
             task = services_module.APP.agent_tasks.transition(
-                str(payload.get("task_id", "")),
+                task_id,
                 target_status,
                 reason=str(payload.get("reason", "")),
                 actor=actor,

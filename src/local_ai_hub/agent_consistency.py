@@ -46,6 +46,11 @@ _METRIC_KEYS = (
 )
 _IDENTIFIER = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 _PUBLIC_SYMBOL = re.compile(r"^\+\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|const|let|type|interface)\s+([A-Za-z_]\w*)")
+_DIFF_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_GOAL_DRIFT_SOURCE_SUFFIXES = frozenset({
+    ".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js",
+    ".jsx", ".kt", ".mjs", ".php", ".py", ".pyi", ".rb", ".rs", ".ts", ".tsx",
+})
 _HTTP_ENDPOINT = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+([/A-Za-z0-9_{}:$.-]+)")
 _HTTP_METHOD_NAMES = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _OPENAPI_OPERATION_ID = re.compile(
@@ -775,13 +780,14 @@ class AdaptiveContextPack:
 class AgentConsistencyGuard:
     """Compose bounded repository evidence into soft consistency findings."""
 
-    def __init__(self, repository_tools: RepositoryTools | Mapping[str, Any] | None = None, *, task_store: Any = None, memory_store: Any = None, verification_store: Any = None, max_candidates: int = 24) -> None:
+    def __init__(self, repository_tools: RepositoryTools | Mapping[str, Any] | None = None, *, task_store: Any = None, memory_store: Any = None, verification_store: Any = None, code_index: Any = None, max_candidates: int = 24) -> None:
         if isinstance(repository_tools, Mapping):
             repository_tools = RepositoryTools(dict(repository_tools))
         self.repository_tools = repository_tools or RepositoryTools({})
         self.task_store = task_store
         self.memory_store = memory_store
         self.verification_store = verification_store
+        self.code_index = code_index
         self.max_candidates = max(1, min(_safe_int(max_candidates, 24), 64))
         self._metrics_lock = threading.RLock()
         self._metrics = {key: 0 for key in _METRIC_KEYS}
@@ -1153,6 +1159,8 @@ class AgentConsistencyGuard:
                 return contract
             if not isinstance(contract, Mapping):
                 raise ValueError("bound task contract is unavailable")
+            if set(contract) != set(GoalContract.__dataclass_fields__):
+                raise ValueError("bound task contract is not canonical")
             try:
                 return GoalContract.from_dict(contract)
             except ValueError as exc:
@@ -1580,6 +1588,106 @@ class AgentConsistencyGuard:
                 self._persist_claim_decision(request, text, ids, "verified")
         return tuple(warnings)
 
+    def _unmapped_goal_drift_paths(
+        self, root: str, paths: list[str], raw_diff: Any, execution: Mapping[str, Any],
+    ) -> tuple[str, ...]:
+        code_paths = [path for path in paths if Path(path).suffix.lower() in _GOAL_DRIFT_SOURCE_SUFFIXES]
+        if not code_paths:
+            return ()
+        if (not isinstance(raw_diff, str) or len(raw_diff) > 12_000
+                or self.code_index is None):
+            return tuple(code_paths)
+        changes: dict[str, dict[str, Any]] = {}
+        current_path = ""
+        in_hunk = False
+        new_line = 0
+        for line in raw_diff.splitlines():
+            if line.startswith("diff --git "):
+                current_path, in_hunk = "", False
+            elif line.startswith("--- a/") and not in_hunk:
+                current_path = line[6:]
+            elif line.startswith("+++ b/") and not in_hunk:
+                current_path = line[6:]
+            elif line.startswith("+++ ") and not in_hunk:
+                current_path = ""
+            elif match := _DIFF_HUNK.match(line):
+                in_hunk = True
+                new_line = int(match.group(1))
+                if current_path:
+                    changes.setdefault(current_path, {"added": set(), "removed": False})
+            elif in_hunk and current_path:
+                bucket = changes.setdefault(current_path, {"added": set(), "removed": False})
+                if line.startswith("+"):
+                    bucket["added"].add(new_line)
+                    new_line += 1
+                elif line.startswith("-"):
+                    bucket["removed"] = True
+                elif line.startswith(" "):
+                    new_line += 1
+                elif not line.startswith("\\"):
+                    in_hunk = False
+        if any(path not in changes or not changes[path]["added"] for path in code_paths):
+            return tuple(code_paths)
+        try:
+            impact = self.code_index.impact(root, code_paths, max_symbols=512, max_dependents=1)
+            coverage = impact.get("coverage") if isinstance(impact, Mapping) else None
+            truncation = impact.get("truncation") if isinstance(impact, Mapping) else None
+            symbols = impact.get("changed_symbols") if isinstance(impact, Mapping) else None
+            canonical = canonical_root(root)
+            current_only = {
+                **impact, "likely_dependents": [], "suggested_tests": [],
+            } if isinstance(impact, Mapping) else None
+            freshness = self.code_index.verify_impact_freshness(root, code_paths, current_only)
+            if (not isinstance(impact, Mapping) or impact.get("success") is not True
+                    or impact.get("root") != canonical
+                    or not isinstance(coverage, Mapping) or coverage.get("complete") is not True
+                    or coverage.get("changed_files_count") != len(code_paths)
+                    or coverage.get("indexed_changed_files") != len(code_paths)
+                    or not isinstance(truncation, Mapping) or truncation.get("changed_symbols") is not False
+                    or not isinstance(symbols, list)
+                    or not isinstance(freshness, Mapping)
+                    or freshness.get("status") != "verified_current"
+                    or freshness.get("checked_paths") != len(code_paths)
+                    or freshness.get("verified_count") != len(code_paths)
+                    or freshness.get("stale_count") != 0 or freshness.get("unknown_count") != 0):
+                return tuple(code_paths)
+        except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+            return tuple(code_paths)
+        units = execution.get("units")
+        if not isinstance(units, Mapping):
+            return tuple(code_paths)
+        targets = {
+            (item["path"], item["name_path"])
+            for metadata in units.values()
+            if isinstance(metadata, Mapping)
+            for item in metadata.get("symbols", ())
+            if isinstance(item, Mapping)
+        }
+        unmapped: set[str] = set()
+        for path in code_paths:
+            bucket = changes[path]
+            if bucket["removed"]:
+                unmapped.add(path)
+                continue
+            indexed = []
+            for item in symbols:
+                if (not isinstance(item, Mapping) or type(item.get("path")) is not str
+                        or type(item.get("name_path")) is not str
+                        or type(item.get("line")) is not int
+                        or type(item.get("end_line")) is not int
+                        or item["end_line"] < item["line"]):
+                    return tuple(code_paths)
+                if item["path"] == path:
+                    indexed.append(item)
+            for line_number in bucket["added"]:
+                matches = [item for item in indexed if item["line"] <= line_number <= item["end_line"]]
+                symbol = min(matches, key=lambda item: item["end_line"] - item["line"]) if matches else None
+                name_path = symbol["name_path"] if symbol is not None else "<module>"
+                if (path, name_path) not in targets:
+                    unmapped.add(path)
+                    break
+        return tuple(path for path in code_paths if path in unmapped)
+
     def _persist_claim_decision(self, request: ConsistencyRequest | None, claim: str, evidence_ids: tuple[str, ...], status: str) -> None:
         """Use existing stores when supplied; never create a parallel persistence layer."""
         if request is None or (self.memory_store is None and self.verification_store is None):
@@ -1782,6 +1890,19 @@ class AgentConsistencyGuard:
             outside = tuple(path for path in paths if path not in approved_paths)
             if outside:
                 warnings.append(GuardWarning("warning", "scope_drift", "changed paths exceed the approved scope", diff_evidence_ids or drift_trace_ids, outside, "explain the scope expansion or narrow the change", True))
+        if isinstance(inventory, Mapping) and inventory.get("scope") == "changes":
+            drift_paths = self._unmapped_goal_drift_paths(
+                request.root, paths, raw_diff,
+                execution if isinstance(execution, Mapping) else {},
+            )
+            if drift_paths:
+                warnings.append(GuardWarning(
+                    "warning", "goal_drift_unverified",
+                    "changed source lines do not have fresh CodeIndex symbol-to-criterion mappings",
+                    diff_evidence_ids or drift_trace_ids, drift_paths,
+                    "map each changed symbol to an exact acceptance criterion or obtain operator approval",
+                    True,
+                ))
         evidence = bounded_evidence
         if evidence:
             try:

@@ -59,10 +59,16 @@ def test_release_uses_only_current_local_ai_hub_contracts():
         if path == ROOT / "tools" / "generate_audit_acceptance.py":
             # Python's interpreter selector is unrelated to Hub schema versions.
             text = text.replace("--python-" + "version ", "PYTHON_VERSION_ARGUMENT ")
+        if path == ROOT / "tools" / "benchmark_semantic_consistency.py":
+            # Seeded historical routes are benchmark inputs, not Hub runtime aliases.
+            text = re.sub(r"/v[1-3]/", "/benchmark-route/", text)
         if path in {ROOT / "tests" / "unit" / "test_search_endpoint_precision.py",
                     ROOT / "tests" / "test_mixed_scheduler_integration.py"}:
             # The OpenAI-compatible upstream protocol is not the retired Hub API.
             text = text.replace('/' + 'v1' + '/', 'EXTERNAL_API_ROUTE/')
+        if path == ROOT / "tests" / "test_t04_current_root_acceptance.py":
+            # This negative test asserts that a retired Hub route is rejected.
+            text = text.replace('/' + 'v1' + '/', 'RETIRED_ROUTE_REJECTION_FIXTURE/')
         if path == ROOT / "tests" / "test_antigravity_setup.py":
             # Google Antigravity schema URI uses external v1 path.
             text = text.replace('/' + 'v1' + '/', '/EXTERNAL_SCHEMA_VERSION/')
@@ -85,8 +91,8 @@ def test_release_uses_only_current_local_ai_hub_contracts():
             and re.match(r"(?:integration-|SYNC_|STASH_|T\d+.*(?:SYNC|HANDOFF|FILES)|WORKTREE_|PRIORITY_STASH)", path.name, re.IGNORECASE)
         ):
             continue  # internal integration ledgers are excluded from the source distribution
-        if relative.parent == Path("docs/agent-evaluation") and path.name.startswith("preprocessing-card-"):
-            continue  # audit evidence is not a release contract document
+        if relative.parent == Path("docs/agent-evaluation") and path.name.startswith(("preprocessing-card-", "vee-semantic-live-")):
+            continue  # benchmark run versions are evidence revisions, not product contracts
         if path.is_file() and not any(part in {
             ".git", "__pycache__", ".pytest_cache", ".venv", "tool-envs", "state", "data", ".handoff", "artifacts",
             "generated", "backups", "migration-backups", "dist", "build", "handoff", "T18-review-artifacts-20260928",
@@ -233,6 +239,7 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
         "max_payload_bytes": 65536,
         "snapshot_interval_events": 50,
         "cleanup_batch_size": 100,
+        "problem_reviewers": {},
     }
 
     configuration = (ROOT / "docs" / "CONFIGURATION.md").read_text(encoding="utf-8")
@@ -260,7 +267,7 @@ def test_release_docs_match_stable_defaults_and_ci_gate():
 def test_no_personal_paths_or_runtime_payloads_in_tracked_release_sources():
     forbidden = ("C:" + "\\Users\\" + "Adam", "/Users/" + "Adam", "DROP" + "IN", "RTX " + "4060")
     skip_parts = {
-        ".git", "__pycache__", ".pytest_cache", ".venv", "tool-envs", "state", "data", "generated",
+        ".git", "__pycache__", ".pytest_cache", ".venv", "tool-envs", "state", "data", "generated", "target",
         ".agents", ".serena", ".superpowers", ".handoff", ".local-ai-hub", ".t03-root-current-overlay", "artifacts", "agy-contextless-workspace",
         "backups", "migration-backups", ".worktrees", "handoff", "T18-review-artifacts-20260928",
         ".ownership", ".local-ai-hub-superpowers", "scratch",

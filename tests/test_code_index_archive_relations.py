@@ -91,6 +91,10 @@ def test_archive_relation_rows_cannot_starve_live_retrieval_or_impact(tmp_path: 
 
     impact = index.impact(str(root), ["src/base.py"], max_symbols=10, max_dependents=1)
     assert impact["success"] is True
+    assert impact["changed_symbols"] == [{
+        "name": "Base", "name_path": "Base", "kind": "class",
+        "path": "src/base.py", "line": 1, "end_line": 1,
+    }]
     assert impact["coverage"]["dependent_candidate_count"] == 1
     assert [item["path"] for item in impact["likely_dependents"]] == [live_path]
     assert impact["coverage"]["dependent_candidate_count_exact"] is True

@@ -15,12 +15,13 @@ def test_generated_guidance_has_actionable_local_workflow():
         "features": {"local_semantic_analysis": True},
     })
     text = _semantic_handoff_contract(features)
-    assert "Semantic delegation is on-demand" in text
-    assert "cloud planning is never blocked" in text
-    assert "Deterministic/indexed evidence is authoritative" in text
+    assert "Required semantic second pass" in text
+    assert "call a matching exposed `local_ai_task` action" in text
+    assert "Semantic output is advisory" in text
+    assert "never replaces deterministic facts" in text
     assert "unavailable" in text
-    assert 'local_ai_task(action="review")' in text
-    assert 'local_ai_task(action="delegate")' in text
+    assert 'local_ai_task(action="review",' in text
+    assert 'local_ai_task(action="delegate",' in text
 
 
 def test_install_and_update_prompts_match_local_workflow():

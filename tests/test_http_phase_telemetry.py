@@ -46,7 +46,7 @@ def test_tool_accounting_accepts_current_signed_event_shape():
 
 @pytest.mark.parametrize(("path", "payload", "field"), [
     ("/api/code/symbol", {"root": ".", "symbol": ""}, "symbol"),
-    ("/api/code-intelligence/query", {"root": ".", "action": "callers", "query": ""}, "query"),
+    ("/api/code-intelligence/query", {"root": ".", "action": "search", "query": ""}, "query"),
     ("/api/code/diagnostics", {"root": ".", "path": ""}, "path"),
 ])
 def test_code_requests_reject_empty_required_inputs(path, payload, field):
@@ -91,7 +91,10 @@ def test_html_response_records_live_http_completion(monkeypatch):
     handler.end_headers = lambda: None
     handler._common_headers = lambda **_kwargs: None
 
-    handler._send_html(200, "<html><body>ok</body></html>")
+    handler._send(
+        200, {"success": True}, raw_body=b"<html><body>ok</body></html>",
+        content_type="text/html; charset=utf-8",
+    )
 
     assert len(events) == 1
     assert events[0]["event_type"] == "http"

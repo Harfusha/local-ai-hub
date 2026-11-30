@@ -845,32 +845,35 @@ class LlamaCppRuntimeTests(unittest.TestCase):
     def test_config_validation_rejects_invalid_cuda_backend_and_model_digest(self):
         from local_ai_hub.config import ConfigError, validate_config
 
-        validate_config({"llama_cpp": {"backend": "cuda", "managed_model_sha256": "a" * 64}})
+        def canonical(config):
+            return {"local_ai_hub": {"config_schema_version": 1}, **config}
+
+        validate_config(canonical({"llama_cpp": {"backend": "cuda", "managed_model_sha256": "a" * 64}}))
         for invalid in ([], None, "CUDA", "bogus"):
             with self.subTest(backend=invalid), self.assertRaises(ConfigError):
-                validate_config({"llama_cpp": {"backend": invalid}})
+                validate_config(canonical({"llama_cpp": {"backend": invalid}}))
         for invalid in (False, None, "A" * 64, "a" * 63, "z" * 64):
             with self.subTest(digest=invalid), self.assertRaises(ConfigError):
-                validate_config({"llama_cpp": {"managed_model_sha256": invalid}})
+                validate_config(canonical({"llama_cpp": {"managed_model_sha256": invalid}}))
 
         route = {"candidate": {"url": "http://127.0.0.1:12438"}}
-        validate_config({"llama_cpp": {"managed_model_sha256": "a" * 64, "managed_model_logical": "candidate", "models": route}})
+        validate_config(canonical({"llama_cpp": {"managed_model_sha256": "a" * 64, "managed_model_logical": "candidate", "models": route}}))
         for invalid in (None, "", " candidate", "missing", [], "vision-vl"):
             with self.subTest(logical=invalid), self.assertRaises(ConfigError):
-                validate_config({"llama_cpp": {"managed_model_sha256": "a" * 64, "managed_model_logical": invalid, "models": route}})
+                validate_config(canonical({"llama_cpp": {"managed_model_sha256": "a" * 64, "managed_model_logical": invalid, "models": route}}))
         with self.assertRaises(ConfigError):
-            validate_config({"llama_cpp": {"managed_model_logical": "candidate", "models": route}})
+            validate_config(canonical({"llama_cpp": {"managed_model_logical": "candidate", "models": route}}))
         valid_mixed = {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
                        "managed_model_sha256": "a" * 64, "managed_model_logical": "candidate", "models": route}
-        validate_config({"ollama": {"enabled": True}, "llama_cpp": valid_mixed})
+        validate_config(canonical({"ollama": {"enabled": True}, "llama_cpp": valid_mixed}))
         for invalid in (None, "true", 1):
             with self.subTest(mixed=invalid), self.assertRaises(ConfigError):
-                validate_config({"ollama": {"enabled": True}, "llama_cpp": {**valid_mixed, "managed_with_ollama": invalid}})
+                validate_config(canonical({"ollama": {"enabled": True}, "llama_cpp": {**valid_mixed, "managed_with_ollama": invalid}}))
         for key, value in (("mode", "auto"), ("backend", "auto"), ("managed_model_logical", None)):
             with self.subTest(key=key), self.assertRaises(ConfigError):
-                validate_config({"ollama": {"enabled": True}, "llama_cpp": {**valid_mixed, key: value}})
+                validate_config(canonical({"ollama": {"enabled": True}, "llama_cpp": {**valid_mixed, key: value}}))
         with self.assertRaises(ConfigError):
-            validate_config({"ollama": {"enabled": True}, "smart_ollama": {"enabled": True}, "llama_cpp": valid_mixed})
+            validate_config(canonical({"ollama": {"enabled": True}, "smart_ollama": {"enabled": True}, "llama_cpp": valid_mixed}))
 
     def test_custom_managed_model_requires_matching_existing_file_without_downloading_default(self):
         with (

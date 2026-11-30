@@ -1,8 +1,8 @@
 # API surface coverage
 
 Deterministic source inventory. Status describes static evidence, not runtime health or asserted behavior. Full contracts, fixtures, provenance, and coverage details live in `API_COVERAGE.json`.
-Reproduce with `python tools/surface_inventory.py --check --task-id task_ff7542021ce7`.
-<!-- coverage-task-id: task_ff7542021ce7 -->
+Reproduce with `python tools/surface_inventory.py --check --task-id task_desktop_ci_legacy`.
+<!-- coverage-task-id: task_desktop_ci_legacy -->
 
 | Surface | Name | Evidence status | Owner | Operation ID |
 |---|---|---|---|---|

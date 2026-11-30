@@ -347,13 +347,13 @@ def test_redacted_raw_decision_content_survives_to_train_export(candidate_env, m
 
 
 def test_laya_reviewer_public_key_config_rejects_retired_ssh_reviewers():
-    validate_config({"laya": {"reviewers": {"public_keys": []}}})
+    validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": []}}})
     with pytest.raises(ConfigError, match="list of OpenSSH public-key strings"):
-        validate_config({"laya": {"reviewers": {"public_keys": "ssh-ed25519 key"}}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": "ssh-ed25519 key"}}})
     with pytest.raises(ConfigError, match="list of OpenSSH public-key strings"):
-        validate_config({"laya": {"reviewers": {"public_keys": [""]}}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": [""]}}})
     with pytest.raises(ConfigError, match="SSH reviewer keys are retired; Laya review is local-only"):
-        validate_config({"laya": {"reviewers": {"public_keys": ["ssh-ed25519 AAAA test"]}}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "laya": {"reviewers": {"public_keys": ["ssh-ed25519 AAAA test"]}}})
 
 
 def test_local_operator_can_confirm_label_without_reviewer_keys(candidate_env):

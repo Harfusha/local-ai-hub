@@ -142,7 +142,7 @@ def test_plan_preview_aggregates_only_available_obligation_coverage(tmp_path, mo
     assert rows["a"]["depends_on"] == [{"plan_id": "plan", "task_id": "b"}]
 
 
-def test_plan_preview_aggregates_beyond_64_tasks(tmp_path, monkeypatch):
+def test_plan_preview_aggregates_full_supported_task_limit(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from local_ai_hub import agent_tasks, verification_rules
@@ -152,7 +152,7 @@ def test_plan_preview_aggregates_beyond_64_tasks(tmp_path, monkeypatch):
     root = str(tmp_path)
     specs = {
         f"task-{index:03}": {"acceptance_criteria": ["inspect"], "work_status": "done"}
-        for index in range(150)
+        for index in range(1000)
     }
     snapshot = {"plan": {"tasks": specs}, "file_revision": "plan-rev", "rel_path": "plan.json"}
     tasks = {}
@@ -187,15 +187,15 @@ def test_plan_preview_aggregates_beyond_64_tasks(tmp_path, monkeypatch):
     )
 
     assert result["complete"]
-    assert result["scanned_tasks"] == result["total_tasks"] == 150
-    assert result["counts"] == {"verified": 150}
+    assert result["scanned_tasks"] == result["total_tasks"] == 1000
+    assert result["counts"] == {"verified": 1000}
     assert len(result["tasks"]) == 24
     assert result["task_page"] == {
-        "offset": 0, "limit": 24, "total": 150, "next_offset": 24, "has_more": True,
+        "offset": 0, "limit": 24, "total": 1000, "next_offset": 24, "has_more": True,
     }
     assert result["obligation_coverage"]["partial"] is False
     assert result["obligation_coverage"]["counts"] == {
-        "total": 150, "verified": 150, "unverified": 0, "stale": 0, "dependency_blocked": 0,
+        "total": 1000, "verified": 1000, "unverified": 0, "stale": 0, "dependency_blocked": 0,
     }
 
     next_page = plan_execution_preview(
@@ -310,7 +310,7 @@ def test_cross_plan_preview_resolves_only_current_canonical_prerequisites(tmp_pa
         return {"acceptance_criteria": ["inspect"], "work_status": "done",
                 "depends_on": [{"plan_id": p, "task_id": t} for p, t in deps]}
 
-    chain = [f"p{index:02}" for index in range(18)]
+    chain = [f"p{index:02}" for index in range(32)]
     snapshots = {
         "a": {"plan": {"tasks": {"leaf": spec((chain[0], "root"))}},
               "file_revision": "a-rev", "rel_path": "a.json"},
@@ -356,17 +356,17 @@ def test_cross_plan_preview_resolves_only_current_canonical_prerequisites(tmp_pa
     tracker = SimpleNamespace(fingerprint=lambda *args, **kwargs: {"fingerprint": "repo-rev"})
     result = plan_execution_preview(workspace, "a", store, verifier, tracker)
     assert result["complete"]
-    assert result["referenced_dependencies"]["verified_tasks"] == 18
-    assert result["graph_tasks"] == 19
-    assert result["task_page"]["total"] == 19
-    assert result["obligation_coverage"]["counts"]["total"] == 19
-    assert result["obligation_coverage"]["tasks_with_coverage"] == 19
+    assert result["referenced_dependencies"]["verified_tasks"] == 32
+    assert result["graph_tasks"] == 33
+    assert result["task_page"]["total"] == 33
+    assert result["obligation_coverage"]["counts"]["total"] == 33
+    assert result["obligation_coverage"]["tasks_with_coverage"] == 33
     assert evaluated == ["a-leaf", *(f"{plan}-root" for plan in chain)]
     invalid.add(f"{chain[-1]}-root")
     result = plan_execution_preview(workspace, "a", store, verifier, tracker)
     assert not result["complete"]
     assert result["counts"] == {"dependency_unverified": 1}
-    assert result["referenced_dependencies"]["unresolved_count"] == 18
+    assert result["referenced_dependencies"]["unresolved_count"] == 32
     hierarchy = {(row["plan_id"], row["plan_task_id"]): row for row in result["tasks"]}
     assert hierarchy[(chain[-2], "root")]["status"] == "dependency_unverified"
     assert hierarchy[(chain[-2], "root")]["receipt_status"] == "verified"
@@ -376,3 +376,136 @@ def test_cross_plan_preview_resolves_only_current_canonical_prerequisites(tmp_pa
     result = plan_execution_preview(workspace, "a", store, verifier, tracker)
     assert not result["complete"]
     assert result["referenced_dependencies"]["verified_tasks"] == 0
+
+
+def test_cross_plan_preview_aggregates_beyond_single_plan_task_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from local_ai_hub import agent_tasks, verification_rules
+    from local_ai_hub.repo_plan import agent_bridge
+    from local_ai_hub.plan_execution import plan_execution_preview
+
+    root = str(tmp_path)
+    dependency_count = 1001
+    dependencies = [
+        {"plan_id": f"child-{index // 1000}", "task_id": f"task-{index:04}"}
+        for index in range(dependency_count)
+    ]
+    task_spec = {"acceptance_criteria": ["inspect"], "work_status": "done", "depends_on": []}
+    snapshots = {
+        "root": {"plan": {"tasks": {"root-task": {
+            "acceptance_criteria": ["inspect"], "work_status": "done", "depends_on": dependencies,
+        }}}, "file_revision": "root-rev", "rel_path": "root.json"},
+        "child-0": {"plan": {"tasks": {}}, "file_revision": "child-0-rev", "rel_path": "child-0.json"},
+        "child-1": {"plan": {"tasks": {}}, "file_revision": "child-1-rev", "rel_path": "child-1.json"},
+    }
+    tasks = {}
+    bindings = {"root": [], "child-0": [], "child-1": []}
+    for plan_id, task_id in [("root", "root-task"), *[(item["plan_id"], item["task_id"]) for item in dependencies]]:
+        key = f"{plan_id}-{task_id}"
+        tasks[key] = SimpleNamespace(
+            contract=SimpleNamespace(
+                acceptance_criteria=("inspect",),
+                slo_profile={"verified_execution": {"version": 1}},
+            ),
+            context=SimpleNamespace(session_id="session"),
+            checkpoint=SimpleNamespace(state_data={}),
+            status=SimpleNamespace(value="completed"),
+        )
+        if plan_id != "root":
+            snapshots[plan_id]["plan"]["tasks"][task_id] = task_spec
+        bindings[plan_id].append(SimpleNamespace(
+            plan_task_id=task_id, task_id=key, bound_at=1,
+            plan_rel_path=snapshots[plan_id]["rel_path"], session_id="session", contract_revision=1,
+        ))
+
+    monkeypatch.setattr(agent_tasks, "_task_scope_root", lambda _: root)
+    monkeypatch.setattr(agent_bridge, "TaskBindingManager",
+                        lambda _: SimpleNamespace(bindings_for_plan=lambda plan: bindings[plan]))
+    monkeypatch.setattr(verification_rules, "evaluate_project_completion",
+                        lambda *args, **kwargs: SimpleNamespace(complete=True, execution={
+                            "coverage": {"total": 1, "verified": 1, "unverified": 0,
+                                         "stale": 0, "dependency_blocked": 0},
+                            "dimensions": {"general": {"total": 1, "verified": 1}},
+                        }))
+    workspace = SimpleNamespace(repo_root=tmp_path, get_plan=snapshots.__getitem__)
+    store = SimpleNamespace(get=tasks.get)
+    verifier = SimpleNamespace(state_store=SimpleNamespace(db_path=tmp_path / "state.sqlite"))
+    tracker = SimpleNamespace(fingerprint=lambda *args, **kwargs: {"fingerprint": "repo-rev"})
+
+    result = plan_execution_preview(workspace, "root", store, verifier, tracker, task_limit=2)
+
+    assert result["complete"]
+    assert result["graph_tasks"] == dependency_count + 1
+    assert result["referenced_dependencies"]["scanned_references"] == dependency_count
+    assert result["referenced_dependencies"]["verified_tasks"] == dependency_count
+    assert result["truncated"] is False
+    assert result["task_page"]["total"] == dependency_count + 1
+    assert result["task_page"]["has_more"] is True
+    assert result["obligation_coverage"]["counts"]["verified"] == dependency_count + 1
+
+
+@pytest.mark.parametrize(
+    ("dependency_count", "clock_values", "expected_scanned", "expected_omitted", "expected_truncated"),
+    [(65, None, 65, 0, False), (4097, None, 4096, 1, True), (1, (0.0, 16.0), 0, 0, True)],
+)
+def test_cross_plan_preview_bounds_dependency_traversal(
+        tmp_path, monkeypatch, dependency_count, clock_values, expected_scanned, expected_omitted,
+        expected_truncated):
+    from types import SimpleNamespace
+
+    from local_ai_hub.repo_plan import agent_bridge
+    from local_ai_hub import plan_execution as plan_execution_module
+    from local_ai_hub.plan_execution import plan_execution_preview
+
+    dependencies = [
+        {"plan_id": f"external-{index // 900:02}", "task_id": f"task-{index:04}"}
+        for index in range(dependency_count)
+    ]
+    snapshots = {"root": {"plan": {"tasks": {"root-task": {"depends_on": dependencies}}},
+                          "file_revision": "root-rev", "rel_path": "root.json"}}
+    for index in range(dependency_count):
+        plan_id = f"external-{index // 900:02}"
+        tasks = snapshots.setdefault(plan_id, {
+            "plan": {"tasks": {}}, "file_revision": f"{plan_id}-rev", "rel_path": f"{plan_id}.json",
+        })["plan"]["tasks"]
+        tasks[f"task-{index:04}"] = {"depends_on": []}
+    workspace = SimpleNamespace(repo_root=tmp_path, get_plan=snapshots.__getitem__)
+    monkeypatch.setattr(agent_bridge, "TaskBindingManager",
+                        lambda _: SimpleNamespace(bindings_for_plan=lambda _: []))
+    if clock_values is not None:
+        clock = iter(clock_values)
+        monkeypatch.setattr(
+            plan_execution_module, "time",
+            SimpleNamespace(monotonic=lambda: next(clock, 16.0)), raising=False,
+        )
+
+    result = plan_execution_preview(
+        workspace, "root", SimpleNamespace(get=lambda _: None),
+        SimpleNamespace(state_store=SimpleNamespace(db_path=tmp_path / "state.sqlite")),
+        SimpleNamespace(fingerprint=lambda *args, **kwargs: {"fingerprint": "repo-rev"}),
+    )
+
+    assert result["referenced_dependencies"]["scanned_tasks"] == expected_scanned
+    assert result["referenced_dependencies"]["scanned_references"] == expected_scanned
+    assert result["referenced_dependencies"]["unresolved_count"] == dependency_count
+    assert result["referenced_dependencies"]["limits"] == {
+        "cross_plan_task_references": 4096,
+        "pending_dependency_edges": 4096,
+        "evaluation_seconds": 15.0,
+    }
+    assert result["referenced_dependencies"]["truncated"] is expected_truncated
+    assert result["referenced_dependencies"]["omitted_dependency_edges"] == expected_omitted
+    if dependency_count == 65:
+        assert result["referenced_dependencies"]["pending_preview"] == []
+    if dependency_count == 4097:
+        assert result["referenced_dependencies"]["omitted_dependency_preview"] == [
+            {"plan_id": "external-04", "task_id": "task-4096"}
+        ]
+    assert result["complete"] is False
+    assert result["obligation_coverage"]["partial"] is True
+    assert result["truncated"] is expected_truncated
+    if expected_truncated:
+        assert result["actionability"]["status"] == "partial_or_changed_snapshot"
+    else:
+        assert result["actionability"]["next_plan_task"] is None

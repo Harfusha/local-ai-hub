@@ -28,13 +28,13 @@ def test_problem_reviewer_config_accepts_unique_raw_ed25519_keys_and_rejects_inv
     import base64
 
     key = base64.b64encode(bytes(range(32))).decode("ascii")
-    validate_config({"agent_state": {"problem_reviewers": {"reviewer-1": key}}})
+    validate_config({"local_ai_hub": {"config_schema_version": 1}, "agent_state": {"problem_reviewers": {"reviewer-1": key}}})
     with pytest.raises(ConfigError, match="unique"):
-        validate_config({"agent_state": {"problem_reviewers": {
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "agent_state": {"problem_reviewers": {
             "reviewer-1": key, "reviewer-2": key,
         }}})
     with pytest.raises(ConfigError, match="base64"):
-        validate_config({"agent_state": {"problem_reviewers": {"reviewer-1": "not-base64"}}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "agent_state": {"problem_reviewers": {"reviewer-1": "not-base64"}}})
 
 def test_validate_config_non_dict_and_features() -> None:
     # Non-dict data root must raise ConfigError
@@ -43,7 +43,7 @@ def test_validate_config_non_dict_and_features() -> None:
 
     # Non-dict features section must raise ConfigError
     with pytest.raises(ConfigError, match=r"\[features\] must be a TOML table"):
-        validate_config({"features": "not_a_table"})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "features": "not_a_table"})
 
 
 def test_config_null_byte_handling() -> None:
@@ -56,7 +56,7 @@ def test_config_null_byte_handling() -> None:
 
     # Embedded null byte in allowed_roots
     with pytest.raises(ConfigError, match="security.allowed_roots"):
-        validate_config({"security": {"allowed_roots": ["C:\\valid\\root", "bad\0path"]}})
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "security": {"allowed_roots": ["C:\\valid\\root", "bad\0path"]}})
 
 
 def test_config_get_table_and_get_feature_helpers() -> None:

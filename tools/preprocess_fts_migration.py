@@ -13,8 +13,6 @@ from local_ai_hub.preprocess_lexical import (
     _WRITE_BATCH_ROWS,
     _create_delete_trigger,
     _create_shared_schema,
-    has_canonical_shared_fts,
-    initialize_fts_rows,
 )
 from local_ai_hub.sqlite_support import write_transaction
 

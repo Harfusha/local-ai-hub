@@ -137,7 +137,13 @@ def test_task_completion_gate_checks_receipt_freshness(tmp_path: Path):
     task_store = TaskStore(state_store=state_store)
     verif_store = VerificationStore(state_store=state_store, task_store=task_store)
 
-    contract = GoalContract(goal="Pass tests", acceptance_criteria=("all_passed",))
+    contract = GoalContract(
+        goal="Pass tests",
+        acceptance_criteria=("all_passed",),
+        slo_profile={"verified_execution": {"version": 1, "units": {
+            "all_passed": {"evidence_type": "test"},
+        }}},
+    )
     context = ScopeContext(task_id="test")
     task = task_store.create(contract=contract, context=context)
     task_store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="k1")

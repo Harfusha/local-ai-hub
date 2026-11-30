@@ -14,6 +14,9 @@ from .agent_events import AgentEvent
 from .agent_task_models import (
     _AGENT_TASK_WRITE_TIMEOUT_SECONDS,
     ConcurrentTaskUpdateError,
+    GoalContract,
+    ScopeContext,
+    TaskCheckpoint,
     TaskIdempotencyConflictError,
     TaskState,
     TaskStatus,
@@ -820,18 +823,29 @@ class TaskPlanSyncMixin:
             created_at,
             updated_at,
         ) = row
-        # Persisted corruption is explicit; never manufacture task provenance.
-        return TaskState.from_dict({
-            "task_id": task_id,
-            "status": status_val,
-            "owner": owner,
-            "lease_id": lease_id,
-            "contract": json.loads(contract_raw),
-            "context": json.loads(context_raw),
-            "checkpoint": json.loads(checkpoint_raw),
-            "verification_receipts": json.loads(receipts_raw),
-            "heartbeat_expires_at": heartbeat_expires_at,
-            "created_at": created_at,
-            "updated_at": updated_at,
-        })
+        # Projection rows are reconstructed directly; event/API parsing stays canonical.
+        contract_data = json.loads(contract_raw)
+        if (type(contract_data) is not dict
+                or set(contract_data) != set(GoalContract.__dataclass_fields__)):
+            raise ValueError("task contract fields are not canonical")
+        contract = GoalContract.from_dict(contract_data)
+        context = ScopeContext(**json.loads(context_raw))
+        checkpoint_data = json.loads(checkpoint_raw)
+        if not isinstance(checkpoint_data, dict) or set(checkpoint_data) != {
+            "phase", "next_action", "affected_paths", "evidence_ids", "blockers", "state_data",
+        }:
+            raise ValueError("task checkpoint fields are not canonical")
+        return TaskState(
+            task_id=task_id,
+            status=status_val,
+            owner=owner,
+            lease_id=lease_id,
+            contract=contract,
+            context=context,
+            checkpoint=TaskCheckpoint.from_dict(checkpoint_data),
+            verification_receipts=json.loads(receipts_raw),
+            heartbeat_expires_at=heartbeat_expires_at,
+            created_at=created_at,
+            updated_at=updated_at,
+        )
 
