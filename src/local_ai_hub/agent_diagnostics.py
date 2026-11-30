@@ -344,7 +344,10 @@ def project_agent_response(value: Any, *, enabled: bool, _aggregate: bool = Fals
                     clean_warnings.append(entry)
             item = clean_warnings
         if not enabled and key == "state_data" and isinstance(item, dict):
-            item = {k: v for k, v in item.items() if not str(k).startswith("_") or k == "_agent_task_scope"}
+            # Scope and portable ancestry are server-managed task identities,
+            # required by scoped reads and handoff re-export without diagnostics.
+            item = {k: v for k, v in item.items()
+                    if not str(k).startswith("_") or k in {"_agent_task_scope", "_portable_attempt"}}
             # Memory snapshots are canonical task inputs. Their instruction,
             # provenance and empty fields are part of the contract and must
             # survive response projection unchanged.

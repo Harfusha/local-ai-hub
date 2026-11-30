@@ -28,6 +28,114 @@ def _offline_runtime_config(root: Path) -> str:
     )
 
 
+def test_handoff_http_and_cli_roundtrips_preserve_original_lineage(tmp_path, monkeypatch):
+    from local_ai_hub.agent_identity import ScopeContext
+    from local_ai_hub.agent_tasks import GoalContract
+    from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+
+    root = tmp_path / "project"
+    metadata = root / ".local-ai-hub"
+    metadata.mkdir(parents=True)
+    (metadata / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb", "mode": "shared",
+    }), encoding="utf-8")
+    (metadata / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True, timeout=10)
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/project.json", ".local-ai-hub/.gitignore"],
+                   check=True, capture_output=True, timeout=10)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Desktop Test",
+                    "-c", "user.email=desktop@example.invalid", "-c", "commit.gpgsign=false",
+                    "commit", "-qm", "Fixture baseline"], check=True, capture_output=True, timeout=10)
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    app = None
+    thread = None
+    config = tmp_path / "handoff.toml"
+    config.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n[server]\nbind = \"127.0.0.1\"\n"
+        + "port = " + str(server.server_address[1]) + "\n"
+        + "state_dir = " + json.dumps(str(tmp_path / "state"))
+        + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
+        + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
+        + "\n[preprocessing]\nenabled = false\n[agent_state]\nenabled = true"
+        + "\n[telemetry]\nmode = \"minimal\"\nagent_diagnostics = false"
+        + "\n[agent_output]\ndetailed_diagnostics = false\n[security]\nallowed_roots = "
+        + json.dumps([str(root)]) + "\n" + _offline_runtime_config(tmp_path),
+        encoding="utf-8",
+    )
+
+    def cli(action, *arguments):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/hubctl.py"), "knowledge", action,
+             "--root", str(root), "--config", str(config), "--no-auto-start", *arguments],
+            capture_output=True, text=True, encoding="utf-8", timeout=30, cwd=ROOT,
+            env={**os.environ, "LOCAL_AI_CONFIG": str(config)},
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return json.loads(result.stdout)
+
+    try:
+        app = LocalAIApp(str(config))
+        monkeypatch.setattr(http_server, "APP", app)
+        assert app.debug_traces.enabled is False
+        task = app.agent_tasks.create(
+            GoalContract(goal="Continue the portable task", description="Current task intent",
+                         acceptance_criteria=("Run current tests",),
+                         constraints=("Preserve the public API",)),
+            ScopeContext(), task_id="original-task", repo_root=str(root), actor="local-operator",
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        initial = cli("handoff-export", "--task-id", task.task_id)
+        handoff_id = initial["record"]["id"]
+        cli("handoff-export", "--task-id", task.task_id, "--apply", "--expected-revision=",
+            "--preview-digest", initial["preview_digest"], "--operation-id", "initial-export")
+        store = RepoKnowledgeStore(root)
+
+        for cycle in range(2):
+            preview = cli("handoff-resume", "--handoff-id", handoff_id)
+            attempt_id = f"resumed-task-{cycle}"
+            resumed = cli("handoff-resume", "--handoff-id", handoff_id, "--task-id", attempt_id,
+                          "--expected-revision", preview["revision"],
+                          "--preview-digest", preview["preview_digest"], "--apply")
+            assert resumed["success"] is True
+            assert resumed["task"]["status"] == "planned"
+            assert resumed["task"]["verification_receipts"] == {}
+            assert len(resumed["task"]["contract"]["constraints"]) == 2
+            stored = app.agent_tasks.get(attempt_id)
+            lineage = stored.checkpoint.state_data["_portable_attempt"]
+            assert lineage["handoff_id"] == handoff_id
+            assert lineage["handoff_revision"] == preview["revision"]
+
+            # This is the native export path: a real CLI process fetches the
+            # task through HTTP projection before deriving the shared record.
+            exported = cli("handoff-export", "--task-id", attempt_id)
+            assert exported["record"]["id"] == handoff_id
+            assert exported["expected_revision"] == preview["revision"]
+            assert resumed["task"]["checkpoint"]["state_data"]["_portable_attempt"] == lineage
+            payload = exported["record"]["payload"]
+            assert payload["origin_task_id"] == task.task_id
+            assert payload["previous_attempt"] == {
+                "attempt_id": attempt_id, "parent_revision": preview["revision"],
+            }
+            assert payload["contract"]["constraints"] == list(task.contract.constraints)
+            assert payload["contract"]["description"] == task.contract.description
+            saved = cli("handoff-export", "--task-id", attempt_id, "--apply",
+                        "--expected-revision", exported["expected_revision"],
+                        "--preview-digest", exported["preview_digest"],
+                        "--operation-id", f"reexport-{cycle}")
+            assert saved["success"] is True and saved["handoff_id"] == handoff_id
+            assert store.get("handoff", handoff_id, verify_sources=False)["record"] == exported["record"]
+
+        assert [path.stem for path in (metadata / "agent-os/handoffs").glob("*.json")] == [handoff_id]
+    finally:
+        if thread is not None:
+            server.shutdown()
+            thread.join(timeout=3)
+        server.server_close()
+        if app is not None:
+            app.close()
+
+
 def test_work_order_inventory_live_http_and_ipc_is_root_scoped_and_metadata_only(tmp_path, monkeypatch):
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     app = None

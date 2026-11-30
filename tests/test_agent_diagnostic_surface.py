@@ -76,6 +76,29 @@ def test_user_memory_settings_and_compiler_diagnostics_remain_intact():
     assert project_agent_response(result, enabled=False) == result
 
 
+def test_task_handoff_ancestry_survives_projection_without_other_private_state():
+    lineage = {
+        "schema_version": 1, "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+        "handoff_id": "handoff-original", "handoff_revision": "a" * 64,
+        "origin_task_id": "original-task", "attempt_id": "resumed-task",
+        "preview_digest": "b" * 64,
+    }
+    state = {
+        "_portable_attempt": lineage, "_agent_task_scope": {"version": 4},
+        "contract_revision": 1, "_private_state": {"secret": "private-value"},
+        "_pending_fenced_work": {"lease_id": "private-lease"},
+    }
+    source = {"success": True, "task": {"checkpoint": {"state_data": state}}}
+
+    projected = project_agent_response(source, enabled=False)
+
+    assert projected["task"]["checkpoint"]["state_data"] == {
+        "_portable_attempt": lineage, "_agent_task_scope": {"version": 4}, "contract_revision": 1,
+    }
+    assert source["task"]["checkpoint"]["state_data"] == state
+    assert "private-value" not in str(projected) and "private-lease" not in str(projected)
+
+
 def test_pipeline_failure_and_requested_step_results_are_actionable():
     result = {"pipeline": {"stages": ["rag"], "ollama_calls": 1, "degraded": True,
                            "error": "index unavailable"}}

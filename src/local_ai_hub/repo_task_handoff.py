@@ -21,6 +21,10 @@ _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
 }
 _CHECKPOINT_FIELDS = {"phase", "next_action", "blockers", "affected_paths"}
+_RESUME_REVALIDATION_CONSTRAINT = (
+    "Revalidate current source, requirements and all acceptance criteria; "
+    "no historical receipt is valid for this attempt."
+)
 
 
 def _reject(message: str = "Invalid portable task handoff") -> RepoPlanValidationError:
@@ -373,8 +377,15 @@ def handoff_resume_contract(record: Mapping[str, Any]) -> dict[str, Any]:
     if checkpoint["blockers"]:
         guidance += "\nPrevious blockers: " + "; ".join(checkpoint["blockers"])
     contract["description"] = contract["description"] + guidance
-    contract["constraints"] = [*contract["constraints"],
-        "Revalidate current source, requirements and all acceptance criteria; no historical receipt is valid for this attempt."]
+    # Prior exports can already carry this policy. Preserve every user entry
+    # and its order while retaining only the first exact policy occurrence.
+    constraints = []
+    for constraint in contract["constraints"]:
+        if constraint != _RESUME_REVALIDATION_CONSTRAINT or constraint not in constraints:
+            constraints.append(constraint)
+    if _RESUME_REVALIDATION_CONSTRAINT not in constraints:
+        constraints.append(_RESUME_REVALIDATION_CONSTRAINT)
+    contract["constraints"] = constraints
     return GoalContract.from_dict(contract).to_dict()
 
 
