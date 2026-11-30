@@ -888,7 +888,9 @@ class ToolAwareLocalAgent:
             except Exception as exc:
                 return {"success": False, "error": str(exc), "model": model}
 
-        if cancel_event is not None or model_digest is None:
+        # A cold preprocessing revision means context identity could not be read.
+        # Do not reuse a generation cached under another transient cold read.
+        if cancel_event is not None or model_digest is None or context_revision == "cold":
             raw, hit, coalesced = scheduled_compute(), False, False
         else:
             raw, hit, coalesced = self.services.generation_cache.get_or_compute(wrapped_key, scheduled_compute)
@@ -900,6 +902,8 @@ class ToolAwareLocalAgent:
         result["tool_agent_cache"] = {"hit": bool(hit), "coalesced": bool(coalesced), "revision": context_revision}
         if cancel_event is None and model_digest is None:
             result["tool_agent_cache"]["bypass_reason"] = "model_identity_unavailable"
+        elif cancel_event is None and context_revision == "cold":
+            result["tool_agent_cache"]["bypass_reason"] = "context_revision_unavailable"
         return result
 
     def run_profile(

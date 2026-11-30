@@ -148,6 +148,15 @@ def local_ai_task(
                 "success": False, "status_code": 400, "terminal": True, "retryable": False,
                 "error": f"{action} accepts its canonical input; {field} is not an alias",
             }
+    if action == "reason" and (not isinstance(problem, str) or not problem.strip()):
+        return {
+            "success": False,
+            "status_code": 400,
+            "terminal": True,
+            "retryable": False,
+            "error_code": "empty_reason_input",
+            "error": "reason requires a non-empty problem",
+        }
     canonical_string_fields = {
         "hardware_benchmark": ("prompt", "model"),
         "speculative_draft": ("task", "candidate", "context", "root"),

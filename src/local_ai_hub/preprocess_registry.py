@@ -514,7 +514,7 @@ class PreprocessRegistryMixin:
             return None
         resolved = self._root(root)
         try:
-            with self._db_lock, services_module.closing(self._connect()) as con:
+            with services_module.closing(self._read_connection()) as con:
                 row = con.execute("SELECT status,phase,generation,inventory_hash,structural_hash FROM projects WHERE root=? AND paused=0", (resolved,)).fetchone()
             if not row or not row["inventory_hash"]:
                 return None
@@ -544,19 +544,19 @@ class PreprocessRegistryMixin:
         """Return watcher-owned file paths without walking the working tree."""
         from . import preprocess as services_module
         resolved = self._root(root)
-        with self._db_lock, services_module.closing(self._connect()) as con:
+        with services_module.closing(self._read_connection()) as con:
             rows = con.execute(
                 "SELECT path FROM file_refs WHERE root=? ORDER BY path",
                 (resolved,),
             ).fetchall()
         return [str(row[0]) for row in rows]
 
-    def context_revision(self, root: str) -> str:
+    def context_revision(self, root: str, *, deadline: float | None = None) -> str:
         """Cheap revision for local-model answer caching and preprocessed context."""
         from . import preprocess as services_module
         resolved = self._root(root)
         try:
-            with self._db_lock, services_module.closing(self._connect()) as con:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
                 p = con.execute("SELECT generation,inventory_hash,structural_hash,status FROM projects WHERE root=?", (resolved,)).fetchone()
                 project = con.execute("SELECT revision_hash FROM project_cards WHERE root=?", (resolved,)).fetchone()
                 modules = [tuple(row) for row in con.execute(

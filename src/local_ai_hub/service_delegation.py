@@ -354,8 +354,6 @@ class ServiceDelegationMixin:
         if not isinstance(result, dict) or not result.get("success", "error" not in result):
             return result
         paths = evidence_paths if isinstance(evidence_paths, (list, tuple, set)) else ()
-        if not paths:
-            return result
         quality = assess_semantic_result(task, [str(path) for path in paths], result)
         result["advisory_only"] = True
         result["semantic_quality"] = quality
@@ -469,6 +467,14 @@ class ServiceDelegationMixin:
         problem = args.get("problem", "")
         if not isinstance(problem, str):
             return {"success": False, "error": "problem must be a string"}
+        if not problem.strip():
+            return {
+                "success": False,
+                "terminal": True,
+                "retryable": False,
+                "error_code": "empty_reason_input",
+                "error": "reason requires a non-empty problem",
+            }
         payload = {key: value for key, value in args.items() if key != "problem"}
         payload["task_type"] = "reasoning"
         payload["task"] = problem

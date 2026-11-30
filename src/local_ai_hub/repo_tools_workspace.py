@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 import time
 from typing import Any
 
@@ -22,9 +23,77 @@ RepositoryTools = None
 
 
 class RepoToolsWorkspaceMixin:
+    def _search_terms(self, query: str) -> tuple[list[str], str]:
+        phrase = query.strip().lower()
+        literal = (
+            phrase if phrase and not re.search(r"\s", phrase)
+            and re.search(r"[-_/.:]", phrase) else ""
+        )
+        return ([literal] if literal else self._terms(query)), literal
+
+    @staticmethod
+    def _line_matches(line: str, terms: list[str], literal: str) -> list[str]:
+        if literal:
+            return [literal] if re.search(
+                r"(?<![\w])" + re.escape(literal) + r"(?![\w])", line,
+            ) else []
+        return [term for term in terms if term in line]
+
+    @staticmethod
+    def _search_scope(base: Path, path: str = "") -> Path:
+        if type(path) is not str or "\x00" in path or len(path) > 4096:
+            raise ValueError("search path must be a bounded NUL-free relative path")
+        normalized = path.replace("\\", "/")
+        windows_path = PureWindowsPath(normalized)
+        relative = Path(normalized)
+        if (relative.is_absolute() or windows_path.is_absolute() or windows_path.drive
+                or any(part == ".." for part in relative.parts)):
+            raise ValueError("search path must stay inside repository root")
+        try:
+            root = base.resolve(strict=False)
+            target = (root / relative).resolve(strict=False)
+            target.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("search path must stay inside repository root") from exc
+        except (OSError, RuntimeError) as exc:
+            raise ValueError("search path could not be resolved safely") from exc
+        try:
+            if not target.exists() or not (target.is_file() or target.is_dir()):
+                raise ValueError(f"search path does not exist: {path}")
+        except (OSError, RuntimeError) as exc:
+            raise ValueError("search path could not be inspected safely") from exc
+        return target
+
+    @classmethod
+    def normalize_search_scope(cls, root: str, path: str = "") -> str:
+        base = cls._root(root).resolve(strict=False)
+        scope = cls._search_scope(base, path)
+        return "" if scope == base else scope.relative_to(base).as_posix()
+
+    @staticmethod
+    def _in_search_scope(base: Path, target: Path, scope: Path) -> bool:
+        try:
+            root = base.resolve(strict=False)
+            resolved = target.resolve(strict=False)
+            resolved.relative_to(root)
+            if scope.is_dir():
+                resolved.relative_to(scope)
+                return True
+            return resolved == scope
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    @staticmethod
+    def _invalid_search_scope(base: Path, exc: ValueError) -> dict[str, Any]:
+        return {
+            "success": False, "root": str(base), "results": [], "error": str(exc),
+            "status_code": 400, "terminal": True, "retryable": False,
+        }
+
     def search(
         self, root: str, query: str, limit: int = 12, context_lines: int | None = None,
         *, project_settings: Any | None = None,
+        path: str = "",
         git_inventory: Any = _UNSET_GIT_INVENTORY,
         candidate_paths: list[str] | tuple[str, ...] | None = None,
         candidate_query: str | None = None,
@@ -36,12 +105,27 @@ class RepoToolsWorkspaceMixin:
         candidate_hint_paths: tuple[str, ...] = (),
         installation_intent_priority: bool = True,
     ) -> dict[str, Any]:
+        """Search the repository, optionally restricted to a validated relative path.
+
+        ``path`` is a low-level strict scope. The current public MCP/HTTP search
+        routes expose path hints and do not forward them as this scope.
+        """
         base = self._root(root)
+        try:
+            scope = self._search_scope(base, path)
+        except ValueError as exc:
+            return self._invalid_search_scope(base, exc)
         if type(installation_intent_priority) is not bool:
             return {"success": False, "status_code": 400, "terminal": True,
                     "retryable": False, "error": "installation_intent_priority must be a boolean",
                     "root": str(base), "results": []}
         if exact_count:
+            if scope != base.resolve(strict=False):
+                return {
+                    "success": False, "root": str(base), "results": [],
+                    "error": "path-scoped exact-count search is unsupported",
+                    "status_code": 400, "terminal": True, "retryable": False,
+                }
             if candidate_paths is not None:
                 return {
                     "success": False, "root": str(base), "results": [],
@@ -79,8 +163,10 @@ class RepoToolsWorkspaceMixin:
                         "root": str(base), "results": []}
             git_inventory = [base / Path(item.replace("\\", "/")) for item in candidate_paths]
         candidate_text = candidate_query if type(candidate_query) is str and candidate_query else query
-        terms = self._terms(candidate_text)
-        expanded_terms = set(terms).difference(self._terms(query))
+        query_terms, literal = self._search_terms(query)
+        candidate_terms = self._terms(candidate_text)
+        terms = query_terms if literal or candidate_text == query else candidate_terms
+        expanded_terms = set(candidate_terms).difference(self._terms(query))
         phrase = query.strip().lower()
         if not terms and phrase:
             terms = [phrase]
@@ -155,6 +241,7 @@ class RepoToolsWorkspaceMixin:
                 candidate_priority_terms=terms,
                 candidate_path_priority=candidate_path_priority,
                 phase_timings_ms=search_phase_timings_ms,
+                search_scope=scope,
             ))
             search_phase_timings_ms["project_file_iteration_ms"] = round(
                 (time.perf_counter() - project_file_iteration_started) * 1000.0, 1,
@@ -169,7 +256,12 @@ class RepoToolsWorkspaceMixin:
         elif candidate_paths is not None:
             # This is an explicitly incomplete candidate set for hybrid search,
             # never a source of exact lexical counts or complete-coverage claims.
-            project_candidates = [base / Path(item.replace("\\", "/")) for item in candidate_paths]
+            project_candidates = [
+                candidate for item in candidate_paths
+                if self._in_search_scope(
+                    base, candidate := base / Path(item.replace("\\", "/")), scope,
+                )
+            ]
         search_phase_timings_ms["candidate_discovery_ms"] = round(
             (time.perf_counter() - candidate_discovery_started) * 1000.0, 1,
         )
@@ -177,6 +269,7 @@ class RepoToolsWorkspaceMixin:
         if project_candidates is None:
             candidates, accelerator_failed = self._ripgrep_candidates(
                 base, terms, candidate_limit + 1,
+                scope_path=scope if scope != base.resolve(strict=False) else None,
             )
         else:
             candidate_budget = candidate_limit + 1
@@ -327,7 +420,10 @@ class RepoToolsWorkspaceMixin:
         else:
             git_grep_failed = False
             if project_settings is None:
-                candidates, git_grep_failed = self._git_grep_candidates(base, terms, candidate_limit + 1)
+                if scope == base.resolve(strict=False):
+                    candidates, git_grep_failed = self._git_grep_candidates(base, terms, candidate_limit + 1)
+                else:
+                    candidates, git_grep_failed = None, False
             accelerator_failed = accelerator_failed or git_grep_failed
             accelerated = candidates is not None
             if accelerated:
@@ -354,6 +450,8 @@ class RepoToolsWorkspaceMixin:
                 if resolved_info is None:
                     continue
                 path, relative = resolved_info
+                if not self._in_search_scope(base, path, scope):
+                    continue
                 if project_settings is None and self._is_ignored_relative_path(relative):
                     continue
                 if project_settings is not None and not self._project_file_allowed(base, path, project_settings):
@@ -388,7 +486,7 @@ class RepoToolsWorkspaceMixin:
                     idx = line_no - 1
                     if idx < 0 or idx >= len(lines): continue
                     low = lines[idx].lower()
-                    matched = [t for t in terms if t in low]
+                    matched = self._line_matches(low, terms, literal)
                     path_matches = sum(1 for t in terms if t in path_lower)
                     score = float(len(matched) * 3 + path_matches * 2 + sum(min(low.count(t), 3) * 0.5 for t in matched))
                     if expanded_terms:
@@ -440,7 +538,9 @@ class RepoToolsWorkspaceMixin:
             fallback_paths = (
                 project_candidates
                 if project_candidates is not None
-                else self.iter_files(str(base), max_files=self.python_fallback_max_files + 1)
+                else ([scope] if scope.is_file() else self.iter_files(
+                    str(scope), max_files=self.python_fallback_max_files + 1,
+                ))
             )
             if expanded_terms:
                 # Preserve authorized pinned paths before the generic source
@@ -470,6 +570,8 @@ class RepoToolsWorkspaceMixin:
                 if resolved_info is None:
                     continue
                 resolved_path, _relative = resolved_info
+                if not self._in_search_scope(base, resolved_path, scope):
+                    continue
                 fallback_jobs.append((rel, resolved_path))
             for rel, file_hash, lines, error in self._read_search_snapshots(fallback_jobs):
                 path_lower = rel.lower()
@@ -483,7 +585,7 @@ class RepoToolsWorkspaceMixin:
                 )
                 for idx, line in enumerate(lines):
                     low = line.lower()
-                    matched = [t for t in terms if t in low]
+                    matched = self._line_matches(low, terms, literal)
                     path_matches = sum(1 for t in terms if t in path_lower)
                     if not matched and not path_matches:
                         continue

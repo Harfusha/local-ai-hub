@@ -616,8 +616,7 @@ class HubClient:
             return False
         if getattr(operational_mode, "mode", None) != "active" or getattr(operational_mode, "degraded", True):
             return False
-        if (state_dir / "service.managed").exists():
-            return False
+        managed_mode = (state_dir / "service.managed").exists()
         config_path = self.config["_config_path"]
         state_dir.mkdir(parents=True, exist_ok=True)
         if bool(self.config.get("headless", {}).get("respect_disabled_marker", True)) and (state_dir / "service.disabled").exists():
@@ -686,8 +685,6 @@ class HubClient:
                 return False
             if live_supervisor() or find_listening_pid(port):
                 return wait_until_ready()
-            if (state_dir / "service.managed").exists():
-                return False
             env = os.environ.copy()
             env["LOCAL_AI_CONFIG"] = config_path
             src_dir = str(Path(__file__).resolve().parents[1])
@@ -731,7 +728,21 @@ class HubClient:
                     pyw_candidate = Path(sys.executable).parent / "pythonw.exe"
                     if pyw_candidate.exists():
                         py_exe = str(pyw_candidate)
-                cmd = [py_exe, "-m", "local_ai_hub.supervisor", "--config", config_path]
+                if managed_mode:
+                    # The installed service owns Hub recovery. If its supervisor
+                    # died, restart that singleton rather than bypassing it with
+                    # a standalone Hub process.
+                    cmd = [
+                        py_exe,
+                        "-X",
+                        "utf8",
+                        "-m",
+                        "local_ai_hub.supervisor",
+                        "--config",
+                        config_path,
+                    ]
+                else:
+                    cmd = [py_exe, "-m", "local_ai_hub.supervisor", "--config", config_path]
                 try:
                     from .process_utils import hidden_run_kwargs
                     popen_kwargs = hidden_run_kwargs(detached=True)

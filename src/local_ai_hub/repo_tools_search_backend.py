@@ -542,7 +542,7 @@ class RepoToolsSearchBackendMixin:
 
     def _ripgrep_candidates(
         self, base: Path, terms: list[str], max_matches: int,
-        *, candidate_paths: list[Path] | None = None,
+        *, candidate_paths: list[Path] | None = None, scope_path: Path | None = None,
     ) -> tuple[list[tuple[str, int]] | None, bool]:
         if not self._rg or not terms:
             return None, False
@@ -589,7 +589,10 @@ class RepoToolsSearchBackendMixin:
             for term in terms[:12]:
                 cmd.extend(["-e", term])
             if batch is None:
-                cmd.append(str(base))
+                if scope_path is None:
+                    cmd.append(str(base))
+                else:
+                    cmd.extend(["--", str(scope_path)])
             else:
                 cmd.extend(["--", *batch])
             remaining = deadline - time.monotonic()

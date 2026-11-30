@@ -133,12 +133,21 @@ class RepoToolsPatchMixin:
         max_directory_files: int = _MAX_DIRECTORY_HINT_FILES,
         project_settings: Any | None = None,
         git_inventory: Any = _UNSET_GIT_INVENTORY,
+        path: str = "",
     ) -> dict[str, Any]:
-        """Search explicit files and bounded content below caller-supplied directories."""
+        """Search explicit files below a validated optional root-relative scope.
+
+        ``path`` is a low-level strict scope. The current public MCP/HTTP search
+        routes expose path hints and do not forward them as this scope.
+        """
         from .project_config import path_is_allowed, resolve_project_context
         from .state_paths import configured_state_dir
 
         base = self._root(root)
+        try:
+            search_scope = self._search_scope(base, path)
+        except ValueError as exc:
+            return self._invalid_search_scope(base, exc)
         try:
             project_context = resolve_project_context(base, configured_state_dir(self.config))
             if project_context.resolution.error_codes:
@@ -196,16 +205,19 @@ class RepoToolsPatchMixin:
         normalized_inputs: list[tuple[str, Path]] = []
         for value in paths[:_MAX_PATH_CONTROLS]:
             try:
-                normalized_inputs.append(self._validated_context_path(base, value, "paths"))
+                normalized = self._validated_context_path(base, value, "paths")
+                if self._in_search_scope(base, normalized[1], search_scope):
+                    normalized_inputs.append(normalized)
             except ValueError as exc:
                 if "repository-relative" in str(exc) or "symlinks" in str(exc):
                     return {"success": False, "error": str(exc)}
                 # Stale in-repository candidates are hints; traversal and symlink
                 # attempts are rejected above.
                 continue
-        normalized_inputs.extend(
-            self._validated_context_path(base, value, "force_include_paths") for value in forced_values
-        )
+        for value in forced_values:
+            item = self._validated_context_path(base, value, "force_include_paths")
+            if self._in_search_scope(base, item[1], search_scope):
+                normalized_inputs.append(item)
 
         if isinstance(max_directory_files, bool):
             return {"success": False, "error": "max_directory_files must be an integer"}
@@ -240,6 +252,8 @@ class RepoToolsPatchMixin:
                 )
                 for child_rel, child_path in children:
                     expanded += 1
+                    if not self._in_search_scope(base, child_path, search_scope):
+                        continue
                     forced = self._path_control_matches(child_rel, forced_values)
                     if self._path_control_matches(child_rel, excluded_values):
                         continue
@@ -249,7 +263,7 @@ class RepoToolsPatchMixin:
                         seen_targets.add(child_key)
                 if expanded >= expansion_cap:
                     break
-        terms = self._terms(query)
+        terms, literal = self._search_terms(query)
         phrase = query.strip().lower()
         effective_snippet_lines = max(1, min(int(context_lines), 40)) if context_lines is not None else self.snippet_lines
         hits: list[dict[str, Any]] = []
@@ -261,6 +275,8 @@ class RepoToolsPatchMixin:
                 continue
             seen_paths.add(rel)
             path = (base / rel).resolve(strict=False)
+            if not self._in_search_scope(base, path, search_scope):
+                continue
             try:
                 relative = path.relative_to(base)
             except ValueError:
@@ -288,7 +304,7 @@ class RepoToolsPatchMixin:
             path_lower = rel.lower()
             for idx, line in enumerate(lines):
                 low = line.lower()
-                matched = [t for t in terms if t in low]
+                matched = self._line_matches(low, terms, literal)
                 path_matches = sum(1 for t in terms if t in path_lower)
                 if not matched and not path_matches:
                     continue

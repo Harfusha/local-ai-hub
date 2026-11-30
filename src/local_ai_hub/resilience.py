@@ -231,6 +231,7 @@ class RecoveryJournal:
         # legitimately still be executing at this point, so any prior "running" row
         # is an interrupted request rather than work to wait for.
         if not self._journal_unavailable:
+            self._reconcile_persisted_responses()
             self.mark_interrupted_on_startup()
         self._pending_writes: deque[tuple[str, str, float, str, int, str, int]] = deque()
         self._pending_completions: dict[str, tuple[str, str, float, str, int, str, int]] = {}
@@ -352,6 +353,55 @@ class RecoveryJournal:
                 self._create_schema()
             except sqlite3.DatabaseError:
                 pass
+
+    def _reconcile_persisted_responses(self) -> int:
+        """Restore terminal state for legacy rows whose response was persisted first."""
+        if self._journal_unavailable:
+            return 0
+        changed = 0
+
+        def write() -> None:
+            nonlocal changed
+            with closing(self._connect()) as con:
+                with write_transaction(
+                    con, max_duration_seconds=5.0,
+                    rollback_label="recovery journal response reconciliation",
+                ):
+                    rows = con.execute(
+                        "SELECT request_id,status_code,response_json FROM requests "
+                        "WHERE state='running' AND response_json<>''"
+                    ).fetchall()
+                    for request_id, raw_status, raw_response in rows:
+                        try:
+                            response = json.loads(raw_response)
+                        except (TypeError, ValueError):
+                            continue
+                        if response is None:
+                            continue
+                        try:
+                            status_code = int(raw_status or 0)
+                        except (TypeError, ValueError, OverflowError):
+                            status_code = 0
+                        payload = response if isinstance(response, dict) else {}
+                        success = bool(
+                            payload.get("terminal")
+                            or payload.get("in_progress")
+                            or (status_code < 400 and payload.get("success") is not False)
+                        )
+                        state = "done" if success else "failed"
+                        detail = "" if success else str(payload.get("error") or "request failed")[:500]
+                        cursor = con.execute(
+                            "UPDATE requests SET state=?,updated_at=?,detail=? "
+                            "WHERE request_id=? AND state='running' AND response_json=?",
+                            (state, time.time(), detail, request_id, raw_response),
+                        )
+                        changed += int(cursor.rowcount or 0)
+
+        retry_busy(write, retries=2)
+        if changed:
+            with self._changed:
+                self._changed.notify_all()
+        return changed
 
     @staticmethod
     def fingerprint_payload(payload: Any) -> str:

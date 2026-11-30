@@ -201,6 +201,7 @@ class RepoToolsProjectSearchMixin:
         candidate_priority_terms: Iterable[str] = (),
         candidate_path_priority: Callable[[str], int] | None = None,
         phase_timings_ms: dict[str, float] | None = None,
+        search_scope: Path | None = None,
     ) -> Iterable[Path]:
         limit = max(1, min(int(self.max_files), 100_000))
         if candidate_limit is not None:
@@ -209,6 +210,20 @@ class RepoToolsProjectSearchMixin:
         from .project_config import ProjectPathPolicy
 
         project_path_policy = ProjectPathPolicy(base, project_settings)
+
+        def within_scope(path: Path) -> bool:
+            if search_scope is None:
+                return True
+            try:
+                resolved = path.resolve(strict=False)
+                resolved.relative_to(base.resolve(strict=False))
+                if search_scope.is_dir():
+                    resolved.relative_to(search_scope)
+                    return True
+                return resolved == search_scope
+            except (OSError, RuntimeError, ValueError):
+                return False
+
         forced_paths = self._expand_project_force_paths(base, project_settings, limit)
         seen: set[str] = set()
         yielded = 0
@@ -217,7 +232,7 @@ class RepoToolsProjectSearchMixin:
                 key = os.path.normcase(path.relative_to(base).as_posix())
             except ValueError:
                 continue
-            if key in seen or not self._project_file_allowed(
+            if key in seen or not within_scope(path) or not self._project_file_allowed(
                 base, path, project_settings, force_include=True,
                 project_path_policy=project_path_policy,
             ):
@@ -242,7 +257,7 @@ class RepoToolsProjectSearchMixin:
                 key = os.path.normcase(relative_path.as_posix())
                 # Pinned context improves candidate order, but does not bypass
                 # project access policy, extension checks, or symlink guards.
-                if key in seen or not self._project_file_allowed(
+                if key in seen or not within_scope(path) or not self._project_file_allowed(
                     base, path, project_settings,
                     project_path_policy=project_path_policy,
                 ):
@@ -258,14 +273,17 @@ class RepoToolsProjectSearchMixin:
             if git_inventory is _UNSET_GIT_INVENTORY
             else git_inventory
         )
-        if git_files is not None:
-            candidates = git_files
+        if search_scope is not None and search_scope.is_file():
+            candidates = [search_scope]
+        elif git_files is not None:
+            candidates = [path for path in git_files if within_scope(path)]
         else:
             candidates = []
             entry_budget = max(256, min(65_536, limit * 16))
             entries_seen = 0
             try:
-                for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                walk_root = search_scope if search_scope is not None else base
+                for dirpath, dirnames, filenames in os.walk(walk_root, followlinks=False):
                     relative_dir = Path(dirpath).relative_to(base)
                     depth = len(relative_dir.parts)
                     dirnames[:] = sorted((
@@ -285,7 +303,9 @@ class RepoToolsProjectSearchMixin:
                         entries_seen += 1
                         if entries_seen > entry_budget:
                             break
-                        candidates.append(Path(dirpath) / name)
+                        candidate = Path(dirpath) / name
+                        if within_scope(candidate):
+                            candidates.append(candidate)
                     if entries_seen > entry_budget:
                         break
             except (OSError, RuntimeError, ValueError):

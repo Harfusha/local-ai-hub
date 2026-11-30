@@ -13,6 +13,7 @@ class PreprocessCardStoreMixin:
     ) -> list[str]:
         """Fast deterministic candidate selection; exact source verification happens later."""
         from . import preprocess as services_module
+        deadline = services_module.time.monotonic() + 1.0
         resolved = self._root(root)
         limit = max(0, min(int(limit), 64))
         if not limit:
@@ -22,7 +23,7 @@ class PreprocessCardStoreMixin:
         if terms:
             expression = " OR ".join('"' + t.replace('"', '""') + '"' for t in terms[:12])
             try:
-                with self._db_lock, services_module.closing(self._connect()) as con:
+                with services_module.closing(self._read_connection(deadline=deadline)) as con:
                     paths.extend(self._ranked_lexical_paths(con, resolved, expression, limit))
             except services_module.sqlite3.OperationalError as fts_exc:
                 services_module.logger.debug("Preprocessing FTS candidate search unavailable (%s)", type(fts_exc).__name__)
@@ -30,7 +31,9 @@ class PreprocessCardStoreMixin:
         if include_semantic:
             # Semantic cards cover vocabulary mismatch and FTS-unavailable builds.
             try:
-                cards = self.lookup(resolved, query, limit=max(5, min(int(limit), 16)))
+                cards = self.lookup(
+                    resolved, query, limit=max(5, min(int(limit), 16)), deadline=deadline,
+                )
                 paths.extend(str(x.get("path")) for x in cards.get("files", []) if x.get("path"))
             except Exception as lookup_exc:
                 services_module.logger.debug("Semantic card candidate lookup unavailable (%s)", type(lookup_exc).__name__)

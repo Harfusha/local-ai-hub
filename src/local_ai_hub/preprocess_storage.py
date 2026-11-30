@@ -6,12 +6,14 @@ from typing import Any
 
 
 class PreprocessStorageMixin:
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
         from . import preprocess as services_module
         con = services_module.connect_sqlite(
             self.db_path,
             timeout_seconds=self._sqlite_busy_seconds,
             row_factory=services_module.sqlite3.Row,
+            read_only=read_only,
+            wal=not read_only,
         )
         try:
             con.execute("PRAGMA cache_size=-65536")
@@ -19,6 +21,29 @@ class PreprocessStorageMixin:
         except services_module.sqlite3.OperationalError:
             pass
         return con
+
+    def _read_connection(self, *, deadline: float | None = None) -> sqlite3.Connection:
+        """Open a bounded read-only WAL snapshot without waiting for Python writers."""
+        from . import preprocess as services_module
+        now = services_module.time.monotonic()
+        deadline = deadline if deadline is not None else now + 1.0
+        if now >= deadline:
+            raise services_module.sqlite3.OperationalError("interrupted: preprocessing read deadline")
+        con = self._connect(read_only=True)
+        try:
+            remaining = max(0.001, deadline - services_module.time.monotonic())
+            timeout_ms = max(1, int(min(self._sqlite_busy_seconds, remaining) * 1000))
+            con.execute(f"PRAGMA busy_timeout={timeout_ms}")
+            con.set_progress_handler(
+                lambda: int(services_module.time.monotonic() >= deadline), 1000,
+            )
+            con.execute("PRAGMA query_only=ON")
+            # Keep multi-query context reads on one WAL snapshot until close.
+            con.execute("BEGIN")
+            return con
+        except Exception:
+            con.close()
+            raise
 
     @staticmethod
     def _is_locked_error(exc: BaseException) -> bool:
@@ -54,9 +79,19 @@ class PreprocessStorageMixin:
             raise TimeoutError("preprocessor write actor is unavailable")
 
         def attempt() -> Any:
-            with self._db_lock, services_module.closing(self._connect()) as con:
-                with services_module.write_transaction(con, max_duration_seconds=5.0, rollback_label="preprocessor state write"):
-                    return operation(con)
+            if not self._db_lock.acquire(timeout=self._sqlite_busy_seconds):
+                raise services_module.sqlite3.OperationalError(
+                    "database is locked: preprocessing writer",
+                )
+            try:
+                with services_module.closing(self._connect()) as con:
+                    with services_module.write_transaction(
+                        con, max_duration_seconds=5.0,
+                        rollback_label="preprocessor state write",
+                    ):
+                        return operation(con)
+            finally:
+                self._db_lock.release()
 
         return services_module.retry_busy(
             attempt,
@@ -539,12 +574,33 @@ class PreprocessStorageMixin:
             self._stats["db_maintenance_runs"] = self._stats.get("db_maintenance_runs", 0) + 1
         return True
 
-    def lookup(self, root: str, query: str, limit: int = 5) -> dict[str, Any]:
+    def lookup(
+        self, root: str, query: str, limit: int = 5, *, deadline: float | None = None,
+    ) -> dict[str, Any]:
+        """Return optional context without letting a transient read block its caller."""
+        from . import preprocess as services_module
+        try:
+            return self._lookup_cards(root, query, limit, deadline=deadline)
+        except services_module.sqlite3.Error as exc:
+            services_module.logger.debug(
+                "Preprocessing context read unavailable (%s)", type(exc).__name__,
+            )
+            return {
+                "success": True, "root": self._root(root), "project": {},
+                "modules": [], "files": [], "capsules": [], "preprocessed": False,
+                "context_revision": "cold", "degraded": True,
+                "warning": "preprocessing context read unavailable",
+            }
+
+    def _lookup_cards(
+        self, root: str, query: str, limit: int, *, deadline: float | None = None,
+    ) -> dict[str, Any]:
         """Return tiny precomputed context without scanning hundreds of cards in Python."""
         from . import preprocess as services_module
         resolved = self._root(root)
         terms = set(self.repo_tools._terms(query))
-        revision = self.context_revision(resolved)
+        deadline = deadline if deadline is not None else services_module.time.monotonic() + 1.0
+        revision = self.context_revision(resolved, deadline=deadline)
         cache_key = services_module.stable_hash({"root": resolved, "query": " ".join(sorted(terms)) or str(query).lower().strip(), "limit": int(limit)})
         now = services_module.time.time()
         with self._lookup_cache_lock:
@@ -552,7 +608,7 @@ class PreprocessStorageMixin:
             if cached and cached[1] == revision and now - cached[0] <= self._lookup_cache_ttl:
                 return services_module.copy.deepcopy(cached[2])
 
-        with self._db_lock, services_module.closing(self._connect()) as con:
+        with services_module.closing(self._read_connection(deadline=deadline)) as con:
             project_row = con.execute("SELECT card_json,revision_hash FROM project_cards WHERE root=?", (resolved,)).fetchone()
             module_rows = con.execute("SELECT module,card_json FROM module_cards WHERE root=?", (resolved,)).fetchall()
             # Let SQLite narrow candidate cards. This avoids JSON-decoding up to 800
