@@ -84,11 +84,11 @@ def dispatch_state(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> 
         return result
 
     if op == "task":
-        if args.get("confirmed") is not True:
-            raise ValueError("Explicit confirmation required")
         action = bridge.text_field(args, "action", 20)
         if action not in {"get", "revise", "complete", "fail", "transition"}:
             raise ValueError("Unsupported task action")
+        if action != "get" and args.get("confirmed") is not True:
+            raise ValueError("Explicit confirmation required")
         payload = {"root": bridge.explicit_root(args.get("root")), "action": action,
                    "task_id": bridge.text_field(args, "id", 200)}
         if action != "get":

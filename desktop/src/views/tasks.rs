@@ -143,6 +143,133 @@ fn receipt_outcome(receipt: &Value) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskResultKind {
+    Contract,
+    Events,
+    Verification,
+}
+
+impl TaskResultKind {
+    fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "Inspect task contract" => Some(Self::Contract),
+            "Run events" => Some(Self::Events),
+            "Completion gate" => Some(Self::Verification),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Contract => "Contract",
+            Self::Events => "Run history",
+            Self::Verification => "Verification",
+        }
+    }
+
+    fn request(self, root: &str, task_id: &str, after: i64) -> (&'static str, Value) {
+        match self {
+            Self::Contract => (
+                "Inspect task contract",
+                request("task", json!({"root":root,"id":task_id,"action":"get"})),
+            ),
+            Self::Events => ("Run events", task_run_events_request(root, task_id, after)),
+            Self::Verification => (
+                "Completion gate",
+                request("task_gate", json!({"root":root,"id":task_id})),
+            ),
+        }
+    }
+
+    fn matches_task(self, snapshot: &Value, task_id: &str) -> bool {
+        if task_id.is_empty() || snapshot["success"] != true {
+            return false;
+        }
+        match self {
+            Self::Contract => snapshot["task"]["task_id"].as_str() == Some(task_id),
+            Self::Verification => snapshot["completion"]["task_id"].as_str() == Some(task_id),
+            // Empty pages have no event identity. Their enclosing request and
+            // scope fence are authoritative; any supplied identity must agree.
+            Self::Events => snapshot["events"].as_array().is_some_and(|events| {
+                let stream = task_event_stream(task_id);
+                events
+                    .iter()
+                    .all(|event| event["stream_id"].as_str() == Some(stream.as_str()))
+            }),
+        }
+    }
+}
+
+fn task_text(value: &Value, limit: usize) -> Option<String> {
+    let safe = inspector::sanitized_record(value);
+    let text = safe.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut characters = text.chars();
+    let mut result: String = characters.by_ref().take(limit).collect();
+    if characters.next().is_some() {
+        result.push_str("… [display shortened]");
+    }
+    Some(result)
+}
+
+fn task_title(task: &Value) -> String {
+    task_text(&task["contract"]["goal"], 180)
+        .or_else(|| task_text(&task["goal"], 180))
+        .unwrap_or_else(|| "Selected task".into())
+}
+
+fn completion_outcome(completion: &Value) -> (&'static str, &'static str, Option<bool>) {
+    match completion["complete"].as_bool() {
+        Some(true) => (
+            "Completion gate satisfied",
+            "The Hub reports passing evidence for the required criteria. Task status is managed separately.",
+            Some(true),
+        ),
+        Some(false) => (
+            "Completion gate not satisfied",
+            "Resolve the missing or stale evidence, then check verification again.",
+            Some(false),
+        ),
+        None => (
+            "Verification not reported",
+            "The response does not contain a valid completion result.",
+            None,
+        ),
+    }
+}
+
+fn render_observed_list(ui: &mut egui::Ui, title: &str, value: &Value, empty: &str) {
+    ui.strong(title);
+    let Some(items) = value.as_array() else {
+        ui.small("Not reported in the loaded task.");
+        return;
+    };
+    if items.is_empty() {
+        ui.small(empty);
+        return;
+    }
+    for (index, item) in items.iter().take(64).enumerate() {
+        ui.horizontal_top(|ui| {
+            ui.label(egui::RichText::new(format!("{:02}", index + 1)).weak());
+            ui.add(
+                egui::Label::new(
+                    task_text(item, 4_000).unwrap_or_else(|| "Entry unavailable".into()),
+                )
+                .wrap(),
+            );
+        });
+    }
+    if items.len() > 64 {
+        ui.small(format!(
+            "Showing 64 of {} entries. Technical data contains the full response.",
+            items.len()
+        ));
+    }
+}
+
 fn render_contract_entries(
     ui: &mut egui::Ui,
     title: &str,
@@ -185,6 +312,386 @@ fn render_contract_entries(
 }
 
 impl Desktop {
+    /// A recorded link is valid only in the project where it was displayed.
+    pub(crate) fn open_linked_task(
+        &mut self,
+        ctx: &egui::Context,
+        root: &str,
+        scope_id: u64,
+        task_id: &str,
+    ) -> bool {
+        if root != self.repo || scope_id != self.scope_id || root.trim().is_empty() {
+            self.status = "This task link belongs to a previous project selection. Reload its source in the current project.".into();
+            return false;
+        }
+        if !self.can_navigate() || task_id.trim().is_empty() || task_id != task_id.trim() {
+            return false;
+        }
+        let (_, payload) = TaskResultKind::Contract.request(root, task_id, 0);
+        let (key, mutating) = request_operation_key(&payload);
+        if self.operation_conflicts_in_scope(&key, mutating, root) {
+            self.status =
+                "A task contract is still loading. Try this link again after it finishes.".into();
+            return false;
+        }
+        let (page, view) = view_destination("Tasks").expect("task view exists");
+        if !self.navigate(page, view) || !self.select_task_target(task_id) {
+            return false;
+        }
+        let before = self.next_request_id;
+        // Exact task inspection does not inherit list search/status filters.
+        self.open_selected_task(ctx);
+        self.next_request_id != before
+    }
+
+    /// Carry an explicitly chosen clean plan task into the execution chooser.
+    /// Ordinary navigation continues to restore each view's independent drafts.
+    pub(crate) fn choose_plan_execution_task(
+        &mut self,
+        ctx: &egui::Context,
+        root: &str,
+        scope_id: u64,
+        draft: PlanDraft,
+    ) -> bool {
+        if root != self.repo || scope_id != self.scope_id || root.trim().is_empty() {
+            self.status = "This plan selection belongs to a previous project. Reload the plan before linking an execution task.".into();
+            return false;
+        }
+        if !self.can_navigate()
+            || !matches!(self.current(), "Plans" | "Plan board")
+            || draft.task_id.is_empty()
+            || !draft.matches(&self.entity, &self.plan_task, &self.revision)
+            || !draft.patch().is_empty()
+            || !self.plan_draft.as_ref().is_some_and(|current| {
+                current.matches(&draft.plan_id, &draft.task_id, &draft.revision)
+                    && current.patch().is_empty()
+            })
+        {
+            self.status = "Save or restore the selected plan task and load its current revision before linking an execution task.".into();
+            return false;
+        }
+        let payload = request(
+            "task_page",
+            json!({"root": root, "offset":0,
+            "limit":100, "status":"", "query":""}),
+        );
+        let (key, mutating) = request_operation_key(&payload);
+        if self.operation_conflicts_in_scope(&key, mutating, root) {
+            self.status =
+                "The task list is still loading. Try choosing an execution task after it finishes."
+                    .into();
+            return false;
+        }
+        let (page, view) = view_destination("Tasks").expect("task view exists");
+        if !self.navigate(page, view) {
+            return false;
+        }
+        if self.task_form_dirty() {
+            self.status =
+                "Save or discard your task draft before choosing an execution task for this plan."
+                    .into();
+            self.shell.open_plan_editor = true;
+            return false;
+        }
+        if self
+            .plan_draft
+            .as_ref()
+            .is_some_and(|current| !current.patch().is_empty())
+        {
+            self.status =
+                "Review your retained plan draft before choosing another plan task.".into();
+            self.shell.drafts_open = true;
+            return false;
+        }
+        if !self.select_task_target("") {
+            return false;
+        }
+        self.plan_task = draft.task_id.clone();
+        self.revision = draft.revision.clone();
+        self.plan_draft = Some(draft);
+        self.task_query.clear();
+        self.task_status.clear();
+        self.task_offset = 0;
+        self.task_back.clear();
+        self.task_limit = 100;
+        self.filter.clear();
+        self.clear_response();
+        self.submit(ctx, "Tasks".into(), payload);
+        true
+    }
+
+    fn plan_binding_is_ready(&self, draft: &PlanDraft) -> bool {
+        !self.repo.trim().is_empty()
+            && !self.entity.trim().is_empty()
+            && !draft.task_id.is_empty()
+            && !draft.revision.is_empty()
+            && self.revision == draft.revision
+            && draft.patch().is_empty()
+            && !self.task_form_dirty()
+    }
+
+    /// Open the chosen row as a workspace instead of an auxiliary JSON dialog.
+    /// The caller must select the exact task through `select_task_target` first.
+    pub(crate) fn open_selected_task(&mut self, ctx: &egui::Context) {
+        self.open_task_result(ctx, TaskResultKind::Contract, 0);
+    }
+
+    pub(crate) fn open_selected_task_run(&mut self, ctx: &egui::Context) {
+        self.open_task_result(ctx, TaskResultKind::Events, 0);
+    }
+
+    fn open_task_result(&mut self, ctx: &egui::Context, kind: TaskResultKind, after: i64) {
+        if !self.can_edit_context() || self.repo.trim().is_empty() || self.entity.is_empty() {
+            return;
+        }
+        let (label, payload) = kind.request(&self.repo, &self.entity, after);
+        let (key, mutating) = request_operation_key(&payload);
+        if self.operation_conflicts_in_scope(&key, mutating, &self.repo) {
+            self.status = format!("{label} is still loading. The current section was kept; try again after it finishes.");
+            return;
+        }
+        // Rapidly changing sections cannot let a slower earlier read replace
+        // the newly selected section. Pending writes keep their own receipts.
+        advance_view_epoch(&mut self.view_id);
+        self.clear_response();
+        self.snapshot_view = label.into();
+        self.shell.expanded_actions = false;
+        self.shell.open_plan_editor = false;
+        if kind == TaskResultKind::Events {
+            self.history_cursor = after;
+        }
+        self.submit(ctx, label.into(), payload);
+    }
+
+    fn observed_selected_task(&self) -> Option<Value> {
+        let exact = |task: &&Value| task["task_id"].as_str() == Some(self.entity.as_str());
+        self.snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot["success"] == true)
+            .and_then(|snapshot| snapshot.get("task"))
+            .filter(exact)
+            .or_else(|| {
+                self.task_contract_lists
+                    .as_ref()
+                    .map(|lists| &lists.observed_task)
+                    .filter(exact)
+            })
+            .or_else(|| {
+                self.view_cache
+                    .iter()
+                    .rev()
+                    .filter(|(scope, view, cached)| {
+                        *scope == self.scope_id
+                            && matches!(view.as_str(), "Tasks" | "Run history")
+                            && cached.entity == self.entity
+                    })
+                    .find_map(|(_, _, cached)| {
+                        cached
+                            .task_form
+                            .lists
+                            .as_ref()
+                            .map(|lists| &lists.observed_task)
+                            .filter(exact)
+                    })
+            })
+            .map(inspector::sanitized_record)
+    }
+
+    /// Draw readable task results in the main content area. The shell retains
+    /// ownership of the technical-response toggle and surrounding page layout.
+    pub(crate) fn render_task_result(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        if self.raw_view || !matches!(self.current(), "Tasks" | "Run history") {
+            return false;
+        }
+        let Some(kind) = TaskResultKind::from_label(&self.snapshot_view) else {
+            return false;
+        };
+        let Some(snapshot) = self.snapshot.clone() else {
+            return false;
+        };
+        let task = self.observed_selected_task();
+        let mut destination = None;
+        let mut back_to_list = false;
+        let compact = ctx.input(|input| input.content_rect().height() < 650.0);
+        theme::card(ui).inner_margin(if compact { 10 } else { 16 }).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if compact {
+                ui.spacing_mut().button_padding.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 6.0;
+            }
+            let title = task.as_ref().map(task_title).unwrap_or_else(|| "Selected task".into());
+            if compact {
+                let compact_title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(self.can_edit_context(), egui::Button::new("Back to task list")).clicked() {
+                        back_to_list = true;
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(compact_title).size(18.0).strong())
+                        .truncate()).on_hover_text(&title);
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    theme::section(ui, "TASK WORKSPACE");
+                    if ui.add_enabled(self.can_edit_context(), egui::Button::new("Back to task list")).clicked() {
+                        back_to_list = true;
+                    }
+                });
+                ui.add(egui::Label::new(egui::RichText::new(&title).size(20.0).strong()).wrap());
+            }
+            if let Some(task) = &task {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(status) = task_text(&task["status"], 80) {
+                        ui.label(format!("Reported status: {}", status.replace('_', " ")));
+                    }
+                    if compact {
+                        if kind != TaskResultKind::Contract {
+                            ui.small("Last loaded contract");
+                        }
+                    } else {
+                        if let Some(phase) = task_text(&task["checkpoint"]["phase"], 100) {
+                            ui.small(format!("Phase: {phase}"));
+                        }
+                        if let Some(owner) = task_text(&task["owner"], 100) {
+                            ui.small(format!("Owner: {owner}"));
+                        }
+                    }
+                });
+                if !compact && kind != TaskResultKind::Contract {
+                    ui.small("Task context is from its last loaded contract.");
+                }
+                if task["stale"] == true {
+                    ui.colored_label(ui.visuals().warn_fg_color, "The task heartbeat has expired. Refresh its contract before relying on its execution status.");
+                }
+            } else {
+                ui.small("Open Contract to load this task's goal and current status.");
+            }
+            ui.add_space(if compact { 2.0 } else { 4.0 });
+            ui.horizontal_wrapped(|ui| {
+                for target in [TaskResultKind::Contract, TaskResultKind::Events, TaskResultKind::Verification] {
+                    if ui.add_enabled(self.can_edit_context() && !self.entity.is_empty(),
+                        egui::Button::new(target.label()).selected(kind == target)).clicked() {
+                        destination = Some(target);
+                    }
+                }
+                if kind == TaskResultKind::Contract && self.current() == "Tasks"
+                    && ui.add_enabled(self.can_edit_context() && !self.task_contract_revision.is_empty(),
+                        egui::Button::new("Edit contract")).clicked() {
+                    self.shell.open_plan_editor = true;
+                }
+                if let Some(draft) = self.plan_draft.as_ref().filter(|draft| self.current() == "Tasks" && !draft.task_id.is_empty()).cloned() {
+                    let title = task_text(&draft.original["title"], 240).unwrap_or_else(|| "Selected plan task".into());
+                    let plan_title = task_text(&json!(draft.plan_title), 160).unwrap_or_else(|| "Selected plan".into());
+                    if ui.add_enabled(self.can_edit_context() && self.plan_binding_is_ready(&draft),
+                        egui::Button::new("Link to plan task"))
+                        .on_hover_text(format!("{plan_title} / {title}"))
+                        .on_disabled_hover_text("Save or discard task edits and reload the plan if its revision is no longer current.")
+                        .clicked() {
+                        self.confirm("Bind execution task", plan_binding_request(&self.repo,
+                            &draft.plan_id, &draft.task_id, &self.entity, &draft.revision));
+                    }
+                }
+                if ui.add_enabled(self.can_edit_context(), egui::Button::new("More actions")).clicked() {
+                    self.shell.expanded_actions = true;
+                }
+            });
+        });
+        if back_to_list {
+            let payload = request(
+                "task_page",
+                json!({"root": self.repo,
+                "offset": self.task_offset, "limit": self.task_limit,
+                "status": self.task_status, "query": self.task_query}),
+            );
+            let (key, mutating) = request_operation_key(&payload);
+            if self.operation_conflicts_in_scope(&key, mutating, &self.repo) {
+                self.status = "The task list is still loading. The current section was kept; try again after it finishes.".into();
+                return true;
+            }
+            advance_view_epoch(&mut self.view_id);
+            self.clear_response();
+            self.submit(ctx, self.current().into(), payload);
+            return true;
+        }
+        if let Some(destination) = destination {
+            self.open_task_result(ctx, destination, 0);
+            return true;
+        }
+        ui.add_space(10.0);
+        if snapshot["success"] != true {
+            inspector::render_record(ui, "Task request", &snapshot);
+            return true;
+        }
+        if !kind.matches_task(&snapshot, &self.entity) {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                "This response does not identify the selected task. Reopen the section to load matching data.");
+            return true;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("task_workspace", kind.label(), &self.entity))
+            .auto_shrink([false, false])
+            .show(ui, |ui| match kind {
+                TaskResultKind::Contract => {
+                    Self::render_task_contract_result(ui, &snapshot["task"])
+                }
+                TaskResultKind::Events => self.render_run_events(ui, ctx),
+                TaskResultKind::Verification => self.render_completion_gate(ui, ctx),
+            });
+        true
+    }
+
+    fn render_task_contract_result(ui: &mut egui::Ui, task: &Value) {
+        let task = inspector::sanitized_record(task);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading("Next step");
+            ui.add(
+                egui::Label::new(
+                    task_text(&task["checkpoint"]["next_action"], 4_000)
+                        .unwrap_or_else(|| "No next step has been recorded yet.".into()),
+                )
+                .wrap(),
+            );
+            if task["checkpoint"]["blockers"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            {
+                ui.add_space(6.0);
+                ui.colored_label(ui.visuals().warn_fg_color, "Needs attention");
+                render_observed_list(
+                    ui,
+                    "Recorded blockers",
+                    &task["checkpoint"]["blockers"],
+                    "No blockers recorded.",
+                );
+            }
+        });
+        ui.add_space(10.0);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading("Goal & acceptance");
+            ui.add(egui::Label::new(task_text(&task["contract"]["goal"], 8_000)
+                .unwrap_or_else(|| "Goal unavailable.".into())).wrap());
+            if let Some(description) = task_text(&task["contract"]["description"], 8_000) {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(description).wrap());
+            }
+            ui.add_space(8.0);
+            render_observed_list(ui, "Acceptance criteria", &task["contract"]["acceptance_criteria"],
+                "No acceptance criteria were reported.");
+            ui.add_space(6.0);
+            ui.small("Task status alone does not establish verification. Open Verification to inspect current completion evidence.");
+            ui.collapsing("Scope & constraints", |ui| {
+                for (field, label) in [("scope", "Scope"), ("risk_profile", "Risk profile")] {
+                    if let Some(text) = task_text(&task["contract"][field], 100) {
+                        ui.label(format!("{label}: {text}"));
+                    }
+                }
+                render_observed_list(ui, "Non-goals", &task["contract"]["non_goals"], "None recorded.");
+                render_observed_list(ui, "Constraints", &task["contract"]["constraints"], "None recorded.");
+            });
+        });
+    }
+
     fn render_task_workflow(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.entity.is_empty() {
             ui.small("Choose a task to review its contract, inspect verification evidence, or change its status.");
@@ -194,12 +701,10 @@ impl Desktop {
             ui.strong("Selected task");
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!self.repo.trim().is_empty(), egui::Button::new("Inspect task contract")).clicked() {
-                    self.submit(ctx, "Inspect task contract".into(), request("task",
-                        json!({"root": self.repo, "id": self.entity, "action": "get"})));
+                    self.open_selected_task(ctx);
                 }
                 if ui.add_enabled(!self.repo.trim().is_empty(), egui::Button::new("Check completion receipts")).clicked() {
-                    self.submit(ctx, "Completion gate".into(), request("task_gate",
-                        json!({"root": self.repo, "id": self.entity})));
+                    self.open_task_result(ctx, TaskResultKind::Verification, 0);
                 }
             });
             ui.collapsing("Change task status", |ui| {
@@ -231,7 +736,6 @@ impl Desktop {
                 if self.reason.trim().is_empty() { ui.small("Enter a reason to enable a status change."); }
             });
         });
-        self.render_completion_gate(ui, ctx);
     }
 
     fn render_run_events(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -245,22 +749,92 @@ impl Desktop {
         };
         ui.heading("Run and verification events");
         let events = snapshot["events"].as_array().cloned().unwrap_or_default();
+        let next = snapshot["next_seq"].as_i64();
+        let has_more = snapshot["has_more"].as_bool();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{} events on this page", events.len()));
+            ui.small(format!(
+                "Next sequence: {} · {}",
+                next.map(|value| value.to_string())
+                    .unwrap_or_else(|| "—".into()),
+                match has_more {
+                    Some(true) => "More events available",
+                    Some(false) => "End of retained page history",
+                    None => "More events not reported",
+                }
+            ));
+        });
+        let mut load_after = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    self.can_edit_context() && self.history_cursor > 0,
+                    egui::Button::new("First event page"),
+                )
+                .clicked()
+            {
+                load_after = Some(0);
+            }
+            if ui
+                .add_enabled(
+                    self.can_edit_context()
+                        && has_more == Some(true)
+                        && next.is_some_and(|next| next > self.history_cursor),
+                    egui::Button::new("Next event page"),
+                )
+                .clicked()
+            {
+                load_after = next;
+            }
+        });
+        if let Some(after) = load_after {
+            self.open_task_result(ctx, TaskResultKind::Events, after);
+            return;
+        }
+        if snapshot["retention_gap_metadata_available"] != true {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "History completeness is not established; retention metadata is unavailable.",
+            );
+        }
+        if snapshot["cursor_reset"] == true {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "The Hub reset the event cursor to retained history.",
+            );
+        }
+        if let Some(gaps) = snapshot["gap_ranges"]
+            .as_array()
+            .filter(|gaps| !gaps.is_empty())
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Event history reports {} retention gap(s).", gaps.len()),
+            );
+            for gap in gaps.iter().take(8) {
+                if let (Some(from), Some(to)) = (gap["from_seq"].as_u64(), gap["to_seq"].as_u64()) {
+                    ui.small(format!("Missing sequences {from}–{to}"));
+                }
+            }
+        }
+        ui.add_space(8.0);
         if events.is_empty() {
             ui.label("No retained events for this task stream.");
         }
-        for event in events {
-            let kind = event["kind"].as_str().unwrap_or("Event");
+        for (index, event) in events.iter().take(100).enumerate() {
+            let kind = task_text(&event["kind"], 100).unwrap_or_else(|| "Event".into());
             let seq = event["seq"].as_u64();
             let outcome = match event["payload"]["success"].as_bool() {
                 Some(true) => "Reported success",
                 Some(false) => "Reported failure",
                 None => "Outcome not reported",
             };
-            let trace_id = event_trace_id(&event).map(str::to_owned);
-            let request_id = event_request_id(&event).map(str::to_owned);
+            let trace_id = event_trace_id(event).map(str::to_owned);
+            let request_id = event_request_id(event).map(str::to_owned);
             let mut open_trace = false;
             let mut open_request = false;
-            ui.group(|ui| {
+            ui.push_id(("task_event", index), |ui| theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(kind);
                     if let Some(seq) = seq {
@@ -272,7 +846,7 @@ impl Desktop {
                         ui.label(outcome);
                     }
                 });
-                if let Some(summary) = event_result_summary(&event) {
+                if let Some(summary) = event_result_summary(event) {
                     ui.label(summary);
                 } else {
                     ui.small("No safe concise summary available; structured or identifier-like content is hidden.");
@@ -302,7 +876,8 @@ impl Desktop {
                         ui.small("No trace or request link is recorded for this event.");
                     }
                 });
-            });
+            }));
+            ui.add_space(6.0);
             if open_trace {
                 if let Some(trace_id) = trace_id {
                     self.open_linked_trace(ctx, trace_id);
@@ -316,14 +891,11 @@ impl Desktop {
                 }
             }
         }
-        if let Some(gaps) = snapshot["gap_ranges"]
-            .as_array()
-            .filter(|gaps| !gaps.is_empty())
-        {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("Event history reports {} retention gap(s).", gaps.len()),
-            );
+        if events.len() > 100 {
+            ui.small(format!(
+                "Showing 100 of {} returned events. Technical data contains the full response.",
+                events.len()
+            ));
         }
     }
 
@@ -337,19 +909,37 @@ impl Desktop {
         else {
             return;
         };
-        ui.heading("Completion verification");
-        let (label, color) = match completion["complete"].as_bool() {
-            Some(true) => (
-                "Completion gate satisfied",
-                ui.visuals().strong_text_color(),
-            ),
-            Some(false) => ("Completion gate not satisfied", ui.visuals().warn_fg_color),
-            None => (
-                "Completion gate result unavailable",
-                ui.visuals().warn_fg_color,
-            ),
-        };
-        ui.colored_label(color, label);
+        let completion = inspector::sanitized_record(&completion);
+        let (label, explanation, complete) = completion_outcome(&completion);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading("Completion verification");
+            ui.colored_label(
+                if complete == Some(true) {
+                    ui.visuals().strong_text_color()
+                } else {
+                    ui.visuals().warn_fg_color
+                },
+                label,
+            );
+            ui.add(egui::Label::new(explanation).wrap());
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for (key, label) in [
+                    ("satisfied_criteria", "Satisfied"),
+                    ("unsatisfied_criteria", "Missing evidence"),
+                    ("stale_criteria", "Stale evidence"),
+                ] {
+                    let count = completion[key]
+                        .as_array()
+                        .map(|items| items.len().to_string())
+                        .unwrap_or_else(|| "—".into());
+                    ui.label(format!("{label}: {count}"));
+                }
+            });
+            ui.small("— means the count was not reported.");
+        });
+        ui.add_space(8.0);
         for (key, title) in [
             ("satisfied_criteria", "Satisfied criteria"),
             ("unsatisfied_criteria", "Unsatisfied criteria"),
@@ -360,11 +950,7 @@ impl Desktop {
                     .id_salt(("completion_criteria", key))
                     .default_open(key != "satisfied_criteria")
                     .show(ui, |ui| {
-                        for (index, criterion) in
-                            criteria.iter().filter_map(Value::as_str).enumerate()
-                        {
-                            ui.label(format!("{}. {criterion}", index + 1));
-                        }
+                        render_observed_list(ui, title, &completion[key], "None reported.");
                     });
             }
         }
@@ -372,62 +958,93 @@ impl Desktop {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        if !receipts.is_empty() {
-            ui.collapsing(
-                format!("Verification receipts ({})", receipts.len()),
-                |ui| {
-                    for receipt in &receipts {
-                        ui.label(format!(
-                            "{} · {}",
-                            receipt_outcome(receipt),
-                            receipt["criterion"]
-                                .as_str()
-                                .unwrap_or("Criterion unavailable"),
-                        ));
-                    }
-                },
-            );
+        ui.add_space(8.0);
+        ui.heading(match completion["receipts"].as_array() {
+            Some(receipts) => format!("Verification receipts ({})", receipts.len()),
+            None => "Verification receipts · details unavailable".into(),
+        });
+        if receipts.is_empty() {
+            ui.small(if completion["receipts"].is_array() {
+                "No verification receipts were returned. Run the required checks through the execution workflow, then check verification again."
+            } else {
+                "Receipt details were not reported in this response."
+            });
         }
-        let trace_id = receipts
-            .iter()
-            .find_map(|receipt| {
-                linked_trace(receipt).or_else(|| receipt.get("details").and_then(linked_trace))
-            })
-            .map(str::to_owned);
-        let request_id = receipts
-            .iter()
-            .find_map(|receipt| {
-                records::recovery_request_id(receipt).or_else(|| {
+        for (index, receipt) in receipts.iter().take(100).enumerate() {
+            let trace_id = linked_trace(receipt)
+                .or_else(|| receipt.get("details").and_then(linked_trace))
+                .map(str::to_owned);
+            let request_id = records::recovery_request_id(receipt)
+                .or_else(|| {
                     receipt
                         .get("details")
                         .and_then(records::recovery_request_id)
                 })
-            })
-            .map(str::to_owned);
-        if let Some(trace_id) = trace_id {
-            if ui
-                .add_enabled(
-                    self.can_navigate(),
-                    egui::Button::new("Open linked verification trace"),
-                )
-                .clicked()
-            {
-                self.open_linked_trace(ctx, trace_id);
+                .map(str::to_owned);
+            let mut open_trace = false;
+            let mut open_request = false;
+            ui.push_id(("task_receipt", index), |ui| {
+                theme::card(ui).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.strong(
+                        task_text(&receipt["criterion"], 4_000)
+                            .unwrap_or_else(|| "Criterion unavailable".into()),
+                    );
+                    let outcome = receipt_outcome(receipt);
+                    if receipt["passed"] == false {
+                        ui.colored_label(ui.visuals().error_fg_color, outcome);
+                    } else {
+                        ui.label(outcome);
+                    }
+                    if let Some(kind) = task_text(&receipt["evidence_type"], 100) {
+                        ui.small(format!("Evidence: {}", kind.replace('_', " ")));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if trace_id.is_some()
+                            && ui
+                                .add_enabled(
+                                    self.can_navigate(),
+                                    egui::Button::new("Open verification trace"),
+                                )
+                                .clicked()
+                        {
+                            open_trace = true;
+                        }
+                        if request_id.is_some()
+                            && ui
+                                .add_enabled(
+                                    self.can_navigate(),
+                                    egui::Button::new("Find verification request"),
+                                )
+                                .clicked()
+                        {
+                            open_request = true;
+                        }
+                        if trace_id.is_none() && request_id.is_none() {
+                            ui.small("No trace or request link is recorded for this receipt.");
+                        }
+                    });
+                })
+            });
+            ui.add_space(6.0);
+            if open_trace {
+                if let Some(trace_id) = trace_id {
+                    self.open_linked_trace(ctx, trace_id);
+                    return;
+                }
             }
-        } else if let Some(request_id) = request_id {
-            if ui
-                .add_enabled(
-                    self.can_navigate(),
-                    egui::Button::new("Find trace for verification request"),
-                )
-                .clicked()
-            {
-                self.open_request_trace_search(ctx, request_id);
+            if open_request {
+                if let Some(request_id) = request_id {
+                    self.open_request_trace_search(ctx, request_id);
+                    return;
+                }
             }
-        } else if receipts.is_empty() {
-            ui.small("No verification receipts were returned. Run the required checks through the execution workflow, then check completion again.");
-        } else {
-            ui.small("These receipts have no recorded trace or request link.");
+        }
+        if receipts.len() > 100 {
+            ui.small(format!(
+                "Showing 100 of {} receipts. Technical data contains the full response.",
+                receipts.len()
+            ));
         }
     }
 
@@ -1054,6 +1671,7 @@ impl Desktop {
                         draft.plan_id.clone(),
                         draft.task_id.clone(),
                         draft.revision.clone(),
+                        self.plan_binding_is_ready(draft),
                         draft
                             .original
                             .get("title")
@@ -1062,14 +1680,14 @@ impl Desktop {
                             .to_owned(),
                     )
                 });
-            if let Some((plan_id, plan_task_id, revision, title)) = plan_binding {
+            if let Some((plan_id, plan_task_id, revision, ready, title)) = plan_binding {
                 ui.group(|ui| {
                     ui.strong("Selected plan task");
                     ui.label(title);
                     ui.small("Choose an execution task row below. Binding requires a persisted session and matching acceptance criteria.");
                     if ui
                         .add_enabled(
-                            !self.repo.trim().is_empty() && !self.entity.trim().is_empty(),
+                            ready,
                             egui::Button::new("Bind selected execution task"),
                         )
                         .clicked()
@@ -1084,6 +1702,11 @@ impl Desktop {
                                 &revision,
                             ),
                         );
+                    }
+                    if self.revision != revision {
+                        ui.small("Return to the plan task to reload its current revision before binding.");
+                    } else if self.task_form_dirty() {
+                        ui.small("Save or discard the execution task draft before binding its persisted contract.");
                     }
                     if ui.add_enabled(self.can_navigate(), egui::Button::new("Back to plan task")).clicked() {
                         if let Some((page, view)) = view_destination("Plan board") {
@@ -1106,24 +1729,11 @@ impl Desktop {
                 )
                 .clicked()
             {
-                let task_id = self.entity.clone();
-                if let Some((page, view)) = view_destination("Run history") {
-                    if !self.navigate(page, view) {
-                        return;
-                    }
-                    self.clear_response();
-                    self.entity = task_id.clone();
-                    self.history_cursor = 0;
-                    self.submit(
-                        ctx,
-                        "Run events".into(),
-                        task_run_events_request(&self.repo, &task_id, 0),
-                    );
-                }
+                self.open_task_result(ctx, TaskResultKind::Events, 0);
             }
         }
         if self.current() == "Run history" {
-            ui.label("Choose a task row above. Run history stays repository-scoped.");
+            ui.label("Choose a task from the list. Run history stays repository-scoped.");
             ui.small(if self.entity.is_empty() {
                 "No task selected."
             } else {
@@ -1139,35 +1749,9 @@ impl Desktop {
                     )
                     .clicked()
                 {
-                    self.submit(
-                        ctx,
-                        "Run events".into(),
-                        task_run_events_request(&self.repo, &self.entity, self.history_cursor),
-                    );
-                }
-                let next = self
-                    .snapshot
-                    .as_ref()
-                    .filter(|_| self.snapshot_view == "Run events")
-                    .and_then(|v| v["next_seq"].as_i64());
-                if let Some(next) = next {
-                    if ui
-                        .add_enabled(
-                            next > self.history_cursor,
-                            egui::Button::new("Next event page"),
-                        )
-                        .clicked()
-                    {
-                        self.history_cursor = next;
-                        self.submit(
-                            ctx,
-                            "Run events".into(),
-                            task_run_events_request(&self.repo, &self.entity, self.history_cursor),
-                        );
-                    }
+                    self.open_task_result(ctx, TaskResultKind::Events, self.history_cursor);
                 }
             });
-            self.render_run_events(ui, ctx);
             return;
         }
         self.render_task_workflow(ui, ctx);
@@ -1304,12 +1888,628 @@ impl Desktop {
 mod tests {
     use super::super::super::{Completed, Desktop, RunningOperation};
     use super::{
-        advance_view_epoch, event_request_id, event_result_summary, event_trace_id,
-        memory_record_enabled, plan_binding_request, receipt_outcome, safe_event_summary,
-        task_run_events_request,
+        advance_view_epoch, completion_outcome, event_request_id, event_result_summary,
+        event_trace_id, memory_record_enabled, plan_binding_request, receipt_outcome,
+        safe_event_summary, task_run_events_request, task_text, TaskResultKind,
     };
     use serde_json::json;
     use std::sync::mpsc;
+
+    fn observed_task() -> serde_json::Value {
+        json!({"task_id":"task_exact","status":"completed","owner":"Desktop team",
+            "context":{"session_id":""},
+            "contract":{"goal":"Finish the project workspace","description":"Preserve all supported actions.",
+                "acceptance_criteria":["Review readable results","Keep exact task identity"],
+                "non_goals":[],"constraints":[],"scope":"task","risk_profile":"normal","slo_profile":{}},
+            "checkpoint":{"phase":"verification","next_action":"Review the current evidence",
+                "blockers":["Missing installation evidence"],"state_data":{"contract_revision":1}}})
+    }
+
+    fn workspace_app() -> Desktop {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.install.root =
+            std::path::PathBuf::from("/nonexistent-task-workspace-test-installation");
+        app.repo = "/repo".into();
+        (app.page, app.view) = crate::view_destination("Tasks").unwrap();
+        app.entity = "task_exact".into();
+        app.snapshot_view = "Inspect task contract".into();
+        app.snapshot = Some(json!({"success":true,"task":observed_task()}));
+        app
+    }
+
+    fn binding_draft() -> crate::PlanDraft {
+        crate::PlanDraft::from_response(&json!({"success":true,"file_revision":"plan_rev_exact",
+            "plan":{"id":"plan_exact","title":"Desktop release","description":"Ship the application",
+                "tasks":{"task_plan_exact":{"title":"Polish the workspace","description":"Keep exact scope",
+                    "acceptance_criteria":["Review readable results","Keep exact task identity"]}}}}),
+            "plan_exact", "task_plan_exact").unwrap()
+    }
+
+    fn select_binding_plan(app: &mut Desktop) {
+        let (page, view) = crate::view_destination("Plan board").unwrap();
+        assert!(app.navigate(page, view));
+        app.entity = "plan_exact".into();
+        app.plan_task = "task_plan_exact".into();
+        app.revision = "plan_rev_exact".into();
+        app.plan_draft = Some(binding_draft());
+    }
+
+    #[test]
+    fn plan_execution_chooser_carries_exact_plan_and_revision_into_tasks() {
+        let mut app = workspace_app();
+        app.task_status = "completed".into();
+        app.task_query = "an unrelated task".into();
+        app.task_offset = 100;
+        app.task_back = vec![0];
+        select_binding_plan(&mut app);
+        let scope = app.scope_id;
+        assert!(app.choose_plan_execution_task(
+            &eframe::egui::Context::default(),
+            "/repo",
+            scope,
+            binding_draft()
+        ));
+        assert_eq!(app.current(), "Tasks");
+        assert!(app.entity.is_empty());
+        assert!(app.plan_draft.as_ref().unwrap().matches(
+            "plan_exact",
+            "task_plan_exact",
+            "plan_rev_exact"
+        ));
+        assert_eq!(app.revision, "plan_rev_exact");
+        assert_eq!(app.task_status, "");
+        assert_eq!(app.task_query, "");
+        assert_eq!(app.task_offset, 0);
+        assert!(app.task_back.is_empty());
+        assert!(
+            app.pending.is_none(),
+            "Choosing a candidate must not submit a binding mutation"
+        );
+        assert_eq!(app.operations.len(), 1);
+        assert_eq!(app.operations[0].label, "Tasks");
+        assert!(app.select_task_target("task_exact"));
+        assert!(app.load_task_contract(&observed_task()));
+        assert!(app.plan_binding_is_ready(app.plan_draft.as_ref().unwrap()));
+        app.revision.clear();
+        assert!(
+            !app.plan_binding_is_ready(app.plan_draft.as_ref().unwrap()),
+            "A failed revision-bound operation requires a fresh plan review"
+        );
+    }
+
+    #[test]
+    fn plan_execution_chooser_preserves_existing_new_and_selected_task_drafts() {
+        for selected in ["", "task_already_edited"] {
+            let mut app = workspace_app();
+            app.entity = selected.into();
+            app.goal = "Keep this unsaved execution goal".into();
+            app.criteria = "Keep this criterion".into();
+            select_binding_plan(&mut app);
+            let scope = app.scope_id;
+            assert!(!app.choose_plan_execution_task(
+                &eframe::egui::Context::default(),
+                "/repo",
+                scope,
+                binding_draft()
+            ));
+            assert_eq!(app.current(), "Tasks");
+            assert_eq!(app.entity, selected);
+            assert_eq!(app.goal, "Keep this unsaved execution goal");
+            assert_eq!(app.criteria, "Keep this criterion");
+            assert!(app.shell.open_plan_editor);
+            assert!(app.operations.is_empty());
+            assert!(app
+                .view_cache
+                .iter()
+                .any(|(cached_scope, view, cached)| *cached_scope == scope
+                    && view == "Plan board"
+                    && cached
+                        .plan_draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.matches(
+                            "plan_exact",
+                            "task_plan_exact",
+                            "plan_rev_exact"
+                        ))));
+        }
+    }
+
+    #[test]
+    fn plan_execution_chooser_does_not_replace_a_retained_dirty_plan_draft() {
+        let mut app = workspace_app();
+        let mut retained = binding_draft();
+        retained
+            .edited
+            .insert("title".into(), json!("Keep this retained plan edit"));
+        app.plan_draft = Some(retained);
+        select_binding_plan(&mut app);
+        let scope = app.scope_id;
+        assert!(!app.choose_plan_execution_task(
+            &eframe::egui::Context::default(),
+            "/repo",
+            scope,
+            binding_draft()
+        ));
+        assert_eq!(app.current(), "Tasks");
+        assert_eq!(
+            app.plan_draft.as_ref().unwrap().edited["title"],
+            "Keep this retained plan edit"
+        );
+        assert!(app.shell.drafts_open);
+        assert!(app.operations.is_empty());
+        assert!(app.status.contains("retained plan draft"));
+    }
+
+    #[test]
+    fn plan_execution_chooser_rejects_changed_project_or_reviewed_selection() {
+        for changed in ["root", "scope", "revision", "dirty"] {
+            let mut app = workspace_app();
+            select_binding_plan(&mut app);
+            let scope = app.scope_id;
+            match changed {
+                "root" => app.repo = "/another-project".into(),
+                "scope" => app.scope_id += 1,
+                "revision" => app.revision = "newer_revision".into(),
+                "dirty" => {
+                    app.plan_draft
+                        .as_mut()
+                        .unwrap()
+                        .edited
+                        .insert("title".into(), json!("Unsaved plan title"));
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                !app.choose_plan_execution_task(
+                    &eframe::egui::Context::default(),
+                    "/repo",
+                    scope,
+                    binding_draft()
+                ),
+                "{changed}"
+            );
+            assert_eq!(app.current(), "Plan board");
+            assert!(app.operations.is_empty());
+            assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn linked_task_rejects_previous_project_scope_and_running_contract_conflict() {
+        let ctx = eframe::egui::Context::default();
+        for changed in ["root", "scope"] {
+            let mut app = workspace_app();
+            let scope = app.scope_id;
+            if changed == "root" {
+                app.repo = "/another-project".into();
+            } else {
+                app.reset_scope();
+            }
+            assert!(!app.open_linked_task(&ctx, "/repo", scope, "task_linked"));
+            assert!(app.operations.is_empty());
+        }
+        let mut app = workspace_app();
+        let (page, view) = crate::view_destination("Work orders").unwrap();
+        assert!(app.navigate(page, view));
+        app.entity = "work_exact".into();
+        let (_, payload) = TaskResultKind::Contract.request("/repo", "another_task", 0);
+        let (key, mutating) = crate::request_operation_key(&payload);
+        let (_sender, receiver) = mpsc::channel();
+        app.operations.push(RunningOperation {
+            request_id: 1,
+            scope_id: app.scope_id,
+            key,
+            conflict_scope: "/repo".into(),
+            label: "Inspect task contract".into(),
+            mutating,
+            receiver,
+        });
+        let scope = app.scope_id;
+        assert!(!app.open_linked_task(&ctx, "/repo", scope, "task_linked"));
+        assert_eq!(app.current(), "Work orders");
+        assert_eq!(app.entity, "work_exact");
+        assert_eq!(app.next_request_id, 0);
+        assert!(app.status.contains("still loading"));
+    }
+
+    #[test]
+    fn task_workspace_rejects_other_task_and_stream_results() {
+        let contract = json!({"success":true,"task":observed_task()});
+        assert!(TaskResultKind::Contract.matches_task(&contract, "task_exact"));
+        assert!(!TaskResultKind::Contract.matches_task(&contract, "task_other"));
+        assert!(!TaskResultKind::Verification.matches_task(
+            &json!({"success":true,"completion":{"complete":true}}),
+            "task_exact"
+        ));
+        assert!(!TaskResultKind::Verification.matches_task(
+            &json!({"success":true,"completion":{"task_id":"task_other","complete":true}}),
+            "task_exact"
+        ));
+        assert!(TaskResultKind::Verification.matches_task(
+            &json!({"success":true,"completion":{"task_id":"task_exact","complete":false}}),
+            "task_exact"
+        ));
+        assert!(TaskResultKind::Events.matches_task(
+            &json!({"success":true,"events":[{"stream_id":"task:task_exact"}]}),
+            "task_exact"
+        ));
+        assert!(!TaskResultKind::Events.matches_task(
+            &json!({"success":true,"events":[{"stream_id":"task:task_other"}]}),
+            "task_exact"
+        ));
+        assert!(!TaskResultKind::Events
+            .matches_task(&json!({"success":true,"events":[{}]}), "task_exact"));
+        assert!(
+            TaskResultKind::Events.matches_task(&json!({"success":true,"events":[]}), "task_exact")
+        );
+        assert!(!TaskResultKind::Events
+            .matches_task(&json!({"success":false,"events":[]}), "task_exact"));
+    }
+
+    #[test]
+    fn completion_result_is_unknown_without_an_explicit_boolean() {
+        for value in [
+            json!({}),
+            json!({"status":"completed"}),
+            json!({"complete":"true"}),
+        ] {
+            assert_eq!(completion_outcome(&value).2, None);
+        }
+        assert_eq!(completion_outcome(&json!({"complete":true})).2, Some(true));
+        assert_eq!(
+            completion_outcome(&json!({"complete":false})).2,
+            Some(false)
+        );
+        assert!(completion_outcome(&json!({"complete":true}))
+            .1
+            .contains("status is managed separately"));
+    }
+
+    #[test]
+    fn task_context_uses_exact_identity_within_current_project_cache() {
+        let mut app = workspace_app();
+        assert!(app.load_task_contract(&observed_task()));
+        let (page, view) = crate::view_destination("Run history").unwrap();
+        assert!(app.navigate(page, view));
+        app.entity = "task_exact".into();
+        assert_eq!(
+            app.observed_selected_task().unwrap()["contract"]["goal"],
+            "Finish the project workspace"
+        );
+        app.entity = "task_other".into();
+        assert!(app.observed_selected_task().is_none());
+        app.entity = "task_exact".into();
+        app.scope_id += 1;
+        assert!(app.observed_selected_task().is_none());
+    }
+
+    #[test]
+    fn conflicting_task_section_read_keeps_visible_result_and_response_fence() {
+        let mut app = workspace_app();
+        app.view_id = 2;
+        app.snapshot_view = "Completion gate".into();
+        app.snapshot =
+            Some(json!({"success":true,"completion":{"task_id":"task_exact","complete":false}}));
+        let current = app.snapshot.clone();
+        let mut senders = Vec::new();
+        for (id, kind, epoch) in [
+            (1, TaskResultKind::Contract, 1),
+            (2, TaskResultKind::Verification, 2),
+        ] {
+            let (label, payload) = kind.request(&app.repo, &app.entity, 0);
+            let (key, mutating) = crate::request_operation_key(&payload);
+            let (sender, receiver) = mpsc::channel();
+            app.operations.push(RunningOperation {
+                request_id: id,
+                scope_id: app.scope_id,
+                key,
+                conflict_scope: app.repo.clone(),
+                label: label.into(),
+                mutating,
+                receiver,
+            });
+            app.operation_views.insert(id, epoch);
+            senders.push(sender);
+        }
+        app.next_request_id = 2;
+        app.open_selected_task(&eframe::egui::Context::default());
+        assert_eq!(
+            app.view_id, 2,
+            "Rejected duplicate must not fence the useful response"
+        );
+        assert_eq!(
+            app.snapshot, current,
+            "Rejected duplicate must not clear the current section"
+        );
+        assert_eq!(app.next_request_id, 2, "No duplicate dispatch");
+        assert!(app.status.contains("current section was kept"));
+
+        senders[1]
+            .send(Completed {
+                request_id: 2,
+                scope_id: app.scope_id,
+                view_id: 2,
+                label: "Completion gate".into(),
+                result: Ok(current.clone().unwrap()),
+                probe: false,
+                live: false,
+            })
+            .unwrap();
+        app.receive();
+        assert_eq!(app.snapshot, current);
+        senders[0]
+            .send(Completed {
+                request_id: 1,
+                scope_id: app.scope_id,
+                view_id: 1,
+                label: "Inspect task contract".into(),
+                result: Ok(json!({"success":true,"task":observed_task()})),
+                probe: false,
+                live: false,
+            })
+            .unwrap();
+        app.receive();
+        assert_eq!(
+            app.snapshot, current,
+            "Older contract response stays out of the verification section"
+        );
+        assert!(app.background_results.contains_key(&1));
+    }
+
+    #[test]
+    fn task_workspace_exposes_goal_next_step_and_navigation_without_technical_ids() {
+        let mut app = workspace_app();
+        let ctx = eframe::egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(
+                    eframe::egui::Pos2::ZERO,
+                    eframe::egui::vec2(760.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| assert!(app.render_task_result(ui, &ctx)),
+        );
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        for required in [
+            "Finish the project workspace",
+            "Reported status: completed",
+            "Next step",
+            "Review the current evidence",
+            "Missing installation evidence",
+            "Acceptance criteria",
+            "Contract",
+            "Run history",
+            "Verification",
+            "Back to task list",
+        ] {
+            assert!(
+                labels.contains(&required),
+                "Missing visible task workspace text: {required}"
+            );
+        }
+        assert!(!labels.contains(&"Completion gate satisfied"));
+        assert!(!labels.iter().any(|label| label.contains("task_exact")));
+    }
+
+    #[test]
+    fn compact_task_workspace_keeps_results_visible_and_more_actions_reachable() {
+        let mut app = workspace_app();
+        let mut task = observed_task();
+        task["contract"]["goal"] = json!("Finish a readable workspace with every important action\nPreserve exact task context and verification\nKeep the result visible in a compact window".repeat(3));
+        assert!(app.load_task_contract(&task));
+        app.snapshot = Some(json!({"success":true,"task":task}));
+        let ctx = eframe::egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // Match the content width after navigation and outer margins.
+                    ui.set_width(520.0);
+                    assert!(app.render_task_result(ui, &ctx));
+                },
+            )
+        };
+        let _ = frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let bounds = |label: &str| {
+            nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        for label in [
+            "Back to task list",
+            "Contract",
+            "Run history",
+            "Verification",
+            "Edit contract",
+            "More actions",
+        ] {
+            let bounds = bounds(label);
+            assert!(
+                bounds.y1 < 155.0 && bounds.x1 <= 520.0,
+                "{label} must remain inside the compact header, got {bounds:?}"
+            );
+        }
+        assert!(
+            bounds("Next step").y0 < 185.0,
+            "The task body needs useful vertical space"
+        );
+        assert!(!nodes
+            .iter()
+            .any(|(_, node)| node.label().or_else(|| node.value()) == Some("TASK WORKSPACE")));
+        let action = bounds("More actions");
+        let pos = eframe::egui::pos2(
+            ((action.x0 + action.x1) / 2.0) as f32,
+            ((action.y0 + action.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    eframe::egui::Event::PointerMoved(pos),
+                    eframe::egui::Event::PointerButton {
+                        pos,
+                        button: eframe::egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: eframe::egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(
+            app.shell.expanded_actions,
+            "More actions must open the full controls workspace"
+        );
+
+        app.shell.expanded_actions = false;
+        app.snapshot_view = "Run events".into();
+        app.snapshot = Some(json!({"success":true,"events":[],"next_seq":0,"has_more":false}));
+        let output = frame(&mut app, vec![]);
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        for label in ["Reported status: completed", "Last loaded contract"] {
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.label().or_else(|| node.value()) == Some(label)),
+                "Compact context must retain {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_workspace_text_is_redacted_and_unicode_bounded() {
+        for text in [
+            "password=secret-value",
+            "Authorization: Bearer secret-value",
+            "--token secret-value",
+        ] {
+            assert!(!task_text(&json!(text), 4_000)
+                .unwrap()
+                .contains("secret-value"));
+        }
+        assert_eq!(
+            task_text(&json!("Žluťoučký kůň"), 4).unwrap(),
+            "Žluť… [display shortened]"
+        );
+        assert_eq!(task_text(&json!(null), 4), None);
+    }
+
+    fn workspace_labels(app: &mut Desktop) -> Vec<String> {
+        let ctx = eframe::egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(
+                    eframe::egui::Pos2::ZERO,
+                    eframe::egui::vec2(760.0, 1100.0),
+                )),
+                ..Default::default()
+            },
+            |ui| assert!(app.render_task_result(ui, &ctx)),
+        );
+        output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn task_event_workspace_keeps_paging_retention_and_recorded_trace_actions() {
+        let mut app = workspace_app();
+        app.snapshot_view = "Run events".into();
+        app.snapshot = Some(json!({"success":true,"next_seq":41,"has_more":true,
+            "cursor_reset":true,"gap_ranges":[{"from_seq":20,"to_seq":30}],
+            "events":[{"stream_id":"task:task_exact","seq":41,"kind":"task.checkpoint",
+                "trace_id":"trace_exact","payload":{"success":true,"message":"Checks passed"}}]}));
+        let labels = workspace_labels(&mut app);
+        for required in [
+            "Run and verification events",
+            "Next event page",
+            "Checks passed",
+            "Open linked trace",
+            "Missing sequences 20–30",
+            "History completeness is not established; retention metadata is unavailable.",
+            "The Hub reset the event cursor to retained history.",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == required),
+                "Missing history detail: {required}"
+            );
+        }
+        assert!(!labels.iter().any(|label| label.contains("trace_exact")));
+    }
+
+    #[test]
+    fn task_verification_workspace_exposes_each_receipt_link_and_preserves_unknown_counts() {
+        let mut app = workspace_app();
+        app.snapshot_view = "Completion gate".into();
+        app.snapshot = Some(
+            json!({"success":true,"completion":{"task_id":"task_exact","complete":false,
+            "satisfied_criteria":[],"unsatisfied_criteria":[],"stale_criteria":[],"receipts":[
+                {"criterion":"Readable contract","passed":true,"trace_id":"trace_a","evidence_type":"test"},
+                {"criterion":"Installed runtime","details":{"request_id":"request_b"}}
+            ]}}),
+        );
+        let labels = workspace_labels(&mut app);
+        for required in [
+            "Completion gate not satisfied",
+            "Readable contract",
+            "Installed runtime",
+            "Passing evidence",
+            "Evidence outcome unavailable",
+            "Open verification trace",
+            "Find verification request",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == required),
+                "Missing verification detail: {required}"
+            );
+        }
+        app.snapshot = Some(json!({"success":true,"completion":{"task_id":"task_exact"}}));
+        let labels = workspace_labels(&mut app);
+        for required in [
+            "Verification not reported",
+            "Satisfied: —",
+            "Missing evidence: —",
+            "Stale evidence: —",
+            "Verification receipts · details unavailable",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == required),
+                "Missing unknown state: {required}"
+            );
+        }
+        assert!(!labels
+            .iter()
+            .any(|label| label == "Verification receipts (0)"));
+    }
 
     #[test]
     fn repository_memory_writes_require_the_knowledge_workflow() {

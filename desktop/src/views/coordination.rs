@@ -328,10 +328,9 @@ impl Desktop {
                 choose_task = true;
             }
             if choose_task {
-                if let Some((page, view)) = view_destination("Tasks") {
-                    if self.navigate(page, view) && self.select_task_target("") {
-                        self.refresh(ctx);
-                    }
+                if let Some(draft) = self.plan_draft.clone() {
+                    let root = self.repo.clone();
+                    self.choose_plan_execution_task(ctx, &root, self.scope_id, draft);
                 }
             }
         });
@@ -556,9 +555,136 @@ impl Desktop {
 
 #[cfg(test)]
 mod plan_navigation_tests {
-    use super::super::super::view_destination;
+    use super::super::super::{egui, view_destination, Desktop, PlanDraft};
     use super::{add_plan_task_request, create_plan_request, new_plan_identity, NewPlanItem};
     use serde_json::json;
+
+    fn click_plan_link(app: &mut Desktop, ctx: &egui::Context, label: &str, workspace: bool) {
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        if workspace {
+                            egui::vec2(800.0, 500.0)
+                        } else {
+                            egui::vec2(1200.0, 1200.0)
+                        },
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if workspace {
+                        ui.set_width(520.0);
+                        assert!(app.render_task_result(ui, ctx));
+                    } else {
+                        app.coordination(ui, ctx);
+                    }
+                },
+            )
+        };
+        let _ = frame(app, vec![]);
+        let output = frame(app, vec![]);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+            })
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        if workspace {
+            assert!(
+                bounds.x1 <= 520.0 && bounds.y1 < 200.0,
+                "The conditional plan action must wrap inside the compact workspace: {bounds:?}"
+            );
+        }
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_plan_chooser_keeps_identity_through_readable_task_binding_confirmation() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        app.install.root = std::path::PathBuf::from("/nonexistent-plan-link-test-installation");
+        (app.page, app.view) = view_destination("Plan board").unwrap();
+        app.entity = "plan_exact".into();
+        app.plan_task = "planned_task_exact".into();
+        app.revision = "observed_plan_revision".into();
+        app.plan_draft = PlanDraft::from_response(
+            &json!({"success":true,"file_revision":"observed_plan_revision",
+            "plan":{"id":"plan_exact","title":"Desktop release","description":"Ship the desktop",
+                "tasks":{"planned_task_exact":{"title":"Polish the workspace","description":"Complete the interface",
+                    "acceptance_criteria":["Use readable results"]}}}}),
+            "plan_exact",
+            "planned_task_exact",
+        );
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        click_plan_link(&mut app, &ctx, "Choose execution task from Tasks", false);
+        assert_eq!(app.current(), "Tasks");
+        assert!(app.plan_draft.as_ref().unwrap().matches(
+            "plan_exact",
+            "planned_task_exact",
+            "observed_plan_revision"
+        ));
+        assert!(app.entity.is_empty());
+        assert_eq!(app.operations[0].label, "Tasks");
+        assert!(app.pending.is_none());
+
+        // Supply a recorded selection and successful scoped contract response;
+        // this test exercises UI navigation/confirmation, not the Python bridge.
+        app.operations.clear();
+        app.operation_views.clear();
+        app.sync_busy();
+        assert!(app.select_task_target("execution_exact"));
+        let task = json!({"task_id":"execution_exact","status":"active","context":{"session_id":"session_exact"},
+            "contract":{"goal":"Polish the desktop workspace","description":"Complete the interface",
+                "acceptance_criteria":["Use readable results"],"non_goals":[],"constraints":[],
+                "scope":"task","risk_profile":"normal","slo_profile":{}},
+            "checkpoint":{"state_data":{"contract_revision":1}}});
+        assert!(app.load_task_contract(&task));
+        app.snapshot = Some(json!({"success":true,"task":task}));
+        app.snapshot_view = "Inspect task contract".into();
+        click_plan_link(&mut app, &ctx, "Link to plan task", true);
+        let pending = app.pending.unwrap();
+        assert_eq!(pending.label, "Bind execution task");
+        assert_eq!(
+            pending.payload,
+            json!({"op":"plan_bind_task","args":{"root":"/repo",
+            "id":"plan_exact","task_id":"planned_task_exact","execution_id":"execution_exact",
+            "revision":"observed_plan_revision","confirmed":true}})
+        );
+        assert!(
+            app.operations.is_empty(),
+            "Binding must wait for explicit confirmation"
+        );
+    }
 
     #[test]
     fn selected_plan_has_an_existing_board_destination() {

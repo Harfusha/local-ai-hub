@@ -16,6 +16,7 @@ pub(super) struct State {
     recent_repositories: Vec<String>,
     pub collapsed: bool,
     pub open_plan_editor: bool,
+    pub expanded_actions: bool,
 }
 
 impl State {
@@ -73,6 +74,19 @@ pub(super) fn repository_name(root: &str) -> &str {
 
 impl Desktop {
     pub(super) fn shell_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.can_navigate()
+            && !self.shell.command_open
+            && !self.shell.project_open
+            && !self.shell.results_open
+            && !self.shell.drafts_open
+        {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
+                self.open_history(ctx, history::Direction::Back);
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight))
+            {
+                self.open_history(ctx, history::Direction::Forward);
+            }
+        }
         if self.can_navigate()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
         {
@@ -330,6 +344,33 @@ impl Desktop {
         let compact = self.shell.collapsed || ctx.input(|i| i.content_rect().width() < 1000.0);
         let short = ctx.input(|i| i.content_rect().height() < 650.0);
         ui.horizontal(|ui| {
+            for (label, direction, shortcut) in [
+                ("Back", history::Direction::Back, "Alt+Left"),
+                ("Forward", history::Direction::Forward, "Alt+Right"),
+            ] {
+                let target = self.history.target(direction);
+                let hint = target.map_or_else(
+                    || format!("No {label} history in this project"),
+                    |(page, view)| {
+                        format!(
+                            "{label} to {} · {shortcut}",
+                            view_label(PAGES[page].1[view])
+                        )
+                    },
+                );
+                if ui
+                    .add_enabled(
+                        self.can_navigate() && target.is_some(),
+                        egui::Button::new(label),
+                    )
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(&hint)
+                    .clicked()
+                {
+                    self.open_history(ctx, direction);
+                }
+            }
+            ui.separator();
             theme::section(ui, PAGES[self.page].0);
             if compact {
                 let mut destination = self.view;
@@ -352,6 +393,10 @@ impl Desktop {
                     .clicked()
                 {
                     self.refresh(ctx);
+                }
+                if self.is_task_result() {
+                    ui.checkbox(&mut self.raw_view, "Technical data")
+                        .on_hover_text("Inspect the redacted response fields");
                 }
             });
         });
@@ -444,36 +489,13 @@ impl Desktop {
             }
             self.shell.command_open = open;
         }
-        if self.shell.results_open {
-            let mut open = true;
-            egui::Window::new("Activity results").open(&mut open).default_width(650.0).resizable(true)
-                .show(ctx, |ui| {
-                    ui.small("Results from background work stay here when you navigate to another view or project.");
-                    egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                        for operation in &self.operations {
-                            ui.horizontal(|ui| { ui.spinner(); ui.label(format!("{} — running", operation.label)); });
-                        }
-                        for completed in self.background_results.values().rev() {
-                            let outcome = match &completed.result {
-                                Ok(value) if value["success"] == true => "Completed",
-                                Ok(value) if value["success"] == false => "Failed",
-                                Ok(_) => "Response received",
-                                Err(error) if error.contains("outcome unknown") => "Outcome unknown",
-                                Err(_) => "Failed",
-                            };
-                            let scope = if completed.scope_id == self.scope_id { "Current project" } else { "Previous project" };
-                            ui.collapsing(format!("{} · {outcome} · {scope}", completed.label), |ui| {
-                                match &completed.result {
-                                    Ok(value) => inspector::render_record(ui, &completed.label, value),
-                                    Err(error) => inspector::render_record(ui, &completed.label, &json!({"error":error})),
-                                }
-                            });
-                        }
-                        if self.background_results.is_empty() && self.operations.is_empty() { ui.label("No background results in this session."); }
-                    });
-                });
-            self.shell.results_open = open;
-        }
+        activity_center::render(
+            ctx,
+            &mut self.shell.results_open,
+            &self.operations,
+            &mut self.background_results,
+            self.scope_id,
+        );
         if self.shell.project_open {
             let mut open = true;
             let mut selected = None;

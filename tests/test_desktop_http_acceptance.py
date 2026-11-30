@@ -428,8 +428,24 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         assert task_ids[0] in first_ids | next_ids and task_ids[1] not in first_ids | next_ids
         other_page = call("task_page", root=str(roots[1]), query="Desktop task fixture", status="planned", limit=25)
         assert other_page["ok"] and [row["task_id"] for row in other_page["result"]["tasks"]] == [task_ids[1]]
-        wrong_task = call("task", root=str(roots[1]), id=task_ids[0], action="get", confirmed=True)
-        assert wrong_task["ok"] is False
+        # Native inspection is read-only: no fabricated mutation confirmation.
+        inspected = call("task", root=str(roots[0]), id=task_ids[0], action="get")
+        assert inspected["ok"], inspected
+        assert inspected["result"]["task"]["task_id"] == task_ids[0]
+        assert inspected["result"]["task"]["contract"]["goal"] == "Desktop task fixture 0"
+        for root, task_id in ((roots[1], task_ids[0]), (roots[0], "task_missing_for_desktop")):
+            unavailable = call("task", root=str(root), id=task_id, action="get")
+            assert unavailable["ok"] is False, unavailable
+            assert "confirmation" not in unavailable["error"].lower(), unavailable
+
+        unchanged = app.agent_tasks.get(task_ids[0], repo_root=str(roots[0])).to_dict()
+        for action in ("revise", "complete", "fail", "transition"):
+            rejected = call("task", root=str(roots[0]), id=task_ids[0], action=action,
+                            status="active", reason="must require operator confirmation")
+            assert rejected["ok"] is False, rejected
+            assert "Explicit confirmation required" in rejected["error"], rejected
+        assert app.agent_tasks.get(task_ids[0], repo_root=str(roots[0])).to_dict() == unchanged
+
         active = call("task", root=str(roots[0]), id=task_ids[0], action="transition",
                       status="active", reason="fixture started", confirmed=True)
         assert active["ok"], active
@@ -439,8 +455,20 @@ def test_desktop_bridge_roundtrip_and_scoped_reset(tmp_path, monkeypatch):
         completed = call("task", root=str(roots[0]), id=task_ids[0], action="complete",
                          reason="must not complete without receipt", confirmed=True)
         assert completed["ok"] is False, completed
-        current = call("task", root=str(roots[0]), id=task_ids[0], action="get", confirmed=True)
+        current = call("task", root=str(roots[0]), id=task_ids[0], action="get")
         assert current["ok"] and current["result"]["task"]["status"] == "verifying", current
+        gate = call("task_gate", root=str(roots[0]), id=task_ids[0])
+        assert gate["ok"], gate
+        assert gate["result"]["completion"]["task_id"] == task_ids[0]
+        assert gate["result"]["completion"]["complete"] is False
+        assert "verified test result" in gate["result"]["completion"]["unsatisfied_criteria"]
+        assert call("task_gate", root=str(roots[1]), id=task_ids[0])["ok"] is False
+
+        stream = f"task:{task_ids[0]}"
+        history = call("event_page", root=str(roots[0]), stream=stream, after=0)
+        assert history["ok"] and history["result"]["events"], history
+        assert {event["stream_id"] for event in history["result"]["events"]} == {stream}
+        assert call("event_page", root=str(roots[1]), stream=stream, after=0)["ok"] is False
 
         # Incident inventory and search use the current canonical repository lookup.
         for root in roots:

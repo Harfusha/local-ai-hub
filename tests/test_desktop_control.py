@@ -701,6 +701,62 @@ def test_task_gate_is_scoped_and_preserves_server_receipts(tmp_path):
                                      {"root": str(tmp_path.resolve()), "action": "completion", "task_id": "t"})
 
 
+@pytest.mark.parametrize("confirmation", [{}, {"confirmed": False}])
+def test_task_inspection_is_a_scoped_read_without_confirmation(tmp_path, confirmation):
+    control = desktop.HubControl()
+    response = {"success": True, "task": {"task_id": "task_a", "status": "planned"}}
+    with patch.object(desktop, "checked_post", return_value=response) as post:
+        result = desktop.dispatch(control, {"op": "task", "args": {
+            "root": str(tmp_path), "id": "task_a", "action": "get", **confirmation,
+        }})
+    assert result == response
+    post.assert_called_once_with(control, "/api/agent-state/tasks", {
+        "root": str(tmp_path.resolve()), "action": "get", "task_id": "task_a",
+    })
+
+
+@pytest.mark.parametrize("action", ["revise", "complete", "fail", "transition"])
+@pytest.mark.parametrize("confirmation", [{}, {"confirmed": False}, {"confirmed": 1}, {"confirmed": "true"}])
+def test_task_mutation_requires_true_confirmation_before_post(tmp_path, action, confirmation):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Explicit confirmation required"):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {
+                "root": str(tmp_path), "id": "task_a", "action": action,
+                "reason": "operator decision", "status": "active", **confirmation,
+            }})
+        post.assert_not_called()
+
+
+def test_task_action_is_validated_before_confirmation():
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError, match="Unsupported task action"):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {"action": "delete"}})
+        post.assert_not_called()
+
+
+@pytest.mark.parametrize("response", [
+    {"success": True, "task": None},
+    {"success": True, "task": {"task_id": "another-task"}},
+    {"success": False, "task": {"task_id": "task_a"}},
+])
+def test_task_inspection_requires_success_for_the_exact_task(tmp_path, response):
+    with patch.object(desktop, "checked_post", return_value=response):
+        with pytest.raises(RuntimeError, match="not confirmed for exact task"):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {
+                "root": str(tmp_path), "id": "task_a", "action": "get",
+            }})
+
+
+@pytest.mark.parametrize("invalid", [{"root": ""}, {"id": ""}])
+def test_task_inspection_requires_explicit_scope_and_identity(tmp_path, invalid):
+    with patch.object(desktop, "checked_post") as post:
+        with pytest.raises(ValueError):
+            desktop.dispatch(desktop.HubControl(), {"op": "task", "args": {
+                "root": str(tmp_path), "id": "task_a", "action": "get", **invalid,
+            }})
+        post.assert_not_called()
+
+
 def test_task_transition_does_not_bypass_completion_gate(tmp_path):
     with patch.object(desktop, "checked_post") as post:
         args = {"root": str(tmp_path), "id": "t", "action": "transition", "status": "completed",

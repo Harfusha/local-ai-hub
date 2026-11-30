@@ -27,9 +27,19 @@ The desktop has seven main sections. Their secondary views are grouped by purpos
 | Diagnostics | Health, logs, recovery, storage, maintenance and exports |
 | Settings | Appearance, runtime preferences, activity mode, updates and client integrations |
 
-Use **Ctrl/Cmd+K** to search all views, **Ctrl/Cmd+L** to choose a project, **Ctrl/Cmd+F** to filter the current view, and **F5** to refresh it. Project selection is explicit; typing a path does not change the active scope. The selector retains up to eight recent repository paths locally.
+Use **Ctrl/Cmd+K** to search all views, **Ctrl/Cmd+L** to choose a project, **Ctrl/Cmd+F** to filter the current inventory, and **F5** to refresh the current view. **Back / Forward** and **Alt+Left / Alt+Right** return through this project's visited views, restoring their filters, selected records and drafts. Task and run inventories retain their own server search, status and pagination. Project selection is explicit; typing a path does not change the active scope. The selector retains up to eight recent repository paths locally.
 
-Actions and filters can be expanded above the main content. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**.
+Actions and filters can be expanded above the main content. **Expand workspace** gives long forms the main content area; **Back to results** or **Escape** returns without discarding their text. Record details show the title, status, purpose, criteria and available evidence; identifiers and technical fields are secondary. On the plan board, select a card and choose **Edit details in workspace**.
+
+### Understand a task
+
+The task inventory starts with the goal, followed by reported status, owner and update time. Select a row to open its readable workspace. **Contract** shows the next step, blockers, goal, criteria and scope. **Run history** shows recorded events with explicit paging and retention limits. **Verification** reports the completion gate and individual evidence; reported task status is separate from verified completion. Missing observations remain unknown.
+
+The task title and section controls stay together above the result, including in compact windows. **Edit contract** opens the full editor; **More actions** exposes task search, status transitions and the remaining controls. **Back to task list** reloads the normal inventory and retains edited fields. **Technical data** remains an explicit secondary view. Recorded trace/request links use the exact identities supplied by the Hub; no link is inferred from arbitrary event text.
+
+Read-only task inspection does not need a mutation confirmation. Contract revisions, state changes, failure and completion still require explicit confirmation and the applicable scope, revision and evidence checks.
+
+**Open task** from an asynchronous job or work order opens the recorded task directly, regardless of saved inventory filters. To connect a plan task to execution, select the clean plan task, choose **Choose execution task from Tasks**, select its execution task, then use **Link to plan task**. The confirmation retains the exact plan, task and observed revision. Existing unsaved work is preserved; a stale plan revision requires returning to the plan and reloading it.
 
 The plan board offers **All**, **Open**, **Blocked** and **Completed** filters. Search matches words across task/plan titles, identifiers, descriptions, next steps, blockers and acceptance criteria. Counts describe the loaded inventory; any display limit is explicit. Completed and verified are separate observations. Cancelled tasks remain visible in All and do not appear as open work. **Clear filters** restores the loaded board without another server request.
 
@@ -41,7 +51,9 @@ Normal navigation, including task and trace links, preserves each view's selecti
 
 Refreshing a task or project configuration preserves edited fields. Failed writes retain the text; revision conflicts require review and a fresh observation. A confirmed write clears only its exact submitted draft, including a cached form when you navigated away while it was saving. Text entered after submission stays unsaved. New plan/task forms have individual discard controls. Closing the GUI still leaves the Hub service running.
 
-Work that finishes after navigation remains available under **Review background results**. Its result distinguishes success, failure and unknown outcome, including results from a previous repository. An unknown outcome is not automatically replayed.
+The status bar's **Activity** button opens running operations and retained background results. Search and **All / Running / Needs attention / Completed** filters help locate a result; **Current workspace only** excludes earlier project or installation scopes. Cards distinguish successful operations, failures, unknown outcomes and responses with no reported outcome. Dismissing a result only removes it from this session's list. **Dismiss shown completed** removes only visible, explicitly successful results; it retains running work and uncertain outcomes. An unknown outcome is not automatically replayed.
+
+Failed requests and unknown outcomes also appear on the affected page, including Home, with a concise explanation and expandable details. **Reload current view** reads fresh state; it never repeats the failed write. Navigation preserves the scoped error until fresh state replaces it.
 
 Repository knowledge has **Search & sources**, **Task handoffs**, **Records & reviews**, and **Advanced** sections. Supported declarations use title, statement, kind and evidence-layer fields. Switching a dirty declaration or choosing **New declaration** preserves the current text and preview until you choose **Keep editing** or **Discard and continue**. Confirmation rechecks the exact selected record and revision; catalog reordering does not change the target, and an unknown save outcome keeps its recovery context. Handoffs are selected by task goals and reviewed before publication or resumption; historical context never substitutes for current execution or verification evidence.
 

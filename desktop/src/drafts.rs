@@ -525,7 +525,11 @@ mod tests {
         click(&mut app, &ctx, "Open task");
         assert_eq!(app.scope_id, scope);
         assert_eq!(app.current(), "Tasks");
-        assert_eq!(app.task_query, "task_linked");
+        assert_eq!(app.entity, "task_linked");
+        assert!(
+            app.task_query.is_empty(),
+            "A recorded link opens the exact contract instead of replacing inventory search"
+        );
         assert_eq!(app.draft_inventory().len(), 1);
         let entry = app.draft_inventory().remove(0);
         assert!(app.resume_draft(&ctx, &entry));
@@ -997,6 +1001,15 @@ impl Desktop {
             return false;
         }
         if self.entity != id {
+            self.view_id = self.view_id.wrapping_add(1);
+            self.deferred_read_refresh = None;
+            self.history_cursor = 0;
+            if matches!(
+                self.snapshot_view.as_str(),
+                "Inspect task contract" | "Run events" | "Completion gate"
+            ) {
+                self.clear_response();
+            }
             self.clear_task_form();
         }
         self.entity = id.into();

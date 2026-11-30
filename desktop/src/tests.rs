@@ -52,6 +52,83 @@ fn queue_running(app: &mut Desktop, label: &str, key: &str, mutating: bool) {
 }
 
 #[test]
+fn changing_selected_task_fences_even_an_empty_late_event_page() {
+    let mut app = Desktop::new();
+    let (page, view) = view_destination("Run history").unwrap();
+    assert!(app.navigate(page, view));
+    app.entity = "task_previous".into();
+    queue_completion(
+        &mut app,
+        "Run events",
+        Ok(json!({
+            "success": true, "events": [], "next_seq": 88, "has_more": false,
+        })),
+        false,
+    );
+    let previous_epoch = app.view_id;
+    assert!(app.select_task_target("task_next"));
+    assert_ne!(app.view_id, previous_epoch);
+    app.receive();
+    assert_eq!(app.entity, "task_next");
+    assert!(app.snapshot.is_none());
+    assert_eq!(app.history_cursor, 0);
+    assert_eq!(app.background_results.len(), 1);
+}
+
+#[test]
+fn timestamps_are_readable_without_reinterpreting_identifiers_or_unknown_values() {
+    assert_eq!(
+        records::relative_time("updated_at", &json!(940.0), Some(1_000.0)).as_deref(),
+        Some("1 min ago")
+    );
+    assert_eq!(
+        records::relative_time("expires_at", &json!(4_600.0), Some(1_000.0)).as_deref(),
+        Some("In 1 hr")
+    );
+    assert_eq!(
+        records::relative_time("created_at", &json!(1_000.0), Some(1_000.0)).as_deref(),
+        Some("Just now")
+    );
+    assert_eq!(
+        records::relative_time("updated_at", &json!(1_000.0), Some(87_400.0)).as_deref(),
+        Some("1 day ago")
+    );
+    assert!(records::relative_time("task_id", &json!(940), Some(1_000.0)).is_none());
+    assert!(records::relative_time("updated_at", &json!(null), Some(1_000.0)).is_none());
+    assert!(
+        records::relative_time("updated_at", &json!("2026-11-30T10:00:00Z"), Some(1_000.0))
+            .is_none()
+    );
+    assert!(records::relative_time("updated_at", &json!(940), None).is_none());
+}
+
+#[test]
+fn visible_request_errors_remain_scoped_and_do_not_replay_failed_writes() {
+    let mut app = Desktop::new();
+    let (page, view) = view_destination("Tasks").unwrap();
+    assert!(app.navigate(page, view));
+    queue_completion(
+        &mut app,
+        "Revise task",
+        Err("Connection lost; outcome unknown --token private-marker".into()),
+        true,
+    );
+    app.receive();
+    assert!(app.response_error.is_some());
+    assert!(!app.status.contains("private-marker"));
+    assert!(app.operations.is_empty());
+    let count = app.next_request_id;
+    let (page, view) = view_destination("Overview").unwrap();
+    assert!(app.navigate(page, view));
+    assert!(app.response_error.is_none());
+    assert!(app.navigate_history(history::Direction::Back));
+    assert!(app.response_error.is_some());
+    assert_eq!(app.next_request_id, count, "History never repeats a write");
+    app.reset_scope();
+    assert!(app.response_error.is_none());
+}
+
+#[test]
 fn semaphore_acquire_request_preserves_ttl_and_wait_timeout() {
     assert_eq!(
         semaphore_acquire_request("gpu", "worker", 3, 45, 12),
@@ -895,6 +972,60 @@ fn all_native_views_render_offline_without_spawning_adapter() {
             assert!(app.pending.is_none(), "Unexpected confirmation for {name}");
         }
     }
+}
+
+#[test]
+fn compact_task_workspace_leaves_room_for_the_result_below_app_navigation() {
+    let mut app = Desktop::new();
+    app.auto_probe = false;
+    app.repo = "/repo".into();
+    let (page, view) = view_destination("Tasks").unwrap();
+    assert!(app.navigate(page, view));
+    app.entity = "task_compact".into();
+    app.snapshot_view = "Inspect task contract".into();
+    app.snapshot = Some(json!({"success":true,"task":{
+        "task_id":"task_compact", "status":"active", "owner":"Reviewer",
+        "contract":{"goal":"A deliberately long task title that should not consume the workspace ".repeat(8),
+                    "acceptance_criteria":["Read the next step without scrolling the surrounding application."]},
+        "checkpoint":{"phase":"verification","next_action":"Review the exact current evidence.","blockers":[]}
+    }}));
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    theme::install(&ctx);
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 500.0),
+        )),
+        ..Default::default()
+    };
+    let _ = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+    let output = crate::run_ui_frame(&ctx, input(), |ui| app.render_ui(ui));
+    let tree = output.platform_output.accesskit_update.unwrap();
+    for expected in [
+        "Contract",
+        "Run history",
+        "Verification",
+        "More actions",
+        "Back to task list",
+        "Technical data",
+        "Next step",
+        "Review the exact current evidence.",
+    ] {
+        let node = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some(expected) || node.value() == Some(expected)).then_some(node)
+            })
+            .unwrap_or_else(|| panic!("Missing compact task content: {expected}"));
+        let bounds = node.bounds().unwrap();
+        assert!(
+            bounds.x0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y0 >= 0.0 && bounds.y1 < 470.0,
+            "Task content is outside usable workspace: {expected}: {bounds:?}"
+        );
+    }
+    assert!(app.operations.is_empty());
 }
 #[test]
 fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {

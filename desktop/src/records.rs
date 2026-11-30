@@ -275,17 +275,17 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
         "Run history" => (
             &["/tasks", "/items"],
             &[
-                "task_id",
                 "goal",
                 "status",
                 "owner",
                 "tokens_used",
                 "updated_at",
+                "task_id",
             ],
         ),
         "Tasks" => (
             &["/tasks", "/items"],
-            &["task_id", "goal", "status", "updated_at", "root"],
+            &["goal", "status", "owner", "updated_at", "task_id"],
         ),
         "Memory" => (
             &["/records", "/memory", "/items"],
@@ -1004,6 +1004,49 @@ pub fn sort_trace_records(values: &mut [&Value], mode: &str) {
             _ => latest(),
         }
     });
+}
+
+/// Numeric timestamps in the canonical inventories are Unix seconds. Keep the
+/// exact value in hover/technical data; present a readable relative time in rows.
+pub fn relative_time(field: &str, value: &Value, now: Option<f64>) -> Option<String> {
+    if !matches!(
+        field,
+        "created_at"
+            | "updated_at"
+            | "started_at"
+            | "expires_at"
+            | "last_seen"
+            | "timestamp"
+            | "last_verified_at"
+            | "modified_at"
+    ) {
+        return None;
+    }
+    let observed = value.as_f64()?;
+    let delta = now? - observed;
+    if !delta.is_finite() || delta.abs() > u64::MAX as f64 {
+        return None;
+    }
+    let seconds = delta.abs() as u64;
+    if seconds < 1 {
+        return Some("Just now".into());
+    }
+    let (amount, unit) = match seconds {
+        0..60 => (seconds, "sec"),
+        60..3600 => (seconds / 60, "min"),
+        3600..86400 => (seconds / 3600, "hr"),
+        _ => (seconds / 86400, "days"),
+    };
+    let unit = if amount == 1 && unit == "days" {
+        "day"
+    } else {
+        unit
+    };
+    Some(if delta < 0.0 {
+        format!("In {amount} {unit}")
+    } else {
+        format!("{amount} {unit} ago")
+    })
 }
 
 pub fn display(value: &Value) -> String {

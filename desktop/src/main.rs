@@ -1,7 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod activity_center;
 mod contracts;
 mod drafts;
+mod feedback;
+mod history;
 mod inspector;
 mod knowledge_workflow;
 mod navigation;
@@ -160,8 +163,19 @@ struct TaskFormState {
 }
 
 #[derive(Clone)]
+struct TaskSearchState {
+    offset: i64,
+    back: Vec<i64>,
+    limit: i64,
+    status: String,
+    query: String,
+    history_cursor: i64,
+}
+
+#[derive(Clone)]
 struct CachedView {
     snapshot: Option<Value>,
+    response_error: Option<feedback::Failure>,
     snapshot_view: String,
     rows: Vec<Row>,
     visible: Vec<usize>,
@@ -186,6 +200,7 @@ struct CachedView {
     revision: String,
     settings_draft: settings::Draft,
     task_form: TaskFormState,
+    task_search: Option<TaskSearchState>,
     plan_task: String,
     plan_execution_id: String,
     plan_draft: Option<PlanDraft>,
@@ -209,6 +224,10 @@ impl CachedView {
 
         std::mem::size_of::<Self>()
             + self.snapshot.as_ref().map_or(0, json_bytes)
+            + self
+                .response_error
+                .as_ref()
+                .map_or(0, feedback::Failure::estimated_bytes)
             + self.record_detail.as_ref().map_or(0, json_bytes)
             + self.plan_task.len()
             + self.plan_execution_id.len()
@@ -217,6 +236,11 @@ impl CachedView {
                     + serde_json::to_vec(&draft.edited).map_or(0, |bytes| bytes.len())
             })
             + self.task_form.baseline.as_ref().map_or(0, json_bytes)
+            + self.task_search.as_ref().map_or(0, |search| {
+                search.query.len()
+                    + search.status.len()
+                    + search.back.len() * std::mem::size_of::<i64>()
+            })
             + self.task_form.lists.as_ref().map_or(0, |lists| {
                 json_bytes(&lists.observed_task)
                     + lists
@@ -340,6 +364,7 @@ struct Desktop {
     mode: String,
     appearance: settings::Appearance,
     shell: shell::State,
+    history: history::History,
     drafts: drafts::State,
     knowledge_workflow: knowledge_workflow::Workflow,
     settings_draft: settings::Draft,
@@ -494,6 +519,7 @@ struct Desktop {
     knowledge_limit: i64,
     rows: Vec<Row>,
     snapshot: Option<Value>,
+    response_error: Option<feedback::Failure>,
     snapshot_view: String,
     live_telemetry_samples: Vec<summary::LiveTelemetrySample>,
     raw_view: bool,
@@ -566,6 +592,7 @@ impl Desktop {
             mode: "active".into(),
             appearance: settings::Appearance::System,
             shell: shell::State::default(),
+            history: history::History::default(),
             drafts: drafts::State::default(),
             knowledge_workflow: knowledge_workflow::Workflow::default(),
             settings_draft: settings::Draft::default(),
@@ -720,6 +747,7 @@ impl Desktop {
             knowledge_limit: 100,
             rows: Vec::new(),
             snapshot: None,
+            response_error: None,
             snapshot_view: String::new(),
             live_telemetry_samples: Vec::new(),
             raw_view: false,
@@ -763,6 +791,13 @@ impl Desktop {
     fn current(&self) -> &'static str {
         PAGES[self.page].1[self.view]
     }
+    fn is_task_result(&self) -> bool {
+        matches!(self.current(), "Tasks" | "Run history")
+            && matches!(
+                self.snapshot_view.as_str(),
+                "Inspect task contract" | "Run events" | "Completion gate"
+            )
+    }
     fn sync_busy(&mut self) {
         self.busy = match self.operations.as_slice() {
             [] => None,
@@ -781,6 +816,7 @@ impl Desktop {
             key.1.clone(),
             CachedView {
                 snapshot: self.snapshot.clone(),
+                response_error: self.response_error.clone(),
                 snapshot_view: self.snapshot_view.clone(),
                 rows: self.rows.clone(),
                 visible: self.visible.clone(),
@@ -805,6 +841,16 @@ impl Desktop {
                 revision: self.revision.clone(),
                 settings_draft: self.settings_draft.clone(),
                 task_form: self.current_task_form(),
+                task_search: matches!(self.current(), "Tasks" | "Run history").then(|| {
+                    TaskSearchState {
+                        offset: self.task_offset,
+                        back: self.task_back.clone(),
+                        limit: self.task_limit,
+                        status: self.task_status.clone(),
+                        query: self.task_query.clone(),
+                        history_cursor: self.history_cursor,
+                    }
+                }),
                 plan_task: self.plan_task.clone(),
                 plan_execution_id: self.plan_execution_id.clone(),
                 plan_draft: self.plan_draft.clone(),
@@ -875,6 +921,14 @@ impl Desktop {
         self.task_session.clear();
         self.task_risk = "normal".into();
         let target = PAGES[page].1[view];
+        if matches!(target, "Tasks" | "Run history") {
+            self.task_offset = 0;
+            self.task_back.clear();
+            self.task_limit = 100;
+            self.task_status.clear();
+            self.task_query.clear();
+            self.history_cursor = 0;
+        }
         let Some(index) = self
             .view_cache
             .iter()
@@ -898,6 +952,7 @@ impl Desktop {
         self.evicted_views
             .retain(|(scope_id, name)| *scope_id != self.scope_id || name != target);
         self.snapshot = cached.snapshot;
+        self.response_error = cached.response_error;
         self.snapshot_view = cached.snapshot_view;
         self.rows = cached.rows;
         self.visible = cached.visible;
@@ -933,6 +988,14 @@ impl Desktop {
         self.task_risk = cached.task_form.task_risk;
         self.task_form_baseline = cached.task_form.baseline;
         self.task_contract_lists = cached.task_form.lists;
+        if let Some(search) = cached.task_search {
+            self.task_offset = search.offset;
+            self.task_back = search.back;
+            self.task_limit = search.limit;
+            self.task_status = search.status;
+            self.task_query = search.query;
+            self.history_cursor = search.history_cursor;
+        }
         self.plan_task = cached.plan_task;
         self.plan_execution_id = cached.plan_execution_id;
         self.plan_draft = cached.plan_draft;
@@ -1171,6 +1234,7 @@ impl Desktop {
                 self.last_probe = Instant::now();
             }
             Ok(mut value) => {
+                self.response_error = None;
                 self.knowledge_workflow
                     .observe(self.scope_id, &self.repo, &done.label, &value);
                 // Detail reads enrich the selected record without replacing its
@@ -1439,7 +1503,9 @@ impl Desktop {
                 if done.live {
                     self.last_live = Instant::now();
                 }
-                self.status = format!("{}: {error} — reload to obtain fresh state", done.label);
+                let failure = feedback::Failure::new(&done.label, &error);
+                self.status = failure.status();
+                self.response_error = Some(failure);
             }
         }
     }
@@ -1452,6 +1518,7 @@ impl Desktop {
         }
     }
     fn clear_response(&mut self) {
+        self.response_error = None;
         self.deferred_read_refresh = None;
         self.rows.clear();
         self.visible.clear();
@@ -1474,6 +1541,9 @@ impl Desktop {
     fn reset_scope(&mut self) {
         self.scope_id = self.scope_id.wrapping_add(1);
         self.view_id = self.view_id.wrapping_add(1);
+        self.history = history::History::default();
+        self.shell.expanded_actions = false;
+        self.shell.open_plan_editor = false;
         self.view_cache.clear();
         self.evicted_views.clear();
         self.drafts = drafts::State::default();
@@ -1645,6 +1715,9 @@ impl Desktop {
         true
     }
     fn navigate(&mut self, page: usize, view: usize) -> bool {
+        self.navigate_to(page, view, true)
+    }
+    fn navigate_to(&mut self, page: usize, view: usize, record_history: bool) -> bool {
         if !self.can_navigate() {
             return false;
         }
@@ -1654,8 +1727,13 @@ impl Desktop {
         if !self.cache_current_view() {
             return false;
         }
+        if record_history {
+            self.history.record((self.page, self.view), (page, view));
+        }
         self.drafts.created_plan = None;
         self.drafts.created_plan_task = None;
+        self.shell.expanded_actions = false;
+        self.shell.open_plan_editor = false;
         self.deferred_read_refresh = None;
         self.view_id = self.view_id.wrapping_add(1);
         self.page = page;

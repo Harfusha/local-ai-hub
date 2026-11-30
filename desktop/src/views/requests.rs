@@ -584,18 +584,14 @@ impl Desktop {
                         if !task_id.is_empty() {
                             ui.monospace(&task_id);
                             if ui.button("Open task").clicked() {
-                                linked_task = Some(task_id.clone());
+                                linked_task =
+                                    Some((self.repo.clone(), self.scope_id, task_id.clone()));
                             }
                         }
                     });
                 }
-                if let Some(task_id) = linked_task {
-                    let (page, view) = view_destination("Tasks").expect("task view exists");
-                    if self.navigate(page, view) {
-                        self.task_query = task_id;
-                        self.task_offset = 0;
-                        self.refresh(ctx);
-                    }
+                if let Some((root, scope_id, task_id)) = linked_task {
+                    self.open_linked_task(ctx, &root, scope_id, &task_id);
                     return;
                 }
                 if let Some(job_id) = retry_job {
@@ -746,18 +742,14 @@ impl Desktop {
                         if !async_job && !task_id.is_empty() {
                             ui.monospace(&task_id);
                             if ui.button("Open task").clicked() {
-                                linked_task = Some(task_id.clone());
+                                linked_task =
+                                    Some((self.repo.clone(), self.scope_id, task_id.clone()));
                             }
                         }
                     });
                 }
-                if let Some(task_id) = linked_task {
-                    let (page, view) = view_destination("Tasks").expect("task view exists");
-                    if self.navigate(page, view) {
-                        self.task_query = task_id;
-                        self.task_offset = 0;
-                        self.refresh(ctx);
-                    }
+                if let Some((root, scope_id, task_id)) = linked_task {
+                    self.open_linked_task(ctx, &root, scope_id, &task_id);
                     return;
                 }
             }
@@ -1057,6 +1049,127 @@ impl Desktop {
                         json!({"id": self.entity, "after": self.trace_cursor, "file": self.archive_path, "confirmed": true})));
                 }
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod task_link_tests {
+    use super::super::super::*;
+
+    fn source_app(source: &str, dirty: bool) -> Desktop {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.repo = "/repo".into();
+        app.install.root = PathBuf::from("/nonexistent-task-link-test-installation");
+        let (page, view) = view_destination("Tasks").unwrap();
+        assert!(app.navigate(page, view));
+        app.entity = "task_already_selected".into();
+        app.task_status = "completed".into();
+        app.task_query = "previous list query".into();
+        app.task_offset = 50;
+        if dirty {
+            app.goal = "Do not replace this unsaved task goal".into();
+            app.criteria = "Keep my criterion".into();
+        }
+        let (page, view) = view_destination(source).unwrap();
+        assert!(app.navigate(page, view));
+        app.snapshot_view = source.into();
+        app.snapshot = Some(if source == "Async jobs" {
+            json!({"success":true,"async_jobs":[{"job_id":"job_exact","task_id":"task_linked",
+                "action":"review","state":"running","attempts":1,"created_at":10,"updated_at":12}]})
+        } else {
+            json!({"success":true,"work_orders":[{"work_id":"work_exact","task_id":"task_linked",
+                "state":"executing","updated_at":12}]})
+        });
+        app
+    }
+
+    fn click_open_task(app: &mut Desktop) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.requests(ui, &ctx),
+            )
+        };
+        let _ = frame(app, vec![]);
+        let output = frame(app, vec![]);
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("Open task")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Recorded task link must be rendered");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_job_and_order_links_open_exact_tasks_despite_saved_status_filter() {
+        for source in ["Async jobs", "Work orders"] {
+            let mut app = source_app(source, false);
+            click_open_task(&mut app);
+            assert_eq!(app.current(), "Tasks", "{source}");
+            assert_eq!(app.entity, "task_linked");
+            assert_eq!(
+                app.task_status, "completed",
+                "Returning to the list can keep its saved filters"
+            );
+            assert_eq!(app.task_query, "previous list query");
+            assert_eq!(app.snapshot_view, "Inspect task contract");
+            assert_eq!(app.operations.len(), 1);
+            assert_eq!(app.operations[0].label, "Inspect task contract");
+            assert_eq!(
+                app.operations[0].key, "mutation:task:\"get\"",
+                "The link must read the exact task, not search through a filtered list"
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_job_and_order_links_preserve_a_different_unsaved_task() {
+        for source in ["Async jobs", "Work orders"] {
+            let mut app = source_app(source, true);
+            click_open_task(&mut app);
+            assert_eq!(app.current(), "Tasks", "{source}");
+            assert_eq!(app.entity, "task_already_selected");
+            assert_eq!(app.goal, "Do not replace this unsaved task goal");
+            assert_eq!(app.criteria, "Keep my criterion");
+            assert!(app.task_form_dirty());
+            assert!(app.shell.open_plan_editor);
+            assert!(app.operations.is_empty());
+            assert!(app.status.contains("Save or discard"));
         }
     }
 }
