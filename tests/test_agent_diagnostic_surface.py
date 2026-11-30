@@ -256,7 +256,7 @@ def test_http_filters_wire_only_and_keeps_full_local_trace(monkeypatch, enabled)
 
 @pytest.mark.parametrize("path", [
     "/api/debug-traces", "/api/debug-traces/old-trace", "/api/debug-traces/old-trace/metrics",
-    "/api/telemetry/timeline", "/api/logs/tail",
+    "/api/telemetry/timeline", "/api/logs/sources", "/api/logs/tail",
 ])
 def test_disabled_detail_routes_do_not_read_retained_payloads(monkeypatch, path):
     from local_ai_hub import http_server

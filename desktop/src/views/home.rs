@@ -588,7 +588,8 @@ impl Desktop {
             ui.add_space(9.0);
             home_latency_chart(ui, &self.live_telemetry_samples, self.auto_probe);
             ui.add_space(6.0);
-            ui.small("Last reported · — unavailable").on_hover_text("These are the last loaded Hub observations. Unavailable measurements are not counted as zero.");
+            ui.small("Last reported · Active requests: up to 24 · — unavailable")
+                .on_hover_text("Active requests is the reported sample, capped at 24. Queue and running-job counters are reported totals. Unavailable measurements are not counted as zero.");
             if snapshot.is_some() && reported_online != Some(true) {
                 ui.colored_label(ui.visuals().warn_fg_color, "These are cached observations. Refresh after the Hub reconnects to see current activity.");
             }

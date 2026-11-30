@@ -344,7 +344,8 @@ MONITOR_PATHS = {
     "/api/telemetry/report", "/api/telemetry/tool-accounting", "/api/telemetry/timeline", "/api/repair-priorities",
     "/api/telemetry/endpoint-stats",
     "/api/audit/tail",
-    "/api/config", "/api/logs/tail", "/api/hardware/system", "/api/hardware/gpu",
+    "/api/agent-state/daemons",
+    "/api/config", "/api/logs/sources", "/api/logs/tail", "/api/hardware/system", "/api/hardware/gpu",
     "/api/mode", "/api/admin/mode",
     "/api/debug-traces",
 }
@@ -452,13 +453,13 @@ def _public_gaming_unload_status(value: dict[str, Any]) -> dict[str, Any]:
 HTTP_MODE_OPERATOR_GET_PATHS = frozenset({
     "/api/adoption", "/api/audit/tail", "/api/capabilities", "/api/config",
     "/api/debug-traces", "/api/hardware/gpu", "/api/hardware/system",
-    "/api/live/status", "/api/logs/tail", "/api/metrics", "/api/mode",
+    "/api/live/status", "/api/logs/sources", "/api/logs/tail", "/api/metrics", "/api/mode",
     "/api/models/manage", "/api/preprocess/status", "/api/status",
     "/api/telemetry/report", "/api/telemetry/timeline", "/api/repair-priorities",
     "/api/telemetry/endpoint-stats",
 })
 HTTP_MODE_GAMING_READ_GET_PATHS = frozenset({
-    "/api/agent-state/blackboard", "/api/agent-state/events",
+    "/api/agent-state/blackboard", "/api/agent-state/daemons", "/api/agent-state/events",
     "/api/agent-state/memory", "/api/agent-state/swarm",
     "/api/agent-state/tasks", "/api/db/query", "/api/rag/workspaces",
     "/api/repo/files", "/api/repo/topology",
@@ -488,6 +489,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/hardware/system": "hardware.read",
             "/api/live": "telemetry.read",
             "/api/live/status": "status.read",
+            "/api/logs/sources": "logs.read",
             "/api/logs/tail": "logs.read",
             "/api/metrics": "telemetry.read",
             "/api/models/manage": "model.manage",

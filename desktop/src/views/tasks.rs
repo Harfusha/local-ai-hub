@@ -5,6 +5,23 @@ fn memory_record_enabled(scope: &str, repository_root: &str) -> bool {
     scope != "repository" && !repository_root.trim().is_empty()
 }
 
+fn task_inspection_menu(ui: &mut egui::Ui, enabled: bool) -> Option<&'static str> {
+    let mut target = None;
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.menu_button("Inspect", |ui| {
+            if ui.button("Shared blackboard").clicked() {
+                target = Some("Task blackboard");
+                ui.close();
+            }
+            if ui.button("Managed processes & output").clicked() {
+                target = Some("Managed processes");
+                ui.close();
+            }
+        });
+    });
+    target
+}
+
 fn advance_view_epoch(view_id: &mut u64) {
     *view_id = view_id.wrapping_add(1);
 }
@@ -672,6 +689,7 @@ impl Desktop {
         };
         let task = self.observed_selected_task();
         let mut destination = None;
+        let mut inspection = None;
         let mut back_to_list = false;
         let compact = ctx.input(|input| input.content_rect().height() < 650.0);
         ui.scope(|ui| {
@@ -687,6 +705,7 @@ impl Desktop {
                     if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "Back to task list")).inner.clicked() {
                         back_to_list = true;
                     }
+                    inspection = task_inspection_menu(ui, self.can_navigate() && !self.entity.is_empty());
                     ui.add(egui::Label::new(theme::title(compact_title, 18.0))
                         .truncate()).on_hover_text(&title);
                 });
@@ -695,6 +714,7 @@ impl Desktop {
                     if ui.add_enabled_ui(self.can_edit_context(), |ui| theme::quiet_button(ui, "Back to task list")).inner.clicked() {
                         back_to_list = true;
                     }
+                    inspection = task_inspection_menu(ui, self.can_navigate() && !self.entity.is_empty());
                 });
                 ui.add(egui::Label::new(theme::title(&title, 24.0)).wrap());
             }
@@ -767,6 +787,10 @@ impl Desktop {
                 }
             });
         });
+        if let Some(target) = inspection {
+            self.open_task_observability(ctx, target);
+            return true;
+        }
         if back_to_list {
             let payload = request(
                 "task_page",

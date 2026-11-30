@@ -61,7 +61,7 @@ impl Desktop {
         {
             if self.last_probe.elapsed() >= Duration::from_secs(30) {
                 self.last_probe = Instant::now();
-                if self.current() == "Overview" {
+                if matches!(self.current(), "Overview" | "Runtime health") {
                     self.refresh(ctx);
                 } else {
                     self.submit(ctx, "Check service".into(), request("probe", json!({})));
@@ -74,6 +74,7 @@ impl Desktop {
         }
         if self.auto_log
             && self.current() == "Service health"
+            && self.logs.can_follow(self.scope_id)
             && !self.raw_view
             && focused
             && self.can_edit_context()
@@ -190,6 +191,18 @@ impl Desktop {
             if !self.raw_view && self.render_trace_workspace(ui, ctx) {
                 return;
             }
+            if !self.raw_view && self.current() == "Runtime health" {
+                egui::ScrollArea::vertical().id_salt("observability_content")
+                    .auto_shrink([false, false]).show(ui, |ui| self.observability_overview(ui, ctx));
+                return;
+            }
+            if !self.raw_view && self.current() == "Service health" {
+                self.log_workspace(ui, ctx);
+                return;
+            }
+            if !self.raw_view && self.render_insight(ui, ctx) {
+                return;
+            }
             let form_first = matches!(self.current(), "Projects" | "Knowledge" | "Settings" | "Project config" | "Models & search" | "Model configuration"
                 | "Vision review" | "Benchmark" | "Agent setup" | "Client integrations" | "Settings — activity mode"
                 | "Search workspaces" | "Project and diagnostics archives" | "Approved actions" | "Maintenance" | "Instruction compression" | "Updates" | "Async jobs" | "Work orders" | "Commands");
@@ -275,7 +288,7 @@ impl Desktop {
                     if self.metrics_period != previous { self.clear_response(); self.refresh(ctx); }
                 });
             }
-            let has_inventory = self.current() == "Plan board" || self.current() == "Service health"
+            let has_inventory = self.current() == "Plan board"
                 || self.snapshot.as_ref().is_some_and(|snapshot| records::records(self.current(), snapshot).is_some());
             if (has_inventory && !self.is_task_result() && self.current() != "Tasks") || self.raw_view {
             ui.horizontal_wrapped(|ui| {
@@ -288,9 +301,6 @@ impl Desktop {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.current() == "Plan board" && theme::primary_button(ui, "Manage plans").on_hover_text("Create or edit a plan and its tasks").clicked() { self.shell.expanded_actions = true; }
                     if self.current() == "Agent event stream" { ui.checkbox(&mut self.auto_live, "Follow live"); }
-                    if self.current() == "Service health" && ui.checkbox(&mut self.auto_log, "Follow logs").changed() && self.auto_log {
-                        self.last_log = Instant::now() - Duration::from_secs(5);
-                    }
                 });
             });
             }
@@ -300,46 +310,14 @@ impl Desktop {
                 ui.small("Actions are ready. Choose an action above to view its result.");
                 return;
             }
-            if self.snapshot.is_none() && self.response_error.is_none() {
+            if self.snapshot.is_none() && self.response_error.is_none()
+                && (self.current() != "Tasks" || self.is_task_result()) {
                 ui.add_space(16.0);
                 if self.operations.iter().any(|operation| operation.scope_id == self.scope_id) {
                     ui.horizontal(|ui| { ui.spinner(); ui.label("Loading current state…"); });
                 } else {
                     theme::empty_state(ui, "Ready when you are", "Refresh this view or choose an action to load the current state.");
                 }
-            }
-            if self.current() == "Service health" && !self.raw_view {
-                ui.heading("Operational log tail");
-                ui.horizontal_wrapped(|ui| {
-                    let before = self.log_lines;
-                    ui.add_enabled_ui(self.can_edit_context(), |ui| {
-                        egui::ComboBox::from_label("Log line count")
-                            .selected_text(format!("{} lines", self.log_lines)).show_ui(ui, |ui| {
-                            for count in [100, 250, 500] {
-                                ui.selectable_value(&mut self.log_lines, count, format!("{count} lines"));
-                            }
-                        });
-                    });
-                    if self.log_lines != before { self.refresh(ctx); }
-                    ui.small("Search response filters the latest bounded tail. Follow refreshes every five seconds while focused; it is not a gap-free event stream. Logs may contain sensitive data.");
-                });
-                if let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.snapshot_view == "Service health") {
-                    if let Some(lines) = filtered_log_lines(snapshot, &self.filter) {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{} matching lines", lines.len()));
-                            if ui.add_enabled(!lines.is_empty(), egui::Button::new("Copy filtered logs")).clicked() {
-                                ui.ctx().copy_text(lines.join("\n"));
-                            }
-                        });
-                        if lines.is_empty() { ui.label("No log lines match this filter."); }
-                        let height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
-                        egui::ScrollArea::both().id_salt("operational_logs").stick_to_bottom(self.auto_log)
-                            .show_rows(ui, height, lines.len(), |ui, range| {
-                                for index in range { ui.add(egui::Label::new(egui::RichText::new(lines[index]).monospace()).wrap_mode(egui::TextWrapMode::Extend)); }
-                            });
-                    } else { ui.label("Log data unavailable."); }
-                }
-                return;
             }
             if self.current() == "Instruction compression" && self.snapshot_view == "Instruction review" && !self.raw_view {
                 if let Some(receipt) = self.snapshot.as_ref() {

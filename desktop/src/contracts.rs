@@ -504,6 +504,7 @@ pub(super) fn update_candidate<'a>(view: &str, snapshot: &'a Value) -> Option<(&
 }
 // Only follow an explicit trace identifier returned by the server. A request
 // ID, task ID or job ID is not a trace ID and must never be guessed.
+#[cfg(test)]
 pub(super) fn filtered_log_lines<'a>(response: &'a Value, filter: &str) -> Option<Vec<&'a str>> {
     let lines = response.get("lines")?.as_array()?;
     let needle = filter.trim().to_lowercase();

@@ -1,0 +1,1625 @@
+//! Bounded operational log snapshots with explicit sources and cursor identity.
+use super::*;
+
+const MAX_PAGE_HISTORY: usize = 128;
+
+#[derive(Clone, Debug)]
+struct Source {
+    id: String,
+    label: String,
+    family: Option<String>,
+    archived: bool,
+    available: bool,
+    size_bytes: Option<u64>,
+    modified_at: Option<f64>,
+    reason: Option<String>,
+    recording_mode: Option<String>,
+    file_recording_enabled: Option<bool>,
+}
+
+impl Source {
+    fn description(&self) -> String {
+        let mut detail = vec![self.id.clone()];
+        detail.push(
+            if self.archived {
+                "Retained archive"
+            } else {
+                "Current log"
+            }
+            .into(),
+        );
+        if let Some(family) = &self.family {
+            detail.push(format!("Source family: {family}"));
+        }
+        if let Some(bytes) = self.size_bytes {
+            detail.push(format!("Size at source refresh: {}", format_bytes(bytes)));
+        }
+        if let Some(timestamp) = self.modified_at {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|duration| duration.as_secs_f64());
+            let relative = records::relative_time("modified_at", &json!(timestamp), now);
+            detail.push(format!(
+                "Modified: {} · Unix {timestamp}",
+                relative.as_deref().unwrap_or("timestamp recorded")
+            ));
+        }
+        if let Some(reason) = &self.reason {
+            detail.push(reason.clone());
+        }
+        if let Some(mode) = &self.recording_mode {
+            detail.push(format!("Recording mode: {mode}"));
+        }
+        if let Some(enabled) = self.file_recording_enabled {
+            detail.push(format!(
+                "Disk recording: {}",
+                if enabled { "on" } else { "off" }
+            ));
+        }
+        detail.join("\n")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Level {
+    Debug,
+    Info,
+    Warning,
+    Error,
+    #[default]
+    Other,
+}
+
+impl Level {
+    const ALL: [Self; 5] = [
+        Self::Error,
+        Self::Warning,
+        Self::Info,
+        Self::Debug,
+        Self::Other,
+    ];
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "DEBUG" | "TRACE" => Some(Self::Debug),
+            "INFO" => Some(Self::Info),
+            "WARN" | "WARNING" => Some(Self::Warning),
+            "ERROR" | "CRITICAL" | "FATAL" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Debug => "Debug",
+            Self::Info => "Info",
+            Self::Warning => "Warnings",
+            Self::Error => "Errors",
+            Self::Other => "Unclassified",
+        }
+    }
+
+    fn color(self, ui: &egui::Ui) -> egui::Color32 {
+        match self {
+            Self::Error => ui.visuals().error_fg_color,
+            Self::Warning => ui.visuals().warn_fg_color,
+            Self::Info => theme::accent(ui),
+            Self::Debug | Self::Other => theme::muted(ui),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    first: usize,
+    end: usize,
+    level: Level,
+    level_text: String,
+    timestamp: Option<String>,
+    component: Option<String>,
+    message: String,
+    traceback: bool,
+    atomic: bool,
+    metadata: Option<String>,
+}
+
+#[derive(Clone)]
+struct Page {
+    source: String,
+    before: Option<String>,
+    lines: Vec<String>,
+    entries: Vec<Entry>,
+    next_cursor: Option<String>,
+    available: bool,
+    reason: Option<String>,
+    recording_mode: Option<String>,
+    file_recording_enabled: Option<bool>,
+    truncated: bool,
+    byte_limit_reached: bool,
+    range_start: Option<u64>,
+    range_end: Option<u64>,
+    snapshot_end: Option<u64>,
+}
+
+#[derive(Clone)]
+pub(super) struct Read {
+    scope_id: u64,
+    generation: u64,
+    source: Option<String>,
+    before: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Receipt {
+    Sources,
+    Page,
+    Failed,
+    Rejected,
+}
+
+pub(super) struct State {
+    scope_id: Option<u64>,
+    generation: u64,
+    sources: Vec<Source>,
+    sources_loaded: bool,
+    sources_error: Option<String>,
+    selected_source: String,
+    before: Option<String>,
+    history: Vec<Option<String>>,
+    page: Option<Page>,
+    severity: Option<Level>,
+    wrap: bool,
+    selected_entry: Option<usize>,
+    error: Option<String>,
+    reset_required: bool,
+    reads: BTreeMap<u64, Read>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            scope_id: None,
+            generation: 0,
+            sources: Vec::new(),
+            sources_loaded: false,
+            sources_error: None,
+            selected_source: "hub".into(),
+            before: None,
+            history: Vec::new(),
+            page: None,
+            severity: None,
+            wrap: true,
+            selected_entry: None,
+            error: None,
+            reset_required: false,
+            reads: BTreeMap::new(),
+        }
+    }
+}
+
+impl State {
+    pub(super) fn sources_request() -> Value {
+        request("log_sources", json!({}))
+    }
+
+    pub(super) fn sources_loaded(&self) -> bool {
+        self.sources_loaded
+    }
+
+    pub(super) fn tail_request(&self, lines: i64) -> Value {
+        let mut args = json!({"lines": lines, "source": self.selected_source});
+        if let Some(before) = &self.before {
+            args["before"] = json!(before);
+        }
+        request("log_tail", args)
+    }
+
+    pub(super) fn leave(&mut self) {
+        let reads = std::mem::take(&mut self.reads);
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            reads,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn record_request(&mut self, request_id: u64, scope_id: u64, payload: &Value) {
+        let source = match payload["op"].as_str() {
+            Some("log_sources") => None,
+            Some("log_tail") => Some(
+                payload["args"]["source"]
+                    .as_str()
+                    .unwrap_or("hub")
+                    .to_owned(),
+            ),
+            _ => return,
+        };
+        if self.scope_id.is_some_and(|scope| scope != scope_id) {
+            self.leave();
+        }
+        self.scope_id = Some(scope_id);
+        self.reads.insert(
+            request_id,
+            Read {
+                scope_id,
+                generation: self.generation,
+                source,
+                before: payload["args"]["before"].as_str().map(str::to_owned),
+            },
+        );
+    }
+
+    pub(super) fn take_request(&mut self, request_id: u64) -> Option<Read> {
+        self.reads.remove(&request_id)
+    }
+
+    fn pending(&self, scope_id: u64) -> bool {
+        self.reads
+            .values()
+            .any(|read| read.scope_id == scope_id && read.generation == self.generation)
+    }
+
+    pub(super) fn can_follow(&self, scope_id: u64) -> bool {
+        self.scope_id == Some(scope_id)
+            && self.before.is_none()
+            && self.error.is_none()
+            && self.page.is_some()
+            && !self.pending(scope_id)
+    }
+
+    /// Transport scope/view fencing runs first; this additionally fences the
+    /// selected source, exact cursor, and a view that was left and reopened.
+    pub(super) fn observe(
+        &mut self,
+        read: &Read,
+        scope_id: u64,
+        result: &Result<Value, String>,
+    ) -> Receipt {
+        if read.scope_id != scope_id
+            || self.scope_id != Some(scope_id)
+            || read.generation != self.generation
+            || read
+                .source
+                .as_ref()
+                .is_some_and(|source| source != &self.selected_source || read.before != self.before)
+        {
+            return Receipt::Rejected;
+        }
+        let value = match result {
+            Ok(value) if value["success"] != false => value,
+            Ok(value) => {
+                self.fail(
+                    read,
+                    value["error"]
+                        .as_str()
+                        .or_else(|| value["message"].as_str())
+                        .unwrap_or("The log request could not be completed."),
+                    value["reset_required"] == true || value["error_code"] == "log_cursor_stale",
+                );
+                return Receipt::Failed;
+            }
+            Err(error) => {
+                self.fail(read, error, error.contains("log_cursor_stale"));
+                return Receipt::Failed;
+            }
+        };
+        if read.source.is_none() {
+            let Some(sources) = value["sources"].as_array() else {
+                self.fail(read, "The source list did not contain log sources.", false);
+                return Receipt::Failed;
+            };
+            self.sources = sources
+                .iter()
+                .filter_map(|source| {
+                    let id = source["id"].as_str()?;
+                    Some(Source {
+                        id: id.into(),
+                        label: source["label"].as_str().unwrap_or(id).into(),
+                        family: source["family"].as_str().map(str::to_owned),
+                        archived: source["archived"].as_bool().unwrap_or(false),
+                        available: source["available"].as_bool().unwrap_or(false),
+                        size_bytes: source["size_bytes"].as_u64(),
+                        modified_at: source["modified_at"].as_f64(),
+                        reason: source["reason"].as_str().map(str::to_owned),
+                        recording_mode: source["recording_mode"].as_str().map(str::to_owned),
+                        file_recording_enabled: source["file_recording_enabled"].as_bool(),
+                    })
+                })
+                .collect();
+            self.sources_loaded = true;
+            self.sources_error = value["sources_truncated"]
+                .as_bool()
+                .filter(|truncated| *truncated)
+                .map(|_| {
+                    "The source list reached its server limit. Some older archives are omitted."
+                        .into()
+                });
+            return Receipt::Sources;
+        }
+        let Some(source) = value["source"].as_str() else {
+            self.fail(
+                read,
+                "The response did not identify its log source. Refresh to load matching data.",
+                false,
+            );
+            return Receipt::Rejected;
+        };
+        if read.source.as_deref() != Some(source)
+            || !value
+                .get("before")
+                .is_some_and(|before| match read.before.as_deref() {
+                    Some(expected) => before.as_str() == Some(expected),
+                    None => before.is_null(),
+                })
+        {
+            self.fail(read, "The response did not match the selected source and page. Refresh to load matching data.", false);
+            return Receipt::Rejected;
+        }
+        let Some(lines) = value["lines"].as_array().and_then(|lines| {
+            lines
+                .iter()
+                .map(|line| line.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        }) else {
+            self.fail(
+                read,
+                "The response did not contain a readable log page.",
+                false,
+            );
+            return Receipt::Failed;
+        };
+        let next_cursor = (value["has_more"] == true)
+            .then(|| value["next_cursor"].as_str().map(str::to_owned))
+            .flatten()
+            .filter(|cursor| !cursor.is_empty());
+        self.page = Some(Page {
+            source: source.into(),
+            before: read.before.clone(),
+            entries: entries(&lines),
+            lines,
+            next_cursor,
+            available: value["available"].as_bool().unwrap_or(true),
+            reason: value["reason"].as_str().map(str::to_owned),
+            recording_mode: value["recording_mode"].as_str().map(str::to_owned),
+            file_recording_enabled: value["file_recording_enabled"].as_bool(),
+            truncated: value["truncated"].as_bool().unwrap_or(false),
+            byte_limit_reached: value["byte_limit_reached"].as_bool().unwrap_or(false),
+            range_start: value["range_start"].as_u64(),
+            range_end: value["range_end"].as_u64(),
+            snapshot_end: value["snapshot_end"].as_u64(),
+        });
+        self.selected_entry = None;
+        self.error = None;
+        self.reset_required = false;
+        Receipt::Page
+    }
+
+    fn fail(&mut self, read: &Read, message: &str, reset_required: bool) {
+        if read.source.is_none() {
+            self.sources_error = Some(message.into());
+        } else {
+            self.error = Some(message.into());
+            self.reset_required = reset_required;
+        }
+    }
+
+    fn select_source(&mut self, source: String) {
+        self.selected_source = source;
+        self.before = None;
+        self.history.clear();
+        self.page = None;
+        self.selected_entry = None;
+        self.error = None;
+        self.reset_required = false;
+    }
+
+    fn latest(&mut self) {
+        self.before = None;
+        self.history.clear();
+        self.error = None;
+        self.reset_required = false;
+    }
+
+    fn older(&mut self) -> bool {
+        let Some(cursor) = self.page.as_ref().and_then(|page| page.next_cursor.clone()) else {
+            return false;
+        };
+        if self.before.as_ref() == Some(&cursor) {
+            return false;
+        }
+        self.history.push(self.before.clone());
+        if self.history.len() > MAX_PAGE_HISTORY {
+            self.history.remove(0);
+        }
+        self.before = Some(cursor);
+        self.error = None;
+        true
+    }
+
+    fn newer(&mut self) -> bool {
+        let Some(cursor) = self.history.pop() else {
+            return false;
+        };
+        self.before = cursor;
+        self.error = None;
+        self.reset_required = false;
+        true
+    }
+
+    fn source_label(&self) -> &str {
+        self.sources
+            .iter()
+            .find(|source| source.id == self.selected_source)
+            .map(|source| source.label.as_str())
+            .unwrap_or(&self.selected_source)
+    }
+}
+
+/// A timestamp is recognized only in the formats actually emitted by the Hub
+/// logger and supervisor. No severity is guessed from message wording.
+fn timestamp_end(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    for (index, byte) in bytes.iter().take(19).enumerate() {
+        let expected = match index {
+            4 | 7 => Some(b'-'),
+            10 => Some(b' '),
+            13 | 16 => Some(b':'),
+            _ => None,
+        };
+        if expected.map_or(!byte.is_ascii_digit(), |expected| *byte != expected) {
+            return None;
+        }
+    }
+    let part = |start: usize, end: usize| line[start..end].parse::<u32>().ok();
+    if !(1..=12).contains(&part(5, 7)?)
+        || !(1..=31).contains(&part(8, 10)?)
+        || part(11, 13)? > 23
+        || part(14, 16)? > 59
+        || part(17, 19)? > 60
+    {
+        return None;
+    }
+    if bytes.get(19) == Some(&b',') {
+        (bytes.len() > 23 && bytes[20..23].iter().all(u8::is_ascii_digit) && bytes[23] == b' ')
+            .then_some(23)
+    } else {
+        (bytes[19] == b' ').then_some(19)
+    }
+}
+
+fn header(line: &str, first: usize) -> Option<Entry> {
+    let end = timestamp_end(line);
+    let remainder = end.map_or(line, |end| line[end + 1..].trim_start());
+    let (token, rest) = remainder
+        .split_once(char::is_whitespace)
+        .unwrap_or((remainder, ""));
+    let colon = token.ends_with(':');
+    let level = Level::parse(token.trim_end_matches(':'));
+    if end.is_none() && (!colon || level.is_none()) {
+        return None;
+    }
+    let mut component = None;
+    let mut message = remainder.to_owned();
+    if level.is_some() {
+        message = rest.trim_start().to_owned();
+        if end.is_some() && !colon {
+            if let Some((candidate, body)) = message.split_once(char::is_whitespace) {
+                if candidate.contains('.')
+                    && candidate
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                {
+                    component = Some(candidate.to_owned());
+                    message = body.trim_start().to_owned();
+                }
+            }
+        }
+    }
+    Some(Entry {
+        first,
+        end: first + 1,
+        level: level.unwrap_or_default(),
+        level_text: level
+            .map(|_| token.trim_end_matches(':').to_owned())
+            .unwrap_or_else(|| "LOG".into()),
+        timestamp: end.map(|end| line[..end].to_owned()),
+        component,
+        message,
+        traceback: false,
+        atomic: false,
+        metadata: None,
+    })
+}
+
+/// AgentTelemetryRecorder emits UTC ISO timestamps. Recognize this exact
+/// calendar form rather than slicing arbitrary JSON strings as timestamps.
+fn valid_agent_timestamp(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 20 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        let expected = match index {
+            4 | 7 => Some(b'-'),
+            10 => Some(b'T'),
+            13 | 16 => Some(b':'),
+            19 => Some(b'Z'),
+            _ => None,
+        };
+        if expected.map_or(!byte.is_ascii_digit(), |expected| *byte != expected) {
+            return false;
+        }
+    }
+    let number = |start: usize, end: usize| value[start..end].parse::<u32>().unwrap_or(u32::MAX);
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    year > 0
+        && (1..=days).contains(&day)
+        && number(11, 13) <= 23
+        && number(14, 16) <= 59
+        && number(17, 19) <= 60
+}
+
+fn agent_event(value: &Value, first: usize) -> Option<Entry> {
+    let fields = value.as_object()?;
+    let timestamp = fields.get("time_iso")?.as_str()?;
+    if !valid_agent_timestamp(timestamp) {
+        return None;
+    }
+    let epoch = fields.get("timestamp")?.as_f64()?;
+    let agent = fields.get("agent")?.as_str()?;
+    let tool = fields.get("tool")?.as_str()?;
+    let action = fields.get("action")?.as_str()?;
+    let profile = fields.get("profile")?.as_str()?;
+    let outcome = fields.get("outcome")?.as_str()?;
+    let duration = fields.get("duration_ms")?.as_f64()?;
+    let tokens = fields.get("tokens_est")?.as_u64()?;
+    let saved = fields.get("tokens_saved_est")?.as_u64()?;
+    if !epoch.is_finite()
+        || !duration.is_finite()
+        || duration < 0.0
+        || agent.is_empty()
+        || tool.is_empty()
+    {
+        return None;
+    }
+    let declared: Vec<_> = ["level", "severity"]
+        .into_iter()
+        .filter_map(|field| fields.get(field).and_then(Value::as_str))
+        .filter_map(|label| Level::parse(&label.to_ascii_uppercase()).map(|level| (level, label)))
+        .collect();
+    let classification = declared
+        .first()
+        .filter(|(level, _)| declared.iter().all(|(other, _)| other == level));
+    let mut message = format!(
+        "action: {action} · outcome: {outcome} · {} ms · {tokens} estimated tokens · {saved} estimated tokens saved · profile: {profile}",
+        fields["duration_ms"],
+    );
+    if let Some(details) = fields.get("details") {
+        if let Some(object) = details.as_object() {
+            if object.is_empty() {
+                message.push_str("\nDetails: {}");
+            } else {
+                for (key, value) in object {
+                    message.push_str(&format!(
+                        "\n{key}: {}",
+                        value
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| value.to_string())
+                    ));
+                }
+            }
+        } else {
+            message.push_str(&format!("\nDetails: {details}"));
+        }
+    }
+    const DISPLAYED: [&str; 11] = [
+        "timestamp",
+        "time_iso",
+        "agent",
+        "tool",
+        "action",
+        "profile",
+        "outcome",
+        "duration_ms",
+        "tokens_est",
+        "tokens_saved_est",
+        "details",
+    ];
+    for (key, value) in fields {
+        if !DISPLAYED.contains(&key.as_str()) {
+            message.push_str(&format!("\n{key}: {value}"));
+        }
+    }
+    Some(Entry {
+        first, end: first + 1,
+        level: classification.map_or(Level::Other, |(level, _)| *level),
+        level_text: classification.map_or_else(|| "EVENT".into(), |(_, label)| label.to_ascii_uppercase()),
+        timestamp: Some(timestamp.into()),
+        component: Some(format!("{agent} / {tool}")),
+        message,
+        traceback: false,
+        atomic: true,
+        metadata: Some(format!("Recorded timestamp: {}\nOutcome is reported separately from severity. Copy entry preserves the original JSON line.", fields["timestamp"])),
+    })
+}
+
+fn json_entry(line: &str, first: usize) -> Option<Entry> {
+    match serde_json::from_str::<Value>(line) {
+        Ok(value) => {
+            if let Some(entry) = agent_event(&value, first) {
+                return Some(entry);
+            }
+        }
+        Err(_) if !line.trim_start().starts_with(['{', '[']) => return None,
+        Err(_) => {}
+    }
+    // Unknown JSON and incomplete/malformed JSON rows stay literal and cannot
+    // absorb adjacent events, even when they follow an exception traceback.
+    Some(Entry {
+        first,
+        end: first + 1,
+        level: Level::Other,
+        level_text: "LOG".into(),
+        timestamp: None,
+        component: None,
+        message: line.into(),
+        traceback: false,
+        atomic: true,
+        metadata: None,
+    })
+}
+
+fn entries(lines: &[String]) -> Vec<Entry> {
+    let mut result: Vec<Entry> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(entry) = json_entry(line, index).or_else(|| header(line, index)) {
+            result.push(entry);
+            continue;
+        }
+        let traceback = line.starts_with("Traceback (most recent call last):")
+            || line.starts_with("Exception Group Traceback (most recent call last):");
+        if let Some(previous) = result.last_mut() {
+            if !previous.atomic
+                && (previous.traceback
+                    || traceback
+                    || line.is_empty()
+                    || line.starts_with(char::is_whitespace)
+                    || previous.timestamp.is_none() && previous.level == Level::Other)
+            {
+                previous.end = index + 1;
+                previous.traceback |= traceback;
+                previous.message.push('\n');
+                previous.message.push_str(line);
+                continue;
+            }
+        }
+        result.push(Entry {
+            first: index,
+            end: index + 1,
+            level: Level::Other,
+            level_text: "LOG".into(),
+            timestamp: None,
+            component: None,
+            message: line.clone(),
+            traceback,
+            atomic: false,
+            metadata: None,
+        });
+    }
+    result
+}
+
+fn visible_entries(page: &Page, filter: &str, level: Option<Level>) -> Vec<usize> {
+    let needle = filter.trim().to_lowercase();
+    page.entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            level.is_none_or(|level| entry.level == level)
+                && (needle.is_empty()
+                    || page.lines[entry.first..entry.end]
+                        .iter()
+                        .any(|line| line.to_lowercase().contains(&needle)))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn visible_text(page: &Page, visible: &[usize]) -> String {
+    visible
+        .iter()
+        .flat_map(|index| {
+            let entry = &page.entries[*index];
+            page.lines[entry.first..entry.end]
+                .iter()
+                .map(String::as_str)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+impl Desktop {
+    pub(super) fn log_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.spacing_mut().button_padding = egui::vec2(7.0, 3.0);
+            self.log_workspace_content(ui, ctx);
+        });
+    }
+
+    fn log_workspace_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let pending = self.logs.pending(self.scope_id);
+        let editable = self.can_edit_context() && !pending;
+        let mut refresh = false;
+        let mut refresh_sources = false;
+        theme::card(ui).inner_margin(8).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let source_label = ui.label("Source");
+                let mut selected = self.logs.selected_source.clone();
+                ui.add_enabled_ui(editable, |ui| {
+                    egui::ComboBox::from_id_salt("log_source")
+                        .selected_text(self.logs.source_label())
+                        .width(135.0)
+                        .show_ui(ui, |ui| {
+                            if self.logs.sources.is_empty() {
+                                ui.selectable_value(&mut selected, "hub".into(), "Hub");
+                            }
+                            for source in &self.logs.sources {
+                                let suffix = if !source.available {
+                                    match source.reason.as_deref() {
+                                        Some("Not created") => " · not recorded",
+                                        _ => " · unavailable",
+                                    }
+                                } else {
+                                    ""
+                                };
+                                ui.selectable_value(
+                                    &mut selected,
+                                    source.id.clone(),
+                                    format!("{}{suffix}", source.label),
+                                ).on_hover_text(source.description());
+                            }
+                        }).response.labelled_by(source_label.id);
+                });
+                if selected != self.logs.selected_source {
+                    self.logs.select_source(selected);
+                    self.auto_log = false;
+                    refresh = true;
+                }
+                let page_size_label = ui.label("Page size");
+                let previous_lines = self.log_lines;
+                ui.add_enabled_ui(editable, |ui| {
+                    egui::ComboBox::from_id_salt("log_page_size")
+                        .selected_text(format!("{} lines", self.log_lines))
+                        .width(85.0)
+                        .show_ui(ui, |ui| {
+                            for lines in [100, 250, 500] {
+                                ui.selectable_value(&mut self.log_lines, lines, format!("{lines} lines"));
+                            }
+                        }).response.labelled_by(page_size_label.id);
+                });
+                if previous_lines != self.log_lines {
+                    self.logs.latest();
+                    self.auto_log = false;
+                    refresh = true;
+                }
+                let following = self.auto_log;
+                if ui
+                    .add_enabled(editable, egui::Checkbox::new(&mut self.auto_log, "Follow"))
+                    .on_hover_text("Refresh the latest bounded snapshot every 5 seconds while this view is focused. This is not a continuous stream.")
+                    .changed()
+                    && !following
+                {
+                    self.logs.latest();
+                    refresh = true;
+                }
+                if ui.add_enabled(editable, egui::Button::new("Latest")).on_hover_text("Read a fresh tail and leave older-page history.").clicked() {
+                    self.logs.latest();
+                    refresh = true;
+                }
+                if ui.add_enabled(editable && !self.logs.history.is_empty(), egui::Button::new("Newer")).clicked() {
+                    self.auto_log = false;
+                    refresh |= self.logs.newer();
+                }
+                let older = self.logs.page.as_ref().is_some_and(|page| page.next_cursor.is_some());
+                if ui.add_enabled(editable && older && !self.logs.reset_required, egui::Button::new("Older")).on_hover_text("Read the previous page within the same file snapshot.").clicked() {
+                    self.auto_log = false;
+                    refresh |= self.logs.older();
+                }
+                refresh_sources = ui
+                    .add_enabled(editable, egui::Button::new("Refresh sources").frame(false))
+                    .on_hover_text("Discover available current logs and retained archives.")
+                    .clicked();
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label("Search");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .id(egui::Id::unique("log_search"))
+                        .hint_text("Search this page…")
+                        .desired_width((ui.available_width() - 115.0).max(100.0)),
+                ).labelled_by(label.id);
+                if self.can_edit_context()
+                    && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+                {
+                    response.request_focus();
+                }
+                if ui.add_enabled(!self.filter.is_empty(), egui::Button::new("Clear").frame(false)).clicked() {
+                    self.filter.clear();
+                    response.request_focus();
+                }
+                ui.checkbox(&mut self.logs.wrap, "Wrap");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+                let total = self.logs.page.as_ref().map_or(0, |page| page.entries.len());
+                if ui.selectable_label(self.logs.severity.is_none(), format!("All {total}")).clicked() {
+                    self.logs.severity = None;
+                }
+                for level in Level::ALL {
+                    let count = self.logs.page.as_ref().map_or(0, |page| page.entries.iter().filter(|entry| entry.level == level).count());
+                    if ui.selectable_label(
+                        self.logs.severity == Some(level),
+                        egui::RichText::new(format!("{} {count}", level.label())).color(level.color(ui)),
+                    ).on_hover_text("Filter recognized entries in this loaded page. Continuation lines stay with their entry.").clicked() {
+                        self.logs.severity = Some(level);
+                    }
+                }
+            });
+        });
+        if refresh_sources {
+            self.submit(ctx, "Log sources".into(), State::sources_request());
+        }
+        if refresh {
+            self.last_log = Instant::now();
+            self.submit(
+                ctx,
+                "Service health".into(),
+                self.logs.tail_request(self.log_lines),
+            );
+        }
+        if let Some(error) = &self.logs.sources_error {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(error)
+                        .small()
+                        .color(ui.visuals().warn_fg_color),
+                )
+                .wrap(),
+            );
+        }
+        if let Some(error) = &self.logs.error {
+            ui.add_space(5.0);
+            theme::card(ui).inner_margin(10).show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(if self.logs.reset_required {
+                        "Log changed on disk · load Latest to continue"
+                    } else {
+                        "Log read failed · the last successful page is preserved"
+                    })
+                    .strong()
+                    .color(ui.visuals().warn_fg_color),
+                );
+                ui.add(egui::Label::new(error).wrap().selectable(true));
+            });
+        }
+        ui.add_space(2.0);
+        let Some(page) = &self.logs.page else {
+            theme::card(ui).show(ui, |ui| {
+                theme::section_heading(ui, if pending { "Reading the selected log…" } else { "Ready to inspect operational logs" }, "Choose a source and load Latest. Each read is a bounded page; older retained content stays available through Older and the source picker.");
+            });
+            return;
+        };
+        let visible = visible_entries(page, &self.filter, self.logs.severity);
+        let visible_lines: usize = visible
+            .iter()
+            .map(|index| {
+                let entry = &page.entries[*index];
+                entry.end - entry.first
+            })
+            .sum();
+        let is_filtering = !self.filter.trim().is_empty() || self.logs.severity.is_some();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.label(egui::RichText::new(format!("{} entries · {} lines{}", visible.len(), visible_lines, if is_filtering { format!(" of {}", page.lines.len()) } else { String::new() })).strong().size(12.0));
+            let context = match (page.range_start, page.range_end, page.snapshot_end) {
+                (Some(start), Some(end), Some(snapshot)) => format!("{} · bytes {start}–{end} of {snapshot}\nFilters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.", page.source),
+                _ => "Filters apply to this page. Follow refreshes a bounded snapshot every 5 seconds and can skip bursts between reads.".into(),
+            };
+            ui.label(egui::RichText::new(if self.auto_log && self.logs.can_follow(self.scope_id) { "Following · 5s" } else if page.before.is_some() { "Older snapshot" } else { "Latest snapshot" }).size(11.0).color(theme::muted(ui))).on_hover_text(context);
+            if pending {
+                ui.spinner();
+                ui.small("Reading…").on_hover_text("The previous successful page remains visible while reading.");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!visible.is_empty(), egui::Button::new("Copy visible").frame(false)).on_hover_text("Copy complete original lines for every visible entry, including multiline continuations.").clicked() {
+                    ctx.copy_text(visible_text(page, &visible));
+                }
+                let selected = self.logs.selected_entry.filter(|index| visible.contains(index));
+                if ui.add_enabled(selected.is_some(), egui::Button::new("Copy entry").frame(false)).clicked() {
+                    if let Some(index) = selected {
+                        ctx.copy_text(visible_text(page, &[index]));
+                    }
+                }
+            });
+        });
+        if page.source == "agent_telemetry" {
+            let source = self
+                .logs
+                .sources
+                .iter()
+                .find(|source| source.id == page.source);
+            let enabled = page
+                .file_recording_enabled
+                .or_else(|| source.and_then(|source| source.file_recording_enabled));
+            let mode = page
+                .recording_mode
+                .as_deref()
+                .or_else(|| source.and_then(|source| source.recording_mode.as_deref()));
+            if let Some(enabled) = enabled {
+                let state = if enabled {
+                    "Disk recording on"
+                } else if page.available && !page.lines.is_empty() {
+                    "Retained events · disk recording off"
+                } else {
+                    "Disk recording off"
+                };
+                let mode = mode.map(|mode| format!(" ({mode})")).unwrap_or_default();
+                ui.label(
+                    egui::RichText::new(format!("{state}{mode}"))
+                        .size(11.0)
+                        .color(if enabled {
+                            theme::muted(ui)
+                        } else {
+                            ui.visuals().warn_fg_color
+                        }),
+                );
+            } else if let Some(mode) = mode {
+                ui.label(
+                    egui::RichText::new(format!("Recording mode: {mode}"))
+                        .size(11.0)
+                        .color(theme::muted(ui)),
+                );
+            }
+        }
+        if page.truncated || page.byte_limit_reached {
+            ui.add(egui::Label::new(egui::RichText::new(if page.truncated {
+                "A line was clipped at the server byte limit. This page does not contain its complete text."
+            } else {
+                "The server byte limit was reached before the selected line count. Use Older for earlier content."
+            }).small().color(ui.visuals().warn_fg_color)).wrap());
+        }
+        let reader_height = ui.available_height().max(60.0);
+        let wrap = self.logs.wrap;
+        let selected = &mut self.logs.selected_entry;
+        egui::Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().window_stroke)
+            .corner_radius(10)
+            .inner_margin(4)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                if !page.available {
+                    if page.source == "agent_telemetry" {
+                        theme::section_heading(ui, "No agent event log is available", page.reason.as_deref().unwrap_or("The configured recorder has no readable event file. Its reported recording mode is shown above when available."));
+                    } else if page.reason.as_deref() == Some("Not created") {
+                        theme::section_heading(ui, "This source has not recorded a log yet", "The source is known to the Hub. Its file will appear when the related service produces output. Refresh Latest after that service runs.");
+                    } else {
+                        theme::section_heading(ui, "This log source is unavailable", page.reason.as_deref().unwrap_or("The Hub did not return readable content for this source. Refresh sources to check its current availability."));
+                    }
+                } else if page.lines.is_empty() {
+                    theme::section_heading(ui, "The log is empty", "The file is available but this snapshot contains no lines. Follow can check for new output every 5 seconds.");
+                } else if visible.is_empty() {
+                    theme::section_heading(ui, "No matching entries in this page", "Clear Search or choose All. Search and severity filters apply to the loaded page; use Older to inspect earlier content.");
+                } else {
+                    egui::ScrollArea::both()
+                        .id_salt(("log_reader", &page.source, &page.before))
+                        .auto_shrink([false, false])
+                        .max_height((reader_height - 10.0).max(50.0))
+                        .stick_to_bottom(self.auto_log && page.before.is_none())
+                        .show(ui, |ui| {
+                            ui.spacing_mut().interact_size.y = 18.0;
+                            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                            let width = ui.available_width();
+                            for (position, index) in visible.iter().enumerate() {
+                                let entry = &page.entries[*index];
+                                ui.push_id(*index, |ui| {
+                                    let fill = if *selected == Some(*index) {
+                                        ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+                                    } else if position % 2 == 0 {
+                                        ui.visuals().faint_bg_color
+                                    } else {
+                                        egui::Color32::TRANSPARENT
+                                    };
+                                    egui::Frame::new().fill(fill).corner_radius(3).inner_margin(egui::Margin::symmetric(5, 3)).show(ui, |ui| {
+                                        ui.set_min_width((width - 10.0).max(0.0));
+                                        if wrap { ui.set_max_width((width - 10.0).max(0.0)); }
+                                        ui.horizontal_top(|ui| {
+                                            let line_label = if entry.end == entry.first + 1 { format!("{}", entry.first + 1) } else { format!("{}–{}", entry.first + 1, entry.end) };
+                                            if ui.selectable_label(*selected == Some(*index), egui::RichText::new(line_label).size(11.0).monospace().color(theme::muted(ui))).on_hover_text("Select this entry for Copy entry. Numbers are local to this page.").clicked() {
+                                                *selected = Some(*index);
+                                            }
+                                            let mut line = egui::text::LayoutJob::default();
+                                            let font = egui::FontId::monospace(11.5);
+                                            let muted = egui::TextFormat { font_id: font.clone(), color: theme::muted(ui), ..Default::default() };
+                                            if let Some(timestamp) = &entry.timestamp {
+                                                line.append(&format!("{}  ", timestamp.get(11..).unwrap_or(timestamp)), 0.0, muted.clone());
+                                            }
+                                            line.append(&format!("{:<7} ", entry.level_text), 0.0, egui::TextFormat { font_id: font.clone(), color: entry.level.color(ui), ..Default::default() });
+                                            if let Some(component) = &entry.component {
+                                                line.append(&format!("{}  ", component.strip_prefix("local_ai_hub.").unwrap_or(component)), 0.0, muted);
+                                            }
+                                            line.append(&entry.message, 0.0, egui::TextFormat { font_id: font, color: ui.visuals().text_color(), ..Default::default() });
+                                            let label = egui::Label::new(line).selectable(true);
+                                            ui.add(if wrap { label.wrap() } else { label.extend() })
+                                                .on_hover_text(format!("{}{}{}", entry.timestamp.as_deref().unwrap_or("No recognized timestamp"), entry.component.as_ref().map(|component| format!(" · {component}")).unwrap_or_default(), entry.metadata.as_ref().map(|metadata| format!("\n{metadata}")).unwrap_or_default()));
+                                        });
+                                    });
+                                });
+                            }
+                        });
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(source: &str, before: Option<&str>, lines: &[&str]) -> Value {
+        json!({"success":true,"source":source,"before":before,"lines":lines,"available":true,"has_more":false,"next_cursor":null,"range_start":0,"range_end":600,"snapshot_end":600})
+    }
+
+    fn read(state: &mut State, id: u64, scope: u64, value: Value) -> Receipt {
+        state.record_request(id, scope, &state.tail_request(250));
+        let request = state.take_request(id).unwrap();
+        state.observe(&request, scope, &Ok(value))
+    }
+
+    fn agent_event_value() -> Value {
+        json!({"timestamp":1796069554.25,"time_iso":"2026-11-30T20:12:34Z",
+            "agent":"Antigravity","tool":"hub_context","action":"inspect","profile":"compact",
+            "outcome":"deny","duration_ms":12.375,"tokens_est":245,"tokens_saved_est":120,
+            "details":{"reason":"Keep literal čtení\nwith a second line","attempts":2},
+            "extension":{"observed":true}})
+    }
+
+    #[test]
+    fn agent_json_events_are_readable_independent_and_copy_the_complete_original_lines() {
+        let first = agent_event_value().to_string();
+        let mut next = agent_event_value();
+        next["outcome"] = json!("error");
+        next["action"] = json!("second action");
+        let second = next.to_string();
+        let mut state = State::default();
+        assert_eq!(
+            read(&mut state, 1, 7, response("hub", None, &[&first, &second])),
+            Receipt::Page
+        );
+        let page = state.page.as_ref().unwrap();
+        assert_eq!(page.entries.len(), 2);
+        let entry = &page.entries[0];
+        assert_eq!(entry.timestamp.as_deref(), Some("2026-11-30T20:12:34Z"));
+        assert_eq!(
+            entry.component.as_deref(),
+            Some("Antigravity / hub_context")
+        );
+        assert_eq!(entry.level, Level::Other);
+        assert_eq!(
+            page.entries[1].level,
+            Level::Other,
+            "reported error outcome is not declared severity"
+        );
+        for text in [
+            "action: inspect",
+            "outcome: deny",
+            "12.375 ms",
+            "245 estimated tokens",
+            "120 estimated tokens saved",
+            "profile: compact",
+            "reason: Keep literal čtení\nwith a second line",
+            "attempts: 2",
+            "extension: {\"observed\":true}",
+        ] {
+            assert!(
+                entry.message.contains(text),
+                "missing observed field: {text}"
+            );
+        }
+        assert!(entry.metadata.as_ref().unwrap().contains("1796069554.25"));
+        let selected = visible_entries(page, "second action", None);
+        assert_eq!(selected, [1]);
+        assert_eq!(visible_text(page, &selected), second);
+        assert_eq!(visible_text(page, &[0, 1]), format!("{first}\n{second}"));
+    }
+
+    #[test]
+    fn arbitrary_or_malformed_json_never_merges_with_adjacent_events_or_tracebacks() {
+        let event = agent_event_value().to_string();
+        let lines = [
+            "2026-11-30 20:12:34,123 ERROR local_ai_hub.worker Failure".to_owned(),
+            "Traceback (most recent call last):".into(),
+            "  raise RuntimeError()".into(),
+            "{\"arbitrary\":\"one\"}".into(),
+            "  {\"arbitrary\":\"two\"}".into(),
+            "{\"incomplete\": [".into(),
+            "[1,2,3]".into(),
+            event,
+            "  trailing plain output".into(),
+        ];
+        let parsed = entries(&lines);
+        assert_eq!(parsed.len(), 7);
+        assert_eq!(parsed[0].end, 3);
+        for (index, line) in lines[3..7].iter().enumerate() {
+            assert_eq!(parsed[index + 1].message, *line);
+            assert_eq!(parsed[index + 1].end - parsed[index + 1].first, 1);
+        }
+        assert_eq!(parsed[5].end - parsed[5].first, 1);
+        assert_eq!(parsed[6].message, "  trailing plain output");
+    }
+
+    #[test]
+    fn agent_timestamp_and_explicit_severity_validation_preserve_unsafe_rows_literally() {
+        for timestamp in [
+            "",
+            "x",
+            "čtení",
+            "2026-11-30",
+            "2026-11-30T20:12:34",
+            "2026-13-30T20:12:34Z",
+            "2026-02-29T20:12:34Z",
+            "2026-11-31T20:12:34Z",
+            "2026-11-30T24:12:34Z",
+            "2026-11-30T20:99:34Z",
+            "2026-11-30T20:12:99Z",
+            "２０２６-11-30T20:12:34Z",
+        ] {
+            let mut value = agent_event_value();
+            value["time_iso"] = json!(timestamp);
+            let literal = value.to_string();
+            let parsed = entries(std::slice::from_ref(&literal));
+            assert!(
+                parsed[0].timestamp.is_none(),
+                "accepted invalid timestamp: {timestamp}"
+            );
+            assert_eq!(parsed[0].message, literal);
+        }
+        assert!(valid_agent_timestamp("2024-02-29T20:12:34Z"));
+        assert!(!valid_agent_timestamp("2100-02-29T20:12:34Z"));
+        let mut value = agent_event_value();
+        value["severity"] = json!("warning");
+        let parsed = entries(&[value.to_string()]);
+        assert_eq!(parsed[0].level, Level::Warning);
+        assert!(parsed[0].message.contains("severity: \"warning\""));
+        value["level"] = json!("ERROR");
+        assert_eq!(
+            entries(&[value.to_string()])[0].level,
+            Level::Other,
+            "conflicting declarations stay unclassified"
+        );
+        value["duration_ms"] = json!("not a duration");
+        let literal = value.to_string();
+        assert_eq!(entries(std::slice::from_ref(&literal))[0].message, literal);
+    }
+
+    #[test]
+    fn agent_recording_mode_is_visible_and_unavailable_metadata_is_not_inferred() {
+        for (mode, enabled, expected) in [
+            (
+                "minimal",
+                json!(false),
+                "Retained events · disk recording off (minimal)",
+            ),
+            ("full", json!(true), "Disk recording on (full)"),
+            ("unknown", Value::Null, "Recording mode: unknown"),
+        ] {
+            let mut app = app();
+            app.logs.select_source("agent_telemetry".into());
+            let event = agent_event_value().to_string();
+            let mut page = response("agent_telemetry", None, &[&event]);
+            page["recording_mode"] = json!(mode);
+            page["file_recording_enabled"] = enabled;
+            assert_eq!(read(&mut app.logs, 2, app.scope_id, page), Receipt::Page);
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let _ = frame(&mut app, &ctx, vec![]);
+            let output = frame(&mut app, &ctx, vec![]);
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .collect();
+            assert!(
+                labels.contains(&expected),
+                "missing recording state: {expected}; observed: {labels:?}"
+            );
+        }
+        let mut app = app();
+        app.logs.select_source("agent_telemetry".into());
+        let mut page = response("agent_telemetry", None, &[]);
+        page["available"] = json!(false);
+        page["reason"] = json!("Disk recording is disabled in minimal mode.");
+        page["recording_mode"] = json!("minimal");
+        page["file_recording_enabled"] = json!(false);
+        assert_eq!(read(&mut app.logs, 2, app.scope_id, page), Receipt::Page);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let _ = frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Disk recording off (minimal)"));
+        assert!(labels.contains(&"No agent event log is available"));
+        assert!(labels.contains(&"Disk recording is disabled in minimal mode."));
+        assert!(!labels
+            .iter()
+            .any(|label| label.contains("file will appear")));
+    }
+
+    #[test]
+    fn filtering_an_exception_retains_the_complete_original_multiline_record() {
+        let original = [
+            "unstructured startup output with ERROR in its message",
+            "2026-11-30 20:12:34,123 INFO local_ai_hub.scheduler Queue ready",
+            "2026-11-30 20:12:35,123 ERROR local_ai_hub.worker Attempt failed",
+            "Traceback (most recent call last):",
+            "  File \"/work/žluťoučký.py\", line 42, in run",
+            "    raise ValueError('bad input')",
+            "ValueError: bad input",
+            "2026-11-30 20:12:36,123 WARNING local_ai_hub.worker Retrying",
+        ];
+        let mut state = State::default();
+        assert_eq!(
+            read(&mut state, 1, 7, response("hub", None, &original)),
+            Receipt::Page
+        );
+        let page = state.page.as_ref().unwrap();
+        assert_eq!(page.entries.len(), 4);
+        assert_eq!(page.entries[0].level, Level::Other);
+        assert_eq!(
+            page.entries[2].component.as_deref(),
+            Some("local_ai_hub.worker")
+        );
+        let visible = visible_entries(page, "ŽLUŤOUČKÝ", Some(Level::Error));
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible_text(page, &visible), original[2..7].join("\n"));
+        assert!(visible_entries(page, "Queue ready", Some(Level::Error)).is_empty());
+    }
+
+    #[test]
+    fn unknown_and_supervisor_output_remains_literal_without_invented_severity() {
+        let lines = [
+            "Server ERROR budget is only a plain message",
+            "  a continuation preserves indentation",
+            "2026-11-30 20:12:34 Hub started pid=99",
+            "2026-99-30 20:12:34 ERROR invalid timestamp stays literal",
+            "INFO:     Started server process [99]",
+            "模型已载入 · načteno",
+        ]
+        .map(str::to_owned);
+        let records = entries(&lines);
+        assert_eq!(records.len(), 5);
+        assert_eq!(records[0].level, Level::Other);
+        assert_eq!(records[0].message, lines[0..2].join("\n"));
+        assert_eq!(records[1].timestamp.as_deref(), Some("2026-11-30 20:12:34"));
+        assert_eq!(records[1].level, Level::Other);
+        assert_eq!(records[2].message, lines[3]);
+        assert_eq!(records[3].level, Level::Info);
+        assert_eq!(records[4].message, lines[5]);
+    }
+
+    #[test]
+    fn source_scope_cursor_and_view_identity_cannot_replace_the_visible_page() {
+        let mut state = State::default();
+        let good = response("hub", None, &["accepted page"]);
+        assert_eq!(read(&mut state, 1, 7, good.clone()), Receipt::Page);
+        for stale in [
+            response("supervisor", None, &["wrong source"]),
+            response("hub", Some("wrong-cursor"), &["wrong page"]),
+        ] {
+            assert_eq!(read(&mut state, 2, 7, stale), Receipt::Rejected);
+            assert_eq!(state.page.as_ref().unwrap().lines, ["accepted page"]);
+        }
+        state.record_request(3, 7, &state.tail_request(250));
+        let pending = state.take_request(3).unwrap();
+        assert_eq!(
+            state.observe(&pending, 8, &Ok(good.clone())),
+            Receipt::Rejected
+        );
+        state.leave();
+        state.record_request(4, 7, &state.tail_request(250));
+        assert_eq!(state.observe(&pending, 7, &Ok(good)), Receipt::Rejected);
+        assert!(state.page.is_none());
+    }
+
+    #[test]
+    fn history_preserves_the_last_page_on_rotation_and_latest_restarts_follow() {
+        let mut state = State::default();
+        let mut latest = response("hub", None, &["latest"]);
+        latest["has_more"] = json!(true);
+        latest["next_cursor"] = json!("opaque-before-1");
+        assert_eq!(read(&mut state, 1, 7, latest), Receipt::Page);
+        assert!(state.can_follow(7));
+        assert!(state.older());
+        assert_eq!(state.tail_request(100)["args"]["before"], "opaque-before-1");
+        assert!(!state.can_follow(7));
+        let failure = json!({"success":false,"error_code":"log_cursor_stale","reset_required":true,"error":"File rotated"});
+        assert_eq!(read(&mut state, 2, 7, failure), Receipt::Failed);
+        assert_eq!(state.page.as_ref().unwrap().lines, ["latest"]);
+        assert!(state.reset_required);
+        state.latest();
+        assert_eq!(state.tail_request(100)["args"].get("before"), None);
+        assert!(state.history.is_empty());
+        assert_eq!(
+            read(&mut state, 3, 7, response("hub", None, &["new file"])),
+            Receipt::Page
+        );
+        assert!(state.can_follow(7));
+    }
+
+    #[test]
+    fn source_catalog_does_not_replace_a_tail_and_distinguishes_missing_from_empty() {
+        let mut state = State::default();
+        assert_eq!(
+            read(&mut state, 1, 7, response("hub", None, &["retained"])),
+            Receipt::Page
+        );
+        state.record_request(2, 7, &State::sources_request());
+        let request = state.take_request(2).unwrap();
+        assert_eq!(state.observe(&request, 7, &Ok(json!({"success":true,"sources":[{"id":"hub","label":"Hub","available":true,"size_bytes":1024},{"id":"supervisor","label":"Supervisor","available":false}],"default_source":"hub"}))), Receipt::Sources);
+        assert_eq!(state.page.as_ref().unwrap().lines, ["retained"]);
+        state.select_source("supervisor".into());
+        let mut missing = response("supervisor", None, &[]);
+        missing["available"] = json!(false);
+        assert_eq!(read(&mut state, 3, 7, missing), Receipt::Page);
+        assert!(!state.page.as_ref().unwrap().available);
+        assert_eq!(
+            read(&mut state, 4, 7, response("supervisor", None, &[])),
+            Receipt::Page
+        );
+        assert!(state.page.as_ref().unwrap().available);
+    }
+
+    fn app() -> Desktop {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        (app.page, app.view) = view_destination("Service health").unwrap();
+        let value = response("hub", None, &[
+            "2026-11-30 20:12:34,123 ERROR local_ai_hub.worker Visible failure in compact reader",
+            "Traceback (most recent call last):",
+            "  raise ValueError('needle')",
+            "ValueError: needle",
+            "2026-11-30 20:12:35,123 INFO local_ai_hub.scheduler Queue ready",
+        ]);
+        assert_eq!(read(&mut app.logs, 1, app.scope_id, value), Receipt::Page);
+        app
+    }
+
+    fn frame(app: &mut Desktop, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        crate::run_ui_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(720.0, 480.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.log_workspace(ui, ctx),
+        )
+    }
+
+    #[test]
+    fn compact_reader_exposes_navigation_search_and_full_multiline_content() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let _ = frame(&mut app, &ctx, vec![]);
+        let output = frame(&mut app, &ctx, vec![]);
+        let update = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        for label in [
+            "Source",
+            "Search",
+            "Latest",
+            "Older",
+            "Newer",
+            "Follow",
+            "Wrap",
+            "Copy visible",
+            "Copy entry",
+        ] {
+            assert!(labels.contains(&label), "Missing log control: {label}");
+        }
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("Visible failure in compact reader\nTraceback")));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("ValueError: needle")));
+        fn painted_text(shape: &egui::Shape, clip: egui::Rect) -> bool {
+            match shape {
+                egui::Shape::Text(text) => {
+                    text.galley
+                        .text()
+                        .contains("Visible failure in compact reader")
+                        && clip.intersects(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| painted_text(shape, clip)),
+                _ => false,
+            }
+        }
+        assert!(output
+            .shapes
+            .iter()
+            .any(|shape| painted_text(&shape.shape, shape.clip_rect)));
+    }
+
+    #[test]
+    fn full_window_keeps_multiple_complete_log_entries_visible_at_native_sizes() {
+        for (size, minimum) in [
+            (egui::vec2(1200.0, 760.0), 6),
+            (egui::vec2(800.0, 500.0), 2),
+        ] {
+            let mut app = app();
+            app.service = Some(true);
+            let lines: Vec<_> = (0..30)
+                .map(|index| format!("2026-11-30 20:12:{index:02},123 INFO local_ai_hub.scheduler Density sample {index:02} completed"))
+                .collect();
+            let value = response(
+                "hub",
+                None,
+                &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                read(&mut app.logs, 2, app.scope_id, value.clone()),
+                Receipt::Page
+            );
+            app.snapshot = Some(value);
+            app.snapshot_view = "Service health".into();
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let render = |app: &mut Desktop| {
+                crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                )
+            };
+            let _ = render(&mut app);
+            let output = render(&mut app);
+            fn count_visible(shape: &egui::Shape, clip: egui::Rect) -> usize {
+                match shape {
+                    egui::Shape::Text(text) => usize::from(
+                        text.galley.text().contains("Density sample")
+                            && clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2())),
+                    ),
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().map(|shape| count_visible(shape, clip)).sum()
+                    }
+                    _ => 0,
+                }
+            }
+            let visible: usize = output
+                .shapes
+                .iter()
+                .map(|shape| count_visible(&shape.shape, shape.clip_rect))
+                .sum();
+            assert!(
+                visible >= minimum,
+                "Only {visible} complete log entries at {size:?}; expected at least {minimum}"
+            );
+        }
+    }
+
+    #[test]
+    fn real_search_input_filters_complete_entries_and_copy_uses_original_lines() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let _ = frame(&mut app, &ctx, vec![]);
+        let _ = frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        let output = frame(&mut app, &ctx, vec![egui::Event::Text("needle".into())]);
+        assert_eq!(app.filter, "needle");
+        let page = app.logs.page.as_ref().unwrap();
+        let visible = visible_entries(page, &app.filter, app.logs.severity);
+        assert_eq!(visible.len(), 1);
+        let text = visible_text(page, &visible);
+        assert!(text.starts_with("2026-11-30 20:12:34,123 ERROR local_ai_hub.worker"));
+        assert!(text.ends_with("ValueError: needle"));
+        assert!(!text.contains("Queue ready"));
+        let bounds = output
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some("Copy visible"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .expect("visible copy action");
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let copied = frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(copied.platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(value) if value == &text)
+        ));
+    }
+}

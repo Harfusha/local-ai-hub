@@ -18,8 +18,9 @@ pub(crate) fn adapter_timeout(request: &Value) -> Duration {
     let seconds = match request["op"].as_str().unwrap_or("") {
         "probe" => 15,
         "read" | "log_tail" | "timeline_page" | "trace_page" | "task_page" | "event_page"
-        | "event_stream" | "operator_catalog" | "vision_inspect" | "evaluation_report"
-        | "evaluation_record" => 60,
+        | "log_sources" | "repair_priorities" | "swarm_page" | "swarm_detail"
+        | "task_blackboard" | "daemon_status" | "event_stream" | "operator_catalog"
+        | "vision_inspect" | "evaluation_report" | "evaluation_record" => 60,
         "vision_review" => 450,
         "lifecycle" | "operator_run" | "compare" | "bundle_import" | "bundle_export"
         | "diagnostics_export" | "model_manage" | "benchmark_run" | "eval_suite" | "eval_drift" => {

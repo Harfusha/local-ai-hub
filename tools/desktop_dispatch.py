@@ -43,6 +43,11 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
 
         return dispatch_coordination(bridge, control, op, args)
 
+    if op in {"log_sources", "repair_priorities", "swarm_page", "swarm_detail", "task_blackboard", "daemon_status"}:
+        from tools.desktop_dispatch_observability import dispatch_observability
+
+        return dispatch_observability(bridge, control, op, args)
+
     if op in {"timeline_page", "log_tail", "trace_page", "task_page", "event_page", "event_stream",
               "trace_detail", "trace_content", "trace_metrics", "trace_export"}:
         from tools.desktop_dispatch_activity import dispatch_activity

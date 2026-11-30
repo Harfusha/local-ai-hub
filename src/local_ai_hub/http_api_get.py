@@ -5,9 +5,91 @@ from .http_server_proxy import services_module
 
 _RAG_WORKSPACE_PAGE_LIMIT = 100
 _RAG_WORKSPACE_MAX_OFFSET = 2_147_483_647
+_OPERATIONAL_PAGE_LIMIT = 100
+_OPERATIONAL_MAX_OFFSET = 100_000
 
 
 class HttpGetMixin:
+    @staticmethod
+    def _operational_inventory_page(query: dict[str, list[str]], *, default_limit: int) -> tuple[int, int]:
+        values = []
+        for field, default in (("limit", default_limit), ("offset", 0)):
+            supplied = query.get(field, [str(default)])
+            if (len(supplied) != 1 or not supplied[0].isascii() or not supplied[0].isdecimal()
+                    or len(supplied[0]) > 6):
+                raise ValueError("limit must be one integer in 1..100 and offset one integer in 0..100000")
+            values.append(int(supplied[0]))
+        limit, offset = values
+        if not 1 <= limit <= _OPERATIONAL_PAGE_LIMIT or not 0 <= offset <= _OPERATIONAL_MAX_OFFSET:
+            raise ValueError("limit must be one integer in 1..100 and offset one integer in 0..100000")
+        return limit, offset
+
+    def _handle_get_task_daemons(self, query: dict[str, list[str]]) -> None:
+        if set(query) - {"root", "task_id", "daemon_id", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
+            self._send(400, {"success": False, "error": "Daemon status accepts one root, task_id, optional daemon_id, and list limit/offset.",
+                             "error_code": "invalid_daemon_query", "terminal": True, "retryable": False})
+            return
+        try:
+            limit, offset = self._operational_inventory_page(query, default_limit=100)
+            if "daemon_id" in query and {"limit", "offset"}.intersection(query):
+                raise ValueError("limit and offset apply only to daemon lists")
+        except ValueError as exc:
+            self._send(400, {"success": False, "error": str(exc), "error_code": "invalid_page",
+                             "terminal": True, "retryable": False})
+            return
+        if not self._bind_repository_root_query(query):
+            return
+        task_id = (query.get("task_id") or [""])[0]
+        daemon_id = (query.get("daemon_id") or [None])[0]
+        if not task_id or len(task_id) > 256 or (daemon_id is not None and (
+            not daemon_id or daemon_id != daemon_id.strip() or "\x00" in daemon_id or len(daemon_id) > 128
+        )):
+            self._send(400, {"success": False, "error": "A canonical task_id and optional daemon_id are required.",
+                             "error_code": "invalid_daemon_query", "terminal": True, "retryable": False})
+            return
+        tasks = getattr(services_module.APP, "agent_tasks", None)
+        if tasks is None or not getattr(getattr(tasks, "state_store", None), "enabled", False):
+            self._send(403, {"success": False, "error": "agent_state is disabled", "terminal": True, "retryable": False})
+            return
+        root = query["root"][0]
+        if not self._validate_memory_task_identity(root, [task_id]):
+            return
+        if daemon_id is not None and not services_module.detailed_diagnostics_enabled(
+            services_module.APP.config, store=getattr(services_module.APP, "debug_traces", None),
+        ):
+            self._send(409, services_module.diagnostics_disabled_response())
+            return
+        # The service repeats command-policy authorization and filters by this
+        # registered task. Never fall back to the process registry or log files.
+        result = services_module.APP.services.daemon_status(daemon_id, task_id=task_id)
+        if not isinstance(result, dict):
+            self._send(502, {"success": False, "error": "Daemon status unavailable.", "retryable": True})
+            return
+        if result.get("success") is False:
+            status, response = services_module._api_result_http_response(result)
+            if result.get("policy_blocked") is True:
+                status = 403
+                response = {**response, "status_code": status}
+            self._send(status, response)
+            return
+        if daemon_id is not None:
+            self._send(200, {**result, "root": root, "task_id": task_id})
+            return
+        items = result.get("daemons")
+        if not isinstance(items, list):
+            self._send(502, {"success": False, "error": "Daemon status unavailable.", "retryable": True})
+            return
+        total = len(items)
+        page = items[offset:offset + limit]
+        has_more = offset + len(page) < total
+        next_offset = offset + len(page) if has_more and offset + len(page) <= _OPERATIONAL_MAX_OFFSET else None
+        self._send(200, {
+            **result, "root": root, "task_id": task_id, "daemons": page,
+            "count": total, "total": total, "returned_count": len(page), "limit": limit, "offset": offset,
+            "complete": offset == 0 and not has_more, "has_more": has_more, "next_offset": next_offset,
+            "pagination_limited": has_more and next_offset is None,
+        })
+
     @staticmethod
     def _registered_rag_workspace_roots(workspaces: list[dict]) -> tuple[dict[str, str], bool]:
         workspace_ids = [str(item.get("workspace", "")) for item in workspaces if item.get("workspace")]
@@ -117,7 +199,7 @@ class HttpGetMixin:
             self._send(503, mode_error)
             return
         self._begin_trace(path)
-        query = services_module.parse_qs(parsed.query)
+        query = query_params if path in {"/api/logs/sources", "/api/logs/tail", "/api/agent-state/daemons", "/api/agent-state/swarm"} else services_module.parse_qs(parsed.query)
         trace_store = getattr(services_module.APP, "debug_traces", None) if services_module.APP is not None else None
         trace_id = str(getattr(self, "_debug_trace_id", "") or "")
         detail_enabled = services_module.detailed_diagnostics_enabled(getattr(services_module.APP, "config", {}), store=trace_store)
@@ -136,7 +218,7 @@ class HttpGetMixin:
             if path == "/api/debug-traces":
                 self._send(200, {"success": True, "enabled": False, "items": [], "total": 0})
                 return
-            if path.startswith("/api/debug-traces/") or path in {"/api/telemetry/timeline", "/api/logs/tail"}:
+            if path.startswith("/api/debug-traces/") or path in {"/api/telemetry/timeline", "/api/logs/sources", "/api/logs/tail"}:
                 self._send(409, {
                     "success": False, "error_code": "detailed_diagnostics_disabled",
                     "error": "Enable detailed diagnostics in desktop settings to read diagnostic detail.",
@@ -151,6 +233,7 @@ class HttpGetMixin:
 
         allowed_agent_state_get = {
             "/api/agent-state/memory",
+            "/api/agent-state/daemons",
             "/api/agent-state/tasks",
             "/api/agent-state/incidents",
             "/api/agent-state/events",
@@ -569,10 +652,14 @@ class HttpGetMixin:
             if path == "/api/agent-state/swarm":
                 if not getattr(services_module.APP, "swarm", None):
                     self._send(503, {"success": False, "error": "swarm coordinator unavailable"}); return
+                try:
+                    limit, offset = self._operational_inventory_page(query, default_limit=50)
+                except ValueError as exc:
+                    self._send(400, {"success": False, "error": str(exc), "error_code": "invalid_page",
+                                     "terminal": True, "retryable": False}); return
                 st = (query.get("state") or [None])[0]
-                lim = int((query.get("limit") or [50])[0])
                 root = (query.get("root") or [None])[0]
-                self._send(200, services_module.APP.swarm.list_swarms(state=st, limit=lim, root=root)); return
+                self._send(200, services_module.APP.swarm.list_swarms(state=st, limit=limit, offset=offset, root=root)); return
             if path.startswith("/api/agent-state/swarm/"):
                 swarm_id = path.split("/api/agent-state/swarm/", 1)[1].strip()
                 if not getattr(services_module.APP, "swarm", None):

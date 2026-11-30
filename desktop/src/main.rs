@@ -7,7 +7,10 @@ mod feedback;
 mod history;
 mod inspector;
 mod knowledge_workflow;
+mod log_workspace;
 mod navigation;
+mod observability;
+mod observability_details;
 mod plan_draft;
 mod records;
 mod refresh;
@@ -311,7 +314,19 @@ struct RunningOperation {
 }
 fn request_operation_key(payload: &Value) -> (String, bool) {
     let operation = payload["op"].as_str().unwrap_or("unknown");
-    let mutating = !matches!(operation, "read" | "probe" | "event_stream");
+    let mutating = !matches!(
+        operation,
+        "read"
+            | "probe"
+            | "event_stream"
+            | "log_tail"
+            | "log_sources"
+            | "repair_priorities"
+            | "swarm_page"
+            | "swarm_detail"
+            | "task_blackboard"
+            | "daemon_status"
+    );
     let key = if mutating {
         format!("mutation:{operation}:{}", payload["args"]["action"])
     } else {
@@ -434,6 +449,8 @@ struct Desktop {
     semaphore_timeout: i64,
     trace_cursor: i64,
     trace_workspace: trace_workspace::State,
+    logs: log_workspace::State,
+    insights: observability_details::State,
     trace_offset: i64,
     trace_kind: String,
     trace_state: String,
@@ -671,6 +688,8 @@ impl Desktop {
             semaphore_timeout: 0,
             trace_cursor: 0,
             trace_workspace: trace_workspace::State::default(),
+            logs: log_workspace::State::default(),
+            insights: observability_details::State::default(),
             trace_offset: 0,
             trace_kind: String::new(),
             trace_state: String::new(),
@@ -1025,6 +1044,13 @@ impl Desktop {
         self.plan_execution_id = cached.plan_execution_id;
         self.plan_draft = cached.plan_draft;
         self.status = cached.status;
+        // A log cursor addresses an accepted reader session. Reload on return
+        // instead of displaying a generic cached response as that session.
+        if target == "Service health" {
+            self.snapshot = None;
+            self.snapshot_view.clear();
+            self.auto_log = false;
+        }
     }
     fn retain_background_result(&mut self, result: Completed) {
         self.background_results.insert(result.request_id, result);
@@ -1070,6 +1096,7 @@ impl Desktop {
         let view_id = self.view_id;
         self.trace_workspace
             .record_request(request_id, scope_id, &payload);
+        self.logs.record_request(request_id, scope_id, &payload);
         self.operation_views.insert(request_id, view_id);
         let install = self.install.clone();
         let progress = Arc::clone(&self.transfer_progress);
@@ -1194,6 +1221,7 @@ impl Desktop {
         let Some((index, done)) = ready else { return };
         let operation = self.operations.remove(index);
         let trace_read = self.trace_workspace.take_request(operation.request_id);
+        let log_read = self.logs.take_request(operation.request_id);
         let operation_view_id = self
             .operation_views
             .remove(&operation.request_id)
@@ -1207,6 +1235,12 @@ impl Desktop {
             || done.scope_id != operation.scope_id
             || done.view_id != operation_view_id
         {
+            if log_read.is_some()
+                && operation.scope_id == self.scope_id
+                && operation_view_id == self.view_id
+            {
+                self.auto_log = false;
+            }
             let label = operation.label.clone();
             let unknown = Completed {
                 request_id: operation.request_id,
@@ -1257,6 +1291,29 @@ impl Desktop {
             };
             self.status = retained_result_status(&done.label, outcome, false);
             return;
+        }
+        if let Some(read) = &log_read {
+            match self.logs.observe(read, self.scope_id, &done.result) {
+                log_workspace::Receipt::Sources => {
+                    self.status = "Log sources loaded.".into();
+                    return;
+                }
+                log_workspace::Receipt::Rejected => {
+                    self.retain_background_result(done);
+                    self.status =
+                        "Log response retained because its source or page changed.".into();
+                    return;
+                }
+                log_workspace::Receipt::Failed => {
+                    self.auto_log = false;
+                    if done.result.is_ok() {
+                        self.status =
+                            "Log response could not be verified. Reload the latest page.".into();
+                        return;
+                    }
+                }
+                log_workspace::Receipt::Page => {}
+            }
         }
         if done.label == "Trace detail" {
             let matches_selection = trace_read.as_ref().is_some_and(|read| {
@@ -1335,6 +1392,11 @@ impl Desktop {
                 if done.label == "Overview" {
                     self.service = Some(true);
                     summary::observe_live_telemetry(&mut self.live_telemetry_samples, &value);
+                }
+                if done.label == "Runtime health" {
+                    if let Some(online) = value["hub_online"].as_bool() {
+                        self.service = Some(online);
+                    }
                 }
                 if done.label == "Project config" {
                     self.observe_project_settings(&value);
@@ -1509,7 +1571,14 @@ impl Desktop {
                 self.status = format!(
                     "{}: {}{}",
                     done.label,
-                    if self
+                    if matches!(done.label.as_str(), "Overview" | "Runtime health")
+                        && self
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|v| v["hub_online"] == true && v["degraded"] == true)
+                    {
+                        "degraded Hub state received — review the reported dependencies"
+                    } else if self
                         .snapshot
                         .as_ref()
                         .is_some_and(|v| v["success"] == false)
@@ -1589,6 +1658,7 @@ impl Desktop {
     }
     fn clear_response(&mut self) {
         self.trace_workspace.leave();
+        self.logs.leave();
         self.response_error = None;
         self.deferred_read_refresh = None;
         self.rows.clear();
@@ -1621,6 +1691,7 @@ impl Desktop {
         self.shell.drafts_open = false;
         self.settings_draft = settings::Draft::default();
         self.knowledge_workflow = knowledge_workflow::Workflow::default();
+        self.insights = observability_details::State::default();
         self.project_config_baseline = None;
         self.project_config_revision.clear();
         self.project_config_exclude_paths.clear();
@@ -2027,6 +2098,21 @@ impl Desktop {
     }
     fn refresh(&mut self, ctx: &egui::Context) {
         let view = self.current();
+        if matches!(
+            view,
+            "Repair priorities" | "Agent swarms" | "Task blackboard" | "Managed processes"
+        ) {
+            if needs_repository(view) && self.repo.trim().is_empty() {
+                self.status = "Select a repository to inspect its diagnostic data.".into();
+                return;
+            }
+            if let Some(payload) = self.insight_request() {
+                self.submit(ctx, view.into(), payload);
+            } else {
+                self.status = "Select a registered task to inspect its data.".into();
+            }
+            return;
+        }
         if view == "Async jobs" && self.repo.trim().is_empty() {
             self.status = "Select a repository root to list its async jobs.".into();
             return;
@@ -2037,7 +2123,16 @@ impl Desktop {
         }
         let data = match view {
             "Updates" => request("update_status", json!({})),
-            "Service health" => request("log_tail", json!({"lines": self.log_lines})),
+            "Service health" => {
+                if !self.logs.sources_loaded() {
+                    self.submit(
+                        ctx,
+                        "Log sources".into(),
+                        log_workspace::State::sources_request(),
+                    );
+                }
+                self.logs.tail_request(self.log_lines)
+            }
             "Diagnostics" => request("doctor", json!({})),
             "Memory" => request("memory_find", self.memory_args("memory_find")),
             "Incidents" => request(

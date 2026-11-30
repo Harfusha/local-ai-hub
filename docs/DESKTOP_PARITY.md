@@ -5,6 +5,132 @@ requested feature/verification matrix, not a second project plan. The authoritat
 work plan is `.local-ai-hub/plans/plan_pr10_native_desktop.plan.json` and is
 maintained through the Local AI Hub planner API.
 
+## In-app observability completion — 2026-11-30
+
+This iteration audits actual Hub data producers and read contracts, then closes
+the native gaps. It does not equate an attractive dashboard with complete
+observability, and does not change the broader draft-cutover status above.
+
+**Observability** is the operational entry point: reported health and degraded
+dependencies, recording availability, current workload, direct Logs / Request
+traces / Recent errors cards, and 48 searchable destinations grouped into four
+areas. The focused 30-second status cycle refreshes this view. Reported missing,
+disabled, offline, stale and warming-up states remain distinct. The active
+request summary explicitly identifies its source's 24-record sample; scheduler
+pending/running counters retain their reported-total meaning.
+
+### Source coverage and native journeys
+
+| Source or workflow | Before this iteration | Current native access |
+| --- | --- | --- |
+| Degraded runtime health | Valid degraded evidence could be rejected by the bridge | Observability accepts identifiable degraded health without rewriting `success: false` |
+| Hub, Hub stderr, supervisor and llama.cpp files | A generic tail of only the main Hub log | Service logs with fixed sources, retained archives, bounded cursor history, severity/search filters and original-text copy |
+| MCP/hook agent telemetry JSONL | Separate recorder file, not the SQLite Audit feed | Fixed Agent telemetry log source for the Hub process's configured recorder destination; structured event rows retain their original JSON |
+| Configuration capabilities | Existing backend read was absent from normal navigation | Hub capabilities with reported enabled / disabled / unknown states |
+| Workflow adoption | No dedicated readable workspace | Workflow usage: seven-day recorded outcome chart, counts, action breakdown and measured distributions |
+| Repair recommendations | Source data lacked a dedicated workflow | Repair priorities with confidence, evidence, next action, source coverage and paged error evidence |
+| Swarm coordination | No native list/detail journey | Repository-scoped Agent swarms, reported state filter, bounded pages, details and history |
+| Task shared state | No direct task inspection journey | Task detail → Inspect → Shared blackboard, retaining the selected repository/task identity |
+| Task-owned command daemons | No native task-bound status/output reader | Task detail → Inspect → Managed processes & output, bounded list pages and retained process output |
+| Laya runtime decisions and capture observations | Existing native readers | Laya runtime and Laya capture read live-status runtime/telemetry aggregates; the unused `LayaOutcomeRewardTracker` library class is not a currently generated runtime log |
+| Requests, traces, endpoint/session telemetry, scheduler, models, hardware, recovery and support | Existing workspaces were scattered | Searchable directory links to their existing native views without replacing their contracts |
+
+Service-log sources never accept a client-supplied path. Reads keep the existing
+`logs.read` authorization and detailed-diagnostics gate. Pages are capped at
+512 KiB; the desktop offers 100 / 250 / 500 physical lines. A cursor binds its
+source, file identity, snapshot and byte anchors. Appends remain readable;
+rotation, truncation or replacement asks for a fresh latest page. Archives are
+separate retained files, not a purported continuous stream. The catalog bounds
+numbered history to 64 Hub, three Hub stderr and three supervisor archives.
+Follow is focused-only, pauses on older history, failure or leaving the view,
+and a revisit performs a new read rather than hydrating an expired file cursor.
+
+Swarm and process inventory pages contain at most 100 records. Both expose
+reported totals and explicit continuation metadata, including the 100000 offset
+safety limit. These live inventories can change between requests. Process
+inspection is restricted to the registered task in the selected repository;
+the captured output source retains only its last 30 lines / 8 KiB. Read paths
+do not start a process, model or service. New bridge operations validate echoed
+repository/task/source/cursor/page identity before the UI accepts the result.
+
+The interface uses compact controls, quieter cards, readable timestamps and
+prioritized evidence. Complete first swarm/process pages omit disabled pagination controls.
+Repair coverage displays **Unavailable** when its source is disabled and
+**Unknown** when availability is absent; a real measured zero remains zero.
+Workflow chart gaps remain gaps, and outcome events are not presented as unique
+task counts. Source-specific forms and filters survive guarded navigation while
+stale or differently scoped responses cannot replace the active selection.
+
+### Explicit coverage limits
+
+The log catalog covers the Hub's managed logs and the recorder destination
+configured for the Hub process. A separate MCP/hook process with a different
+working directory or environment can write another agent-telemetry file; the
+desktop does not scan unrelated directories. Agent telemetry in `off` mode
+records nothing; `minimal` keeps process-local counters without a JSONL file.
+The Audit workspace reads the separate Hub SQLite telemetry event store.
+
+Operating-system event logs, independent Ollama/service-manager logs and
+external-provider dashboards are not imported. Disabled recording, expired
+retention or data never captured cannot be reconstructed. This source audit
+covers operational inspection, not every development command or a replacement
+for an editor. The broader physical-platform, full integration, inference/GPU,
+screen-reader and signed-release acceptance gates remain open.
+
+### Observability verification
+
+| Check | Confirmed result |
+| --- | --- |
+| Complete Rust desktop suite | **394 passed** |
+| Formatting and all-target Clippy with `-D warnings` | Passed |
+| Locked offline debug and release builds | Both passed |
+| Python bridge, log/HTTP/policy, swarm/daemon pagination and packaging checks | **760 passed**, two existing third-party warnings |
+| Working-checkout release check, canonical plan validation and whitespace checks | Passed |
+
+The Python receipt includes `test_desktop_control`, `test_desktop_observability`,
+`test_desktop_release`, `test_operational_logs`, `test_http_task_daemons`,
+`test_swarm_pagination`, `test_swarm_orchestrator`, `test_agent_diagnostic_surface`,
+and the focused route/telemetry/path-nondisclosure acceptance cases. This is a
+bounded relevant set, not a claim that the complete Python integration suite ran.
+The native bridge CI matrix now includes the new source, route, bridge and
+pagination suites.
+
+Regressions exercise fixed-source/cursor/file identity, bounded Unicode and
+oversized-line fragments, authorization and diagnostics gates, malformed and
+forged bridge results, exact repository/task/process ownership, honest paging,
+missing-versus-zero chart and repair data, independent JSONL rows, timestamp
+safety, exact raw copying, named accessible controls and actual full-window
+content clips at 800 × 500 and 1200 × 760.
+
+### Observability Linux native review
+
+The release was exercised against an isolated real HTTP Hub with a registered
+sample repository, actual task/blackboard/swarm records, seven days of recorded
+adoption outcomes and clearly labelled log/agent-event fixtures. Model startup
+and background indexing remained disabled. This establishes the stated UI and
+source-contract behavior; it does not establish model inference or GPU capacity.
+
+Native review confirmed whole-card navigation; combined severity/text filters;
+Older/Newer log history; retained archive, missing-file and structured agent
+source selection; and Follow stopping after leaving and returning to logs.
+It also confirmed project selection by Enter, capability inspection, swarm
+detail and its list return, task Inspect → Shared blackboard / Managed processes,
+and Back to the same task. The source-disabled repair view reports Unavailable
+coverage and partial evidence. Light/dark and standard/compact layouts were
+inspected, including the complete first log entries and task content.
+
+| Screenshot | Observed evidence |
+| --- | --- |
+| [Observability light](images/native-observability/observability-light.png) / [dark](images/native-observability/observability-dark.png) / [compact](images/native-observability/observability-compact.png) | Reported health, model-runtime warning, recording availability and direct destinations |
+| [Service logs light](images/native-observability/service-logs-light.png) / [dark](images/native-observability/service-logs-dark.png) / [compact](images/native-observability/service-logs-compact.png) | Dense bounded reader with full controls and original log messages |
+| [Filtered history](images/native-observability/log-history-filtered.png) | Older page with retained combined severity and text filters |
+| [Agent telemetry](images/native-observability/agent-telemetry-dark.png) | Actual recorder events, reported outcomes and visible recording mode |
+| [Workflow usage](images/native-observability/workflow-usage-light.png) | Seven-day recorded outcome chart and measured counts |
+| [Repair priorities](images/native-observability/repair-priorities-compact.png) | Partial evidence with unavailable source counters, not false zeros |
+| [Capabilities](images/native-observability/capabilities-compact.png) / [Agent swarms](images/native-observability/agent-swarms-compact.png) | Reported configuration and repository-specific coordination |
+| [Task blackboard](images/native-observability/task-blackboard-compact.png) / [Task processes](images/native-observability/task-processes-empty.png) | Exact selected-task state and an honest successful empty process inventory |
+| [Diagnostic search](images/native-observability/diagnostic-search-compact.png) | Search across grouped diagnostic destinations in a small window |
+
 ## Everyday workflow refinement — 2026-11-30
 
 This iteration makes the daily project, task and knowledge workflows more

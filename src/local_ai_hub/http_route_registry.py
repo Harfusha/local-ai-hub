@@ -268,6 +268,7 @@ POST_ROUTE_SERVICE_METHODS: Mapping[str, str] = MappingProxyType({
 
 
 GET_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
+    "/api/agent-state/daemons": "_handle_get_task_daemons",
     "/api/live": "_handle_get_live",
     "/api/live/status": "_handle_get_live_status",
 })
@@ -277,6 +278,7 @@ GET_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
 TELEMETRY_SAFE_GET_ROUTE_LABELS = frozenset({
     "/",
     "/api/adoption",
+    "/api/agent-state/daemons",
     "/api/agent-state/events",
     "/api/agent-state/events/stream",
     "/api/agent-state/swarm",
@@ -288,6 +290,7 @@ TELEMETRY_SAFE_GET_ROUTE_LABELS = frozenset({
     "/api/hardware/gpu",
     "/api/hardware/system",
     "/api/leases",
+    "/api/logs/sources",
     "/api/logs/tail",
     "/api/metrics",
     "/api/mode",

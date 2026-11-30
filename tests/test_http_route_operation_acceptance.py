@@ -941,8 +941,8 @@ def test_http_get_agent_state_swarm_forwards_state_and_limit(running_http_hub, m
     base_url, app = running_http_hub
     calls = []
 
-    def list_swarms(*, state=None, limit=50, root=None):
-        calls.append((state, limit, root))
+    def list_swarms(*, state=None, limit=50, root=None, offset=0):
+        calls.append((state, limit, root, offset))
         return {"success": True, "swarms": [{"swarm_id": "swarm-31", "state": state}]}
 
     monkeypatch.setattr(app, "swarm", SimpleNamespace(list_swarms=list_swarms))
@@ -958,7 +958,7 @@ def test_http_get_agent_state_swarm_forwards_state_and_limit(running_http_hub, m
     assert request.get_method() == "GET"
     assert url == f"{base_url}/api/agent-state/swarm?state=running&limit=6&root={quote(str(tmp_path))}"
     assert status == 200
-    assert calls == [("running", 6, str(tmp_path.resolve()))]
+    assert calls == [("running", 6, str(tmp_path.resolve()), 0)]
     assert result["swarms"] == [{"swarm_id": "swarm-31", "state": "running"}]
 
 

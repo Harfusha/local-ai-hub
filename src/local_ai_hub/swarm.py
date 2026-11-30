@@ -27,6 +27,10 @@ from .sqlite_support import (
 )
 
 
+MAX_SWARM_PAGE_LIMIT = 100
+MAX_SWARM_PAGE_OFFSET = 100_000
+
+
 def _serialized_event_writer(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
@@ -732,7 +736,12 @@ class SwarmCoordinator:
             result["lease_release_pending"] = True
         return result
 
-    def list_swarms(self, state: str | None = None, limit: int = 50, *, root: str | None = None) -> dict[str, Any]:
+    def list_swarms(
+        self, state: str | None = None, limit: int = 50, *, root: str | None = None, offset: int = 0,
+    ) -> dict[str, Any]:
+        if (type(limit) is not int or not 1 <= limit <= MAX_SWARM_PAGE_LIMIT
+                or type(offset) is not int or not 0 <= offset <= MAX_SWARM_PAGE_OFFSET):
+            raise ValueError("limit must be an integer in 1..100 and offset an integer in 0..100000")
         with closing(self._connect()) as con:
             sql = "SELECT swarm_id, goal, target_paths, test_command, author, state, receipt_id, created_at, updated_at FROM agent_swarms"
             params: list[Any] = []
@@ -743,11 +752,14 @@ class SwarmCoordinator:
             if root is not None:
                 filters.append("root = ?")
                 params.append(root)
-            if filters:
-                sql += " WHERE " + " AND ".join(filters)
-            sql += " ORDER BY updated_at DESC LIMIT ?"
-            params.append(max(1, int(limit)))
-            rows = con.execute(sql, tuple(params)).fetchall()
+            where = " WHERE " + " AND ".join(filters) if filters else ""
+            # A count and its rows must describe the same read snapshot even
+            # when a swarm changes state while the desktop requests a page.
+            con.execute("BEGIN")
+            total = con.execute("SELECT COUNT(*) FROM agent_swarms" + where, tuple(params)).fetchone()[0]
+            sql += where + " ORDER BY updated_at DESC, swarm_id ASC LIMIT ? OFFSET ?"
+            rows = con.execute(sql, (*params, limit, offset)).fetchall()
+            con.rollback()
 
         swarms = []
         for r in rows:
@@ -762,7 +774,14 @@ class SwarmCoordinator:
                 "created_at": r[7],
                 "updated_at": r[8],
             })
-        return {"success": True, "swarms": swarms, "count": len(swarms)}
+        has_more = offset + len(swarms) < total
+        next_offset = offset + len(swarms) if has_more and offset + len(swarms) <= MAX_SWARM_PAGE_OFFSET else None
+        return {
+            "success": True, "swarms": swarms, "count": len(swarms), "total": total,
+            "returned_count": len(swarms), "limit": limit, "offset": offset,
+            "has_more": has_more, "next_offset": next_offset, "complete": offset == 0 and not has_more,
+            "pagination_limited": has_more and next_offset is None,
+        }
 
     @_serialized_event_writer
     def cancel(
