@@ -262,16 +262,20 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     (state / "agent_state.sqlite").touch()
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     with closing(sqlite3.connect(state / "agent_state.sqlite3")) as con:
         con.execute("CREATE TABLE legacy_state (value TEXT NOT NULL)")
         con.execute("INSERT INTO legacy_state VALUES ('preserve')")
         con.commit()
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
@@ -279,6 +283,8 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     write_state_version(state, version=1)
     config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
     fingerprint = update_install.rag_index_fingerprint(config)

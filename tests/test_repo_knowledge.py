@@ -191,6 +191,7 @@ def test_business_context_is_bounded_and_untrusted(tmp_path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 def test_business_context_marks_deleted_source_unknown_and_revalidation(tmp_path):
     root = tmp_path / "repo"
     _setup(root)
@@ -206,6 +207,8 @@ def test_business_context_marks_deleted_source_unknown_and_revalidation(tmp_path
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def test_cosmetic_change_stays_compact_and_payment_change_gets_business_context(tmp_path):
     root = tmp_path / "repo"
     _setup(root)
@@ -237,11 +240,14 @@ def test_cosmetic_change_stays_compact_and_payment_change_gets_business_context(
     assert '"id":"order-paid"' in czech["text"]
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def test_finding_review_is_bound_to_current_subject_and_preserved(tmp_path):

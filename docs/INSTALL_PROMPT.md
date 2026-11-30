@@ -562,6 +562,7 @@ Recommended Hub routes (apply the matching route by default):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 - Recipe — Agent OS Execution (Default for Non-Trivial Tasks): Initialize a task contract via `local_ai_coord(action="task_create")` with concrete acceptance criteria; query existing memory via `memory_find`; checkpoint milestones via `task_checkpoint`; persist reusable findings via `memory_record`; prepare incident candidates with `negative_knowledge_preview` for operator-reviewed Git publication; attach explicit verification receipts; and verify completion (`verify_completion`) before closure.
 =======
 - Recipe — Agent OS Execution (Default for Non-Trivial Tasks): Initialize a task contract via `local_ai_coord(action="task_create")` with concrete acceptance criteria; query task/session memory via `memory_find`; read repository knowledge via `local_ai_repo(action="knowledge_query", ...)`; checkpoint milestones via `task_checkpoint`; record task/session-scoped findings via `memory_record`; publish durable repository knowledge through operator-reviewed Git workflow at `/api/repo/knowledge/manage`; prepare incident candidates with `negative_knowledge_preview` for operator-reviewed Git publication; attach explicit verification receipts; and verify completion (`verify_completion`) before closure.
@@ -572,6 +573,9 @@ Recommended Hub routes (apply the matching route by default):
 =======
 - Recipe — Agent OS Execution (Default for Non-Trivial Tasks): Initialize a task contract via `local_ai_coord(action="task_create")` with concrete acceptance criteria; query task/session memory via `memory_find`; read repository knowledge via `local_ai_repo(action="knowledge_query", ...)`; checkpoint milestones via `task_checkpoint`; record task/session-scoped findings via `memory_record`; publish durable repository knowledge through operator-reviewed Git workflow at `/api/repo/knowledge/manage`; prepare incident candidates with `negative_knowledge_preview` for operator-reviewed Git publication; attach explicit verification receipts; and verify completion (`verify_completion`) before closure.
 >>>>>>> codex/pr9-v4-completion
+=======
+- Recipe — Agent OS Execution (Default for Non-Trivial Tasks): Initialize a task contract via `local_ai_coord(action="task_create")` with concrete acceptance criteria; query task/session memory via `memory_find`; read repository knowledge via `local_ai_repo(action="knowledge_query", ...)`; checkpoint milestones via `task_checkpoint`; record task/session-scoped findings via `memory_record`; publish durable repository knowledge through operator-reviewed Git workflow at `/api/repo/knowledge/manage`; prepare incident candidates with `negative_knowledge_preview` for operator-reviewed Git publication; attach explicit verification receipts; and verify completion (`verify_completion`) before closure.
+>>>>>>> codex/pr9-v4-final-publish-20261130
 - Recipe — Retrieve: use `local_ai_rag` only after deterministic/indexed paths are exhausted.
 - Apply the matching Hub route by default. Skip only when irrelevant, unavailable in the active schema/config, or fresh sufficient evidence already exists; after one terminal Hub failure, use one bounded native fallback and continue without retries.
 

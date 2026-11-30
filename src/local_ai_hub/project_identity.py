@@ -6,6 +6,7 @@ import json
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 import os
 =======
 >>>>>>> origin/feat/native-desktop-hub
@@ -25,6 +26,11 @@ import os
 from pathlib import Path
 import stat
 >>>>>>> codex/pr9-v4-completion
+=======
+import os
+from pathlib import Path
+import stat
+>>>>>>> codex/pr9-v4-final-publish-20261130
 import subprocess
 import uuid
 
@@ -159,6 +165,7 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     generation = _git_checkout_generation(root)
     revision = generation[2] if generation is not None else None
 <<<<<<< HEAD
+<<<<<<< HEAD
     encoded = json.dumps(revision, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 =======
@@ -175,6 +182,8 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     revision = generation[2] if generation is not None else None
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     digest = hashlib.sha256(json.dumps(revision, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     if generation is None:
         return digest.hexdigest()
@@ -254,8 +263,11 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     return digest.hexdigest()
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130

@@ -361,6 +361,33 @@ def validate_expected_binding(task: TaskState, binding: object) -> None:
         raise CompletionGateError("expected goal binding does not match stored task")
 
 
+def validate_task_mutation_binding(
+    task: TaskState,
+    *,
+    actor: str,
+    expected_binding: object = _BINDING_UNSET,
+    expected_root: object = _BINDING_UNSET,
+    expected_criteria: object = _BINDING_UNSET,
+) -> None:
+    """Fence session-originated task writes to their exact contract, root, and owner."""
+    from .agent_task_models import ConcurrentTaskUpdateError, _canonical_repository_root, _task_scope_root
+
+    if expected_binding is _BINDING_UNSET and expected_root is _BINDING_UNSET and expected_criteria is _BINDING_UNSET:
+        return
+    try:
+        if expected_binding is not _BINDING_UNSET:
+            validate_expected_binding(task, expected_binding)
+        if expected_criteria is not _BINDING_UNSET:
+            validate_expected_criteria(task, expected_criteria)
+        if expected_root is not _BINDING_UNSET:
+            if os.path.normcase(_canonical_repository_root(expected_root)) != os.path.normcase(_task_scope_root(task)):
+                raise ConcurrentTaskUpdateError("task root does not match expected root")
+    except CompletionGateError as exc:
+        raise ConcurrentTaskUpdateError(f"task binding changed: {exc}") from exc
+    if task.owner != actor:
+        raise ConcurrentTaskUpdateError("task owner does not match expected owner")
+
+
 def complete_task_with_project_rules(
     task_store: TaskStore,
     verification_store: CompletionReceiptStore,

@@ -10,6 +10,7 @@ import sys
 >>>>>>> origin/feat/native-desktop-hub
 from pathlib import Path
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 from pathlib import Path
 import subprocess
@@ -24,6 +25,10 @@ import sys
 import subprocess
 import sys
 >>>>>>> codex/pr9-v4-completion
+=======
+import subprocess
+import sys
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_knowledge_management import manage_repository_knowledge
@@ -406,6 +411,7 @@ def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
         assert "knowledge requires catalog" in result.stderr
 
 
+<<<<<<< HEAD
 def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
     import shutil
     import subprocess
@@ -595,6 +601,8 @@ def test_manual_legacy_batch_commands_are_not_exposed(tmp_path):
         assert "knowledge requires catalog" in result.stderr
 
 
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def test_stale_store_rejects_write_gate_after_branch_switch(tmp_path):
     import shutil
     import subprocess

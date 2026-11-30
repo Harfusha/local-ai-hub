@@ -393,6 +393,7 @@ class HttpIdentityMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         try:
             task = services_module.APP.agent_tasks.get(task_id, repo_root=root) if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
         except RuntimeError as exc:
@@ -414,6 +415,8 @@ class HttpIdentityMixin:
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         store = services_module.APP.agent_tasks if services_module.APP is not None and getattr(services_module.APP, "agent_tasks", None) else None
         if store is None:
             return None
@@ -452,11 +455,14 @@ class HttpIdentityMixin:
         task = store.get(task_id, repo_root=root)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         if task is None or not self._task_matches_request(task, root):
             self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False})
             return None

@@ -1154,6 +1154,7 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
         idempotency_key="verify-revision",
     )
 <<<<<<< HEAD
+<<<<<<< HEAD
     artifacts, broker = record_test_receipt(store, task)
     from local_ai_hub.project_config import resolve_project_context
 
@@ -1166,6 +1167,11 @@ def test_project_rule_completion_rejects_inventory_receipt_without_alias_proof(
             verification_rules={"tests: test_smoke.py": ("test",)},
             commands=actual_config.settings.commands,
         ),
+=======
+    receipt = VerificationReceipt.create(
+        task.task_id, "tests", evidence_id="ev-tests", evidence_type="source_review",
+        repository_revision=revision,
+>>>>>>> codex/pr9-v4-final-publish-20261130
     )
     monkeypatch.setitem(sys.modules, "local_ai_hub.project_config", project_config)
 

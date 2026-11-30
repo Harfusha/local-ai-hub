@@ -150,6 +150,7 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     project_root = Path(__file__).resolve().parents[1]
     allowed_roots = json.dumps([project_root.as_posix(), tmp_path.as_posix()])
 =======
@@ -160,6 +161,8 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     project_root = tmp_path / "project"
     control = project_root / ".local-ai-hub"
     control.mkdir(parents=True)
@@ -176,11 +179,14 @@ def live_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                    check=True, timeout=15)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     config.write_text(
         f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = {server.server_address[1]}\n'
         f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
@@ -212,6 +218,7 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     project_root = tmp_path / "query-project"
     project_root.mkdir()
     root = str(project_root.resolve())
@@ -227,6 +234,9 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
 =======
     root = str(tmp_path / "project")
 >>>>>>> codex/pr9-v4-completion
+=======
+    root = str(tmp_path / "project")
+>>>>>>> codex/pr9-v4-final-publish-20261130
     rootless = client.create_task({"goal": "Root is required"}, task_id="query-rootless")
     assert rootless["success"] is False
     assert rootless["error_code"] == "root_required"
@@ -252,6 +262,7 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     checkpoint = client.post("/api/agent-state/tasks", {
 =======
     checkpointed = client.post("/api/agent-state/tasks", {
@@ -262,6 +273,9 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
 =======
     checkpointed = client.post("/api/agent-state/tasks", {
 >>>>>>> codex/pr9-v4-completion
+=======
+    checkpointed = client.post("/api/agent-state/tasks", {
+>>>>>>> codex/pr9-v4-final-publish-20261130
         "action": "checkpoint",
         "task_id": "query-match",
         "root": root,
@@ -272,6 +286,7 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
             "affected_paths": ["path-needle"],
             "blockers": ["blocker-needle"],
         },
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -360,6 +375,19 @@ def test_http_task_query_searches_contract_checkpoint_and_owner_before_limit(liv
         ScopeContext(session_id="session-query-owner"),
         task_id=owner_task_id,
 >>>>>>> codex/pr9-v4-completion
+=======
+    })
+    assert checkpointed["success"], checkpointed
+    assert client.create_task(
+        {"goal": "Newest unrelated task", "acceptance_criteria": ["Task remains searchable"]},
+        task_id="query-other", root=root,
+    )["success"]
+    owner_task_id = f"query-owner-{uuid.uuid4().hex}"
+    app.agent_tasks.create(
+        GoalContract(goal="Owner-only task", acceptance_criteria=("Owner identity stays scoped",)),
+        ScopeContext(session_id="session-query-owner"),
+        task_id=owner_task_id,
+>>>>>>> codex/pr9-v4-final-publish-20261130
         actor="distinct-owner",
     )
 
@@ -442,6 +470,7 @@ def test_http_task_query_rejects_non_string_payload(live_api, tmp_path: Path) ->
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "action": "list", "query": ["needle"], "root": str(tmp_path),
 =======
         "action": "list", "query": ["needle"], "root": str(tmp_path / "project"),
@@ -452,6 +481,9 @@ def test_http_task_query_rejects_non_string_payload(live_api, tmp_path: Path) ->
 =======
         "action": "list", "query": ["needle"], "root": str(tmp_path / "project"),
 >>>>>>> codex/pr9-v4-completion
+=======
+        "action": "list", "query": ["needle"], "root": str(tmp_path / "project"),
+>>>>>>> codex/pr9-v4-final-publish-20261130
     })
 
     assert result["success"] is False
@@ -471,6 +503,7 @@ def test_http_task_query_surfaces_scan_truncation(live_api, monkeypatch: pytest.
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     result = client.list_tasks(query="needle", root=str(tmp_path))
 =======
     result = client.list_tasks(query="needle", root=str(tmp_path / "project"))
@@ -481,6 +514,9 @@ def test_http_task_query_surfaces_scan_truncation(live_api, monkeypatch: pytest.
 =======
     result = client.list_tasks(query="needle", root=str(tmp_path / "project"))
 >>>>>>> codex/pr9-v4-completion
+=======
+    result = client.list_tasks(query="needle", root=str(tmp_path / "project"))
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
     assert result["success"] is True
     assert result["tasks"] == []

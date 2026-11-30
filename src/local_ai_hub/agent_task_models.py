@@ -574,6 +574,7 @@ def _preserve_checkpoint_memory_state(
         "memory_context",
         "memory_audit",
         "memory_audit_history",
+        "memory_audit_pending",
         "_agent_task_scope",
         "repo_root",
     ):
@@ -585,6 +586,14 @@ def _preserve_checkpoint_memory_state(
         preserved_worktree = dict(merged_worktree) if isinstance(merged_worktree, Mapping) else dict(current_worktree)
         preserved_worktree["repo_root"] = current_worktree["repo_root"]
         merged_state_data["worktree"] = preserved_worktree
+    memory_context = merged_state_data.get("memory_context")
+    if isinstance(memory_context, Mapping) and (memory_context.get("items") or memory_context.get("warnings")):
+        if "memory_audit" not in merged_state_data:
+            merged_state_data["memory_audit_pending"] = True
+    else:
+        merged_state_data.pop("memory_audit_pending", None)
+    if "memory_audit" in merged_state_data:
+        merged_state_data.pop("memory_audit_pending", None)
     if merged_state_data == dict(checkpoint.state_data):
         return checkpoint
     return TaskCheckpoint(

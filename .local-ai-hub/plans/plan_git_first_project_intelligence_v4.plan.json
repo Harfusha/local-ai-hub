@@ -60,6 +60,7 @@
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
       "next_action": "Source and regression contract omit runtime plan_adopt_legacy_board and legacy CLI publishers. Connected MCP server still advertises/accepts the removed board action, proving the installed runtime/schema is stale. Do not install/restart over the concurrently edited main checkout; after its owner releases it, install the verified candidate and confirm all runtime surfaces expose only the one-time update migration for old data. Then finish business-flow/provider/UI/Laya checks.",
 =======
       "next_action": "Closed runtime SQLite fallback for durable Git-owned project memory kinds across repository/task/branch scopes; only finding/hypothesis remain as local review workflow types. Fresh targeted checks: memory/clone/lifecycle 176 passed; HTTP/business/sync/migration 23 passed; dashboard/provider bundles 28 passed; focused pyflakes and staged/unstaged diff-check pass. Remaining live provider/Laya parity, full storage/cutover inventory, E01-E18/UPS, then full validation.",
@@ -70,6 +71,9 @@
 =======
       "next_action": "KI-111 implemented in candidate: successful non-waived canonical task updates publish bounded hash-only receipt summaries and source snapshot; management audit reports resolved_verified only for complete inventory at the same source snapshot, needs_revalidation on snapshot change, and reopened when a finding returns. Fresh focused quality/task/dashboard/projection set: 68 passed; pyflakes and diff-check pass. Open: complete business flow/provider/API parity and Laya evidence, exhaustive storage/cutover recovery inventory, all E01-E18/UPS scenarios, final full tests/release and master integration. Global security_audit was incomplete at the findings limit; no clean security claim.",
 >>>>>>> codex/pr9-v4-completion
+=======
+      "next_action": "KI-111 implemented in candidate: successful non-waived canonical task updates publish bounded hash-only receipt summaries and source snapshot; management audit reports resolved_verified only for complete inventory at the same source snapshot, needs_revalidation on snapshot change, and reopened when a finding returns. Fresh focused quality/task/dashboard/projection set: 68 passed; pyflakes and diff-check pass. Open: complete business flow/provider/API parity and Laya evidence, exhaustive storage/cutover recovery inventory, all E01-E18/UPS scenarios, final full tests/release and master integration. Global security_audit was incomplete at the findings limit; no clean security claim.",
+>>>>>>> codex/pr9-v4-final-publish-20261130
       "order": 2,
       "spec_refs": [
         {
@@ -84,6 +88,7 @@
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
       "work_phase": "verification",
 >>>>>>> codex/pr9-v4-snapshot
@@ -92,6 +97,9 @@
 =======
       "work_phase": "verification",
 >>>>>>> codex/pr9-v4-completion
+=======
+      "work_phase": "verification",
+>>>>>>> codex/pr9-v4-final-publish-20261130
       "work_status": "in_progress"
     },
     "task_v4_cutover": {
@@ -171,6 +179,7 @@
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
       "next_action": "Critical ownership gap confirmed in live candidate source: app_runtime still constructs SQLite AgentStateStore, TaskStore, MemoryStore, IncidentStore, VerificationStore, BlackboardStore, ContextCompiler and LearningStore; repo_project_tasks.py is an unconnected Git-backed helper (indexed callers=0). This violates Git-only durable ownership and the no-runtime-legacy requirement. Implement canonical task/memory/incident consumers with SQLite limited to rebuildable local attempts/projections, or remove unsupported runtime persistence; then prove old data is read only by update migration. Identity, old checkout migration, linked worktree, and cross-process CAS focused scenarios pass, but do not call the cutover complete.",
 =======
       "next_action": "Memory cutover now fails closed for SQLite-only durable project kinds across repository/task/branch scopes while preserving local review findings; 176 focused memory/clone/lifecycle and 23 HTTP/sync/migration tests pass. Remaining: exhaustive durable-store and consumer inventory beyond agent_state.sqlite, transactional authority/cutover rollback across all stores, crash/privacy/churn matrix, and task/attempt full migration proof.",
@@ -181,6 +190,9 @@
 =======
       "next_action": "Fresh targeted acceptance: 36 passed across independent old checkouts, stable origin identity, linked worktrees, branch changes and offline competing attempts; prior migration/HTTP/MCP groups passed. Handoff 62 passed, 1 symlink-privilege skip. Remaining exhaustive durable-store/consumer inventory, stale/crash/privacy/divergence matrix and migration rollback acceptance.",
 >>>>>>> codex/pr9-v4-completion
+=======
+      "next_action": "Fresh targeted acceptance: 36 passed across independent old checkouts, stable origin identity, linked worktrees, branch changes and offline competing attempts; prior migration/HTTP/MCP groups passed. Handoff 62 passed, 1 symlink-privilege skip. Remaining exhaustive durable-store/consumer inventory, stale/crash/privacy/divergence matrix and migration rollback acceptance.",
+>>>>>>> codex/pr9-v4-final-publish-20261130
       "order": 1,
       "spec_refs": [
         {
@@ -216,6 +228,7 @@
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
       "next_action": "Fresh targeted scenarios: cross-process plan CAS, two real-clone semantic-conflict handling (both divergence variants), and update migration of an old checkout all pass (4 passed). Spec §40.3 says storage inventory remains incomplete; §40.4 says no complete V4-E/UPS E2E acceptance is established. Also reconcile plan's UPS-01–14 count with spec's UPS-001–018. Continue inventory and missing end-to-end cases; prior full suite still has 18,015 passed, 928 failed, 70 errors.",
 =======
       "next_action": "Current candidate checks: handoff 62 passed/1 symlink skip; clone/migration 36; updater+HTTP/MCP 162; knowledge 66; preprocessing enrichment 63; cross-worktree 5. New red/green large-catalog publish tests 2 passed. E16 benchmark 1000-record fixture returned bounded partial 128; 25 reads p50 1.23s/p95 1.47s; 20 no-op saves kept record/manifest bytes and mtime, HEAD/index stable. Remaining complete E01-E18/UPS acceptance, inventory, crash/privacy/performance, provider/Laya, full tests/release gates.",
@@ -226,6 +239,9 @@
 =======
       "next_action": "Current candidate checks: handoff 62 passed/1 symlink skip; clone/migration 36; updater+HTTP/MCP 162; knowledge 66; preprocessing enrichment 63; cross-worktree 5. New red/green large-catalog publish tests 2 passed. E16 benchmark 1000-record fixture returned bounded partial 128; 25 reads p50 1.23s/p95 1.47s; 20 no-op saves kept record/manifest bytes and mtime, HEAD/index stable. Remaining complete E01-E18/UPS acceptance, inventory, crash/privacy/performance, provider/Laya, full tests/release gates.",
 >>>>>>> codex/pr9-v4-completion
+=======
+      "next_action": "Current candidate checks: handoff 62 passed/1 symlink skip; clone/migration 36; updater+HTTP/MCP 162; knowledge 66; preprocessing enrichment 63; cross-worktree 5. New red/green large-catalog publish tests 2 passed. E16 benchmark 1000-record fixture returned bounded partial 128; 25 reads p50 1.23s/p95 1.47s; 20 no-op saves kept record/manifest bytes and mtime, HEAD/index stable. Remaining complete E01-E18/UPS acceptance, inventory, crash/privacy/performance, provider/Laya, full tests/release gates.",
+>>>>>>> codex/pr9-v4-final-publish-20261130
       "order": 3,
       "spec_refs": [
         {
@@ -240,6 +256,7 @@
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
       "work_phase": "verification",
 >>>>>>> codex/pr9-v4-snapshot
@@ -248,6 +265,9 @@
 =======
       "work_phase": "verification",
 >>>>>>> codex/pr9-v4-completion
+=======
+      "work_phase": "verification",
+>>>>>>> codex/pr9-v4-final-publish-20261130
       "work_status": "in_progress"
     },
     "task_v4_master": {
@@ -270,6 +290,7 @@
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
       "next_action": "Integrate only after E2E gates pass; current branch is ahead of origin/master by 9 commits and is not yet the verified master result.",
 =======
       "next_action": "Current audit after UI fix: candidate codex/pr9-v4-completion HEAD 15f8a0f9 has 7 dirty paths (plan, spec ledger, memory source/tests, dashboard source/test). Shared master C:/Users/Adam/.local-ai-hub is 9c9b36b7, 58 ahead of origin/master, with 10 owner-dirty/untracked entries including migration temp dirs. Candidate is 13 commits ahead / 5 behind master. Do not overwrite, commit, merge, push or restart shared state before acceptance and owner-work preservation are resolved.",
@@ -280,6 +301,9 @@
 =======
       "next_action": "Current audit after UI fix: candidate codex/pr9-v4-completion HEAD 15f8a0f9 has 7 dirty paths (plan, spec ledger, memory source/tests, dashboard source/test). Shared master C:/Users/Adam/.local-ai-hub is 9c9b36b7, 58 ahead of origin/master, with 10 owner-dirty/untracked entries including migration temp dirs. Candidate is 13 commits ahead / 5 behind master. Do not overwrite, commit, merge, push or restart shared state before acceptance and owner-work preservation are resolved.",
 >>>>>>> codex/pr9-v4-completion
+=======
+      "next_action": "Current audit after UI fix: candidate codex/pr9-v4-completion HEAD 15f8a0f9 has 7 dirty paths (plan, spec ledger, memory source/tests, dashboard source/test). Shared master C:/Users/Adam/.local-ai-hub is 9c9b36b7, 58 ahead of origin/master, with 10 owner-dirty/untracked entries including migration temp dirs. Candidate is 13 commits ahead / 5 behind master. Do not overwrite, commit, merge, push or restart shared state before acceptance and owner-work preservation are resolved.",
+>>>>>>> codex/pr9-v4-final-publish-20261130
       "order": 4,
       "spec_refs": [
         {

@@ -11,6 +11,7 @@ import uuid
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 from types import SimpleNamespace
 >>>>>>> codex/pr9-v4-snapshot
@@ -20,6 +21,9 @@ from types import SimpleNamespace
 =======
 from types import SimpleNamespace
 >>>>>>> codex/pr9-v4-completion
+=======
+from types import SimpleNamespace
+>>>>>>> codex/pr9-v4-final-publish-20261130
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from dataclasses import replace
@@ -44,6 +48,7 @@ from local_ai_hub.agent_identity import ScopeContext
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint
 =======
 from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
@@ -54,6 +59,9 @@ from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckp
 =======
 from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
 >>>>>>> codex/pr9-v4-completion
+=======
+from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
+>>>>>>> codex/pr9-v4-final-publish-20261130
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
@@ -120,6 +128,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         ).fetchone() is None
         t_row = con.execute(
             "SELECT status, contract, checkpoint FROM agent_tasks_projection WHERE task_id='task-rebuild-1'"
@@ -147,6 +156,8 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         ).fetchone() is not None
         assert con.execute(
             "SELECT COUNT(*) FROM agent_project_projection_records"
@@ -172,11 +183,14 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
         ).fetchone() is not None
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
         m_row = con.execute("SELECT key, value FROM agent_memory_records WHERE record_id='mem-rebuild-1'").fetchone()
         assert m_row is not None
@@ -193,6 +207,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 
     with closing(sqlite3.connect(state_dir / "agent_project_projection.sqlite")) as con:
         assert con.execute("SELECT COUNT(*) FROM records").fetchone()[0] == 3
@@ -205,6 +220,9 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
 =======
     assert not (state_dir / "agent_project_projection.sqlite").exists()
 >>>>>>> codex/pr9-v4-completion
+=======
+    assert not (state_dir / "agent_project_projection.sqlite").exists()
+>>>>>>> codex/pr9-v4-final-publish-20261130
     AgentStateStore(db)._preflight_schema_read_only()
     with closing(sqlite3.connect(db)) as con:
         original_generation = con.execute(
@@ -687,6 +705,10 @@ def test_same_project_projection_survives_checkout_relocation(tmp_path: Path):
 
     assert first["success"] is True
     assert second["success"] is True, second
+    relocated_again = tmp_path / "second-relocation"
+    shutil.copytree(relocated, relocated_again)
+    third = rebuild_agent_state_projection(relocated_again, state_dir)
+    assert third["success"] is True, third
     divergent = tmp_path / "divergent-checkout"
     shutil.copytree(original, divergent)
     divergent_task_path = divergent / ".local-ai-hub/agent-os/tasks/task-relocated-project.json"
@@ -704,7 +726,7 @@ def test_same_project_projection_survives_checkout_relocation(tmp_path: Path):
     assert row is not None
     scope = json.loads(row[0])["state_data"]["_agent_task_scope"]
     assert scope["project_id"] == project_id
-    assert scope["repo_root"] == str(relocated.resolve())
+    assert scope["repo_root"] == str(relocated_again.resolve())
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
         assert con.execute(
             "SELECT COUNT(*) FROM agent_memory_records WHERE record_id=?",
@@ -823,11 +845,14 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     assert not (tmp_path / "state" / "agent_project_projection.sqlite").exists()
     with closing(sqlite3.connect(tmp_path / "state" / "agent_state.sqlite")) as con:
         assert con.execute(
@@ -836,11 +861,14 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
         ).fetchone() is not None
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     assert {item.task_id for item in store.list_tasks(repo_root=str(repo)).tasks} == {
         "task-branch-snapshot", runtime_task.task_id,
     }
@@ -865,11 +893,14 @@ def test_task_reads_rebuild_projection_after_branch_switch(tmp_path: Path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1026,11 +1057,14 @@ def test_repository_snapshot_tracks_unborn_checkout_sources(tmp_path: Path):
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_change(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1103,9 +1137,12 @@ def test_shared_task_checkpoint_is_git_canonical_across_state_dirs_without_head_
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path: Path):
     from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
     from local_ai_hub.project_identity import repository_snapshot_id
@@ -1183,11 +1220,14 @@ def test_completed_canonical_task_publishes_only_redacted_verification(tmp_path:
 
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -1250,11 +1290,14 @@ def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Path, monkeypatch):
@@ -1308,8 +1351,11 @@ def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Pa
     assert restored.checkpoint.next_action == "rebuild local projection"
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130

@@ -16,9 +16,16 @@ from local_ai_hub.agent_tasks import CheckpointResponseBudgetError, GoalContract
 def budget_case(tmp_path):
     root = tmp_path / "repository"
     root.mkdir()
+    project_dir = root / ".local-ai-hub"
+    project_dir.mkdir()
+    project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb"
+    (project_dir / "project.json").write_text(json.dumps({
+        "schema_version": 1, "project_id": project_id, "mode": "shared",
+    }), encoding="utf-8")
     state = AgentStateStore(tmp_path / "agent-state.sqlite", enabled=True)
     tasks = TaskStore(state)
     tasks.create(
+<<<<<<< HEAD
         GoalContract(
             goal="Existing task",
             acceptance_criteria=("validated",),
@@ -27,6 +34,10 @@ def budget_case(tmp_path):
             }}},
         ),
         ScopeContext(repository_id="repository", task_id="existing"),
+=======
+        GoalContract(goal="Existing task", acceptance_criteria=("validated",)),
+        ScopeContext(repository_id=project_id, task_id="existing"),
+>>>>>>> codex/pr9-v4-final-publish-20261130
         task_id="existing", actor="owner", repo_root=str(root),
     )
     policy = PolicyEngine(state)

@@ -363,6 +363,7 @@ def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dic
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     filename_migrated = prepare_canonical_agent_state_database(state_dir)
 >>>>>>> codex/pr9-v4-snapshot
@@ -372,6 +373,9 @@ def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dic
 =======
     filename_migrated = prepare_canonical_agent_state_database(state_dir)
 >>>>>>> codex/pr9-v4-completion
+=======
+    filename_migrated = prepare_canonical_agent_state_database(state_dir)
+>>>>>>> codex/pr9-v4-final-publish-20261130
     project_migration: dict[str, Any] | None = None
     project_manifest = SOURCE_ROOT / ".local-ai-hub" / "project.json"
     git_marker = SOURCE_ROOT / ".git"
@@ -386,6 +390,7 @@ def migrate_release_state(state_dir: Path, *, create_backup: bool = True) -> dic
         project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT, allow_partial=True)
 =======
         project_migration = migrate_project_state_on_update(state_dir, SOURCE_ROOT)
+<<<<<<< HEAD
 <<<<<<< HEAD
 >>>>>>> origin/feat/native-desktop-hub
     result = run_state_migrations(state_dir, create_backup=create_backup)
@@ -412,6 +417,13 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any]) -> dict[st
     if project_migration is not None:
         result["project_state_migration"] = project_migration
 >>>>>>> codex/pr9-v4-completion
+=======
+    result = run_state_migrations(state_dir, create_backup=create_backup, filename_prepared=True)
+    if filename_migrated:
+        result["database_filename_migration"] = "legacy_filename_copied_to_canonical"
+    if project_migration is not None:
+        result["project_state_migration"] = project_migration
+>>>>>>> codex/pr9-v4-final-publish-20261130
     if state_dir.is_dir():
         from local_ai_hub.agent_state_migration import migrate_project_projection_ownership_on_update
 
@@ -420,11 +432,14 @@ def migrate_release_state(state_dir: Path, *, config: dict[str, Any]) -> dict[st
         )
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     version = tomllib.loads((SOURCE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     if version_parts(version) >= (8, 0, 0):
         reset = apply_embedding_reset(

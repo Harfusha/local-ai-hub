@@ -823,6 +823,7 @@ class MemoryStore:
         if target_record.scope is AgentScope.REPOSITORY and target_record.kind in durable_kinds:
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             raise ValueError("durable repository memory must be published through canonical Git knowledge")
 =======
             if self._canonical_project_memory_root(target_record):
@@ -831,6 +832,9 @@ class MemoryStore:
 =======
             raise ValueError("durable repository memory must be published through canonical Git knowledge")
 >>>>>>> codex/pr9-v4-completion
+=======
+            raise ValueError("durable repository memory must be published through canonical Git knowledge")
+>>>>>>> codex/pr9-v4-final-publish-20261130
         if (
             effective_idempotency_key and target_record.scope in (AgentScope.TASK, AgentScope.BRANCH)
             and target_record.status in (MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED)
@@ -863,6 +867,7 @@ class MemoryStore:
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     @staticmethod
     def _canonical_project_memory_root(record: MemoryRecord) -> bool:
@@ -884,6 +889,13 @@ class MemoryStore:
         """Publish durable task/branch facts to Git before updating the local projection."""
         if record.scope not in (AgentScope.TASK, AgentScope.BRANCH) or record.status not in (
             MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED,
+=======
+    def _publish_canonical_scoped_memory(self, record: MemoryRecord) -> str | None:
+        """Publish durable task/branch facts to Git before updating the local projection."""
+        if record.scope not in (AgentScope.TASK, AgentScope.BRANCH) or record.status not in (
+            MemoryStatus.ACTIVE, MemoryStatus.CONFIRMED, MemoryStatus.QUARANTINED,
+            MemoryStatus.SUPERSEDED,
+>>>>>>> codex/pr9-v4-final-publish-20261130
         ):
             return None
         kind_map = {
@@ -905,8 +917,11 @@ class MemoryStore:
         repo = RepoKnowledgeStore(root)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         try:
             manifest, _ = repo.manifest()
         except FileNotFoundError as exc:
@@ -914,11 +929,14 @@ class MemoryStore:
                 "A stable project identity must be bootstrapped before project memory operations"
             ) from exc
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         manifest, _ = repo.manifest()
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         if record.provenance.get("repository_id") not in (None, manifest["project_id"]):
             raise ValueError("memory repository identity does not match the Git project")
         scope_id = record.scope_id
@@ -957,11 +975,16 @@ class MemoryStore:
         canonical = build_project_memory_record(repo, {
             "record_id": record.record_id, "kind": kind,
             "scope": record.scope.value, "scope_id": scope_id,
+<<<<<<< HEAD
+=======
+            "status": record.status,
+>>>>>>> codex/pr9-v4-final-publish-20261130
             "key": record.key, "value": record.value,
             "confidence": record.confidence, "source": record.source,
             "sensitivity": "internal", "evidence": evidence,
             "created_at": record.created_at, "updated_at": record.updated_at,
             "expires_at": record.expires_at,
+<<<<<<< HEAD
         }, provenance={"origin_kind": "human_review"})
         try:
             existing = repo.get("memory", record.record_id, verify_sources=False)
@@ -987,6 +1010,11 @@ class MemoryStore:
             ):
                 return manifest["project_id"]
             raise ValueError("canonical memory record already exists with different content")
+=======
+            "quarantine_reason": record.quarantine_reason,
+            "supersedes_record_id": record.supersedes_record_id,
+        }, provenance={"origin_kind": "human_review"})
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
         def fence() -> bool:
             if record.scope is AgentScope.TASK:
@@ -995,12 +1023,41 @@ class MemoryStore:
             branch, _ = get_git_context(Path(root))
             return branch == scope_id
 
+<<<<<<< HEAD
+=======
+        try:
+            existing = repo.get("memory", record.record_id, verify_sources=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            current = existing["record"]
+            identity_fields = ("scope", "scope_id", "kind", "key", "value")
+            if (
+                current.get("project_id") != canonical.get("project_id")
+                or any(current.get("payload", {}).get(field) != canonical["payload"].get(field)
+                       for field in identity_fields)
+                or current.get("evidence") != canonical.get("evidence")
+            ):
+                raise ValueError("canonical memory record already exists with different content")
+            if current == canonical:
+                return manifest["project_id"]
+            repo.save(
+                canonical,
+                expected_revision=existing["revision"],
+                owner=f"memory:{record.record_id}",
+                idempotency_key=f"memory_{record.record_id}_{record.updated_at:.6f}",
+                authorize_write=fence,
+            )
+            return manifest["project_id"]
+
+>>>>>>> codex/pr9-v4-final-publish-20261130
         repo.save(
             canonical, expected_revision="", owner=f"memory:{record.record_id}",
             idempotency_key=f"memory_{record.record_id}", authorize_write=fence,
         )
         return manifest["project_id"]
 
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
     def _publish_canonical_memory_lifecycle(self, record: MemoryRecord) -> str | None:
@@ -1195,6 +1252,8 @@ class MemoryStore:
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     def _record_event_and_save(
         self,
         record: MemoryRecord,
@@ -1455,12 +1514,16 @@ class MemoryStore:
             raise KeyError(f"Memory record {record_id} not found")
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         if target_scope is AgentScope.REPOSITORY:
             raise ValueError("repository memory must be published through canonical Git knowledge")
 
         promoted = current.with_scope(target_scope, MemoryStatus.CONFIRMED)
+<<<<<<< HEAD
 <<<<<<< HEAD
         if current.provenance.get("_agent_project_scope") and target_scope is not current.scope:
             raise ValueError("Git-backed scoped memory must retain its canonical task or branch scope")
@@ -1477,6 +1540,9 @@ class MemoryStore:
 =======
         project_id = self._publish_canonical_scoped_memory(promoted)
 >>>>>>> codex/pr9-v4-completion
+=======
+        project_id = self._publish_canonical_scoped_memory(promoted)
+>>>>>>> codex/pr9-v4-final-publish-20261130
         if project_id:
             provenance = dict(promoted.provenance)
             provenance["_agent_project_scope"] = {
@@ -1536,9 +1602,16 @@ class MemoryStore:
             }
             quarantined = replace(quarantined, provenance=provenance)
         if not self.state_store.enabled or not self.state_store.db_path.exists():
+<<<<<<< HEAD
             self._save_record(quarantined)
+=======
+            quarantined = authorised.with_status(MemoryStatus.QUARANTINED, reason=reason)
+            self._publish_canonical_scoped_memory(quarantined)
+>>>>>>> codex/pr9-v4-final-publish-20261130
             return quarantined
         self._init_table()
+        quarantined = authorised.with_status(MemoryStatus.QUARANTINED, reason=reason)
+        self._publish_canonical_scoped_memory(quarantined)
 
         def _do_quarantine() -> tuple[MemoryRecord, AgentEvent | None]:
             con = connect_sqlite(self.state_store.db_path, isolation_level=None)
@@ -1561,13 +1634,8 @@ class MemoryStore:
                         if (
                             current.scope != authorised.scope
                             or current.scope_id != authorised.scope_id
-                            or current.provenance != authorised.provenance
                         ):
                             raise KeyError(f"Memory record {record_id} not found")
-                        quarantined = current.with_status(
-                            MemoryStatus.QUARANTINED,
-                            reason=reason,
-                        )
                         event = AgentEvent.create(
                             stream_id=_memory_event_stream_id(
                                 current.scope,
@@ -1895,6 +1963,7 @@ class MemoryStore:
         branch: str | None = None,
     ) -> MemoryRecord | None:
         requested_scope = AgentScope.parse(scope).value if scope is not None else ""
+<<<<<<< HEAD
         canonical_lookup = requested_scope in {
             AgentScope.REPOSITORY.value, AgentScope.TASK.value, AgentScope.BRANCH.value,
         } or bool(str(task_id or "").strip() or str(branch or "").strip())
@@ -1913,7 +1982,34 @@ class MemoryStore:
                     branch=branch,
                     include_expired=include_expired,
                 )
+=======
+        if not self.state_store.enabled:
+>>>>>>> codex/pr9-v4-final-publish-20261130
             return None
+        if record_id and root and (
+            task_id or branch or scope in (AgentScope.REPOSITORY, AgentScope.TASK, AgentScope.BRANCH)
+        ):
+            records = self._canonical_project_memory(
+                root=root,
+                scope=scope or (AgentScope.TASK if task_id else AgentScope.BRANCH if branch else AgentScope.REPOSITORY),
+                scope_id=str(scope_id or task_id or branch or repository_id or ""),
+                repository_id=str(repository_id or ""), task_id=str(task_id or ""),
+                branch=str(branch or ""), record_id=record_id, key=None, query=None,
+                status=None, kind=None, include_expired=include_expired, limit=1,
+            )
+            if records:
+                return records[0]
+        if not self.state_store.db_path.exists():
+            if not (root or repository_id or task_id or branch or scope in (AgentScope.REPOSITORY, AgentScope.TASK, AgentScope.BRANCH)):
+                return None
+            records = self._canonical_project_memory(
+                root=root or "", scope=scope or (AgentScope.TASK if task_id else AgentScope.BRANCH if branch else AgentScope.REPOSITORY),
+                scope_id=str(scope_id or task_id or branch or repository_id or ""),
+                repository_id=str(repository_id or ""), task_id=str(task_id or ""),
+                branch=str(branch or ""), record_id=record_id, key=None, query=None,
+                status=None, kind=None, include_expired=include_expired, limit=1,
+            )
+            return records[0] if records else None
         if (
             requested_scope == AgentScope.SESSION.value
             and not str(session_id or "").strip()
@@ -2019,6 +2115,137 @@ class MemoryStore:
         finally:
             con.close()
 
+    def _canonical_project_memory(
+        self,
+        *,
+        root: str,
+        scope: AgentScope | None,
+        scope_id: str,
+        repository_id: str,
+        task_id: str,
+        branch: str,
+        record_id: str | None,
+        key: str | None,
+        query: str | None,
+        status: MemoryStatus | str | None,
+        kind: MemoryKind | str | None,
+        include_expired: bool,
+        limit: int,
+    ) -> list[MemoryRecord]:
+        if not root:
+            return []
+        from .repo_knowledge import RepoKnowledgeStore
+        from .repo_project_memory import list_project_memory
+
+        try:
+            project_root = Path(root).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            return []
+        if not (project_root / ".local-ai-hub" / "project.json").is_file():
+            return []
+        repo = RepoKnowledgeStore(project_root)
+        manifest, _ = repo.manifest()
+        project_id = str(manifest["project_id"])
+        if repository_id and repository_id != project_id:
+            return []
+        scope_map = {
+            "project": AgentScope.REPOSITORY,
+            "task": AgentScope.TASK,
+            "branch": AgentScope.BRANCH,
+        }
+        kind_map = {
+            "fact": MemoryKind.FACT,
+            "decision": MemoryKind.DECISION,
+            "rule": MemoryKind.CONVENTION,
+            "negative_knowledge": MemoryKind.GOTCHA,
+            "pattern": MemoryKind.PLAYBOOK,
+        }
+        wanted_scope = scope
+        wanted_id = scope_id or task_id or branch
+        if wanted_scope is None:
+            if task_id:
+                wanted_scope = AgentScope.TASK
+            elif branch:
+                wanted_scope = AgentScope.BRANCH
+            elif root or repository_id:
+                wanted_scope = AgentScope.REPOSITORY
+        if wanted_scope is AgentScope.REPOSITORY:
+            wanted_scope_name = "project"
+        elif wanted_scope is not None:
+            wanted_scope_name = wanted_scope.value
+        else:
+            wanted_scope_name = ""
+        wanted_kind = kind.value if hasattr(kind, "value") else str(kind or "")
+        wanted_status = status.value if hasattr(status, "value") else str(status or "")
+        now = time.time()
+        records: list[MemoryRecord] = []
+        for envelope in list_project_memory(project_root):
+            payload = envelope["payload"]
+            memory_kind = kind_map.get(str(payload["kind"]))
+            memory_scope = scope_map.get(str(payload["scope"]))
+            memory_scope_id = str(payload.get("scope_id", ""))
+            if memory_kind is None or memory_scope is None:
+                continue
+            if record_id and payload["record_id"] != record_id:
+                continue
+            if wanted_scope_name and payload["scope"] != wanted_scope_name:
+                continue
+            if wanted_id and memory_scope_id != wanted_id:
+                continue
+            if task_id and (memory_scope is not AgentScope.TASK or memory_scope_id != task_id):
+                continue
+            if branch and (memory_scope is not AgentScope.BRANCH or memory_scope_id != branch):
+                continue
+            if key is not None and payload["key"] != key:
+                continue
+            if wanted_kind and memory_kind.value != wanted_kind:
+                continue
+            if query and query.casefold() not in (
+                f"{payload['key']} {json_dumps(payload['value'], ensure_ascii=False)}".casefold()
+            ):
+                continue
+            if not include_expired and payload.get("expires_at") is not None and payload["expires_at"] <= now:
+                continue
+            memory_status = MemoryStatus(payload.get("status", MemoryStatus.ACTIVE.value))
+            if wanted_status and memory_status.value != wanted_status:
+                continue
+            provenance = dict(envelope.get("provenance", {}))
+            provenance.update({
+                "root": str(project_root),
+                "repository_id": project_id,
+                "_agent_project_scope": {
+                    "version": 2, "repo_root": str(project_root), "project_id": project_id,
+                },
+            })
+            for identity_key, identity_value in (("task_id", task_id), ("branch", branch)):
+                if identity_value:
+                    provenance[identity_key] = identity_value
+            evidence_ids = tuple(
+                str(item["path"]) for item in envelope.get("evidence", [])
+                if isinstance(item, Mapping) and isinstance(item.get("path"), str)
+            )
+            records.append(_sanitise_memory_record(MemoryRecord(
+                record_id=str(payload["record_id"]),
+                kind=memory_kind,
+                scope=memory_scope,
+                scope_id=memory_scope_id,
+                key=str(payload["key"]),
+                value=payload["value"],
+                confidence=payload.get("confidence", 1.0),
+                status=memory_status,
+                source=str(payload.get("source", "agent")),
+                evidence_ids=evidence_ids,
+                sensitivity="normal",
+                contradicts_record_id=payload.get("contradicts_record_id"),
+                supersedes_record_id=payload.get("supersedes_record_id"),
+                quarantine_reason=payload.get("quarantine_reason"),
+                provenance=provenance,
+                created_at=payload.get("created_at", 0.0),
+                updated_at=payload.get("updated_at", 0.0),
+                expires_at=payload.get("expires_at"),
+            ), reject_sensitive=False))
+        return sorted(records, key=lambda item: (item.updated_at, item.record_id), reverse=True)[:limit]
+
     @contextmanager
     def task_retrieval_scope(self, goal: str, *, root: str, task_id: str):
         """Apply goal relevance only within this request's exact memory identity."""
@@ -2050,7 +2277,9 @@ class MemoryStore:
         limit: int = 20,
     ) -> list[MemoryRecord]:
         """Find bounded memory for exact context identity; GLOBAL belongs to the owner; declared project and session scopes remain distinct."""
-        if not self.state_store.enabled or not self.state_store.db_path.exists():
+        if not self.state_store.enabled:
+            return []
+        if not self.state_store.db_path.exists():
             return []
         self._init_table()
         scope_sql, scope_params = _context_scope_sql(
@@ -2172,7 +2401,9 @@ class MemoryStore:
         kind: MemoryKind | str | None = None,
     ) -> list[MemoryRecord]:
         scope = AgentScope.parse(scope) if scope is not None else None
-        if not self.state_store.enabled or not self.state_store.db_path.exists():
+        if not self.state_store.enabled:
+            return []
+        if not self.state_store.db_path.exists():
             return []
         self._init_table()
         sql = (
@@ -3159,6 +3390,14 @@ class MemoryStore:
                 source="memory_compactor",
                 evidence_ids=tuple(sorted(all_ev)),
             )
+            digest_record = replace(
+                digest_record,
+                record_id=f"mem_{digest_suffix}",
+                key=f"compacted_{grp_kind.value}_{digest_suffix}",
+                created_at=min(record.created_at for record in grp_records),
+                updated_at=max(record.updated_at for record in grp_records),
+            )
+            digest_key = digest_record.key
 
             superseded_records = [
                 source.with_superseded_by(digest_record.record_id)
@@ -3204,6 +3443,10 @@ class MemoryStore:
                 idempotency_key=f"compact_{digest_record.record_id}",
                 actor=actor,
             )
+
+            self._publish_canonical_scoped_memory(digest_record)
+            for record in superseded_records:
+                self._publish_canonical_scoped_memory(record)
 
             def _commit_group(con: Any) -> list[AgentEvent]:
                 published: list[AgentEvent] = []

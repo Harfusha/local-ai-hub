@@ -578,10 +578,14 @@ class TaskPlanSyncMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                                 "SELECT 1 FROM project_projection_meta.records "
 =======
                                 "SELECT 1 FROM agent_project_projection_records "
 >>>>>>> codex/pr9-v4-snapshot
+=======
+                                "SELECT 1 FROM agent_project_projection_records "
+>>>>>>> codex/pr9-v4-final-publish-20261130
                                 "WHERE repo_root = ? AND record_kind = 'task' AND record_id = ?",
                                 (canonical_project_root, state.task_id),
                             ).fetchone()
@@ -615,6 +619,7 @@ class TaskPlanSyncMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                                 "INSERT OR IGNORE INTO project_projection_meta.records "
 =======
                                 "INSERT OR IGNORE INTO agent_project_projection_records "
@@ -625,6 +630,9 @@ class TaskPlanSyncMixin:
 =======
                                 "INSERT OR IGNORE INTO agent_project_projection_records "
 >>>>>>> codex/pr9-v4-completion
+=======
+                                "INSERT OR IGNORE INTO agent_project_projection_records "
+>>>>>>> codex/pr9-v4-final-publish-20261130
                                 "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                                 (canonical_project_root, state.task_id),
                             )
@@ -660,6 +668,7 @@ class TaskPlanSyncMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                         "INSERT OR IGNORE INTO project_projection_meta.records "
 =======
                         "INSERT OR IGNORE INTO agent_project_projection_records "
@@ -670,6 +679,9 @@ class TaskPlanSyncMixin:
 =======
                         "INSERT OR IGNORE INTO agent_project_projection_records "
 >>>>>>> codex/pr9-v4-completion
+=======
+                        "INSERT OR IGNORE INTO agent_project_projection_records "
+>>>>>>> codex/pr9-v4-final-publish-20261130
                         "(repo_root, record_kind, record_id) VALUES (?, 'task', ?)",
                         (canonical_project_root, state.task_id),
                     )
@@ -884,17 +896,21 @@ class TaskPlanSyncMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             self._publish_project_task_update(current, updated, event, root)
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
             replayed_event = (
                 self.state_store.event_by_idempotency_key(event.stream_id, event.idempotency_key)
                 if event.idempotency_key else None
             )
             if replayed_event is None:
+<<<<<<< HEAD
                 if expected_revision is not None and current.updated_at != expected_revision:
                     raise ConcurrentTaskUpdateError(
                         f"Task {current.task_id} checkpoint revision changed; reload and retry"
@@ -907,6 +923,9 @@ class TaskPlanSyncMixin:
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+                self._publish_project_task_update(current, updated, event, root)
+>>>>>>> codex/pr9-v4-final-publish-20261130
             binding = TaskBindingManager(root).get_binding(current.task_id)
             if binding is None and pending.exists():
                 raise ValueError("checkpoint recovery binding is unavailable")
@@ -991,6 +1010,7 @@ class TaskPlanSyncMixin:
         if scope.get("project_id") != manifest["project_id"]:
             raise ValueError("Task project identity no longer matches its repository manifest")
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
         from .repo_plan.schema_validation import RepoPlanConflictError
         from .repo_project_tasks import (
@@ -1019,12 +1039,17 @@ class TaskPlanSyncMixin:
             raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
 >>>>>>> codex/pr9-v4-clean-publish
 =======
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         from .project_identity import repository_snapshot_id
 
         source_snapshot_id = repository_snapshot_id(root)
         if scope.get("snapshot_id") != source_snapshot_id:
             raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
         try:
             existing = store.get("task", current.task_id, verify_sources=False)
@@ -1040,6 +1065,7 @@ class TaskPlanSyncMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             candidate = build_project_task_record(store, {
 =======
             task_data: dict[str, Any] = {
@@ -1050,6 +1076,9 @@ class TaskPlanSyncMixin:
 =======
             task_data: dict[str, Any] = {
 >>>>>>> codex/pr9-v4-completion
+=======
+            task_data: dict[str, Any] = {
+>>>>>>> codex/pr9-v4-final-publish-20261130
                 "task_id": state.task_id,
                 "status": state.status.value,
                 "contract": state.contract.to_dict(),
@@ -1057,10 +1086,13 @@ class TaskPlanSyncMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             })
 =======
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
             }
             if (
                 state.status is TaskStatus.COMPLETED
@@ -1075,12 +1107,15 @@ class TaskPlanSyncMixin:
                 )
             candidate = build_project_task_record(store, task_data)
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
             })
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
             return candidate["payload"]
 
         current_payload = durable_projection(current)
@@ -1089,6 +1124,7 @@ class TaskPlanSyncMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         durable_fields = ("task_id", "status", "contract", "checkpoint")
 =======
         durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
@@ -1099,6 +1135,9 @@ class TaskPlanSyncMixin:
 =======
         durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
 >>>>>>> codex/pr9-v4-completion
+=======
+        durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
         def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
             return all(payload.get(key) == expected.get(key) for key in durable_fields)

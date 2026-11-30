@@ -862,12 +862,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
              <button class="btn" id="knowledgeRemediationBtn">Preview remediation task</button>
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
              <button class="btn ok" id="knowledgeRemediationCreateBtn" disabled>Create remediation task</button>
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
              <button class="btn ok" id="knowledgeRemediationCreateBtn" disabled>Create remediation task</button>
 >>>>>>> codex/pr9-v4-completion
+=======
+             <button class="btn ok" id="knowledgeRemediationCreateBtn" disabled>Create remediation task</button>
+>>>>>>> codex/pr9-v4-final-publish-20261130
            </div>
            <pre id="knowledgeReviewResult" class="tiny" style="white-space:pre-wrap;max-height:300px;overflow:auto" aria-live="polite"></pre>
          </div>
@@ -7852,12 +7856,16 @@ let knowledgeFindings=[];
 let knowledgeReviewPreview=null;
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 let knowledgeRemediationPreview=null;
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 let knowledgeRemediationPreview=null;
 >>>>>>> codex/pr9-v4-completion
+=======
+let knowledgeRemediationPreview=null;
+>>>>>>> codex/pr9-v4-final-publish-20261130
 let knowledgeRecordPreview=null;
 function knowledgeRootValue(){return String($('knowledgeRoot')?.value||'').trim()}
 function knowledgeShow(id,value){const node=$(id);if(node)node.textContent=typeof value==='string'?value:JSON.stringify(value,null,2)}
@@ -7865,12 +7873,16 @@ function knowledgeSetStatus(value,isError=false){const node=$('knowledgeStatus')
 function knowledgeResetPreview(){knowledgeReviewPreview=null;if($('knowledgeReviewApplyBtn'))$('knowledgeReviewApplyBtn').disabled=true}
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 function knowledgeResetRemediationPreview(){knowledgeRemediationPreview=null;if($('knowledgeRemediationCreateBtn'))$('knowledgeRemediationCreateBtn').disabled=true}
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 function knowledgeResetRemediationPreview(){knowledgeRemediationPreview=null;if($('knowledgeRemediationCreateBtn'))$('knowledgeRemediationCreateBtn').disabled=true}
 >>>>>>> codex/pr9-v4-completion
+=======
+function knowledgeResetRemediationPreview(){knowledgeRemediationPreview=null;if($('knowledgeRemediationCreateBtn'))$('knowledgeRemediationCreateBtn').disabled=true}
+>>>>>>> codex/pr9-v4-final-publish-20261130
 function knowledgeResetRecordPreview(){knowledgeRecordPreview=null;if($('knowledgeRecordPublishBtn'))$('knowledgeRecordPublishBtn').disabled=true}
 function knowledgePopulateRoots(){
   const roots=[...new Set((last?.preprocessing?.projects||[]).map(item=>String(item?.root||'').trim()).filter(Boolean))].sort();
@@ -7884,14 +7896,18 @@ async function knowledgeRefreshInbox(){
     knowledgeFindings=Array.isArray(audit.findings)?audit.findings:[];
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     const resolutions=Array.isArray(audit.resolutions)?audit.resolutions:[];
     const select=$('knowledgeFinding');select.replaceChildren();
     if(!knowledgeFindings.length){const option=document.createElement('option');option.value='';option.textContent='No current findings';select.append(option)}
     for(const finding of knowledgeFindings){const option=document.createElement('option');option.value=finding.id;option.textContent=`${finding.type||'finding'} · ${finding.review_disposition||'unreviewed'} · ${finding.id}`;select.append(option)}
     knowledgeShow('knowledgeReviewResult',{finding_count:knowledgeFindings.length,resolutions,inventory_complete:audit.inventory_complete,quality:audit.summary||audit.counts,sync});
     knowledgeSetStatus(`Loaded ${knowledgeFindings.length} findings · ${resolutions.filter(item=>item.status==='resolved_verified').length} verified resolutions · ${resolutions.filter(item=>item.status==='reopened').length} reopened · sync ${sync.status||'unknown'}`);
+<<<<<<< HEAD
 <<<<<<< HEAD
 =======
     const select=$('knowledgeFinding');select.replaceChildren();
@@ -7902,14 +7918,19 @@ async function knowledgeRefreshInbox(){
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
   }catch(error){knowledgeFindings=[];knowledgeShow('knowledgeReviewResult',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgeQuery(){
   knowledgeSetStatus('Querying project declarations…');
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
   try{
     const result=await post('/api/repo/knowledge/query',{root:knowledgeRootValue(),query:String($('knowledgeQuery')?.value||'').trim(),limit:4});
     knowledgeShow('knowledgeAnswer',result);
@@ -7919,11 +7940,14 @@ async function knowledgeQuery(){
     knowledgeSetStatus(status);
   }
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
   try{const result=await post('/api/repo/knowledge/query',{root:knowledgeRootValue(),query:String($('knowledgeQuery')?.value||'').trim(),limit:4});knowledgeShow('knowledgeAnswer',result);knowledgeSetStatus(result.success===false?'Query incomplete; inspect its status.':'Project answer ready.');}
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
   catch(error){knowledgeShow('knowledgeAnswer',String(error));knowledgeSetStatus(String(error),true)}
 }
 async function knowledgeImpact(){
@@ -7950,8 +7974,11 @@ async function knowledgeApplyReview(){
 async function knowledgePreviewRemediation(){
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
   knowledgeResetRemediationPreview();
   const finding=knowledgeSelectedFinding();if(!finding){knowledgeSetStatus('Choose a finding first.',true);return}
   knowledgeSetStatus('Preparing a remediation preview…');
@@ -7972,6 +7999,7 @@ async function knowledgeCreateRemediationTask(){
   try{await loadAgentOsView();renderTaskModal(result.task)}catch(error){knowledgeSetStatus(`Task ${result.task.task_id} was created; task list refresh failed: ${error.message||error}`,true)}
 }
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
   const finding=knowledgeSelectedFinding();if(!finding){knowledgeSetStatus('Choose a finding first.',true);return}
   knowledgeSetStatus('Preparing a remediation preview…');
@@ -7981,6 +8009,8 @@ async function knowledgeCreateRemediationTask(){
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 async function knowledgePreviewRecord(){
   knowledgeResetRecordPreview();
   let record;
@@ -8017,6 +8047,7 @@ function bindKnowledgeUI(){
   $('knowledgeRemediationBtn')?.addEventListener('click',knowledgePreviewRemediation);
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
   $('knowledgeRemediationCreateBtn')?.addEventListener('click',knowledgeCreateRemediationTask);
   $('knowledgeFinding')?.addEventListener('change',knowledgeResetRemediationPreview);
 =======
@@ -8025,6 +8056,10 @@ function bindKnowledgeUI(){
   $('knowledgeRemediationCreateBtn')?.addEventListener('click',knowledgeCreateRemediationTask);
   $('knowledgeFinding')?.addEventListener('change',knowledgeResetRemediationPreview);
 >>>>>>> codex/pr9-v4-completion
+=======
+  $('knowledgeRemediationCreateBtn')?.addEventListener('click',knowledgeCreateRemediationTask);
+  $('knowledgeFinding')?.addEventListener('change',knowledgeResetRemediationPreview);
+>>>>>>> codex/pr9-v4-final-publish-20261130
   $('knowledgeRecordPreviewBtn')?.addEventListener('click',knowledgePreviewRecord);
   $('knowledgeRecordPublishBtn')?.addEventListener('click',knowledgePublishRecord);
   $('knowledgeRecordJson')?.addEventListener('input',knowledgeResetRecordPreview);

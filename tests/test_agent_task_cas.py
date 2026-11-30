@@ -5,6 +5,7 @@ import multiprocessing
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 import json
 from pathlib import Path
@@ -17,6 +18,10 @@ from pathlib import Path
 import json
 from pathlib import Path
 >>>>>>> codex/pr9-v4-completion
+=======
+import json
+from pathlib import Path
+>>>>>>> codex/pr9-v4-final-publish-20261130
 import sqlite3
 import subprocess
 import time
@@ -24,6 +29,7 @@ from types import SimpleNamespace
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from threading import Barrier, Event, local
 =======
 from threading import Barrier, Event
@@ -34,6 +40,9 @@ from threading import Barrier, Event, local
 =======
 from threading import Barrier, Event
 >>>>>>> codex/pr9-v4-completion
+=======
+from threading import Barrier, Event
+>>>>>>> codex/pr9-v4-final-publish-20261130
 from contextlib import closing
 import uuid
 
@@ -57,6 +66,7 @@ from local_ai_hub.sqlite_support import connect_sqlite
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
 
 
@@ -65,6 +75,8 @@ from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 from local_ai_hub.work_fencing import FencingLeaseStore, LeaseUnavailableError
 
 
@@ -87,11 +99,14 @@ def _init_shared_project(root: str) -> None:
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def _complete_with_paused_fencing_acquire(state_path, task_id, acquired, resume):
     original_acquire = FencingLeaseStore.acquire
 
@@ -146,6 +161,7 @@ def _race_session_bound_checkpoint_or_cancel(state_path, task_id, action, root, 
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
 
@@ -164,6 +180,8 @@ def _task_contract(goal: str, evidence_type: str = "source_review") -> GoalContr
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 def test_competing_generation_advances_do_not_silently_share_a_generation(tmp_path):
@@ -311,6 +329,15 @@ def test_stale_checkpoint_client_cannot_overwrite_newer_checkpoint(tmp_path):
     stale_checkpoint = TaskCheckpoint(phase="stale-client")
 
     second_store.checkpoint(task.task_id, TaskCheckpoint(phase="newer-client"))
+<<<<<<< HEAD
+=======
+    for invalid_revision in (True, "stale", float("nan")):
+        with pytest.raises(ValueError, match="expected_revision"):
+            first_store.checkpoint(
+                task.task_id, stale_checkpoint, expected_revision=invalid_revision,
+                idempotency_key="invalid-checkpoint-revision",
+            )
+>>>>>>> codex/pr9-v4-final-publish-20261130
     with pytest.raises(ConcurrentTaskUpdateError, match="revision"):
         first_store.checkpoint(
             task.task_id, stale_checkpoint, expected_revision=task.updated_at,
@@ -402,6 +429,7 @@ def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(t
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     _init_shared_project(root)
 >>>>>>> codex/pr9-v4-snapshot
@@ -411,6 +439,9 @@ def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(t
 =======
     _init_shared_project(root)
 >>>>>>> codex/pr9-v4-completion
+=======
+    _init_shared_project(root)
+>>>>>>> codex/pr9-v4-final-publish-20261130
     state_path = tmp_path / "agent-state.sqlite3"
     tasks = TaskStore(AgentStateStore(state_path))
     goal = "fence cross-process session lifecycle writes"
@@ -461,15 +492,19 @@ def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(t
 def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_path, monkeypatch):
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     task = tasks.create(
         GoalContract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
         ScopeContext(task_id="receipt-gated-completion"),
         task_id="receipt-gated-completion",
+<<<<<<< HEAD
 <<<<<<< HEAD
     )
     original_claim = FencingLeaseStore.claim_attempt
@@ -811,6 +846,11 @@ def test_competing_complete_calls_use_compare_and_set(tmp_path):
     original_claim = FencingLeaseStore.claim_attempt
     attempts = []
 >>>>>>> codex/pr9-v4-completion
+=======
+    )
+    original_claim = FencingLeaseStore.claim_attempt
+    attempts = []
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
     def record_attempt(store, *args, **kwargs):
         attempt = original_claim(store, *args, **kwargs)
@@ -864,12 +904,16 @@ def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_pa
     root = str(tmp_path.resolve())
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     _init_shared_project(root)
 >>>>>>> codex/pr9-v4-snapshot
 =======
     _init_shared_project(root)
 >>>>>>> codex/pr9-v4-completion
+=======
+    _init_shared_project(root)
+>>>>>>> codex/pr9-v4-final-publish-20261130
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "cancel only the bound OpenCode task"
@@ -923,18 +967,24 @@ def test_session_bound_cancel_transition_rejects_wrong_binding_atomically(tmp_pa
 def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_path, monkeypatch):
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     root = str(tmp_path.resolve())
 =======
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 
     root = str(tmp_path.resolve())
     _init_shared_project(root)
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "keep checkpoint and resume on the bound OpenCode task"
@@ -994,6 +1044,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     handle_agent_state_tasks(handler, {
         "action": "checkpoint", "root": root, "task_id": task.task_id,
         "checkpoint": checkpoint.to_dict(), "expected_revision": task.updated_at,
@@ -1014,6 +1065,8 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     handle_agent_state_tasks(handler, checkpoint_payload)
     assert handler.response[0] == 200
     handle_agent_state_tasks(handler, checkpoint_payload)
@@ -1022,6 +1075,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
     handle_agent_state_tasks(handler, {**checkpoint_payload, "idempotency_key": "stale-checkpoint-write"})
     assert handler.response[0] == 409
     assert tasks.get(task.task_id).checkpoint.phase == "intervening-write"
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 =======
@@ -1034,6 +1088,11 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
         "intervening-write"
     )
 >>>>>>> codex/pr9-v4-completion
+=======
+    assert RepoKnowledgeStore(root).get("task", task.task_id)["record"]["payload"]["checkpoint"]["phase"] == (
+        "intervening-write"
+    )
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
     active = tasks.transition(
         task.task_id, TaskStatus.ACTIVE, reason="start", actor="opencode-local",
@@ -1062,6 +1121,7 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     handle_agent_state_tasks(handler, {
         "action": "resume", "root": root, "task_id": task.task_id,
         "idempotency_key": "http-resume-missing-binding",
@@ -1076,6 +1136,8 @@ def test_session_bound_checkpoint_and_resume_require_exact_binding_and_root(tmp_
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     handler.response = None
     handle_agent_state_tasks(handler, {**resume_payload, "expected_root": str(tmp_path.parent)})
     assert handler.response[0] == 409
@@ -1106,12 +1168,16 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
     root = str(tmp_path.resolve())
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     _init_shared_project(root)
 >>>>>>> codex/pr9-v4-snapshot
 =======
     _init_shared_project(root)
 >>>>>>> codex/pr9-v4-completion
+=======
+    _init_shared_project(root)
+>>>>>>> codex/pr9-v4-final-publish-20261130
     state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
     tasks = TaskStore(state_store)
     goal = "cancel a session-bound task through HTTP"
@@ -1149,6 +1215,7 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         "expected_root": root,
 =======
 >>>>>>> origin/feat/native-desktop-hub
@@ -1156,10 +1223,13 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         "idempotency_key": "goal-cancel-http-test",
         "expected_binding": {"goal": goal, "session_id": "wrong-session"},
         "expected_criteria": list(criteria),
     }
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1184,6 +1254,8 @@ def test_http_task_cancel_passes_exact_binding_and_returns_conflict_for_mismatch
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     handle_agent_state_tasks(handler, payload)
     assert handler.response[0] == 409
     assert handler.response[1]["error_code"] == "task_binding_conflict"

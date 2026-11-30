@@ -26,6 +26,7 @@ def _init_git_project(root: Path, project_id: str) -> None:
     (root / ".gitignore").write_text("state/\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 def _transport_contract(goal: str) -> GoalContract:
     return GoalContract(
@@ -60,6 +61,10 @@ def _init_git_project(root: Path, project_id: str) -> None:
     (root / "README.md").write_text("test repository\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(root), "add", "README.md", ".gitignore"], check=True, timeout=15)
 >>>>>>> codex/pr9-v4-completion
+=======
+    (root / "README.md").write_text("test repository\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "README.md", ".gitignore"], check=True, timeout=15)
+>>>>>>> codex/pr9-v4-final-publish-20261130
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initialize"],
                    check=True, timeout=15)
@@ -74,11 +79,14 @@ def _init_git_project(root: Path, project_id: str) -> None:
                    check=True, timeout=15)
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
 
 @pytest.fixture
@@ -110,6 +118,7 @@ enabled = true
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         GoalContract(
             goal="Test Task", acceptance_criteria=("transport request succeeds",),
             slo_profile={"verified_execution": {"version": 1, "units": {
@@ -125,6 +134,9 @@ enabled = true
 =======
         GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
 >>>>>>> codex/pr9-v4-completion
+=======
+        GoalContract(goal="Test Task", acceptance_criteria=("Task persists to its canonical project",)),
+>>>>>>> codex/pr9-v4-final-publish-20261130
         ScopeContext(task_id="task-1", repository_id=repository_id),
         task_id="task-1",
         repo_root=str(tmp_path),
@@ -610,6 +622,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     from local_ai_hub.repo_project_tasks import build_project_task_record
 >>>>>>> codex/pr9-v4-snapshot
@@ -618,6 +631,9 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
 =======
     from local_ai_hub.repo_project_tasks import build_project_task_record
 >>>>>>> codex/pr9-v4-completion
+=======
+    from local_ai_hub.repo_project_tasks import build_project_task_record
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
     project_ids = {
         repo_one: "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
@@ -633,6 +649,7 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         memory_path.mkdir(parents=True)
 =======
         memory_path.mkdir(parents=True, exist_ok=True)
@@ -643,6 +660,9 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
 =======
         memory_path.mkdir(parents=True, exist_ok=True)
 >>>>>>> codex/pr9-v4-completion
+=======
+        memory_path.mkdir(parents=True, exist_ok=True)
+>>>>>>> codex/pr9-v4-final-publish-20261130
         (memory_path / f"{canonical['id']}.json").write_text(json.dumps(canonical), encoding="utf-8")
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                         "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -791,9 +811,12 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         assert all(item["value"] != "other-task-private" for item in task_result["records"])
         task_direct = get(
             record_id="mem-task-one-policy", scope="task", scope_id="task-one",
@@ -811,11 +834,14 @@ def test_http_memory_get_is_scope_and_root_isolated(tmp_path: Path, monkeypatch)
         )
         assert branch_direct["record"]["value"] == "canonical-branch-value"
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         for scope_arguments in ({}, {"scope": "session"}, {"scope": "session", "root": str(repo_one)}):
             with pytest.raises(urllib.error.HTTPError) as conflicting_session:
                 get(scope_id="session-one", session_id="session-two", **scope_arguments)
@@ -1079,6 +1105,7 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         _transport_contract("Verification receipt fixture"),
 =======
         GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
@@ -1089,6 +1116,9 @@ def test_http_verification_route_rejects_passed_receipt_without_evidence(tmp_pat
 =======
         GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
 >>>>>>> codex/pr9-v4-completion
+=======
+        GoalContract(goal="Verification receipt fixture", acceptance_criteria=("Receipt without proof is rejected",)),
+>>>>>>> codex/pr9-v4-final-publish-20261130
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="session-route"),
         task_id="route-task",
         repo_root=str(repo_root),
@@ -1315,6 +1345,7 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
 <<<<<<< HEAD
     _init_git_project(repo_root, "608c48ba-c68d-4551-8643-4a53b57b6510")
 <<<<<<< HEAD
+<<<<<<< HEAD
     subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
     subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
@@ -1338,6 +1369,8 @@ def test_http_context_transport_preserves_diagnostics_flag(tmp_path: Path):
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
@@ -1419,6 +1452,7 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
 <<<<<<< HEAD
     _init_git_project(repo_root, "fbe2826c-e323-4ea4-8227-265d51ed9df2")
 <<<<<<< HEAD
+<<<<<<< HEAD
     subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
     subprocess.run(["git", "-C", str(repo_root), "-c", "user.name=Fixture", "-c",
@@ -1445,6 +1479,8 @@ def test_http_context_transport_forwards_scope_context(tmp_path: Path, monkeypat
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     from local_ai_hub.project_config import resolve_project_context
     from local_ai_hub.state_paths import configured_state_dir
     repository_id = resolve_project_context(
@@ -1858,6 +1894,7 @@ def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         GoalContract(
             goal="Receipt schema fixture",
             acceptance_criteria=("focused test",),
@@ -1872,6 +1909,9 @@ def test_http_verification_route_requires_boolean_passed(tmp_path: Path):
 =======
         GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
 >>>>>>> codex/pr9-v4-completion
+=======
+        GoalContract(goal="Receipt schema fixture", acceptance_criteria=("Receipt booleans are strict",)),
+>>>>>>> codex/pr9-v4-final-publish-20261130
         ScopeContext(task_id="route-task", repository_id=repository_id, session_id="api-token-default"),
         task_id="route-task",
         repo_root=str(repo),

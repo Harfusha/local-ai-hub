@@ -194,6 +194,7 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
             migration = run_state_migrations(state, backup_current=True, filename_prepared=True)
             if filename_migrated:
                 migration["database_filename_migration"] = "legacy_filename_copied_to_canonical"
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
             project_migration = migrate_project_state_on_update(state, install)
@@ -207,6 +208,8 @@ def _activate(source: Path, install: Path, state: Path, wheel: Path, wheelhouse:
             if filename_migrated:
                 migration["database_filename_migration"] = "legacy_filename_copied_to_canonical"
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
             if project_migration is not None:
                 migration["project_state_migration"] = project_migration
         except StateMigrationError as exc:

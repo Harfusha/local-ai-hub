@@ -51,6 +51,7 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
     """Fit complete adoption advice or explicitly reject its delivery."""
     services_module = _get_services_module()
     sanitized_value = services_module._task_private_state_projection(value)
+    services_module._restore_checkpoint_projection_fields(value, sanitized_value)
     memory_projection = services_module._task_memory_projection(sanitized_value)
     canonical = services_module._normalize_task_memory_response(
         memory_projection if memory_projection is not None else sanitized_value
@@ -91,6 +92,8 @@ def _mcp_task_memory_wire(value: dict[str, Any], requested: int, *, include_diag
         safe_value["task"] = services_module.copy.deepcopy(canonical["task"])
     if isinstance(canonical.get("tasks"), list):
         safe_value["tasks"] = services_module.copy.deepcopy(canonical["tasks"])
+    services_module._restore_checkpoint_projection_fields(value, safe_value)
+    services_module._restore_checkpoint_projection_fields(value, essential)
     for source in (safe_value, essential):
         candidate = services_module.copy.deepcopy(source)
 <<<<<<< HEAD
@@ -446,6 +449,7 @@ def _mcp_bounded_error(value: dict[str, Any], requested: int) -> Any:
 
 def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any:
     services_module = _get_services_module()
+<<<<<<< HEAD
     if services_module._explicit_budget_rejection(arguments) is not None:
         arguments = {**arguments, "max_response_tokens": None}
     original_value = value
@@ -484,6 +488,17 @@ def _build_mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) 
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+    raw_value = value
+    is_task_response = name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
+    if is_task_response:
+        projected = services_module._task_private_state_projection(value)
+        services_module._restore_checkpoint_projection_fields(value, projected)
+        value = projected
+    value = services_module._agent_output(value, name, arguments)
+    if is_task_response:
+        services_module._restore_checkpoint_projection_fields(raw_value, value)
+>>>>>>> codex/pr9-v4-final-publish-20261130
     options = {
         "max_response_tokens": arguments.get("max_response_tokens", 0),
         "response_profile": arguments.get("response_profile", ""),
@@ -1193,6 +1208,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             if isinstance(text_value, dict):
 <<<<<<< HEAD
                 safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+<<<<<<< HEAD
                 services_module._restore_checkpoint_projection_fields(value, safe_text)
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -1203,6 +1219,10 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+                if isinstance(text_value.get("response_budget"), dict):
+                    safe_text["response_budget"] = services_module.copy.deepcopy(text_value["response_budget"])
+>>>>>>> codex/pr9-v4-final-publish-20261130
                 if safe_text != text_value:
                     contents = [services_module.mcp_types.TextContent(
                         type="text", text=services_module.json_dumps(safe_text),
@@ -1822,6 +1842,7 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
     # ordinary MCP responses; only explicit agent-output diagnostics do that.
 <<<<<<< HEAD
     safe = projector(structured, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+<<<<<<< HEAD
     checkpoint_source = (
         services_module._task_private_state_projection(value)
         if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_")
@@ -1896,6 +1917,12 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+    if isinstance(structured.get("response_budget"), dict):
+        safe["response_budget"] = services_module.copy.deepcopy(structured["response_budget"])
+    if name == "local_ai_coord" and str(arguments.get("action") or "").startswith("task_"):
+        services_module._restore_checkpoint_projection_fields(value, safe)
+>>>>>>> codex/pr9-v4-final-publish-20261130
     if safe == structured:
 =======
     if safe == structured and not (
@@ -1914,7 +1941,12 @@ def _mcp_budget_payload(name: str, arguments: dict[str, Any], value: Any) -> Any
             text_value = None
         if isinstance(text_value, dict):
             safe_text = projector(text_value, enabled=detail_enabled, extra_fields=arguments.get("extra_fields"))
+<<<<<<< HEAD
             services_module._restore_checkpoint_projection_fields(value, safe_text)
+=======
+            if isinstance(text_value.get("response_budget"), dict):
+                safe_text["response_budget"] = services_module.copy.deepcopy(text_value["response_budget"])
+>>>>>>> codex/pr9-v4-final-publish-20261130
             if safe_text != text_value:
                 contents = [services_module.mcp_types.TextContent(
                     type="text", text=services_module.json_dumps(safe_text),

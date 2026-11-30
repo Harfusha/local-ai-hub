@@ -52,6 +52,7 @@ def _setup_migration_env(tmp_path: Path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         con.execute("INSERT INTO agent_incidents VALUES ('inc-mig-1', 'command', 'TimeoutError', 'cafebabecafebabe', 1, 'build timeout', 'slow network', 'cached docker layers in runner', 1.0, '[\"Dockerfile\"]', 100, 200, 1, 0, '[]', ?, 0, 0)", (repository_key,))
 =======
         con.execute("INSERT INTO agent_incidents VALUES ('inc-mig-1', 'test_runner', 'TimeoutError', 'cafebabecafebabe', 1, 'build timeout', 'slow network', 'cached docker layers in runner', 1.0, '[\"Dockerfile\"]', 100, 200, 1, 0, '[]', ?, 1, 4000000000)", (repository_key,))
@@ -62,6 +63,9 @@ def _setup_migration_env(tmp_path: Path):
 =======
         con.execute("INSERT INTO agent_incidents VALUES ('inc-mig-1', 'test_runner', 'TimeoutError', 'cafebabecafebabe', 1, 'build timeout', 'slow network', 'cached docker layers in runner', 1.0, '[\"Dockerfile\"]', 100, 200, 1, 0, '[]', ?, 1, 4000000000)", (repository_key,))
 >>>>>>> codex/pr9-v4-completion
+=======
+        con.execute("INSERT INTO agent_incidents VALUES ('inc-mig-1', 'test_runner', 'TimeoutError', 'cafebabecafebabe', 1, 'build timeout', 'slow network', 'cached docker layers in runner', 1.0, '[\"Dockerfile\"]', 100, 200, 1, 0, '[]', ?, 1, 4000000000)", (repository_key,))
+>>>>>>> codex/pr9-v4-final-publish-20261130
         other_repository_key = _incident_scope_key("repository", str(root.parent / "other"))
         con.execute("INSERT INTO agent_incidents VALUES ('inc-other-project', 'command', 'ValueError', 'deadbeefdeadbeef', 1, 'other project', 'private', 'other-project-secret', 1.0, '[]', 100, 200, 1, 0, '[]', ?, 0, 0)", (other_repository_key,))
         con.commit()
@@ -213,11 +217,14 @@ def test_update_migration_publishes_portable_records_once(tmp_path: Path):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     assert store.get("incident", "inc-mig-1")["record"]["payload"]["operation_class"] == "tool"
     assert store.get("incident", "inc-mig-1")["record"]["payload"]["ignored"] is True
     assert store.get("incident", "inc-mig-1")["record"]["payload"]["expires_at"] == 4_000_000_000
@@ -225,11 +232,14 @@ def test_update_migration_publishes_portable_records_once(tmp_path: Path):
     assert store.get("incident", "inc-mig-1")["record"]["payload"]["created_at"] == 100
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     assert not (root / ".local-ai-hub/agent-os/memory/mem-other-project.json").exists()
     assert not (root / ".local-ai-hub/agent-os/incidents/inc-other-project.json").exists()
     again = migrate_project_state_on_update(state_dir, root)

@@ -23,8 +23,12 @@ from local_ai_hub.sqlite_support import connect_sqlite
 _HTTP_REQUEST_TIMEOUT_SECONDS = 15
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
+=======
+
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
 >>>>>>> codex/pr9-v4-completion
 
@@ -67,6 +71,7 @@ def _post(base_url: str, path: str, payload: dict):
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         with urlopen(request, timeout=15) as response:
 =======
         with urlopen(request, timeout=_HTTP_REQUEST_TIMEOUT_SECONDS) as response:
@@ -77,6 +82,9 @@ def _post(base_url: str, path: str, payload: dict):
 =======
         with urlopen(request, timeout=_HTTP_REQUEST_TIMEOUT_SECONDS) as response:
 >>>>>>> codex/pr9-v4-completion
+=======
+        with urlopen(request, timeout=_HTTP_REQUEST_TIMEOUT_SECONDS) as response:
+>>>>>>> codex/pr9-v4-final-publish-20261130
             return response.status, json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         with exc:
@@ -107,6 +115,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
     (root / "billing-policy.md").write_text(
         "A retry uses the same idempotency key until the gateway result is final.\n", encoding="utf-8",
@@ -122,6 +131,11 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         "A retry uses the same idempotency key until the gateway result is final.\n", encoding="utf-8",
     )
 >>>>>>> codex/pr9-v4-completion
+=======
+    (root / "billing-policy.md").write_text(
+        "A retry uses the same idempotency key until the gateway result is final.\n", encoding="utf-8",
+    )
+>>>>>>> codex/pr9-v4-final-publish-20261130
     subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True, timeout=15)
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "add", "."], check=True, timeout=15)
@@ -217,11 +231,14 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         status, progressed = _post(base_url, "/api/agent-state/tasks", {
             "action": "checkpoint", "root": str(root), "task_id": "task-ordinary-billing",
             "checkpoint": {"phase": "implementation", "next_action": "verify retry behavior"},
@@ -235,11 +252,14 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert resumed["task"]["checkpoint"]["next_action"] == "verify retry behavior"
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 
         from concurrent.futures import ThreadPoolExecutor
 
@@ -415,7 +435,10 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         status, task_memory = _post(base_url, "/api/agent-state/memory", {
             "action": "record", "root": str(root), "task_id": "task-idempotent-billing",
             "record": {
@@ -453,7 +476,10 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         from local_ai_hub.repo_agent_state import ensure_agent_state_projection_current
         projection = ensure_agent_state_projection_current(root, app.agent_state.db_path.parent)
         assert projection["success"] is True, projection
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         status, ordinary_result = _post(base_url, "/api/agent-state/tasks", {
             "action": "get", "root": str(root), "task_id": "task-ordinary-billing",
         })
@@ -561,6 +587,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
         legacy_only = app.agent_memory.record(MemoryRecord.create(
             kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
             scope_id=project_id, key="legacy-only-key", value="SQLite-only secret",
@@ -596,6 +623,18 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             repository_root=str(root),
         ))
 >>>>>>> codex/pr9-v4-completion
+=======
+        with pytest.raises(ValueError, match="canonical Git knowledge"):
+            app.agent_memory.record(MemoryRecord.create(
+                kind=MemoryKind.FACT, scope=AgentScope.REPOSITORY,
+                scope_id=project_id, key="legacy-only-key", value="SQLite-only secret",
+                provenance={"root": str(root), "repository_id": project_id},
+            ), actor="test")
+        project_incident = app.agent_incidents.capture(ToolOutcome(
+            tool_name="command", error="Runtime failure: SQLite busy", exit_code=1,
+            repository_root=str(root),
+        ))
+>>>>>>> codex/pr9-v4-final-publish-20261130
         assert project_incident is not None
         canonical_incident = control / "agent-os" / "incidents" / f"{project_incident.incident_id}.json"
         assert canonical_incident.is_file()
@@ -606,11 +645,14 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
             ).fetchone()[0] == 0
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
         status, memory_search = _get(base_url, "/api/agent-state/memory", {
             "scope": "repository", "root": str(root), "query": "legacy-only-key",
         })
@@ -618,6 +660,7 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         status, incident_recheck = _get(base_url, "/api/agent-state/incidents", {
             "root": str(root), "limit": 20,
         })
+<<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
@@ -635,6 +678,10 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         assert status == 200 and any(
             row["incident_id"] == project_incident.incident_id
 >>>>>>> codex/pr9-v4-completion
+=======
+        assert status == 200 and any(
+            row["incident_id"] == project_incident.incident_id
+>>>>>>> codex/pr9-v4-final-publish-20261130
             for row in incident_recheck["incidents"]
         )
 

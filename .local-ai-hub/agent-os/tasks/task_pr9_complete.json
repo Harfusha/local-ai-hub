@@ -1,0 +1,35 @@
+{
+  "evidence": [],
+  "id": "task_pr9_complete",
+  "kind": "task",
+  "payload": {
+    "checkpoint": {
+      "affected_paths": [],
+      "blockers": [],
+      "next_action": "",
+      "phase": ""
+    },
+    "contract": {
+      "acceptance_criteria": [
+        "All active task_pr9_complete plan acceptance criteria have fresh command evidence.",
+        "Focused tests cover relocated clones, linked worktrees, independent clones, stale/disjoint writes, branch-switch fencing, restartable one-time migration, and legacy runtime rejection.",
+        "No unrelated dirty files are overwritten or included in publication.",
+        "Full validation runs only after implementation and focused fixes are complete; failures are classified.",
+        "Verified work is committed and pushed without rewriting shared history."
+      ],
+      "constraints": [],
+      "description": "",
+      "goal": "Complete PR #9 V4 Git-first practical acceptance on the current continuation branch; preserve private runtime state and other owners' work.",
+      "non_goals": [],
+      "risk_profile": "normal"
+    },
+    "status": "planned",
+    "task_id": "task_pr9_complete"
+  },
+  "project_id": "19dc1999-ce4c-40ba-aa9e-a7fd207faeba",
+  "provenance": {
+    "origin_kind": "model"
+  },
+  "relations": [],
+  "schema_version": 1
+}

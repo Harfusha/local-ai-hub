@@ -65,10 +65,17 @@ def test_memory_api_rejects_retired_argument_before_state_access(name, args, kwa
         getattr(instance, name)(*args, **kwargs, tenant=value)
 
 
+<<<<<<< HEAD
 def test_repository_candidate_requires_exact_coordination_id(store, tmp_path):
     root = str(tmp_path)
     record = store.record(MemoryRecord.create(
         MemoryKind.HYPOTHESIS, AgentScope.REPOSITORY, "repo-hypothesis", "keep",
+=======
+def test_repository_finding_requires_exact_coordination_id(store, tmp_path):
+    root = str(tmp_path)
+    record = store.record(MemoryRecord.create(
+        MemoryKind.FINDING, AgentScope.REPOSITORY, "repo-fact", "keep",
+>>>>>>> codex/pr9-v4-final-publish-20261130
         scope_id="repository-one", source="user",
         provenance={"root": root, "repository_id": "repository-one"},
     ), actor="user")
@@ -85,8 +92,13 @@ def test_same_task_id_does_not_cross_repository_roots(store, tmp_path):
         path.mkdir()
     roots = [str(path) for path in paths]
     records = [store.record(MemoryRecord.create(
+<<<<<<< HEAD
         MemoryKind.HYPOTHESIS, AgentScope.TASK, "task-hypothesis", root,
         scope_id="task-one", source="model", provenance={"root": root, "task_id": "task-one"},
+=======
+        MemoryKind.FINDING, AgentScope.TASK, "task-fact", root,
+        scope_id="task-one", source="user", provenance={"root": root, "task_id": "task-one"},
+>>>>>>> codex/pr9-v4-final-publish-20261130
     ), actor="user") for root in roots]
     assert store.find(scope=AgentScope.TASK, task_id="task-one", semantic=False) == []
     assert not store.delete(records[0].record_id, scope=AgentScope.TASK, task_id="task-one")

@@ -451,6 +451,7 @@ def preview_legacy_memory_batch(
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 f"""SELECT record_id, kind, scope, key, value, confidence, source, sensitivity, quarantine_reason
 =======
                 f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
@@ -464,6 +465,10 @@ def preview_legacy_memory_batch(
                 f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
                           quarantine_reason, provenance
 >>>>>>> codex/pr9-v4-completion
+=======
+                f"""SELECT record_id, kind, scope, scope_id, key, value, confidence, source, sensitivity,
+                          quarantine_reason, provenance
+>>>>>>> codex/pr9-v4-final-publish-20261130
                    FROM agent_memory_records
                    WHERE record_id > ? AND sensitivity != 'confidential' AND status = 'active'
                      AND COALESCE(json_extract(
@@ -606,6 +611,7 @@ def preview_legacy_incident_batch(
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths
 =======
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
@@ -619,6 +625,10 @@ def preview_legacy_incident_batch(
                           resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
                           updated_at, expires_at, created_at
 >>>>>>> codex/pr9-v4-completion
+=======
+                          resolved, redacted_message, root_cause, verified_fix, confidence, affected_paths, ignored,
+                          updated_at, expires_at, created_at
+>>>>>>> codex/pr9-v4-final-publish-20261130
                    FROM agent_incidents
                    WHERE incident_id > ? AND resolved = 1 AND length(verified_fix) > 0
                          AND trim(lower(verified_fix)) != 'resolved'
@@ -898,11 +908,14 @@ def migrate_project_state_on_update(state_dir: Path | str, repo_root: Path | str
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dict[str, Any]:
     """Import old checkout ownership markers once; runtime never reads the retired sidecar."""
     state = Path(state_dir).expanduser().resolve(strict=True)
@@ -1009,11 +1022,14 @@ def migrate_project_projection_ownership_on_update(state_dir: Path | str) -> dic
 
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
 def _write_project_migration_marker(marker: Path, saved: dict[str, Any]) -> None:
     """Persist the one-time cutover marker atomically inside local state."""
     marker.parent.mkdir(parents=True, exist_ok=True)

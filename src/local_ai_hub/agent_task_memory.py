@@ -598,9 +598,12 @@ class TaskMemoryMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
                         expires_at = payload.get("expires_at")
                         if expires_at is not None:
                             try:
@@ -610,11 +613,14 @@ class TaskMemoryMixin:
                             except (TypeError, ValueError, OverflowError):
                                 continue
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
                         detail = str(payload.get("verified_fix") or payload.get("root_cause")
                                      or payload.get("redacted_message") or "").strip()
                         if not detail:
@@ -640,6 +646,7 @@ class TaskMemoryMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                             "version": str(incident.get("provenance", {}).get("repository_revision", ""))[:128],
 =======
                             "version": str(payload.get("state_revision") or incident.get("provenance", {}).get("repository_revision", ""))[:128],
@@ -650,6 +657,9 @@ class TaskMemoryMixin:
 =======
                             "version": str(payload.get("state_revision") or incident.get("provenance", {}).get("repository_revision", ""))[:128],
 >>>>>>> codex/pr9-v4-completion
+=======
+                            "version": str(payload.get("state_revision") or incident.get("provenance", {}).get("repository_revision", ""))[:128],
+>>>>>>> codex/pr9-v4-final-publish-20261130
                             "validity": {"updated_at": float(payload.get("updated_at", 0.0) or 0.0),
                                          "expires_at": payload.get("expires_at")},
                             "confidence": float(payload.get("confidence", 0.9)), "volatile": False,
@@ -661,6 +671,7 @@ class TaskMemoryMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                     pass
 =======
                     warnings.append({"code": "negative_knowledge_unavailable"})
@@ -671,6 +682,9 @@ class TaskMemoryMixin:
 =======
                     warnings.append({"code": "negative_knowledge_unavailable"})
 >>>>>>> codex/pr9-v4-completion
+=======
+                    warnings.append({"code": "negative_knowledge_unavailable"})
+>>>>>>> codex/pr9-v4-final-publish-20261130
                 except Exception:
                     warnings.append({"code": "negative_knowledge_unavailable"})
             self._check_memory_deadline(deadline, cancelled)

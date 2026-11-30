@@ -708,6 +708,85 @@ class IncidentStore:
                 )
             self._initialized = True
 
+<<<<<<< HEAD
+=======
+    def _canonical_project_incident(
+        self,
+        root: str | Path,
+        *,
+        incident_id: str | None = None,
+        fingerprint: IncidentFingerprint | None = None,
+    ) -> IncidentRecord | None:
+        from .agent_task_models import _canonical_repository_root
+
+        root_path = Path(root).expanduser()
+        if not root_path.is_dir():
+            return None
+        project_root = Path(_canonical_repository_root(root_path))
+        project_file = project_root / ".local-ai-hub" / "project.json"
+        if not project_file.is_file():
+            return None
+
+        from .repo_knowledge import RepoKnowledgeStore
+        from .repo_project_incidents import canonical_project_operation_class, list_project_incidents
+
+        manifest, _ = RepoKnowledgeStore(project_root).manifest()
+        if manifest.get("mode") != "shared":
+            raise ValueError("project incidents require shared Git-backed Agent OS storage")
+        operation_class = (
+            canonical_project_operation_class(fingerprint.operation_class) if fingerprint else None
+        )
+        matches = [
+            item for item in list_project_incidents(project_root)
+            if item.get("project_id") == manifest["project_id"]
+            and (incident_id is None or item.get("id") == incident_id)
+            and (
+                fingerprint is None
+                or (
+                    item.get("payload", {}).get("operation_class") == operation_class
+                    and item.get("payload", {}).get("error_class") == fingerprint.error_class
+                    and item.get("payload", {}).get("signature_hash") == fingerprint.signature_hash
+                )
+            )
+        ]
+        if len(matches) > 1:
+            raise ValueError("canonical project has conflicting incidents for the same identity")
+        if not matches:
+            if incident_id is not None:
+                raise KeyError(f"Incident {incident_id} not found in canonical project state")
+            return None
+
+        payload = matches[0]["payload"]
+        repository_key = _incident_scope_key("repository", manifest["project_id"])
+        local = self.get(str(payload["incident_id"]))
+        if (
+            local is None
+            or local.repository_key != repository_key
+            or local.fingerprint != IncidentFingerprint.from_dict(payload)
+        ):
+            local = None
+        return IncidentRecord(
+            incident_id=str(payload["incident_id"]),
+            fingerprint=IncidentFingerprint.from_dict(payload),
+            operation_class=str(payload["operation_class"]),
+            error_class=str(payload["error_class"]),
+            redacted_message=str(payload.get("redacted_message", "")),
+            state_revision=str(payload.get("state_revision", "")),
+            attempts=local.attempts if local else 1,
+            evidence_ids=local.evidence_ids if local else (),
+            root_cause=payload.get("root_cause") or None,
+            verified_fix=payload.get("verified_fix") or None,
+            confidence=payload.get("confidence", 0.0),
+            resolved=payload.get("resolved") is True,
+            ignored=payload.get("ignored") is True,
+            created_at=payload.get("created_at", 0.0),
+            updated_at=payload.get("updated_at", 0.0),
+            expires_at=payload.get("expires_at"),
+            affected_paths=tuple(payload.get("affected_paths", ())),
+            repository_key=repository_key,
+        )
+
+>>>>>>> codex/pr9-v4-final-publish-20261130
     def _publish_project_incident(self, record: IncidentRecord, root: str) -> IncidentRecord:
         """Write the redacted shared-project incident before its local projection."""
         root_path = Path(root).expanduser()
@@ -831,6 +910,7 @@ class IncidentStore:
 
         now = time.time()
         self._init_table()
+
         def _fetch_existing() -> Any:
             with closing(connect_sqlite(self.state_store.db_path)) as con:
                 return con.execute(
@@ -846,6 +926,18 @@ class IncidentStore:
                 ).fetchone()
 
         row = retry_busy(_fetch_existing, retries=5, base_delay_seconds=0.02)
+        if project_root:
+            canonical = self._canonical_project_incident(project_root, fingerprint=fp)
+            if canonical is None:
+                row = None
+            else:
+                local_attempts = int(row[2]) if row and row[0] == canonical.incident_id else 0
+                row = (
+                    canonical.incident_id, canonical.state_revision, local_attempts,
+                    canonical.root_cause, canonical.verified_fix, canonical.confidence,
+                    json_dumps(list(canonical.affected_paths)), int(canonical.ignored),
+                    int(canonical.resolved), canonical.created_at,
+                )
 
         if row:
             inc_id = str(row[0])
@@ -929,7 +1021,13 @@ class IncidentStore:
     ) -> IncidentRecord:
         if not _has_concrete_verified_fix(verified_fix):
             raise ValueError("verified_fix must describe a concrete verified fix")
+<<<<<<< HEAD
         record = self.get(incident_id)
+=======
+        record = self._canonical_project_incident(root, incident_id=incident_id) if root else None
+        if record is None:
+            record = self.get(incident_id)
+>>>>>>> codex/pr9-v4-final-publish-20261130
         if not record:
             raise KeyError(f"Incident {incident_id} not found")
 

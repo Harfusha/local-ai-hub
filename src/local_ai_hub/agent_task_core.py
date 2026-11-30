@@ -28,6 +28,7 @@ from .agent_task_models import (
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 =======
 =======
 >>>>>>> codex/pr9-v4-clean-publish
@@ -36,6 +37,9 @@ from .agent_task_models import (
 =======
     _task_scope_root,
 >>>>>>> codex/pr9-v4-completion
+=======
+    _task_scope_root,
+>>>>>>> codex/pr9-v4-final-publish-20261130
 )
 from .json_utils import dumps as json_dumps
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
@@ -127,6 +131,7 @@ class TaskCoreMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                 return False
 =======
                 return False if existing_payload == record["payload"] else None
@@ -137,6 +142,9 @@ class TaskCoreMixin:
 =======
                 return False if existing_payload == record["payload"] else None
 >>>>>>> codex/pr9-v4-completion
+=======
+                return False if existing_payload == record["payload"] else None
+>>>>>>> codex/pr9-v4-final-publish-20261130
             raise RepoPlanConflictError("Canonical project task already exists with different contents")
         result = store.save(
             record, expected_revision="", owner="agent-task-create",
@@ -162,6 +170,7 @@ class TaskCoreMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
                     return False
 =======
                     return False if concurrent_payload == record["payload"] else None
@@ -172,6 +181,9 @@ class TaskCoreMixin:
 =======
                     return False if concurrent_payload == record["payload"] else None
 >>>>>>> codex/pr9-v4-completion
+=======
+                    return False if concurrent_payload == record["payload"] else None
+>>>>>>> codex/pr9-v4-final-publish-20261130
             raise RepoPlanConflictError("Canonical project task publication was not confirmed")
         return True
 
@@ -379,6 +391,7 @@ class TaskCoreMixin:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
             if canonical_root and project_task_created is False:
                 from .repo_agent_state import rebuild_agent_state_projection
 
@@ -431,6 +444,25 @@ class TaskCoreMixin:
                         f"Canonical project task projection refresh failed: {exc}"
                     ) from exc
 >>>>>>> codex/pr9-v4-completion
+=======
+            if canonical_root and project_task_created is not True:
+                if project_task_created is False:
+                    existing = self.get(t_id)
+                    if (
+                        existing is not None
+                        and _task_matches_scope(existing, canonical_root, t_id)
+                        and existing.status == initial_state.status
+                        and existing.contract == initial_state.contract
+                        and existing.checkpoint == initial_state.checkpoint
+                    ):
+                        return existing
+                try:
+                    existing = self.get(t_id, repo_root=canonical_root)
+                except RuntimeError as exc:
+                    raise TaskIdempotencyConflictError(
+                        f"Canonical project task projection refresh failed: {exc}"
+                    ) from exc
+>>>>>>> codex/pr9-v4-final-publish-20261130
                 if existing is None:
                     raise TaskIdempotencyConflictError("Canonical project task is unavailable after projection refresh")
                 return existing
@@ -529,6 +561,18 @@ class TaskCoreMixin:
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
+
+    def _task_for_mutation(self, task_id: str) -> TaskState | None:
+        task = self.get(task_id)
+        if task is None or task.status in {TaskStatus.ACTIVE, TaskStatus.WAITING, TaskStatus.VERIFYING}:
+            return task
+        root = _task_scope_root(task)
+        if not root:
+            return task
+        refreshed = self.get(task_id, repo_root=root)
+        if refreshed is None:
+            raise ConcurrentTaskUpdateError("task no longer belongs to its recorded repository")
+        return refreshed
 
     def _task_for_mutation(self, task_id: str) -> TaskState | None:
         task = self.get(task_id)

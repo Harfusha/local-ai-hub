@@ -19,6 +19,7 @@ from local_ai_hub.agent_incidents import IncidentStore
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, MemoryStore
 from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, ScopeContext, TaskCheckpoint, TaskState, TaskStatus, TaskStore
 =======
@@ -33,6 +34,10 @@ from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStatus, Tas
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStore
 from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStatus, TaskStore
 >>>>>>> codex/pr9-v4-completion
+=======
+from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStore
+from local_ai_hub.agent_tasks import GoalContract, ScopeContext, TaskStatus, TaskStore
+>>>>>>> codex/pr9-v4-final-publish-20261130
 from local_ai_hub import trace_context
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub import agent_verification
@@ -120,6 +125,7 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
 <<<<<<< HEAD
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
     contract = GoalContract(
         goal="test heartbeat",
         acceptance_criteria=("heartbeat",),
@@ -132,6 +138,8 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     ensure_agent_os_layout(repo_root)
     RepoKnowledgeStore(repo_root).bootstrap(
         str(uuid.uuid4()), mode="shared", owner="test-bootstrap",
@@ -143,11 +151,14 @@ def test_task_heartbeat_and_extended_reap(tmp_path: Path) -> None:
     contract = GoalContract(goal="test heartbeat", acceptance_criteria=("heartbeat updates and reaping are correct",))
 <<<<<<< HEAD
 <<<<<<< HEAD
+<<<<<<< HEAD
 >>>>>>> codex/pr9-v4-snapshot
 =======
 >>>>>>> codex/pr9-v4-clean-publish
 =======
 >>>>>>> codex/pr9-v4-completion
+=======
+>>>>>>> codex/pr9-v4-final-publish-20261130
     context = ScopeContext()
     trace_token = trace_context.set_context(
         agent="agent-a", request_id="heartbeat-request", trace_id="heartbeat-trace"
